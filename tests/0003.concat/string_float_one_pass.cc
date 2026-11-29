@@ -5,7 +5,7 @@
 #pragma GCC diagnostic ignored "-Wstringop-overflow"
 #endif
 
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 #include <cstddef>
 #include <cstdint>

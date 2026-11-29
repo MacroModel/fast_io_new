@@ -6,9 +6,9 @@
  * cryptographic random source. Each message has a fresh salt. The caller supplies high-entropy
  * shared key material and its expected public identifier.
  */
-#include "fast_io_hosted.h"
-#include "fast_io_secure/error.h"
-#include "fast_io_secure/rfc8188_crypto.h"
+#include "../fast_io_hosted.h"
+#include "error.h"
+#include "rfc8188_crypto.h"
 #include <memory>
 #include <optional>
 #include <array>

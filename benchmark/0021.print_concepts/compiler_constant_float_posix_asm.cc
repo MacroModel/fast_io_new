@@ -1,5 +1,5 @@
 #include <fast_io.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // A field-only entry catches constantness lost specifically while fmt builds
 // and transports its semantic scalar.  The prefixed main probe additionally

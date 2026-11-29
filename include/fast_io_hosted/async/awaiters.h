@@ -124,6 +124,29 @@ inline posix_awaiter async_write_some_define(posix_output_sequence &out, ::std::
 #endif
 
 #if defined(FAST_IO_ASYNC_NT)
+/** @brief Reports only an accepted overlapped request. Blocking-worker completion stays with the issuer. */
+template <typename Request,typename Promise>
+inline bool submit_nt_observed(Request &request, ::std::coroutine_handle<Promise> handle,
+	publication_frame *publication, ::std::size_t depth, work_request::wait_kind direct) noexcept
+{
+	request.continuation = handle;
+	if (auto *context{platform_context()})
+	{
+		auto const suspended{context->submit(request)};
+		if (suspended && request.wait_source == direct)
+		{
+			if constexpr (::std::derived_from<Promise, publication_frame>)
+				if (publication == nullptr)
+					publication = ::fast_io::freestanding::addressof(handle.promise().publication_owner());
+			if (publication != nullptr)
+				native_admitted(*publication,{request.write ? point_side::output : point_side::input,depth},true);
+		}
+		return suspended;
+	}
+	request.perform_blocking();
+	return false;
+}
+
 /** @brief Presents one native NT operation to the coroutine completion protocol. */
 struct nt_awaiter : nt_request
 {
@@ -136,15 +159,10 @@ struct nt_awaiter : nt_request
 	}
 
 	/** @brief Submits the native event or performs the operation at a foreign coroutine boundary. */
-	bool await_suspend(::std::coroutine_handle<> handle) noexcept
+	template <typename Promise>
+	bool await_suspend(::std::coroutine_handle<Promise> handle, publication_frame *publication = nullptr, ::std::size_t depth = 0u) noexcept
 	{
-		continuation = handle;
-		if (auto *context = platform_context())
-		{
-			return context->submit(*this);
-		}
-		perform_blocking();
-		return false;
+		return submit_nt_observed(*this, handle, publication, depth, work_request::wait_kind::io_event);
 	}
 
 	/** @brief Converts the final IO_STATUS_BLOCK to byte progress, EOF, or a native error value. */
@@ -162,6 +180,58 @@ struct nt_awaiter : nt_request
 		return {0u, {raise_nt_status, result}};
 	}
 };
+
+[[noreturn]] inline void raise_winsock_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::win32_errc>(status);
+#else
+	::fast_io::throw_win32_error(status);
+#endif
+}
+
+struct nt_socket_awaiter : nt_socket_request
+{
+	using nt_socket_request::nt_socket_request;
+
+	bool await_ready() const noexcept { return buffer.len == 0u; }
+
+	template <typename Promise>
+	bool await_suspend(::std::coroutine_handle<Promise> handle, publication_frame *publication = nullptr, ::std::size_t depth = 0u) noexcept
+	{
+		return submit_nt_observed(*this, handle, publication, depth, work_request::wait_kind::socket_event);
+	}
+
+	byte_completion await_resume() const noexcept
+	{
+		return error == 0u ? byte_completion{bytes, {}} : byte_completion{0u, {raise_winsock_status, error}};
+	}
+};
+
+struct nt_socket_sequence
+{
+	::std::size_t socket;
+	nt_open_mode mode{nt_open_mode::unqueried};
+
+	nt_open_mode classify(::std::size_t bytes) noexcept
+	{
+		if (mode == nt_open_mode::unqueried && bytes != 0u)
+		{
+			mode = classify_nt_open_mode(reinterpret_cast<void *>(socket));
+		}
+		return mode;
+	}
+};
+
+inline nt_socket_awaiter async_read_some_define(nt_socket_sequence &input, ::std::byte *data, ::std::size_t bytes) noexcept
+{
+	return {input.socket, data, bytes, false, input.classify(bytes)};
+}
+
+inline nt_socket_awaiter async_write_some_define(nt_socket_sequence &output, ::std::byte const *data, ::std::size_t bytes) noexcept
+{
+	return {output.socket, data, bytes, true, output.classify(bytes)};
+}
 
 /**
  * @brief Borrows a live NT file for one multi-request operation.
@@ -508,6 +578,39 @@ template <win32_family Family, ::std::integral Char>
 inline constexpr auto async_output_sequence_define(basic_win32_family_io_observer<Family, Char> stream) noexcept
 {
 	return ::fast_io::async::details::nt_io_sequence{stream.native_handle()};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline auto async_read_some_define(basic_win32_family_socket_io_observer<Family, Char> socket, ::std::byte *data,
+	::std::size_t bytes) noexcept
+{
+	return ::fast_io::async::details::nt_socket_awaiter{socket.native_handle(), data, bytes, false};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline auto async_write_some_define(basic_win32_family_socket_io_observer<Family, Char> socket, ::std::byte const *data,
+	::std::size_t bytes) noexcept
+{
+	return ::fast_io::async::details::nt_socket_awaiter{socket.native_handle(), data, bytes, true};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline constexpr auto async_input_sequence_define(basic_win32_family_socket_io_observer<Family, Char> socket) noexcept
+{
+	return ::fast_io::async::details::nt_socket_sequence{socket.native_handle()};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline constexpr auto async_output_sequence_define(basic_win32_family_socket_io_observer<Family, Char> socket) noexcept
+{
+	return ::fast_io::async::details::nt_socket_sequence{socket.native_handle()};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline constexpr ::std::true_type async_native_buffer_completion_define(
+	io_type_t<basic_win32_family_socket_io_observer<Family, Char>>) noexcept
+{
+	return {};
 }
 
 } // namespace fast_io

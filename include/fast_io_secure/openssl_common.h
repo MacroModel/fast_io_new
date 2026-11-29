@@ -9,7 +9,7 @@
 #include <memory>
 
 #if OPENSSL_VERSION_MAJOR < 3
-#error "fast_io secure providers require OpenSSL 3 or later"
+#error "The fast_io certificate TLS provider requires OpenSSL 3 or later"
 #endif
 
 namespace fast_io::secure::details

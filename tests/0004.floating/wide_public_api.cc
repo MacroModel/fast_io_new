@@ -1,7 +1,7 @@
 #include <cstddef>
 #include <string_view>
 
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 namespace
 {

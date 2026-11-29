@@ -858,6 +858,42 @@ inline constexpr ::std::uint_least32_t nt_status_unsuccessful{0xc0000001u};
 inline constexpr ::std::uint_least32_t nt_status_buffer_too_small{0xc0000023u};
 inline constexpr ::std::uint_least32_t nt_status_invalid_buffer_size{0xc0000206u};
 
+inline ::std::size_t nt_alpc_message_capacity() noexcept
+{
+	static auto const capacity{static_cast<::std::size_t>(::fast_io::win32::nt::AlpcMaxAllowedMessageLength())};
+	return capacity;
+}
+
+/** @brief Borrows one receive buffer per thread. Nested receives acquire their own buffer. */
+class nt_alpc_receive_buffer
+{
+	static inline thread_local nt_ipc_alpc_thread_local_heap_allocate_guard cached;
+	nt_ipc_alpc_thread_local_heap_allocate_guard storage;
+
+public:
+	explicit nt_alpc_receive_buffer(::std::size_t size) noexcept
+		: storage{::std::exchange(cached.ptr, nullptr)}
+	{
+		if (storage.ptr == nullptr) [[unlikely]]
+		{
+			storage.ptr = nt_ipc_alpc_thread_local_heap_allocate_guard::alloc::allocate(size);
+		}
+	}
+
+	~nt_alpc_receive_buffer()
+	{
+		if (cached.ptr == nullptr) [[likely]]
+		{
+			cached.ptr = ::std::exchange(storage.ptr, nullptr);
+		}
+	}
+
+	::fast_io::win32::nt::alpc_message *get() const noexcept
+	{
+		return static_cast<::fast_io::win32::nt::alpc_message *>(storage.ptr);
+	}
+};
+
 template <nt_family family>
 inline bool nt_alpc_receive_message_impl(void *__restrict port_handle,
 										 ::fast_io::win32::nt::alpc_message_attributes *,
@@ -865,25 +901,31 @@ inline bool nt_alpc_receive_message_impl(void *__restrict port_handle,
 {
 	constexpr bool zw{family == nt_family::zw};
 	constexpr ::std::uint_least32_t context_attribute{0x20000000u /*ALPC_MESSAGE_CONTEXT_ATTRIBUTE*/};
-	auto const maximum_message_size{static_cast<::std::size_t>(::fast_io::win32::nt::AlpcMaxAllowedMessageLength())};
+	auto const maximum_message_size{nt_alpc_message_capacity()};
 	if (maximum_message_size < sizeof(::fast_io::win32::nt::port_message)) [[unlikely]]
 	{
 		throw_nt_error(nt_status_invalid_buffer_size);
 	}
 
-	auto storage{static_cast<::fast_io::win32::nt::alpc_message *>(nt_ipc_alpc_thread_local_heap_allocate_guard::alloc::allocate(maximum_message_size))};
-	nt_ipc_alpc_thread_local_heap_allocate_guard storage_guard{storage};
-	auto const attribute_size{::fast_io::win32::nt::AlpcGetHeaderSize(context_attribute)};
-	if (!attribute_size) [[unlikely]]
-	{
-		throw_nt_error(nt_status_invalid_buffer_size);
-	}
-	auto receive_attributes{static_cast<::fast_io::win32::nt::alpc_message_attributes *>(
-		nt_alpc_message_attribute_guard::alpc_message_alloc::allocate(attribute_size))};
-	nt_alpc_message_attribute_guard attributes_guard{receive_attributes};
+	nt_alpc_receive_buffer buffer{maximum_message_size};
+	auto *storage{buffer.get()};
+	using attributes = ::fast_io::win32::nt::alpc_message_attributes;
+	using context_attr = ::fast_io::win32::nt::alpc_context_attr;
+	alignas(context_attr) ::std::byte inline_attributes[sizeof(attributes) + sizeof(context_attr)];
+	auto *receive_attributes{reinterpret_cast<attributes *>(inline_attributes)};
+	nt_alpc_message_attribute_guard attributes_guard;
 	::std::size_t required_attribute_size{};
-	check_nt_status(::fast_io::win32::nt::AlpcInitializeMessageAttribute(
-		context_attribute, receive_attributes, attribute_size, __builtin_addressof(required_attribute_size)));
+	auto attribute_status{::fast_io::win32::nt::AlpcInitializeMessageAttribute(
+		context_attribute, receive_attributes, sizeof(inline_attributes), __builtin_addressof(required_attribute_size))};
+	if (attribute_status == nt_status_buffer_too_small && required_attribute_size > sizeof(inline_attributes)) [[unlikely]]
+	{
+		auto const size{required_attribute_size};
+		receive_attributes = static_cast<attributes *>(nt_alpc_message_attribute_guard::alpc_message_alloc::allocate(size));
+		attributes_guard.message_attribute = receive_attributes;
+		attribute_status = ::fast_io::win32::nt::AlpcInitializeMessageAttribute(
+			context_attribute, receive_attributes, size, __builtin_addressof(required_attribute_size));
+	}
+	check_nt_status(attribute_status);
 	auto port_message_p{__builtin_addressof(storage->PortHeader)};
 	::std::size_t receive_size{maximum_message_size};
 	auto const status{::fast_io::win32::nt::nt_alpc_send_wait_receive_port<zw>(
@@ -906,7 +948,6 @@ inline bool nt_alpc_receive_message_impl(void *__restrict port_handle,
 		throw_nt_error(nt_status_invalid_buffer_size);
 	}
 
-	message.bytes.clear();
 	message.bytes.resize(data_length);
 	if (data_length)
 	{
@@ -931,14 +972,21 @@ inline void nt_alpc_send_message_impl(void *__restrict port_handle, ::std::uint_
 	constexpr bool zw{family == nt_family::zw};
 	auto const message_data_size{first ? static_cast<::std::size_t>(last - first) : 0u};
 	auto const send_size{sizeof(::fast_io::win32::nt::port_message) + message_data_size};
-	auto const maximum_message_size{static_cast<::std::size_t>(::fast_io::win32::nt::AlpcMaxAllowedMessageLength())};
+	auto const maximum_message_size{nt_alpc_message_capacity()};
 	if (send_size > maximum_message_size || send_size > static_cast<::std::size_t>(::std::numeric_limits<::std::uint_least16_t>::max())) [[unlikely]]
 	{
 		throw_nt_error(nt_status_invalid_buffer_size);
 	}
 
-	auto send_storage{static_cast<::fast_io::win32::nt::alpc_message *>(nt_ipc_alpc_thread_local_heap_allocate_guard::alloc::allocate(send_size))};
-	nt_ipc_alpc_thread_local_heap_allocate_guard send_storage_guard{send_storage};
+	using alpc_message = ::fast_io::win32::nt::alpc_message;
+	alignas(alpc_message) ::std::byte inline_message[sizeof(::fast_io::win32::nt::port_message) + 512u];
+	nt_ipc_alpc_thread_local_heap_allocate_guard send_storage_guard;
+	void *send_buffer{inline_message};
+	if (send_size > sizeof(inline_message)) [[unlikely]]
+	{
+		send_buffer = send_storage_guard.ptr = nt_ipc_alpc_thread_local_heap_allocate_guard::alloc::allocate(send_size);
+	}
+	auto *send_storage{static_cast<alpc_message *>(send_buffer)};
 	::fast_io::freestanding::my_memset(send_storage, 0, sizeof(::fast_io::win32::nt::port_message));
 	if (message_data_size)
 	{
@@ -956,8 +1004,8 @@ inline void nt_alpc_send_message_impl(void *__restrict port_handle, ::std::uint_
 		return;
 	}
 
-	auto receive_storage{static_cast<::fast_io::win32::nt::alpc_message *>(nt_ipc_alpc_thread_local_heap_allocate_guard::alloc::allocate(maximum_message_size))};
-	nt_ipc_alpc_thread_local_heap_allocate_guard receive_storage_guard{receive_storage};
+	nt_alpc_receive_buffer receive_buffer{maximum_message_size};
+	auto *receive_storage{receive_buffer.get()};
 	::std::size_t receive_size{maximum_message_size};
 	auto receive_port_message{__builtin_addressof(receive_storage->PortHeader)};
 	check_nt_status(::fast_io::win32::nt::nt_alpc_send_wait_receive_port<zw>(
@@ -971,7 +1019,6 @@ inline void nt_alpc_send_message_impl(void *__restrict port_handle, ::std::uint_
 	{
 		throw_nt_error(nt_status_invalid_buffer_size);
 	}
-	response->bytes.clear();
 	response->bytes.resize(data_length);
 	if (data_length)
 	{
@@ -1442,20 +1489,68 @@ inline void alpc_associate_io_completion_port(
 		port.handle->port_handle, scheduler.native_handle(), completion_key);
 }
 
+namespace win32::nt::details
+{
+
+/** @brief Retires a readiness notification from the supplied completion port. */
+inline bool nt_alpc_wait_completion(void *port, nt_alpc_ipc_completion &completion, ::std::uint_least32_t milliseconds)
+{
+	constexpr auto infinite{::std::numeric_limits<::std::uint_least32_t>::max()};
+	auto const remove{get_async_native_exports().remove_completion};
+	if (remove != nullptr)
+	{
+		void *key{}, *context{};
+		io_status_block result{};
+		::std::int_least64_t timeout{-10'000 * static_cast<::std::int_least64_t>(milliseconds)};
+		auto const status{remove(port, &key, &context, &result, milliseconds == infinite ? nullptr : &timeout)};
+		if (status == 0u)
+		{
+			if (result.Status >= 0x80000000u) [[unlikely]]
+			{
+				throw_win32_error(rtl_nt_status_to_dos_error(result.Status));
+			}
+			completion = {reinterpret_cast<::std::size_t>(key), static_cast<::std::uint_least32_t>(result.Information), context};
+			return true;
+		}
+		if (status == nt_status_timeout)
+		{
+			return false;
+		}
+		if (status != status_not_implemented && status != 0xc00000bbu /* STATUS_NOT_SUPPORTED */) [[unlikely]]
+		{
+			throw_win32_error(rtl_nt_status_to_dos_error(status));
+		}
+	}
+
+	::std::uint_least32_t transferred{};
+	::std::size_t key{};
+	::fast_io::win32::overlapped *operation{};
+	if (!::fast_io::win32::GetQueuedCompletionStatus(port, &transferred, &key, &operation, milliseconds)) [[unlikely]]
+	{
+		auto const error{::fast_io::win32::GetLastError()};
+		if (error == 258u) // WAIT_TIMEOUT
+		{
+			return false;
+		}
+		throw_win32_error(error);
+	}
+	completion = {key, transferred, operation};
+	return true;
+}
+
+} // namespace win32::nt::details
+
 template <typename scheduler_type>
 	requires requires(scheduler_type const &scheduler) { scheduler.native_handle(); }
 inline nt_alpc_ipc_completion alpc_wait(scheduler_type const &scheduler)
 {
-	::std::uint_least32_t transferred{};
-	::std::size_t completion_key{};
-	::fast_io::win32::overlapped *overlapped{};
-	if (!::fast_io::win32::GetQueuedCompletionStatus(scheduler.native_handle(), __builtin_addressof(transferred),
-													 __builtin_addressof(completion_key), __builtin_addressof(overlapped),
-													 ::std::numeric_limits<::std::uint_least32_t>::max())) [[unlikely]]
+	nt_alpc_ipc_completion completion;
+	if (!::fast_io::win32::nt::details::nt_alpc_wait_completion(
+			scheduler.native_handle(), completion, ::std::numeric_limits<::std::uint_least32_t>::max())) [[unlikely]]
 	{
-		throw_win32_error();
+		throw_win32_error(258u);
 	}
-	return {completion_key, transferred, overlapped};
+	return completion;
 }
 
 template <typename scheduler_type, typename Rep, typename Period>
@@ -1478,22 +1573,8 @@ inline bool alpc_wait_for(scheduler_type const &scheduler, nt_alpc_ipc_completio
 	{
 		milliseconds = maximum_timeout;
 	}
-	::std::uint_least32_t transferred{};
-	::std::size_t completion_key{};
-	::fast_io::win32::overlapped *overlapped{};
-	if (!::fast_io::win32::GetQueuedCompletionStatus(scheduler.native_handle(), __builtin_addressof(transferred),
-													 __builtin_addressof(completion_key), __builtin_addressof(overlapped),
-													 static_cast<::std::uint_least32_t>(milliseconds)))
-	{
-		auto const error{::fast_io::win32::GetLastError()};
-		if (error == 258u)
-		{
-			return false;
-		}
-		throw_win32_error(error);
-	}
-	completion = {completion_key, transferred, overlapped};
-	return true;
+	return ::fast_io::win32::nt::details::nt_alpc_wait_completion(
+		scheduler.native_handle(), completion, static_cast<::std::uint_least32_t>(milliseconds));
 }
 
 template <nt_family family, ::std::integral char_type>

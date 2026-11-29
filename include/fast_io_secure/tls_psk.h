@@ -11,15 +11,15 @@
  * Application plaintext is released only after its record tag verifies.
  * @see RFC 9846, sections 4.3.11, 4.5.4, 4.7.3, 5 and 7. RFC 9257, sections 4 and 5.
  */
-#include "fast_io_protocol.h"
+#include "../fast_io_unit/protocol.h"
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-#include "fast_io_protocol_async.h"
+#include "../fast_io_unit/protocol_async.h"
 #endif
-#include "fast_io_secure/tls13_psk_hello.h"
-#include "fast_io_secure/deferred_protocol.h"
+#include "tls13_psk_hello.h"
+#include "deferred_protocol.h"
 #include <memory>
 
-#include "fast_io_dsal/impl/misc/push_macros.h"
+#include "../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -473,4 +473,4 @@ inline auto tls_server(Handle &&wire,tls13_external_psk config)
 }
 } // namespace fast_io::secure
 
-#include "fast_io_dsal/impl/misc/pop_macros.h"
+#include "../fast_io_dsal/impl/misc/pop_macros.h"

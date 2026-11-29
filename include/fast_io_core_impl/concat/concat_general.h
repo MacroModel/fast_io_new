@@ -395,7 +395,10 @@ inline constexpr void basic_general_concat_decay_ref_impl_cached_mixed_with_stor
 		(emit_one(args), ...);
 	};
 
-	if (maximum_reserve_bound == 0u)
+	// A static reserve writer always has a positive bound. Only an all-dynamic/scatter pack
+	// can emit into the single-unit sentinel after measurement yields a zero maximum.
+	constexpr bool zero_bound_possible{!(::fast_io::reserve_printable<char_type, ::std::remove_cvref_t<Args>> || ...)};
+	if (zero_bound_possible && maximum_reserve_bound == 0u)
 	{
 		char_type scratch{};
 		emit_sequentially(__builtin_addressof(scratch));

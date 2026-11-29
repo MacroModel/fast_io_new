@@ -2,10 +2,13 @@
 
 namespace fast_io::async::details
 {
-/** @brief Tracks actual delegates on the worker performing one async request. Synchronous entry points never install a receipt. */
+struct publication_frame;
+
+/** @brief Tracks delegate visits and links native admission to the operation that owns the I/O. */
 struct file_activity
 {
 	::std::size_t reached[2]{};
+	publication_frame *publication{};
 	bool tracked[2]{};
 	// Control traffic may flow backwards while serving one logical read or write.
 	enum class direction : unsigned char { inherit, input, output } logical{direction::inherit};

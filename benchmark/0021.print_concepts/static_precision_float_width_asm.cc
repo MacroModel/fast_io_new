@@ -1,5 +1,5 @@
 #include <fast_io_device.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // A non-null 2-KiB put area makes the ordinary hot branch observable
 // independently of the null/short-buffer continuation. The static

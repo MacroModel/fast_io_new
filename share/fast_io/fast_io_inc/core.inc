@@ -53,6 +53,18 @@ using ::fast_io::basic_io_lockable_nonmovable;
 using ::fast_io::make_itranscoder;
 using ::fast_io::make_otranscoder;
 using ::fast_io::make_iotranscoder;
+using ::fast_io::transcode_buffer_capacity;
+using ::fast_io::transcode_stage_projection;
+using ::fast_io::transcode_stage_witness;
+using ::fast_io::transcode_stage_composition_t;
+using ::fast_io::composable_transcode_stages;
+using ::fast_io::basic_transcode_endpoint;
+inline namespace io
+{
+using ::fast_io::io::to_lf;
+using ::fast_io::io::to_cr;
+using ::fast_io::io::to_crlf;
+}
 using ::fast_io::transcoder;
 using ::fast_io::bounded_transcoder;
 using ::fast_io::transcode_input_window;
@@ -74,6 +86,13 @@ using ::fast_io::transcoders::eol_scheme;
 using ::fast_io::transcoders::basic_eol;
 using ::fast_io::transcoders::lf_to_crlf;
 using ::fast_io::transcoders::crlf_to_lf;
+using ::fast_io::transcoders::crlf_to_cr;
+using ::fast_io::transcoders::cr_to_lf;
+using ::fast_io::transcoders::lf_to_cr;
+using ::fast_io::transcoders::cr_to_crlf;
+using ::fast_io::transcoders::to_lf;
+using ::fast_io::transcoders::to_cr;
+using ::fast_io::transcoders::to_crlf;
 using ::fast_io::transcoders::wlf_to_crlf;
 using ::fast_io::transcoders::wcrlf_to_lf;
 using ::fast_io::transcoders::u8lf_to_crlf;

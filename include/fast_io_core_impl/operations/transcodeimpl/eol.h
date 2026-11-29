@@ -22,6 +22,7 @@ enum class eol_scheme
 	crlf,
 	cr,
 	nl, /* EBCDIC */
+	mixed, /* CRLF, CR and LF in the same input */
 #if 0
 	lfcr,
 	newline,
@@ -39,6 +40,8 @@ enum class eol_scheme
 template <::std::integral char_type, eol_scheme from_scheme, eol_scheme to_scheme>
 struct basic_eol
 {
+	static_assert(from_scheme != eol_scheme::mixed && to_scheme != eol_scheme::mixed,
+		"mixed input requires an LF, CR, or CRLF output convention");
 	/** @brief Permits the serial async driver to suspend between bounded steps while this engine retains its state. */
 	template <bool Input>
 	friend constexpr ::std::true_type async_transcode_step_define(::fast_io::transcode_reserve_t<basic_eol>, ::std::bool_constant<Input>) noexcept
@@ -52,11 +55,31 @@ struct basic_eol
 	bool pending_character{};
 
 private:
+	static constexpr bool expands_crlf{
+		to_scheme == eol_scheme::crlf &&
+		(from_scheme == eol_scheme::lf || from_scheme == eol_scheme::cr)};
+	static constexpr bool contracts_crlf{
+		from_scheme == eol_scheme::crlf &&
+		(to_scheme == eol_scheme::lf || to_scheme == eol_scheme::cr)};
+
 	struct copy_prefix_result
 	{
 		char_type const *from_next;
 		char_type *to_next;
 	};
+
+	template <::std::size_t Width, typename Vector>
+	inline static void copy_matched_prefix(Vector const &head, char_type const *from,
+		char_type *to, ::std::size_t count) noexcept
+	{
+		// Width <= count < 2 * Width. The two stores cover exactly the prefix.
+		// Read the tail first so in-place contraction can reuse the same storage.
+		unsigned char tail[Width];
+		auto const offset{count - Width};
+		::fast_io::freestanding::my_memcpy(tail, from + offset, Width);
+		::fast_io::freestanding::my_memcpy(to, __builtin_addressof(head), Width);
+		::fast_io::freestanding::my_memcpy(to + offset, tail, Width);
+	}
 
 	/**
 	 * @brief Copies the maximal bounded prefix which excludes delimiter.
@@ -75,12 +98,13 @@ private:
 	 * across the first match. These predicates and the raw block copy are
 	 * independent of native byte order.
 	 */
+	template <bool Accelerate>
 	inline static constexpr copy_prefix_result copy_plain_prefix(
 		char_type const *from_first, char_type const *from_last,
 		char_type *to_first, char_type *to_last,
 		char_type delimiter) noexcept
 	{
-		if (!__builtin_is_constant_evaluated())
+		if (Accelerate && !__builtin_is_constant_evaluated())
 		{
 			if constexpr (sizeof(char_type) == 1u)
 			{
@@ -236,12 +260,21 @@ private:
 					// AVX2/SSE2 first produce canonical byte predicates and then
 					// reduce their sign bits with movemask.  In either representation,
 					// mask == 0 iff every lane is plain and the whole block may be
-					// committed. For a nonzero mask, countr_zero(mask) denotes the
-					// first delimiter lane. Leaving that block uncommitted lets the
-					// scalar tail reach the same lane without paying for ctz or
-					// partial-block branches on delimiter-dense input.
+					// committed. An AVX2 match with at least eight preceding bytes
+					// can commit them with two fixed-size stores. Short matches
+					// and other targets leave the matching block to the scalar tail.
 					if (match_mask != 0u)
 					{
+						if constexpr (native_vector_size == 32u)
+						{
+							if ((match_mask & 0xffu) == 0u)
+							{
+								auto const count{static_cast<::std::size_t>(::std::countr_zero(match_mask))};
+								if (count >= 16u) copy_matched_prefix<16>(source, from_first, to_first, count);
+								else copy_matched_prefix<8>(source, from_first, to_first, count);
+								return {from_first + count, to_first + count};
+							}
+						}
 						break;
 					}
 					::fast_io::freestanding::my_memcpy(
@@ -326,10 +359,7 @@ private:
 	inline constexpr ::fast_io::basic_transcode_drain_result<char_type>
 	drain(char_type *to_first, char_type *to_last) noexcept
 	{
-		if constexpr (!((from_scheme == eol_scheme::lf &&
-						 to_scheme == eol_scheme::crlf) ||
-						(from_scheme == eol_scheme::crlf &&
-						 to_scheme == eol_scheme::lf)))
+		if constexpr (!(expands_crlf || contracts_crlf))
 		{
 			// Formal invariant: every other EOL mapping consumes and emits one code
 			// unit in the same process step, so process never creates drain state.
@@ -349,8 +379,7 @@ private:
 				// Preserve pending state until the caller supplies writable capacity.
 				return {to_first, ::fast_io::transcode_drain_status::need_output};
 			}
-			if constexpr (from_scheme == eol_scheme::lf &&
-						  to_scheme == eol_scheme::crlf)
+			if constexpr (expands_crlf)
 			{
 				// Complete the LF half of an earlier CRLF expansion.
 				*to_first = ::fast_io::char_literal_v<u8'\n', char_type>;
@@ -358,8 +387,6 @@ private:
 			else
 			{
 				// Emit an unmatched CR retained by CRLF contraction.
-				static_assert(from_scheme == eol_scheme::crlf &&
-							  to_scheme == eol_scheme::lf);
 				*to_first = ::fast_io::char_literal_v<u8'\r', char_type>;
 			}
 			pending_character = false;
@@ -367,16 +394,16 @@ private:
 		}
 	}
 
-public:
-	/** @brief Converts as much source as bounded destination capacity permits. */
+	template <bool Accelerate>
 	inline constexpr ::fast_io::basic_transcode_process_result<char_type, char_type>
-	process(char_type const *from_first, char_type const *from_last,
+	process_impl(char_type const *from_first, char_type const *from_last,
 			char_type *to_first, char_type *to_last) noexcept
 	{
-		if constexpr (from_scheme == eol_scheme::lf &&
-					  to_scheme == eol_scheme::crlf)
+		if constexpr (expands_crlf)
 		{
-			// Expand each LF to CRLF while retaining a split trailing LF if needed.
+			// Expand each source newline to CRLF, retaining a split trailing LF.
+			constexpr char_type from_character{
+				::fast_io::char_literal_v<from_scheme == eol_scheme::lf ? u8'\n' : u8'\r', char_type>};
 			if (pending_character)
 			{
 				// Complete an expansion split at the preceding destination boundary.
@@ -392,16 +419,15 @@ public:
 			while (from_first != from_last && to_first != to_last)
 			{
 				// Copy maximal ordinary runs before handling one expansion delimiter.
-				auto const copied{copy_plain_prefix(
-					from_first, from_last, to_first, to_last,
-					::fast_io::char_literal_v<u8'\n', char_type>)};
+				auto const copied{copy_plain_prefix<Accelerate>(
+					from_first, from_last, to_first, to_last, from_character)};
 				from_first = copied.from_next;
 				to_first = copied.to_next;
 				if (from_first == from_last || to_first == to_last)
 				{
 					break;
 				}
-				// The prefix postcondition proves that the remaining unit is LF.
+				// The prefix postcondition proves that the remaining unit is a newline.
 				++from_first;
 				*to_first = ::fast_io::char_literal_v<u8'\r', char_type>;
 				++to_first;
@@ -415,10 +441,11 @@ public:
 				++to_first;
 			}
 		}
-		else if constexpr (from_scheme == eol_scheme::crlf &&
-						   to_scheme == eol_scheme::lf)
+		else if constexpr (contracts_crlf)
 		{
 			// Contract CRLF pairs while preserving unmatched CR code units.
+			constexpr char_type to_character{
+				::fast_io::char_literal_v<to_scheme == eol_scheme::lf ? u8'\n' : u8'\r', char_type>};
 			if (pending_character)
 			{
 				// Resolve a CR that ended the preceding bounded source range.
@@ -430,7 +457,7 @@ public:
 				if (*from_first == ::fast_io::char_literal_v<u8'\n', char_type>)
 				{
 					// Consume the LF and publish the contracted newline.
-					*to_first = ::fast_io::char_literal_v<u8'\n', char_type>;
+					*to_first = to_character;
 					++from_first;
 				}
 				else
@@ -444,7 +471,7 @@ public:
 			while (from_first != from_last && to_first != to_last)
 			{
 				// Copy maximal ordinary runs before resolving one possible CRLF pair.
-				auto const copied{copy_plain_prefix(
+				auto const copied{copy_plain_prefix<Accelerate>(
 					from_first, from_last, to_first, to_last,
 					::fast_io::char_literal_v<u8'\r', char_type>)};
 				from_first = copied.from_next;
@@ -464,8 +491,8 @@ public:
 				char_type ch{::fast_io::char_literal_v<u8'\r', char_type>};
 				if (*from_first == ::fast_io::char_literal_v<u8'\n', char_type>)
 				{
-					// Replace the CRLF pair with one LF and consume lookahead.
-					ch = ::fast_io::char_literal_v<u8'\n', char_type>;
+					// Replace the CRLF pair with one newline and consume lookahead.
+					ch = to_character;
 					++from_first;
 				}
 				*to_first = ch;
@@ -485,21 +512,22 @@ public:
 			constexpr char_type to_character{
 				from_cr ? ::fast_io::char_literal_v<u8'\n', char_type>
 						: ::fast_io::char_literal_v<u8'\r', char_type>};
-			while (from_first != from_last && to_first != to_last)
+			if (from_first == from_last || to_first == to_last)
 			{
-				// Preserve ordinary runs and rewrite exactly one delimiter per step.
-				auto const copied{copy_plain_prefix(
-					from_first, from_last, to_first, to_last, from_character)};
-				from_first = copied.from_next;
-				to_first = copied.to_next;
-				if (from_first == from_last || to_first == to_last)
-				{
-					break;
-				}
-				*to_first = to_character;
-				++from_first;
-				++to_first;
+				return process_result(from_first, from_last, to_first);
 			}
+			// One input unit always emits one output unit. A single common bound
+			// lets the compiler vectorize the replacement independently of density.
+			::std::size_t const source_size{static_cast<::std::size_t>(from_last - from_first)};
+			::std::size_t const destination_size{static_cast<::std::size_t>(to_last - to_first)};
+			::std::size_t const count{source_size < destination_size ? source_size : destination_size};
+			for (::std::size_t i{}; i != count; ++i)
+			{
+				char_type const ch{from_first[i]};
+				to_first[i] = ch == from_character ? to_character : ch;
+			}
+			from_first += count;
+			to_first += count;
 		}
 		else if constexpr ((from_scheme == eol_scheme::lf &&
 							to_scheme == eol_scheme::nl) ||
@@ -519,7 +547,7 @@ public:
 			while (from_first != from_last && to_first != to_last)
 			{
 				// Preserve ordinary runs and rewrite exactly one delimiter per step.
-				auto const copied{copy_plain_prefix(
+				auto const copied{copy_plain_prefix<Accelerate>(
 					from_first, from_last, to_first, to_last, from_character)};
 				from_first = copied.from_next;
 				to_first = copied.to_next;
@@ -564,6 +592,34 @@ public:
 			from_first += copy_size;
 		}
 		return process_result(from_first, from_last, to_first);
+	}
+
+public:
+	/** @brief Converts as much source as bounded destination capacity permits. */
+	inline constexpr ::fast_io::basic_transcode_process_result<char_type, char_type>
+	process(char_type const *from_first, char_type const *from_last,
+			char_type *to_first, char_type *to_last) noexcept
+	{
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__) && !defined(_M_ARM64EC) && \
+	defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb256) && \
+	!(defined(__AVX512F__) && defined(__AVX512BW__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_ucmpb512_mask))
+		if constexpr (sizeof(char_type) == 1u && (expands_crlf || contracts_crlf))
+		{
+			// One bounded sample per process call avoids per-delimiter vector probes on short lines.
+			if (!__builtin_is_constant_evaluated() && from_first != from_last && to_first != to_last &&
+				from_last - from_first >= 32 && to_last - to_first >= 32)
+			{
+				using bytes [[gnu::vector_size(32)]] = char;
+				bytes source, delimiters{};
+				constexpr auto delimiter{::fast_io::char_literal_v<from_scheme == eol_scheme::lf ? u8'\n' : u8'\r', char_type>};
+				delimiters += static_cast<char>(delimiter);
+				::fast_io::freestanding::my_memcpy(__builtin_addressof(source), from_first, 32u);
+				auto const mask{static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(bytes, source == delimiters)))};
+				if (::std::popcount(mask) > 3) return process_impl<false>(from_first, from_last, to_first, to_last);
+			}
+		}
+#endif
+		return process_impl<true>(from_first, from_last, to_first, to_last);
 	}
 
 	/** @brief Nonterminally emits any pending split newline code unit. */
@@ -630,6 +686,10 @@ inline constexpr ::std::true_type transcode_output_prefixes_define(transcode_res
 
 using lf_to_crlf = basic_eol<char, eol_scheme::lf, eol_scheme::crlf>;
 using crlf_to_lf = basic_eol<char, eol_scheme::crlf, eol_scheme::lf>;
+using lf_to_cr = basic_eol<char, eol_scheme::lf, eol_scheme::cr>;
+using cr_to_lf = basic_eol<char, eol_scheme::cr, eol_scheme::lf>;
+using cr_to_crlf = basic_eol<char, eol_scheme::cr, eol_scheme::crlf>;
+using crlf_to_cr = basic_eol<char, eol_scheme::crlf, eol_scheme::cr>;
 
 using wlf_to_crlf = basic_eol<wchar_t, eol_scheme::lf, eol_scheme::crlf>;
 using wcrlf_to_lf = basic_eol<wchar_t, eol_scheme::crlf, eol_scheme::lf>;
@@ -646,3 +706,5 @@ using u32crlf_to_lf = basic_eol<char32_t, eol_scheme::crlf, eol_scheme::lf>;
 } // namespace transcoders
 
 } // namespace fast_io
+
+#include "eol_normalize.h"

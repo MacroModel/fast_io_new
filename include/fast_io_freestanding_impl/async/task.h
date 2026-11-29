@@ -70,7 +70,7 @@ inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcep
 		auto const bytes{size + overhead};
 		auto *base{static_cast<::std::byte *>(Allocator::allocate(bytes))};
 		auto const candidate{reinterpret_cast<::std::uintptr_t>(base + sizeof(frame_allocation))};
-		auto const padding{static_cast<::std::size_t>(-candidate) & (alignment - 1u)};
+		auto const padding{(::std::size_t{} - static_cast<::std::size_t>(candidate)) & (alignment - 1u)};
 		auto *frame{base + sizeof(frame_allocation) + padding};
 		::new (static_cast<void *>(frame - sizeof(frame_allocation))) frame_allocation{base, bytes};
 		return frame;
@@ -159,7 +159,11 @@ struct task_error
 		}
 #endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-		if (exception) [[unlikely]]
+		if (exception
+#if defined(__HERBCEPTIONS__)
+			&& native.raise == nullptr
+#endif
+		) [[unlikely]]
 		{
 			::std::rethrow_exception(exception);
 		}
@@ -431,7 +435,7 @@ protected:
 		}
 	}
 
-	#endif
+#endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	/** @brief Preserves the original dynamic exception type when issue-time capture fails. */
 	static task from_creation_exception() noexcept
@@ -485,6 +489,8 @@ public:
 		frame.promise().check_point=f;
 		frame.promise().owns_file=file;
 	}
+	/** @brief Routes a named operation's nested file publications to the frame its observers query. */
+	void retain_file_publications() noexcept { frame.promise().owns_file = true; }
 	/** @brief Reports terminal state independently of result consumption. */
 	[[nodiscard]] bool finished() const noexcept { return !pending(); }
 	/** @brief Reports an error without removing it from its original error domain. */
@@ -605,7 +611,7 @@ public:
 		}
 		if constexpr (IssuerOnly)
 		{
-			// Fileless conversion cursors cannot submit I/O. A private join has no peer or waiting device.
+			// An issuer-only operation can make progress without installing an event pump.
 			if (!frame.done() && !details::current_loop && !frame.promise().observers && !frame.promise().continuation)
 				frame.resume();
 		}
@@ -660,7 +666,7 @@ public:
 
 	io_operation(io_operation &&) noexcept = default;
 
-	/** @brief Elides the event pump for an isolated cursor-based conversion whose providers cannot await a device. */
+	/** @brief Drives isolated operations that can finish on the issuer without an event pump. */
 	template <typename Report = ignore_observations>
 	T get(Report report = {}) FAST_IO_ASYNC_THROWS { return this->template consume_result<IssuerOnly>(report); }
 

@@ -1,5 +1,5 @@
 #include <fast_io.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 extern "C"
 #if __has_cpp_attribute(__gnu__::__noinline__)

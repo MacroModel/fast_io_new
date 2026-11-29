@@ -87,21 +87,45 @@ enum class layer_action : unsigned char { write, publish, finish };
 struct layer_activity
 {
 	file_activity activity{};
-	observation_history *history{};
 
 	/** @brief Attaches this operation-local receipt to the coroutine that owns it. */
 	bool await_ready() const noexcept { return false; }
 	template <typename Promise>
 	bool await_suspend(::std::coroutine_handle<Promise> handle) noexcept
 	{
-		history = ::fast_io::freestanding::addressof(handle.promise().history);
+		activity.publication = ::fast_io::freestanding::addressof(handle.promise().publication_owner());
 		return false;
 	}
 	void await_resume() const noexcept {}
 
 	/** @brief Merges only the path reached before success, failure or cancellation. */
-	~layer_activity() { if (history) history->received(activity); }
+	~layer_activity() { if (activity.publication) activity.publication->history.received(activity); }
 };
+
+/** @brief Forwards a native transport's admission to the operation that owns the layered I/O. */
+template <typename Request>
+struct layer_transport_awaiter
+{
+	Request &request;
+	publication_frame *publication;
+	::std::size_t depth;
+
+	bool await_ready() const noexcept { return request.await_ready(); }
+	bool await_suspend(::std::coroutine_handle<> continuation) noexcept
+	{
+		return request.await_suspend(continuation, publication, depth);
+	}
+	auto await_resume() noexcept { return request.await_resume(); }
+};
+
+template <typename Request>
+inline decltype(auto) observe_layer_transport(Request &&request, file_activity &activity, ::std::size_t depth) noexcept
+{
+	if constexpr (requires { request.await_suspend(::std::coroutine_handle<>{}, activity.publication, depth); })
+		return layer_transport_awaiter<::std::remove_reference_t<Request>>{request, activity.publication, depth};
+	else
+		return static_cast<Request &&>(request);
+}
 
 /** @brief Records participation without claiming that a streaming stage has already finished. */
 inline void visit_layer(file_activity &activity, bool output, ::std::size_t depth) noexcept
@@ -472,7 +496,7 @@ inline task<void> write_layer(R &out, ::std::byte const *data, ::std::size_t siz
 	{
 		while (size)
 		{
-			auto result{co_await async_write_some_define(out, data, size)};
+			auto result{co_await observe_layer_transport(async_write_some_define(out, data, size), activity, Depth)};
 			if (result.error.raise) result.error.raise(result.error.code);
 			if (!result.transferred || result.transferred > size) raise_invalid_progress(0);
 			data += result.transferred;
@@ -648,7 +672,7 @@ inline task<::std::size_t> read_layer(R &in, ::std::byte *data, ::std::size_t si
 	}
 	else if constexpr (Path::selects(0) && awaitable_input<R>)
 	{
-		auto result{co_await async_read_some_define(in, data, size)};
+		auto result{co_await observe_layer_transport(async_read_some_define(in, data, size), activity, Depth)};
 		if (result.error.raise) result.error.raise(result.error.code);
 		if (result.transferred > size) raise_invalid_progress(0);
 		co_return result.transferred;

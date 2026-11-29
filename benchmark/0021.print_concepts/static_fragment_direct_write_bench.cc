@@ -1,6 +1,6 @@
 #include <fast_io.h>
 #include <fast_io_dsal/array.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 #include <benchmark/benchmark.h>
 

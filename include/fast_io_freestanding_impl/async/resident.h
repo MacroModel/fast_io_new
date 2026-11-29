@@ -440,7 +440,10 @@ inline task<T> &root_task(resident_operation<T, Work> &job)
 template <typename Graph, typename Job>
 inline auto &root_task(async_operation<Graph, Job> &operation)
 {
-	return ::fast_io::async::details::root_task(operation.job);
+	auto &root{::fast_io::async::details::root_task(operation.job)};
+	if constexpr (Graph::input::count != 0u || Graph::output::count != 0u)
+		root.retain_file_publications();
+	return root;
 }
 
 /** @brief Accepts library-owned tasks and I/O operations whose lifetimes cover the batch. */

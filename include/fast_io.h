@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 /*
  * Primary hosted fast_io entry point.
@@ -8,7 +8,7 @@
  * facade (`print`, `println`, `perr`, `panic`, and `scan`). Generic explicit-
  * output operations and their CPO/decay machinery are already provided by the
  * core package. Compile-time format-language syntax is intentionally optional
- * and enters through `fast_io_format.h`.
+ * and enters through `fast_io_format/format.h`.
  */
 
 #if !defined(__cplusplus)

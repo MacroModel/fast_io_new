@@ -6208,6 +6208,96 @@ scan_context_terminal_padding_equivalent(
 
 namespace details
 {
+// The integer grammar and cursor belong to the existing byte scanner. Publish the bool only
+// after a completed token has passed both the byte scanner and the destination range check.
+template <::std::integral Char, manipulators::scalar_flags Flags, typename Call>
+inline constexpr auto scan_numeric_bool(bool &destination, Call call) noexcept
+{
+	unsigned char value{};
+	using target_type = manipulators::scalar_manip_t<Flags, unsigned char &>;
+	auto result{call(io_reserve_type<Char, target_type>, target_type{value})};
+	auto &code{[](auto &r) -> parse_code & {
+		if constexpr (::std::same_as<::std::remove_cvref_t<decltype(r)>, parse_code>)
+			return r;
+		else
+			return r.code;
+	}(result)};
+	if (code == parse_code::ok)
+	{
+		if (value > 1u)
+			code = parse_code::overflow;
+		else
+			destination = value != 0u;
+	}
+	return result;
+}
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags>
+inline constexpr auto scan_context_type(io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>) noexcept
+{
+	return scan_context_type(io_reserve_type<Char, manipulators::scalar_manip_t<Flags, unsigned char &>>);
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags>
+inline constexpr ::std::size_t
+scan_context_current_chunk_minimum_size(io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>) noexcept
+{
+	return scan_context_current_chunk_minimum_size(io_reserve_type<Char, manipulators::scalar_manip_t<Flags, unsigned char &>>);
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags>
+inline constexpr parse_result<Char const *> scan_contiguous_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>, Char const *first, Char const *last,
+	manipulators::scalar_manip_t<Flags, bool &> target) noexcept
+{
+	return details::scan_numeric_bool<Char, Flags>(target.reference, [&](auto tag, auto byte_target) {
+		return scan_contiguous_define(tag, first, last, byte_target);
+	});
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags>
+inline constexpr parse_result<Char const *> scan_contiguous_padding_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>, Char const *first, Char const *last, ::std::size_t padding,
+	manipulators::scalar_manip_t<Flags, bool &> target) noexcept
+{
+	return details::scan_numeric_bool<Char, Flags>(target.reference, [&](auto tag, auto byte_target) {
+		return scan_contiguous_padding_define(tag, first, last, padding, byte_target);
+	});
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags>
+inline constexpr parse_result<Char const *> scan_context_current_chunk_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>, Char const *first, Char const *last,
+	manipulators::scalar_manip_t<Flags, bool &> target) noexcept
+{
+	return details::scan_numeric_bool<Char, Flags>(target.reference, [&](auto tag, auto byte_target) {
+		return scan_context_current_chunk_define(tag, first, last, byte_target);
+	});
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags, typename State>
+inline constexpr parse_result<Char const *> scan_context_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>, State &state, Char const *first, Char const *last,
+	manipulators::scalar_manip_t<Flags, bool &> target) noexcept
+{
+	return details::scan_numeric_bool<Char, Flags>(target.reference, [&](auto tag, auto byte_target) {
+		return scan_context_define(tag, state, first, last, byte_target);
+	});
+}
+
+template <::std::integral Char, manipulators::scalar_flags Flags, typename State>
+inline constexpr parse_code scan_context_eof_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>, State &state,
+	manipulators::scalar_manip_t<Flags, bool &> target) noexcept
+{
+	return details::scan_numeric_bool<Char, Flags>(target.reference, [&](auto tag, auto byte_target) {
+		return scan_context_eof_define(tag, state, byte_target);
+	});
+}
+
+namespace details
+{
 template <::std::integral char_type>
 inline constexpr parse_result<char_type const *> ch_get_context_impl(char_type const *first, char_type const *last,
 																	 char_type &t) noexcept

@@ -7,7 +7,7 @@
  * wire input any number of times. Only the engine knows this dependency graph.
  * Each edge borrows a stable range until the transport commits a prefix.
  */
-#include "fast_io_core.h"
+#include "../fast_io_core.h"
 
 namespace fast_io
 {

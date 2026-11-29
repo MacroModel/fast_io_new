@@ -120,9 +120,11 @@
 #endif
 #if defined(FAST_IO_ASYNC_NT)
 #include <atomic>
+#include <bit>
 #include <span>
 #include "nt_file_copy.h"
 #include "nt_positioned_read.h"
+#include "win32_rio.h"
 #endif
 #if defined(FAST_IO_ASYNC_SPLICE)
 #include "splice.h"

@@ -58,12 +58,12 @@ struct itranscoder_public_char_selector<void, transformed_unit,
  * type directly; byte sources default to the underlying output character type.
  */
 template <typename requested_public_char = void, typename handle,
-		  typename engine>
+		  typename engine, typename Capacity = transcode_buffer_capacity<>>
 	requires((::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
-			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
-inline auto make_otranscoder(handle &&output, engine &&transcode_engine)
+			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
+inline auto make_otranscoder(handle &&output, engine &&transcode_engine, Capacity = {})
 {
 	// The engine source is the adapter's public output domain. The engine target
 	// is independently checked against the normalized underlying output ref by
@@ -80,8 +80,9 @@ inline auto make_otranscoder(handle &&output, engine &&transcode_engine)
 			requested_public_char,
 			::fast_io::transcode_from_value_t<engine_ref_type>,
 			typename normalized_output_ref_type::output_char_type>::type;
-	using adapter_type = ::fast_io::basic_otranscoder<
-		public_char_type, handle_storage_type, engine_type>;
+	using standard = ::fast_io::basic_otranscoder<public_char_type, handle_storage_type, engine_type>;
+	using adapter_type = ::fast_io::basic_otranscoder<public_char_type, handle_storage_type, engine_type,
+		typename Capacity::template output_traits<typename standard::traits_type>>;
 	return adapter_type{
 		::fast_io::details::make_otranscoder_handle_storage(
 			::std::forward<handle>(output)),
@@ -95,12 +96,12 @@ inline auto make_otranscoder(handle &&output, engine &&transcode_engine)
  * type directly; byte targets default to the underlying input character type.
  */
 template <typename requested_public_char = void, typename handle,
-		  typename engine>
+		  typename engine, typename Capacity = transcode_buffer_capacity<>>
 	requires((::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
-			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
-inline auto make_itranscoder(handle &&input, engine &&transcode_engine)
+			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
+inline auto make_itranscoder(handle &&input, engine &&transcode_engine, Capacity = {})
 {
 	// Input direction reverses that relation: the underlying stream feeds the
 	// engine source and the engine target defines the public decoded domain.
@@ -116,8 +117,9 @@ inline auto make_itranscoder(handle &&input, engine &&transcode_engine)
 			requested_public_char,
 			::fast_io::transcode_to_value_t<engine_ref_type>,
 			typename normalized_input_ref_type::input_char_type>::type;
-	using adapter_type = ::fast_io::basic_itranscoder<
-		public_char_type, handle_storage_type, engine_type>;
+	using standard = ::fast_io::basic_itranscoder<public_char_type, handle_storage_type, engine_type>;
+	using adapter_type = ::fast_io::basic_itranscoder<public_char_type, handle_storage_type, engine_type,
+		typename Capacity::template input_traits<typename standard::traits_type>>;
 	return adapter_type{
 		::fast_io::details::make_itranscoder_handle_storage(
 			::std::forward<handle>(input)),
@@ -132,7 +134,8 @@ inline auto make_itranscoder(handle &&input, engine &&transcode_engine)
  */
 template <typename requested_input_char = void,
 		  typename requested_output_char = void, typename handle,
-		  typename input_engine, typename output_engine>
+		  typename input_engine, typename output_engine, typename InputCapacity = transcode_buffer_capacity<>,
+		  typename OutputCapacity = transcode_buffer_capacity<>>
 	requires((::std::same_as<requested_input_char, void> ||
 			  ::std::integral<requested_input_char>) &&
 			 (::std::same_as<requested_output_char, void> ||
@@ -142,9 +145,10 @@ template <typename requested_input_char = void,
 			 ::std::constructible_from<::std::remove_cvref_t<input_engine>,
 									   input_engine &&> &&
 			 ::std::constructible_from<::std::remove_cvref_t<output_engine>,
-									   output_engine &&>)
+									   output_engine &&> && details::is_transcode_buffer_capacity<InputCapacity> &&
+			 details::is_transcode_buffer_capacity<OutputCapacity>)
 inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine,
-							  output_engine &&output_transcode_engine)
+							  output_engine &&output_transcode_engine, InputCapacity = {}, OutputCapacity = {})
 {
 	// Both directional character domains are inferred independently before the
 	// parent constructs two child adapters over one shared handle storage.
@@ -170,9 +174,12 @@ inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine
 			requested_output_char,
 			::fast_io::transcode_from_value_t<output_engine_ref_type>,
 			typename normalized_output_ref_type::output_char_type>::type;
-	using adapter_type = ::fast_io::basic_iotranscoder<
+	using standard = ::fast_io::basic_iotranscoder<
 		input_char_type, output_char_type, handle_storage_type,
 		input_engine_type, output_engine_type>;
+	using adapter_type = ::fast_io::basic_iotranscoder<input_char_type, output_char_type, handle_storage_type,
+		input_engine_type, output_engine_type, typename InputCapacity::template input_traits<typename standard::input_traits_type>,
+		typename OutputCapacity::template output_traits<typename standard::output_traits_type>>;
 	return adapter_type{
 		::fast_io::details::make_itranscoder_handle_storage(
 			::std::forward<handle>(io)),

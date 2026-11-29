@@ -92,6 +92,7 @@ FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL WSASendTo(::std::size_t, ::fast_io::win
 FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL recv(::std::size_t, char *buf, int len, int flags) noexcept FAST_IO_WINSTDCALL_RENAME(recv, 16);
 FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL recvfrom(::std::size_t, char *, int, int, void *, int *) noexcept FAST_IO_WINSTDCALL_RENAME(recvfrom, 24);
 FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL WSARecv(::std::size_t, ::fast_io::win32::wsabuf *, ::std::uint_least32_t, ::std::uint_least32_t *, ::std::uint_least32_t *, ::fast_io::win32::overlapped *, ::fast_io::win32::lpwsaoverlapped_completion_routine) noexcept FAST_IO_WINSTDCALL_RENAME(WSARecv, 28);
+FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL WSAGetOverlappedResult(::std::size_t, ::fast_io::win32::overlapped *, ::std::uint_least32_t *, int, ::std::uint_least32_t *) noexcept FAST_IO_WINSTDCALL_RENAME(WSAGetOverlappedResult, 20);
 FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL WSARecvFrom(::std::size_t, ::fast_io::win32::wsabuf *, ::std::uint_least32_t, ::std::uint_least32_t *, ::std::uint_least32_t *, void *, int *, ::fast_io::win32::overlapped *, ::fast_io::win32::lpwsaoverlapped_completion_routine) noexcept FAST_IO_WINSTDCALL_RENAME(WSARecvFrom, 36);
 FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL connect(::std::size_t, void const *, int) noexcept FAST_IO_WINSTDCALL_RENAME(connect, 12);
 FAST_IO_DLLIMPORT ::std::size_t FAST_IO_WINSTDCALL WSACreateEvent() noexcept FAST_IO_WINSTDCALL_RENAME(WSACreateEvent, 0);

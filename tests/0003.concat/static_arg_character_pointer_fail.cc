@@ -1,4 +1,4 @@
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // A character address must not bypass the structural basic_static_string route.
 inline constexpr char character_value{'x'};

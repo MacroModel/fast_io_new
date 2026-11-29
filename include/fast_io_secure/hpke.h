@@ -1,7 +1,8 @@
 #pragma once
 /** @file RFC 9180 base-mode HPKE with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. */
-#include "fast_io_public_key.h"
-#include "fast_io_secure/rfc8188_crypto.h"
+#include "../fast_io_crypto/manipulators.h"
+#include "public_key.h"
+#include <vector>
 
 namespace fast_io::secure
 {
@@ -81,16 +82,17 @@ class basic_hpke_context
 		: enc(material.encapsulation), cipher(material.key.value.data()), nonce(::std::move(material.nonce)),
 		  exporter(::std::move(material.exporter)) {}
 
-	void begin_message(::std::size_t size, details::bytes_view aad, unsigned char (&iv)[12])
+	bool begin_message(::std::size_t size, details::bytes_view aad, unsigned char (&iv)[12]) noexcept
 	{
 		constexpr ::std::uint_least64_t block_budget{1ULL << 32u};
-		details::check(size <= (1ULL << 36u)-32u && aad.size() <= (1ULL << 36u),errc::usage_limit);
+		if (size > (1ULL << 36u)-32u || aad.size() > (1ULL << 36u)) return false;
 		auto cost{2u + (static_cast<::std::uint_least64_t>(size)+15u)/16u + (static_cast<::std::uint_least64_t>(aad.size())+15u)/16u};
-		details::check(cost <= block_budget - blocks,errc::usage_limit);
+		if (cost > block_budget - blocks) return false;
 		blocks += cost;
 		::fast_io::freestanding::my_memcpy(iv,nonce.value.data(),12);
 		auto seq{sequence};
 		for (unsigned i{}; i != 8; ++i, seq >>= 8u) iv[11-i] ^= static_cast<unsigned char>(seq);
+		return true;
 	}
 
 public:
@@ -115,25 +117,31 @@ public:
 		details::check(out.size() >= 16 && out.size()-16 == plain.size() &&
 			(out.data()==plain.data() || !details::hpke_overlap(out,plain)) && !details::hpke_overlap(out,aad),errc::configuration);
 		unsigned char iv[12];
-		begin_message(plain.size(),aad,iv);
+		details::check(begin_message(plain.size(),aad,iv),errc::usage_limit);
 		auto dest{details::octets(out.data())};
 		cipher.seal(iv,details::octets(plain.data()),plain.size(),dest,dest+plain.size(),aad);
 		++sequence;
 	}
 
 	/** @brief Verifies the full tag before writing. A failed authentication leaves the output and sequence unchanged. */
-	void open(details::bytes_view aad,details::bytes_view ciphertext,::std::span<::std::byte> out) requires (!Sender)
+	[[nodiscard]] ::std::optional<errc> try_open(details::bytes_view aad,details::bytes_view ciphertext,
+		::std::span<::std::byte> out) noexcept requires (!Sender)
 	{
-		details::check(ciphertext.size() >= 16,errc::invalid_message);
-		details::check(ciphertext.size()-16 == out.size() &&
-			(out.data()==ciphertext.data() || !details::hpke_overlap(out,ciphertext)),errc::configuration);
+		if (ciphertext.size() < 16) return errc::invalid_message;
+		if (ciphertext.size()-16 != out.size() || (out.data()!=ciphertext.data() && details::hpke_overlap(out,ciphertext)))
+			return errc::configuration;
 		unsigned char iv[12];
-		begin_message(out.size(),aad,iv);
+		if (!begin_message(out.size(),aad,iv)) return errc::usage_limit;
 		auto data{details::octets(ciphertext.data())};
-		details::check(cipher.try_open(iv,data,out.size(),data+out.size(),details::octets(out.data()),aad),errc::authentication);
+		if (!cipher.try_open(iv,data,out.size(),data+out.size(),details::octets(out.data()),aad)) return errc::authentication;
 		++sequence;
+		return {};
 	}
 
+	void open(details::bytes_view aad,details::bytes_view ciphertext,::std::span<::std::byte> out) requires (!Sender)
+	{
+		if (auto error{try_open(aad,ciphertext,out)}) details::fail(*error);
+	}
 	void export_secret(details::bytes_view context,::std::span<::std::byte> out) const
 	{
 		details::check(!details::hpke_overlap(context,out),errc::configuration);
@@ -143,3 +151,78 @@ public:
 using hpke_sender = basic_hpke_context<true>;
 using hpke_recipient = basic_hpke_context<false>;
 } // namespace fast_io::secure
+
+namespace fast_io::manipulators
+{
+/** @brief Owns one RFC 9180 ciphertext and its full tag. Its sender advances only when the field is constructed. */
+class hpke_sealed_message
+{
+	::std::vector<::std::byte> ciphertext;
+public:
+	using manip_tag = manip_tag_t;
+	hpke_sealed_message(secure::hpke_sender &sender,secure::details::bytes_view aad,secure::details::bytes_view plain)
+	{
+		secure::details::check(secure::gcm_record_size_fits(plain.size(),aad.size()) && aad.size() <= (1ULL << 36u),
+			secure::errc::usage_limit);
+		ciphertext.resize(plain.size()+16u);
+		sender.seal(aad,plain,ciphertext);
+	}
+	[[nodiscard]] secure::details::bytes_view bytes() const noexcept { return ciphertext; }
+};
+
+[[nodiscard]] inline hpke_sealed_message hpke_seal(secure::hpke_sender &sender,
+	secure::details::bytes_view aad,secure::details::bytes_view plaintext)
+{ return hpke_sealed_message{sender,aad,plaintext}; }
+
+template <secure::details::octet_character Char>
+inline ::std::size_t print_reserve_size(io_reserve_type_t<Char,hpke_sealed_message>,hpke_sealed_message const &message) noexcept
+{ return message.bytes().size(); }
+template <secure::details::octet_character Char>
+inline Char *print_reserve_define(io_reserve_type_t<Char,hpke_sealed_message>,Char *out,hpke_sealed_message const &message) noexcept
+{
+	auto bytes{message.bytes()};
+	if (bytes.empty()) return out;
+	::std::memcpy(out,bytes.data(),bytes.size());
+	return out+bytes.size();
+}
+
+/** @brief Binds the next message in an existing Base-mode recipient context. The caller frames size+16 octets,
+ * keeps the recipient, AAD and destination alive until completion, and arranges the encapsulated key separately.
+ * Authentication commits the destination and advances the sequence. Base mode provides no sender identity.
+ */
+struct hpke_open_target
+{
+	using manip_tag = manip_tag_t;
+	secure::hpke_recipient *recipient;
+	secure::details::bytes_view aad;
+	::std::span<::std::byte> destination;
+};
+[[nodiscard]] inline hpke_open_target hpke_open(secure::hpke_recipient &recipient,secure::details::bytes_view aad,
+	::std::span<::std::byte> destination) noexcept
+{ return {__builtin_addressof(recipient),aad,destination}; }
+
+template <secure::details::octet_character Char>
+inline constexpr auto scan_context_type(io_reserve_type_t<Char,hpke_open_target>) noexcept { return io_type<basic_gcm_scan_state<Char>>; }
+template <secure::details::octet_character Char>
+inline constexpr ::std::true_type scan_context_result_in_range(io_reserve_type_t<Char,hpke_open_target>) noexcept { return {}; }
+template <secure::details::octet_character Char>
+inline parse_result<Char const *> scan_context_define(io_reserve_type_t<Char,hpke_open_target>,basic_gcm_scan_state<Char> &state,
+	Char const *first,Char const *last,hpke_open_target const &value) noexcept
+{
+	if (!secure::gcm_record_size_fits(value.destination.size(),value.aad.size()) || value.aad.size() > (1ULL << 36u))
+		return {first,parse_code::overflow};
+	return scan_authenticated_field(state,first,last,value.destination,[&](auto source,auto,auto size) noexcept {
+		auto error{value.recipient->try_open(value.aad,{reinterpret_cast<::std::byte const *>(source),size+16u},value.destination)};
+		if (!error) return parse_code::ok;
+		return *error == secure::errc::usage_limit ? parse_code::overflow : parse_code::invalid;
+	});
+}
+template <secure::details::octet_character Char>
+inline constexpr parse_code scan_context_eof_define(io_reserve_type_t<Char,hpke_open_target>,basic_gcm_scan_state<Char> &state,
+	hpke_open_target const &value) noexcept
+{
+	if (!secure::gcm_record_size_fits(value.destination.size(),value.aad.size()) || value.aad.size() > (1ULL << 36u))
+		return parse_code::overflow;
+	return state.used ? parse_code::invalid : parse_code::end_of_file;
+}
+}

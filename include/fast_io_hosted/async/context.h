@@ -309,6 +309,16 @@ public:
 	{
 		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
 	}
+
+	bool submit(nt_socket_request &request) noexcept
+	{
+		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
+	}
+
+	void submit_callback_event(work_request &request, void *event) noexcept
+	{
+		nt.push_callback_event(request, event);
+	}
 #endif
 
 	/** @brief Collects at least one completion and resumes it on the original issuer. */

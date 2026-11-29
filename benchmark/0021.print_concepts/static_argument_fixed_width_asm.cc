@@ -1,5 +1,5 @@
 #include <fast_io.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 extern "C" [[gnu::noinline]] void brace_static_fixed()
 {

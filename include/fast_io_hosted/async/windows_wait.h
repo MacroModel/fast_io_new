@@ -14,12 +14,16 @@ class windows_wait
 	request_link *pending{};
 	static inline constexpr ::std::uint_least32_t timed_out{0x102u};
 	static inline constexpr ::std::uint_least32_t wait_limit{64u};
+#if defined(FAST_IO_ASYNC_NT)
+	void *idle_events[wait_limit];
+	unsigned idle_count{};
+#endif
 
 	/** @brief Retires a finished request before its coroutine can access the completion. */
 	template <typename RetireEvent>
-	static void retire(work_request &request, request_queue &ready, RetireEvent &retire_event) noexcept
+	void retire(work_request &request, request_queue &ready, RetireEvent &retire_event) noexcept
 	{
-		if (request.close_after_wait)
+		if (request.wait_source == work_request::wait_kind::thread)
 		{
 #if defined(FAST_IO_ASYNC_NT)
 			::fast_io::win32::nt::NtClose(request.wait_handle);
@@ -27,6 +31,12 @@ class windows_wait
 			::fast_io::win32::CloseHandle(request.wait_handle);
 #endif
 		}
+#if defined(FAST_IO_ASYNC_NT)
+		else if (request.wait_source == work_request::wait_kind::worker_event)
+		{
+			recycle_event(request.wait_handle);
+		}
+#endif
 		else
 		{
 			retire_event(request);
@@ -129,6 +139,25 @@ class windows_wait
 	}
 
 protected:
+#if defined(FAST_IO_ASYNC_NT)
+	void *take_event() noexcept
+	{
+		return idle_count == 0u ? nullptr : idle_events[--idle_count];
+	}
+
+	void recycle_event(void *event) noexcept
+	{
+		if (idle_count != wait_limit)
+		{
+			idle_events[idle_count++] = event;
+		}
+		else
+		{
+			::fast_io::win32::nt::NtClose(event);
+		}
+	}
+#endif
+
 	/** @brief Waits for native readiness and calls the owner before publishing each completion. */
 	template <typename RetireEvent, typename CompletionHint>
 	void wait_with(request_queue &ready, bool block, RetireEvent retire_event, CompletionHint completion_hint) noexcept
@@ -179,12 +208,88 @@ protected:
 		return 0;
 	}
 
+#if defined(FAST_IO_ASYNC_NT) && !defined(__SINGLE_THREAD__)
+	static void FAST_IO_WINSTDCALL run_pooled_work(void *argument) noexcept
+	{
+		auto &request{*static_cast<work_request *>(argument)};
+		auto *event{request.wait_handle};
+		request.execute(request);
+		// The issuer may destroy the request as soon as the signal is visible.
+		if (::fast_io::win32::nt::NtSetEvent(event, nullptr) != 0u) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
+	}
+
+	static ::std::uint_least32_t FAST_IO_WINSTDCALL run_win32_pooled_work(void *argument) noexcept
+	{
+		run_pooled_work(argument);
+		return 0;
+	}
+
+	bool queue_work(work_request &request) noexcept
+	{
+		using namespace ::fast_io::win32::nt;
+		namespace loader = ::fast_io::win32::nt::details;
+		using native_queue = ::std::uint_least32_t(FAST_IO_WINSTDCALL *)(decltype(&run_pooled_work), void *, ::std::uint_least32_t) noexcept;
+		using win32_queue = int(FAST_IO_WINSTDCALL *)(decltype(&run_win32_pooled_work), void *, ::std::uint_least32_t) noexcept;
+		static auto const queue_native{[]() noexcept -> native_queue {
+			auto *module{loader::async_native_library()};
+			return module == nullptr ? nullptr : loader::async_native_symbol<native_queue>(module, "RtlQueueWorkItem");
+		}()};
+		auto *event{take_event()};
+		if (event == nullptr && NtCreateEvent(&event, 0x100002u, nullptr, event_type::SynchronizationEvent, 0) != 0u)
+		{
+			return false;
+		}
+		request.wait_handle = event;
+		constexpr ::std::uint_least32_t may_block{0x10u}; // WT_EXECUTELONGFUNCTION
+		if (queue_native != nullptr && queue_native(run_pooled_work, &request, may_block) == 0u)
+		{
+			return true;
+		}
+		static auto const queue_win32{[]() noexcept -> win32_queue {
+			using namespace ::fast_io::win32;
+			auto *module{GetModuleHandleW(u"kernel32.dll")};
+			return module == nullptr ? nullptr : reinterpret_cast<win32_queue>(GetProcAddress(module, "QueueUserWorkItem"));
+		}()};
+		if (queue_win32 != nullptr && queue_win32(run_win32_pooled_work, &request, may_block) != 0)
+		{
+			return true;
+		}
+		recycle_event(event);
+		return false;
+	}
+#endif
+
 public:
-	/** @brief Runs blocking I/O with the target Windows family’s thread creation interface. */
+	windows_wait() noexcept = default;
+	windows_wait(windows_wait const &) = delete;
+	windows_wait &operator=(windows_wait const &) = delete;
+
+	~windows_wait()
+	{
+#if defined(FAST_IO_ASYNC_NT)
+		while (idle_count != 0u)
+		{
+			::fast_io::win32::nt::NtClose(idle_events[--idle_count]);
+		}
+#endif
+	}
+
+	/** @brief Queues blocking work and keeps it in the wait set through completion. */
 	bool push(work_request &request) noexcept
 	{
 #if defined(FAST_IO_ASYNC_NT)
 		using namespace ::fast_io::win32::nt;
+#if !defined(__SINGLE_THREAD__)
+		if (queue_work(request))
+		{
+			request.wait_source = work_request::wait_kind::worker_event;
+			add(request);
+			return true;
+		}
+#endif
 		client_id id{};
 		auto const status{RtlCreateUserThread(reinterpret_cast<void *>(static_cast<::std::intptr_t>(-1)), nullptr,
 											  0, 0, 0, 0, run_work, &request, &request.wait_handle, &id)};
@@ -200,7 +305,7 @@ public:
 			return false;
 		}
 #endif
-		request.close_after_wait = true;
+		request.wait_source = work_request::wait_kind::thread;
 		add(request);
 		return true;
 	}

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 /*
  * Freestanding-capable environment/package umbrella.
@@ -7,7 +7,7 @@
  * allocation and exceptions, including buffering, decorators, serializers, and
  * floating conversion. It is not the "FMT level" or an intermediate layer
  * between IO and CPO: those architectural responsibilities already cross the
- * core package. Format syntax remains in `fast_io_format.h`, while hosted
+ * core package. Format syntax remains in `fast_io_format/format.h`, while hosted
  * devices remain in `fast_io_hosted.h`.
  */
 

@@ -1,5 +1,5 @@
 #include <fast_io_device.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 #include <array>
 #include <cmath>

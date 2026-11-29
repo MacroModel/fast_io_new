@@ -1,4 +1,4 @@
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // An address identifies storage; it is not type-owned immutable printable data.
 inline constexpr int object_value{42};

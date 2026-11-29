@@ -8,8 +8,8 @@
  * writes visible to its peer. Buffered transports with a distinct flush
  * operation retain the blocking facade until they provide a composed flush.
  */
-#include "fast_io_protocol.h"
-#include "fast_io_freestanding.h"
+#include "protocol.h"
+#include "../fast_io_freestanding.h"
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
 
 namespace fast_io::details

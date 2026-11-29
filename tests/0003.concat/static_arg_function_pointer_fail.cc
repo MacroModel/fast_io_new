@@ -1,4 +1,4 @@
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // Function identity has no type-owned contiguous spelling for static_arg.
 constexpr int function_value() noexcept

@@ -187,9 +187,9 @@ inline ::std::coroutine_handle<> notify_observers(observation_wait *&head, obser
 
 /** @brief Records actual kernel admission on the issuer. Only independently running operations can wake a peer mid-request. */
 template <typename Promise>
-inline void native_admitted(Promise &promise,bool write,bool wake) noexcept
+inline void native_admitted(Promise &promise,observable_point point,bool wake) noexcept
 {
-	auto slot{observation_history::key({write ? point_side::output : point_side::input,0})+1u};
+	auto const slot{observation_history::key(point)+1u};
 	if (promise.history.lookup(slot)) return;
 	promise.history.record(slot,1);
 	if (!wake) return;
@@ -202,6 +202,12 @@ inline void native_admitted(Promise &promise,bool write,bool wake) noexcept
 		*at=wait->sibling;
 		current_loop->ready.push(*wait);
 	}
+}
+
+template <typename Promise>
+inline void native_admitted(Promise &promise,bool write,bool wake) noexcept
+{
+	native_admitted(promise,{write ? point_side::output : point_side::input,0u},wake);
 }
 
 /** @brief Publishes from the issuer after the provider has relinquished the advertised resource. */

@@ -6,12 +6,12 @@
  * updates and alert processing. Peer verification is mandatory on clients.
  * Include explicitly and link libssl and libcrypto when using this provider.
  */
-#include "fast_io_protocol.h"
+#include "../fast_io_unit/protocol.h"
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-#include "fast_io_protocol_async.h"
+#include "../fast_io_unit/protocol_async.h"
 #endif
-#include "fast_io_secure/openssl_common.h"
-#include "fast_io_secure/deferred_protocol.h"
+#include "openssl_common.h"
+#include "deferred_protocol.h"
 #include <string>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -81,7 +81,7 @@ inline bool valid_dns_name(char const *name) noexcept
 	return label && !hyphen;
 }
 
-/** @brief Loads explicitly selected trust anchors or the provider's system trust store. */
+/** @brief Loads an explicit CA file or the default verification paths configured by OpenSSL. */
 inline void trust(SSL_CTX *ctx, char const *ca_file)
 {
 	check((ca_file ? SSL_CTX_load_verify_locations(ctx, ca_file, nullptr) : SSL_CTX_set_default_verify_paths(ctx)) == 1, errc::configuration);

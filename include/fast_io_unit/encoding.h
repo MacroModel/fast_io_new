@@ -1,8 +1,9 @@
 #pragma once
 
 /** @file @brief Directional decorators for wire-encoding conversion. */
-#include "fast_io_utf.h"
-#include "fast_io_unit/gb18030.h"
+#include "utf.h"
+#include "base64.h"
+#include "gb18030.h"
 
 namespace fast_io
 {
@@ -249,7 +250,7 @@ inline basic_transcode_drain_result<::std::byte> transcode_finish_define(utf8_gb
 
 } // namespace fast_io
 
-#include "fast_io_core_impl/codecvt/legacy_wire.h"
+#include "../fast_io_core_impl/codecvt/legacy_wire.h"
 
 namespace fast_io
 {

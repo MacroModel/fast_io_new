@@ -107,8 +107,11 @@ template <typename optstmtype, typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr decltype(auto)
 transmit_all(optstmtype &&optstm, instmtype &&instm, ::fast_io::uintfpos_t totransmit)
 {
-	decltype(auto) input_observer{::fast_io::operations::input_stream_ref(instm)};
-	::fast_io::operations::basic_output_operation_guard<optstmtype &&> guard{optstm};
+	auto plan{::fast_io::details::prepare_counted_transcode<false,true>(::std::forward<instmtype>(instm),::std::forward<optstmtype>(optstm))};
+	auto &&source{plan.input.endpoint()};
+	auto &&dest{plan.output.endpoint()};
+	decltype(auto) input_observer{::fast_io::operations::input_stream_ref(source)};
+	::fast_io::operations::basic_output_operation_guard<decltype(dest)> guard{dest};
 	::fast_io::operations::decay::transmit_all_decay_dispatch(guard.ref(), input_observer, totransmit);
 	guard.commit();
 }
@@ -120,8 +123,11 @@ template <typename optstmtype, typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
 transmit_all(optstmtype &&optstm, instmtype &&instm, ::fast_io::uintfpos_t totransmit) throws
 {
-	decltype(auto) input_observer{::fast_io::operations::input_stream_ref(instm)};
-	::fast_io::operations::basic_output_operation_guard<optstmtype &&> guard{optstm};
+	auto plan{::fast_io::details::prepare_counted_transcode<false,true>(::std::forward<instmtype>(instm),::std::forward<optstmtype>(optstm))};
+	auto &&source{plan.input.endpoint()};
+	auto &&dest{plan.output.endpoint()};
+	decltype(auto) input_observer{::fast_io::operations::input_stream_ref(source)};
+	::fast_io::operations::basic_output_operation_guard<decltype(dest)> guard{dest};
 	::fast_io::details::transmit_exact_checked_dispatch<false>(guard.ref(), input_observer, totransmit);
 	::fast_io::details::finish_checked_transmit<optstmtype>(guard);
 }

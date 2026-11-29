@@ -1,5 +1,5 @@
 #include <fast_io.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 template <::std::size_t extent>
 [[nodiscard]] consteval auto make_repeated_static_text(char value)

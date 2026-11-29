@@ -1,4 +1,4 @@
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 namespace nonconstant_static_output_probe
 {

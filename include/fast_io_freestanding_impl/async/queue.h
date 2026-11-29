@@ -76,14 +76,15 @@ public:
 	}
 };
 
-/** @brief Represents synchronous work which can run to completion off the issuer thread. */
+/** @brief Retains a dispatch callback and the state needed to observe its completion. */
 struct work_request : request_link
 {
 	void (*execute)(work_request &) noexcept {};
 #if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__)
 	// Only Windows wait sets retain an operation-specific kernel handle.
+	enum class wait_kind : unsigned char { io_event, socket_event, callback_event, worker_event, thread };
 	void *wait_handle{};
-	bool close_after_wait{};
+	wait_kind wait_source{};
 #endif
 };
 

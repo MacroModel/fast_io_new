@@ -20,6 +20,23 @@ export namespace fast_io
     using ::fast_io::sha512_context;
     using ::fast_io::sha512_224_context;
     using ::fast_io::sha512_256_context;
+    namespace manipulators
+    {
+        using ::fast_io::manipulators::digest_format;
+        using ::fast_io::manipulators::hash_digest;
+        using ::fast_io::manipulators::hash_digest_upper;
+        using ::fast_io::manipulators::hash_digest_raw_bytes;
+        using ::fast_io::manipulators::hash_compress;
+        using ::fast_io::manipulators::hash_compress_upper;
+        using ::fast_io::manipulators::hash_compress_raw_bytes;
+        using ::fast_io::manipulators::aes128_gcm_encode;
+        using ::fast_io::manipulators::aes128_gcm_decoded_get;
+    }
+    namespace secure
+    {
+        using ::fast_io::secure::basic_gcm_input;
+        using ::fast_io::secure::gcm_input;
+    }
     namespace details
     {
         using ::fast_io::details::support_hardware_crc32;

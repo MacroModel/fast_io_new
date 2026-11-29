@@ -1,7 +1,7 @@
 #pragma once
 /** @file @brief Single-value binary output conversions and authenticated input targets. */
-#include "fast_io_public_key.h"
-#include "fast_io_secure/rfc8188_crypto.h"
+#include "../fast_io_secure/rfc8188_crypto.h"
+#include <functional>
 #include <optional>
 
 namespace fast_io::secure
@@ -187,17 +187,20 @@ struct aes128_gcm_decoding
 }
 
 /** @brief Holds only ciphertext and its tag across refills. A contiguous field requires no allocation. */
-struct gcm_scan_state
+template <::fast_io::secure::details::octet_character Char>
+struct basic_gcm_scan_state
 {
-	::fast_io::details::local_operator_new_array_ptr<unsigned char> fragments;
+	::fast_io::details::local_operator_new_array_ptr<::std::make_unsigned_t<Char>> fragments;
 	::std::size_t used{};
 };
+
+using gcm_scan_state = basic_gcm_scan_state<char>;
 
 /** @brief Requests an operation-local scanner state. Each submitted scan has independent progress. */
 template <::fast_io::secure::details::octet_character Char>
 inline constexpr auto scan_context_type(io_reserve_type_t<Char, aes128_gcm_decoding>) noexcept
 {
-	return ::fast_io::io_type<gcm_scan_state>;
+	return ::fast_io::io_type<basic_gcm_scan_state<Char>>;
 }
 
 /** @brief Certifies the cursor returned by every state transition.
@@ -214,21 +217,20 @@ inline constexpr ::std::true_type scan_context_result_in_range(io_reserve_type_t
  * @details All failure exits preserve the original target. Contiguous disjoint input and exact in-place input
  * use the provider directly. Partial overlap is staged so CTR stores cannot clobber unread ciphertext.
  */
-template <::fast_io::secure::details::octet_character Char>
-inline ::fast_io::parse_result<Char const *> scan_context_define(io_reserve_type_t<Char, aes128_gcm_decoding>,
-	gcm_scan_state &state, Char const *first, Char const *last, aes128_gcm_decoding const &value) noexcept
+template <::fast_io::secure::details::octet_character Char, typename Open>
+inline ::fast_io::parse_result<Char const *> scan_authenticated_field(basic_gcm_scan_state<Char> &state,
+	Char const *first, Char const *last, ::std::span<::std::byte> destination, Open open) noexcept
 {
-	auto size{value.destination.size()};
-	if (!::fast_io::secure::gcm_record_size_fits(size, value.aad.size())) return {first, parse_code::overflow};
 	if (first == last) return {first, parse_code::partial};
+	auto size{destination.size()};
 	auto extent{size + 16u};
 	auto remaining{extent - state.used};
 	auto available{static_cast<::std::size_t>(last - first)};
 	auto source{reinterpret_cast<unsigned char const *>(first)};
-	auto dest{::fast_io::secure::details::octets(value.destination.data())};
+	auto dest{::fast_io::secure::details::octets(destination.data())};
 	::std::less<unsigned char const *> less;
 	bool const overlap{size && available >= extent && dest != source &&
-		less(dest, source + size) && less(source, dest + size)};
+		less(dest, source + extent) && less(source, dest + size)};
 	if (state.used || available < extent || overlap)
 	{
 		if (!state.used) state.fragments.allocate_new(extent);
@@ -238,66 +240,27 @@ inline ::fast_io::parse_result<Char const *> scan_context_define(io_reserve_type
 		if (state.used < extent) return {last, parse_code::partial};
 		source = state.fragments.get();
 	}
-	::fast_io::secure::details::aes128gcm_key cipher{value.parameters.key.data()};
-	auto valid{cipher.try_open(value.parameters.nonce, source, size, source + size, dest, value.aad)};
-	return {first + remaining, valid ? parse_code::ok : parse_code::invalid};
+	return {first + remaining, open(source, dest, size)};
+}
+
+template <::fast_io::secure::details::octet_character Char>
+inline ::fast_io::parse_result<Char const *> scan_context_define(io_reserve_type_t<Char, aes128_gcm_decoding>,
+	basic_gcm_scan_state<Char> &state, Char const *first, Char const *last, aes128_gcm_decoding const &value) noexcept
+{
+	if (!::fast_io::secure::gcm_record_size_fits(value.destination.size(),value.aad.size())) return {first,parse_code::overflow};
+	return scan_authenticated_field(state,first,last,value.destination,[&](auto source,auto dest,auto size) noexcept {
+		::fast_io::secure::details::aes128gcm_key cipher{value.parameters.key.data()};
+		return cipher.try_open(value.parameters.nonce,source,size,source + size,dest,value.aad) ? parse_code::ok : parse_code::invalid;
+	});
 }
 
 /** @brief Distinguishes clean exhaustion from a truncated record, including an incomplete empty-message tag. */
 template <::fast_io::secure::details::octet_character Char>
 inline constexpr parse_code scan_context_eof_define(io_reserve_type_t<Char, aes128_gcm_decoding>,
-	gcm_scan_state &state, aes128_gcm_decoding const &value) noexcept
+	basic_gcm_scan_state<Char> &state, aes128_gcm_decoding const &value) noexcept
 {
 	if (!::fast_io::secure::gcm_record_size_fits(value.destination.size(), value.aad.size())) return parse_code::overflow;
 	return state.used ? parse_code::invalid : parse_code::end_of_file;
 }
 
-/** @brief Borrows a 32-byte Ed25519 seed and the message. Every seed has a defined RFC 8032 expansion. */
-struct ed25519_signing
-{
-	using manip_tag = ::fast_io::manip_tag_t;
-	::std::span<::std::byte const, 32> seed;
-	::fast_io::secure::details::bytes_view message;
-};
-
-/** @brief Wraps one message for deterministic Ed25519 signing. Keep the seed secret and both borrows stable. */
-[[nodiscard]] inline constexpr ed25519_signing ed25519_sign(::std::span<::std::byte const, 32> seed,
-	::fast_io::secure::details::bytes_view message) noexcept { return {seed, message}; }
-
-/** @brief Supplies the fixed RFC 8032 signature length without executing a signature. */
-template <::fast_io::secure::details::octet_character Char>
-inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, ed25519_signing>) noexcept { return 64; }
-
-/** @brief Expands the seed and signs only when the I/O planner emits the selected field. */
-template <::fast_io::secure::details::octet_character Char>
-inline Char *print_reserve_define(io_reserve_type_t<Char, ed25519_signing>, Char *out, ed25519_signing value) noexcept
-{
-	auto signature{::fast_io::secure::ed25519_signing_key::sign_from_seed(value.seed, value.message)};
-	::std::memcpy(out, signature.data(), signature.size());
-	return out + signature.size();
-}
-
-/** @brief Borrows one scalar for output of its X25519 public coordinate. */
-struct x25519_public_value
-{
-	using manip_tag = ::fast_io::manip_tag_t;
-	::std::span<::std::byte const, 32> scalar;
-};
-
-/** @brief Wraps a private scalar for public-key derivation without performing key agreement. */
-[[nodiscard]] inline constexpr x25519_public_value x25519_public(::std::span<::std::byte const, 32> scalar) noexcept
-{ return {scalar}; }
-
-/** @brief Reports the fixed RFC 7748 public-key extent. */
-template <::fast_io::secure::details::octet_character Char>
-inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, x25519_public_value>) noexcept { return 32; }
-
-/** @brief Emits a public key. The scalar and its clamped intermediate are never printed. */
-template <::fast_io::secure::details::octet_character Char>
-inline Char *print_reserve_define(io_reserve_type_t<Char, x25519_public_value>, Char *out, x25519_public_value value) noexcept
-{
-	auto public_key{::fast_io::secure::x25519_private_key::public_from_scalar(value.scalar)};
-	::std::memcpy(out, public_key.data(), public_key.size());
-	return out + public_key.size();
-}
 }

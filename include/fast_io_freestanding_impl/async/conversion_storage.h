@@ -12,6 +12,10 @@ struct conversion_observer
 	observation_history history{};
 };
 
+/** @brief Keeps a reentrant scanner's live status and result across the exclusive delivery boundary. */
+template <typename T>
+struct frozen_conversion_result : conversion_observer, task_value<T> {};
+
 /** @brief Lends one caller-owned slot for the full dynamic extent of a conversion join.
  * @details The compiler supplies the actual coroutine frame size, including its own spill slots.
  * Alignment padding is charged against the common incremental-state budget. The fallback is
@@ -31,7 +35,7 @@ struct conversion_frame_storage : conversion_observer, task_error, task_value<T>
 	void *acquire(::std::size_t size, ::std::size_t alignment) noexcept
 	{
 		auto const address{reinterpret_cast<::std::uintptr_t>(bytes)};
-		auto const padding{static_cast<::std::size_t>(-address) & (alignment - 1u)};
+		auto const padding{(::std::size_t{} - static_cast<::std::size_t>(address)) & (alignment - 1u)};
 		if (padding <= capacity && size <= capacity - padding) [[likely]] return bytes + padding;
 		return spill = allocate_frame(size,alignment);
 	}
@@ -143,8 +147,7 @@ struct conversion_work : issue_slot<Plan>
 	template <typename Make>
 	void stage(Make &make) FAST_IO_ASYNC_THROWS
 	{
-		::new (static_cast<void *>(::fast_io::freestanding::addressof(this->value))) Plan(make());
-		this->active = true;
+		make(static_cast<issue_slot<Plan> *>(this));
 	}
 	/** @brief A ready peer must be able to run between selected stages. */
 	static bool can_join_inline() noexcept { return !has_layer_peer(); }
@@ -154,7 +157,8 @@ struct conversion_work : issue_slot<Plan>
 	template <typename Report = ignore_observations>
 	FAST_IO_GNU_ALWAYS_INLINE T consume(Report report = {}) FAST_IO_ASYNC_THROWS
 	{
-		conversion_frame_storage<T> storage;
+		constexpr bool frozen{requires { this->value(); }};
+		::std::conditional_t<frozen,frozen_conversion_result<T>,conversion_frame_storage<T>> storage;
 		// A user step can inspect its own operation while this private join is on the call stack.
 		struct lease
 		{
@@ -167,9 +171,19 @@ struct conversion_work : issue_slot<Plan>
 			}
 		} release{*this};
 		joining_history = ::fast_io::freestanding::addressof(storage.history);
-		this->value(storage);
-		report(::fast_io::freestanding::addressof(storage.history),storage.has_error(),false);
-		storage.rethrow();
+		if constexpr (frozen)
+		{
+			if constexpr (::std::is_void_v<T>) this->value();
+			else storage.return_value(this->value());
+			// The public graph has no points. The resident owner retains failure if the scanner unwinds.
+			report(nullptr,false,false);
+		}
+		else
+		{
+			this->value(storage);
+			report(::fast_io::freestanding::addressof(storage.history),storage.has_error(),false);
+			storage.rethrow();
+		}
 		return storage.take_value();
 	}
 };

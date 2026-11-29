@@ -1,4 +1,4 @@
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 consteval bool default_output_cannot_be_constant_evaluated()
 {

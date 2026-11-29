@@ -1,6 +1,6 @@
 /** @file @brief TLS 1.3 external-PSK Hello encoding, transcript authentication and DHE key schedule. */
 #pragma once
-#include "../fast_io_public_key.h"
+#include "public_key.h"
 #include "tls13_traffic.h"
 #include <vector>
 #include <algorithm>

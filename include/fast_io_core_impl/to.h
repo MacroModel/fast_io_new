@@ -435,11 +435,9 @@ inline consteval ::std::size_t to_small_stack_capacity() noexcept
 }
 
 /// @brief Proves that one bounded-context fragment can consume the operation-local stack scratch.
-/// @details A retained scatter never writes into scratch. A static reserve writer counts only when its exact type-level
-///          bound fits the nonzero operation cap; otherwise a mixed pack must not acquire an array which that writer and
-///          every unhinted dynamic suffix are unable to use. A dynamic writer needs either the non-fatal bounded protocol
-///          or a nonzero producer-authored stack preference. This predicate controls storage existence only; the
-///          per-object size test below remains the capacity proof.
+/// @details A scatter supplies its own readable range. A static writer uses its type-level bound, and a dynamic writer
+///          uses its measured bound when it is reached. A producer's stack preference can further limit that bound.
+///          The per-fragment size test below checks the actual writable capacity.
 template <::std::integral char_type, typename T>
 inline constexpr bool to_bounded_fragment_stack_scratch_candidate_v = []() consteval {
 	constexpr ::std::size_t operation_capacity{
@@ -468,7 +466,7 @@ inline constexpr bool to_bounded_fragment_stack_scratch_candidate_v = []() const
 	}
 	else
 	{
-		return false;
+		return ::fast_io::dynamic_reserve_printable<char_type, T>;
 	}
 }();
 
@@ -551,8 +549,8 @@ inline constexpr char_type *inplace_to_reusable_heap_buffer_ensure(
 /// @brief Scans one current reserve/scatter fragment using bounded stack scratch when its own policy permits it.
 /// @details Run-time reserve sizing is intentionally performed only for `arg`. A scanner which completes here prevents
 ///          every suffix size query and formatter call, preserving the historical lazy suffix semantics. Dynamic
-///          producers with the non-fatal bounded-size protocol may use this operation's 256-byte cap directly; other
-///          dynamic producers require the existing static-stack hint and must fit both limits. Larger current fragments
+///          producers must fit the operation's 256-byte cap and any explicit producer stack preference. The ordinary
+///          dynamic size query already supplies the current fragment's writable bound. Larger current fragments
 ///          use one conversion-owned dynamic allocation, growing geometrically only when a later reached fragment has a
 ///          larger bound. Reuse changes storage cost only: every size query, writer, scanner transition, and early stop
 ///          remains in its original left-to-right position.
@@ -610,6 +608,11 @@ inline constexpr bool inplace_to_decay_bounded_buffer_context_one(
 					constexpr ::std::size_t producer_capacity{
 						print_reserve_static_stack_size(io_reserve_type<char_type, Arg>)};
 					use_stack = reserve_size <= scratch_capacity && reserve_size <= producer_capacity;
+				}
+				else if constexpr (scratch_capacity != 0u &&
+								   !::fast_io::single_pass_bounded_materialization_source<char_type, Arg>)
+				{
+					use_stack = reserve_size <= scratch_capacity;
 				}
 			}
 		}
@@ -1293,7 +1296,7 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 				constexpr ::std::size_t bounded_fragment_stack_capacity{
 					bounded_fragment_stack_scratch_candidate ? small_stack_capacity : 0u};
 				// The terminal coalescer needs the complete operation-local array. The lazy bounded walker needs it only
-				// when at least one source protocol can prove a write no larger than that array. If neither proof exists,
+				// when at least one source can supply a fitting reservation. If neither case applies,
 				// retain a one-element placeholder solely to keep the pointer expression well-formed; its zero template
 				// capacity makes every materialization select the reusable heap owner, so the placeholder is never written.
 				constexpr ::std::size_t stack_scratch_extent{
@@ -1342,9 +1345,8 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 						else
 						{
 								// This owner outlives every fragment transition but not the conversion. Each reached source is
-							// measured exactly once; an early `ok` therefore still prevents all suffix observations. The initial
-							// heap floor matches the operation-local stack cap, amortizing small unhinted dynamic fragments without
-							// reserving that cap in the caller's frame.
+							// measured only after the preceding fragment remains partial. A short measured range fits the local
+							// scratch. One reusable heap owner handles fragments outside that budget.
 							::fast_io::details::local_operator_new_array_ptr<char_type> heap_scratch;
 							::fast_io::details::inplace_to_decay_bounded_buffer_context_impl<
 								bounded_fragment_stack_capacity, small_stack_capacity, char_type>(
@@ -1386,12 +1388,18 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 				{
 					::std::size_t const maximum_reserve_size{
 						::fast_io::details::calculate_scatter_dynamic_reserve_size_with_scatter<char_type>(args...)};
-					::fast_io::details::local_operator_new_array_ptr<char_type> heap_buffer(maximum_reserve_size);
-					auto ret{::fast_io::details::to_impl_with_reserve_recursive(heap_buffer.ptr, args...)};
+					// The same measured extents govern both storage choices. Keep an empty range on
+					// its original allocation path, and borrow scratch only through the final scan.
+					constexpr auto local_capacity{::fast_io::details::to_small_stack_capacity<char_type>()};
+					char_type local[local_capacity ? local_capacity : 1u];
+					::fast_io::details::local_operator_new_array_ptr<char_type> heap_buffer;
+					char_type *const first{maximum_reserve_size && maximum_reserve_size <= local_capacity
+						? local : heap_buffer.allocate_new(maximum_reserve_size)};
+					auto ret{::fast_io::details::to_impl_with_reserve_recursive(first, args...)};
 					// This emitter chooses a repeatable scatter before a reserve writer for each source.
 					constexpr auto maximum{::fast_io::details::to_spelling_maximum<
 						::fast_io::details::to_terminal_component_maximum<char_type, Args>()...>()};
-					::fast_io::details::deal_with_single_to<char_type, maximum>(heap_buffer.ptr, ret, t);
+					::fast_io::details::deal_with_single_to<char_type, maximum>(first, ret, t);
 				}
 			}
 		}

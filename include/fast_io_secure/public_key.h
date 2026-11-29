@@ -1,9 +1,9 @@
 #pragma once
 /** @file Ed25519 signatures (RFC 8032) and X25519 key agreement (RFC 7748). */
-#include "fast_io_hosted.h"
-#include "fast_io_secure/error.h"
-#include "fast_io_secure/key_material.h"
-#include "fast_io_secure/curve25519.h"
+#include "../fast_io_hosted.h"
+#include "error.h"
+#include "key_material.h"
+#include "curve25519.h"
 
 namespace fast_io::secure
 {
@@ -13,9 +13,6 @@ using x25519_public_key = ::std::array<::std::byte,32>;
 
 namespace details
 {
-inline unsigned char *octets(::std::byte *p) noexcept { return reinterpret_cast<unsigned char *>(p); }
-inline unsigned char const *octets(::std::byte const *p) noexcept { return reinterpret_cast<unsigned char const *>(p); }
-
 inline private_bytes<32> random_private_key()
 {
 	private_bytes<32> result;

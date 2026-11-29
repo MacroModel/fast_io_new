@@ -114,10 +114,13 @@ struct extended_value_points : Base
 };
 
 /** @brief Erases the extension entirely for files and values with no provider-defined milestones. */
+template <typename Description>
+concept has_value_selector = requires { typename Description::selector_type; };
+
 template <typename Base,typename... Descriptions>
 struct compose_value_points
 {
-	using type=::std::conditional_t<((Descriptions::count!=0 || Descriptions::edge_count!=0 || requires { typename Descriptions::selector_type; }) || ...),
+	using type=::std::conditional_t<((Descriptions::count!=0 || Descriptions::edge_count!=0 || has_value_selector<Descriptions>) || ...),
 		extended_value_points<Base,Descriptions...>,Base>;
 };
 } // namespace fast_io::async::details

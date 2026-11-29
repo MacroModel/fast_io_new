@@ -69,9 +69,9 @@ enum class timer_type
 	SynchronizationTimer
 };
 
-using pio_apc_routine = void (*)(void *, io_status_block *, ::std::uint_least32_t) noexcept;
+using pio_apc_routine = void (FAST_IO_WINSTDCALL *)(void *, io_status_block *, ::std::uint_least32_t) noexcept;
 
-using ptimer_apc_routine = void (*)(void *, ::std::uint_least32_t, ::std::int_least32_t) noexcept;
+using ptimer_apc_routine = void (FAST_IO_WINSTDCALL *)(void *, ::std::uint_least32_t, ::std::int_least32_t) noexcept;
 
 struct rtlp_curdir_def
 {

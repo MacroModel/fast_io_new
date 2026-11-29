@@ -289,6 +289,40 @@ template <typename Engine, typename Base, typename Storage>
 using transcode_output_traits_for = transcode_sized_traits<transcode_output_storage_traits<Engine, Base,
 	transcode_stream_sensitive<false,::std::remove_cvref_t<decltype(operations::output_stream_ref(::std::declval<Storage &>().get()))>>()>,
 	transcode_output_batch_bytes<Engine, Base, Storage>>;
+
+template <typename Base, ::std::size_t Public, ::std::size_t Transform>
+struct transcode_configured_output_traits : Base
+{
+	static constexpr ::std::size_t public_buffer_size{Public ? Public : Base::public_buffer_size};
+	static constexpr ::std::size_t transform_buffer_size{Transform ? Transform : Base::transform_buffer_size};
+};
+
+template <typename Base, ::std::size_t Public, ::std::size_t Transform, ::std::size_t Source>
+struct transcode_configured_input_traits : transcode_configured_output_traits<Base,Public,Transform>
+{
+	static constexpr ::std::size_t source_buffer_size{Source ? Source : Base::source_buffer_size};
+};
+}
+
+/** @brief Selects preferred allocation capacities in each buffer's own units. Zero retains the selected engine/device
+ * policy. A step or explicit reserve may require more space. Source sizes apply to unbuffered physical inputs.
+ */
+template <::std::size_t Public = 0, ::std::size_t Transform = 0, ::std::size_t Source = 0>
+struct transcode_buffer_capacity
+{
+	template <typename Base>
+	using input_traits = ::std::conditional_t<Public == 0 && Transform == 0 && Source == 0, Base,
+		details::transcode_configured_input_traits<Base,Public,Transform,Source>>;
+	template <typename Base>
+	using output_traits = ::std::conditional_t<Public == 0 && Transform == 0, Base,
+		details::transcode_configured_output_traits<Base,Public,Transform>>;
+};
+
+namespace details
+{
+template <typename T> inline constexpr bool is_transcode_buffer_capacity = false;
+template <::std::size_t P, ::std::size_t T, ::std::size_t S>
+inline constexpr bool is_transcode_buffer_capacity<transcode_buffer_capacity<P,T,S>> = true;
 }
 
 } // namespace fast_io

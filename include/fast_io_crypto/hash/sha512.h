@@ -290,4 +290,5 @@ using sha384_context =
 using sha512_context =
 	::fast_io::details::basic_md5_sha_context_impl<::fast_io::details::sha512::sha512,
 												   ::fast_io::details::sha512::sha512_initializer, 128>;
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha512_context>) noexcept { return {}; }
 } // namespace fast_io

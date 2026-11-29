@@ -1,11 +1,14 @@
 #pragma once
-#include "../fast_io_crypto.h"
+#include "../fast_io_crypto/primitives.h"
 #include <array>
 #include <span>
 
 namespace fast_io::secure::details
 {
 using bytes_view = ::std::span<::std::byte const>;
+
+inline unsigned char *octets(::std::byte *p) noexcept { return reinterpret_cast<unsigned char *>(p); }
+inline unsigned char const *octets(::std::byte const *p) noexcept { return reinterpret_cast<unsigned char const *>(p); }
 
 template <::std::size_t N>
 struct private_bytes

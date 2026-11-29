@@ -3480,7 +3480,8 @@ template <::std::integral char_type, typename value_type>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
 												  parameter<value_type> &para)
 #if defined(__HERBCEPTIONS__)
-	throws(details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
+	noexcept(noexcept(print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference)))
+	requires (!details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
 #endif
 {
 	// The strategy engine presents its single normalized owner as a named lvalue. Borrowing it keeps a move-only or
@@ -3494,7 +3495,8 @@ template <::std::integral char_type, typename value_type>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
 												  parameter<value_type> const &para)
 #if defined(__HERBCEPTIONS__)
-	throws(details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
+	noexcept(noexcept(print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference)))
+	requires (!details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
 #endif
 {
 	// Measurement and materialization must observe the same const owner. This is stronger than merely making the call
@@ -3529,7 +3531,8 @@ template <::std::integral char_type, typename value_type>
 inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>, char_type *begin,
 										   parameter<value_type> &para)
 #if defined(__HERBCEPTIONS__)
-	throws(details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
+	noexcept(noexcept(print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference)))
+	requires (!details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
 #endif
 {
 	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
@@ -3543,13 +3546,57 @@ template <::std::integral char_type, typename value_type>
 inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>, char_type *begin,
 										   parameter<value_type> const &para)
 #if defined(__HERBCEPTIONS__)
-	throws(details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
+	noexcept(noexcept(print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference)))
+	requires (!details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
 #endif
 {
 	// The size-only tag is cv-neutral, but the producer expression is not. Mirror the exact const member expression
 	// here so both static- and dynamic-reserve concepts reject a mutable-only child cleanly and accept a read-only one.
 	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
 }
+
+#if defined(__HERBCEPTIONS__)
+// Forward checked formatters with their distinct call ABI. The ordinary overloads above
+// also support formatters that unwind through a parameter holding a reference.
+template <::std::integral char_type, typename value_type>
+	requires dynamic_reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>> &&
+			 details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>
+inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
+							 parameter<value_type> &para) throws
+{
+	return print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference);
+}
+
+template <::std::integral char_type, typename value_type>
+	requires dynamic_reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>> &&
+			 details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>
+inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
+							 parameter<value_type> const &para) throws
+{
+	return print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference);
+}
+
+template <::std::integral char_type, typename value_type>
+	requires (reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>> ||
+			  dynamic_reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>>) &&
+			 details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>
+inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>,
+							 char_type *begin, parameter<value_type> &para) throws
+{
+	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
+}
+
+template <::std::integral char_type, typename value_type>
+	requires (reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>> ||
+			  dynamic_reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>>) &&
+			 details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>
+inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>,
+							 char_type *begin, parameter<value_type> const &para) throws
+{
+	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
+}
+
+#endif
 
 template <::std::integral char_type, typename value_type>
 	requires printable_internal_shift<

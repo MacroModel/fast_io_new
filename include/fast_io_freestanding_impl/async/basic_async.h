@@ -490,7 +490,7 @@ private:
 					return self.op.template satisfied<Admission>(self.filter);
 				}
 			};
-			return details::root_task(op.job).observe(*this,parent);
+			return details::root_task(op).observe(*this,parent);
 		}
 		FAST_IO_GNU_ALWAYS_INLINE auto await_resume() const noexcept
 		{

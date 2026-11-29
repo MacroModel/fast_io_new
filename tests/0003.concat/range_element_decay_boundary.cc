@@ -4,7 +4,7 @@
 #include <tuple>
 #include <utility>
 
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 namespace range_element_decay_boundary
 {

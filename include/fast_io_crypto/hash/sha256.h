@@ -227,4 +227,5 @@ using sha224_context =
 using sha256_context =
 	::fast_io::details::basic_md5_sha_context_impl<::fast_io::details::sha256::sha256,
 												   ::fast_io::details::sha256::sha256_initializer, 64>;
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha256_context>) noexcept { return {}; }
 } // namespace fast_io

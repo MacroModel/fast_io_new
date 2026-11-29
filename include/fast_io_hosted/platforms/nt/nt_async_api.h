@@ -83,6 +83,19 @@ using submit_io_ring_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(void *, ::std::ui
 using set_io_ring_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(void *, ::std::uint_least32_t, ::std::uint_least32_t,
 														   void *) noexcept;
 
+struct io_completion_packet
+{
+	void *key, *context;
+	io_status_block result;
+};
+
+using create_io_completion_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(void **, ::std::uint_least32_t,
+	object_attributes *, ::std::uint_least32_t) noexcept;
+using remove_io_completion_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(void *, void **, void **, io_status_block *,
+	::std::int_least64_t *) noexcept;
+using remove_io_completion_ex_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(void *, io_completion_packet *,
+	::std::uint_least32_t, ::std::uint_least32_t *, ::std::int_least64_t *, unsigned char) noexcept;
+
 /** @brief Stores the native release information and the exact set of optional NT exports. */
 struct async_native_exports
 {
@@ -92,6 +105,9 @@ struct async_native_exports
 	create_io_ring_fn create{};
 	submit_io_ring_fn submit{};
 	set_io_ring_fn set_information{};
+	create_io_completion_fn create_completion{};
+	remove_io_completion_fn remove_completion{};
+	remove_io_completion_ex_fn remove_completion_ex{};
 };
 
 /** @brief Resolves NT release metadata and modern functions once per process. */
@@ -103,22 +119,20 @@ inline async_native_exports resolve_async_native_exports() noexcept
 	{
 		return exports;
 	}
+	exports.create_completion = async_native_symbol<create_io_completion_fn>(module, "NtCreateIoCompletion");
+	exports.remove_completion = async_native_symbol<remove_io_completion_fn>(module, "NtRemoveIoCompletion");
+	exports.remove_completion_ex = async_native_symbol<remove_io_completion_ex_fn>(module, "NtRemoveIoCompletionEx");
+	exports.query = async_native_symbol<query_io_ring_fn>(module, "NtQueryIoRingCapabilities");
+	exports.create = async_native_symbol<create_io_ring_fn>(module, "NtCreateIoRing");
+	exports.submit = async_native_symbol<submit_io_ring_fn>(module, "NtSubmitIoRing");
+	exports.set_information = async_native_symbol<set_io_ring_fn>(module, "NtSetInformationIoRing");
 	using version_fn = nt_ring_status(FAST_IO_WINSTDCALL *)(async_version_info *) noexcept;
 	auto version{async_native_symbol<version_fn>(module, "RtlGetVersion")};
 	async_version_info info{};
-	if (version == nullptr || version(&info) != 0)
+	if (version != nullptr && version(&info) == 0)
 	{
-		return exports;
-	}
-	exports.generation = classify_async_generation(info.major, info.minor);
-	exports.build = info.build;
-	if (exports.generation == async_generation::nt10)
-	{
-		// NT 10 also covers the original Windows 10 release, whose ntdll has no I/O ring exports.
-		exports.query = async_native_symbol<query_io_ring_fn>(module, "NtQueryIoRingCapabilities");
-		exports.create = async_native_symbol<create_io_ring_fn>(module, "NtCreateIoRing");
-		exports.submit = async_native_symbol<submit_io_ring_fn>(module, "NtSubmitIoRing");
-		exports.set_information = async_native_symbol<set_io_ring_fn>(module, "NtSetInformationIoRing");
+		exports.generation = classify_async_generation(info.major, info.minor);
+		exports.build = info.build;
 	}
 	return exports;
 }

@@ -99,6 +99,12 @@ output_stream_ref_define(basic_crypto_hash_as_file<ch_type, T> t) noexcept
 	return t;
 }
 
+/** @brief Publishes an immediate output point when the context explicitly certifies memory-only update. */
+template <::std::integral Char, typename T>
+	requires requires { { hash_update_immediate_define(io_type<T>) } noexcept -> ::std::same_as<::std::true_type>; }
+inline constexpr ::std::true_type output_stream_immediate_define(io_type_t<basic_crypto_hash_as_file<Char,T>>) noexcept
+{ return {}; }
+
 template <::std::integral char_type, typename T>
 inline constexpr void require_secure_clear(basic_crypto_hash_as_file<char_type, T>) noexcept
 {

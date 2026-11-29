@@ -137,58 +137,140 @@ struct nt_request : work_request
 	}
 };
 
-/** @brief Adds native asynchronous file requests to the Windows wait set. */
-class nt_wait : public windows_wait
+/** @brief Uses Winsock's overlapped protocol on a borrowed socket without taking its completion port. */
+struct nt_socket_request : work_request
 {
-	static inline constexpr unsigned event_capacity{64};
-	void *idle_events[event_capacity];
-	unsigned idle_count{};
+	using u32 = ::std::uint_least32_t;
+	static constexpr u32 pending{997u}; // WSA_IO_PENDING
+	::std::size_t socket;
+	::fast_io::win32::wsabuf buffer;
+	bool write;
+	nt_open_mode mode;
+	::fast_io::win32::overlapped operation{};
+	void *event{};
+	u32 bytes{}, flags{}, error{};
 
-	/** @brief Leases one reset native event exclusively to the next overlapped request. */
-	void *take_event() noexcept
+	nt_socket_request(::std::size_t handle, void const *data, ::std::size_t size, bool output,
+		nt_open_mode known = nt_open_mode::unqueried) noexcept
+		: socket(handle), buffer{static_cast<u32>(size > UINT32_MAX ? UINT32_MAX : size),
+			const_cast<char *>(static_cast<char const *>(data))}, write(output), mode(known)
 	{
-		return idle_count == 0 ? nullptr : idle_events[--idle_count];
+		execute = [](work_request &work) noexcept { static_cast<nt_socket_request &>(work).perform_blocking(); };
 	}
 
-	/** @brief Returns a consumed event to its sole issuer or closes it if the cache is full. */
-	void recycle_event(nt_request &request) noexcept
+	nt_socket_request(nt_socket_request const &) = delete;
+
+	~nt_socket_request()
 	{
-		if (idle_count != event_capacity)
+		if (event != nullptr)
 		{
-			idle_events[idle_count++] = request.event;
+			::fast_io::win32::nt::NtClose(event);
+		}
+	}
+
+	bool asynchronous_handle() noexcept
+	{
+		if (mode == nt_open_mode::unqueried)
+		{
+			mode = classify_nt_open_mode(reinterpret_cast<void *>(socket));
+		}
+		return mode == nt_open_mode::overlapped;
+	}
+
+	void issue_io(::fast_io::win32::overlapped *over) noexcept
+	{
+		using namespace ::fast_io::win32;
+		auto const result{write ? WSASend(socket, &buffer, 1u, &bytes, 0u, over, nullptr)
+			: WSARecv(socket, &buffer, 1u, &bytes, &flags, over, nullptr)};
+		if (result != 0)
+		{
+			error = static_cast<u32>(WSAGetLastError());
+		}
+	}
+
+	bool issue(void *idle) noexcept
+	{
+		using namespace ::fast_io::win32::nt;
+		event = idle;
+		if (event == nullptr)
+		{
+			auto const status{NtCreateEvent(&event, 0x100002u, nullptr, event_type::SynchronizationEvent, 0)};
+			if (status != 0u) [[unlikely]]
+			{
+				error = rtl_nt_status_to_dos_error(status);
+				return false;
+			}
+		}
+		// The low bit keeps the operation out of any IOCP already associated with the socket.
+		operation.hEvent = reinterpret_cast<void *>(reinterpret_cast<::std::uintptr_t>(event) | 1u);
+		issue_io(&operation);
+		return error == pending;
+	}
+
+	void finish() noexcept
+	{
+		using namespace ::fast_io::win32;
+		error = WSAGetOverlappedResult(socket, &operation, &bytes, 0, &flags) != 0
+			? 0u : static_cast<u32>(WSAGetLastError());
+	}
+
+	void perform_blocking() noexcept
+	{
+		if (asynchronous_handle())
+		{
+			if (issue(nullptr))
+			{
+				if (::fast_io::win32::nt::NtWaitForSingleObject(event, 0, nullptr) != 0u) [[unlikely]]
+				{
+					::fast_io::fast_terminate();
+				}
+				finish();
+			}
 		}
 		else
 		{
-			::fast_io::win32::nt::NtClose(request.event);
+			issue_io(nullptr);
 		}
-		request.event = nullptr;
 	}
+};
+
+/** @brief Adds native asynchronous file requests to the Windows wait set. */
+class nt_wait : public windows_wait
+{
+	void (*finish_socket)(nt_socket_request &) noexcept{};
 
 public:
-	nt_wait() noexcept = default;
-	nt_wait(nt_wait const &) = delete;
-	nt_wait &operator=(nt_wait const &) = delete;
-
-	/** @brief Releases only idle events when an isolated or thread-local issuer is destroyed. */
-	~nt_wait()
-	{
-		while (idle_count != 0)
-		{
-			::fast_io::win32::nt::NtClose(idle_events[--idle_count]);
-		}
-	}
-
 	using windows_wait::push;
 
 	/** @brief Reclaims consumed synchronization events before resuming their requests. */
 	void wait(request_queue &ready, bool block = true) noexcept
 	{
 		wait_with(ready, block, [this](work_request &work) noexcept {
-			// The base wait set closes worker handles itself. All other entries are native requests.
-			recycle_event(static_cast<nt_request &>(work));
+			if (work.wait_source == work_request::wait_kind::socket_event)
+			{
+				auto &request{static_cast<nt_socket_request &>(work)};
+				finish_socket(request);
+				recycle_event(::std::exchange(request.event, nullptr));
+			}
+			else if (work.wait_source == work_request::wait_kind::callback_event)
+			{
+				work.execute(work);
+			}
+			else
+			{
+				recycle_event(::std::exchange(static_cast<nt_request &>(work).event, nullptr));
+			}
 		}, [](work_request const &work) noexcept {
-			return !work.close_after_wait && static_cast<nt_request const &>(work).may_have_completed();
+			return work.wait_source == work_request::wait_kind::io_event && static_cast<nt_request const &>(work).may_have_completed();
 		});
+	}
+
+	/** @brief Watches an operation-owned event whose issuer callback retires its completion. */
+	void push_callback_event(work_request &request, void *event) noexcept
+	{
+		request.wait_handle = event;
+		request.wait_source = work_request::wait_kind::callback_event;
+		add(request);
 	}
 
 	/**
@@ -205,10 +287,10 @@ public:
 			if (request.status != 0x103u)
 			{
 				// Inline completion did not consume the signal through a wait.
-				if (request.event != nullptr && idle_count != event_capacity &&
+				if (request.event != nullptr &&
 					::fast_io::win32::nt::NtResetEvent(request.event, nullptr) == 0)
 				{
-					recycle_event(request);
+					recycle_event(::std::exchange(request.event, nullptr));
 				}
 				return false;
 			}
@@ -219,6 +301,34 @@ public:
 		}
 #if !defined(__SINGLE_THREAD__)
 		if (!(isolated && request.mode == nt_open_mode::synchronous) && push(static_cast<work_request &>(request)))
+		{
+			return true;
+		}
+#endif
+		request.perform_blocking();
+		return false;
+	}
+
+	bool push(nt_socket_request &request, [[maybe_unused]] bool isolated) noexcept
+	{
+		if (request.asynchronous_handle())
+		{
+			if (request.issue(take_event()))
+			{
+				finish_socket = [](nt_socket_request &socket) noexcept { socket.finish(); };
+				request.wait_source = work_request::wait_kind::socket_event;
+				request.wait_handle = request.event;
+				add(request);
+				return true;
+			}
+			if (request.event != nullptr && ::fast_io::win32::nt::NtResetEvent(request.event, nullptr) == 0u)
+			{
+				recycle_event(::std::exchange(request.event, nullptr));
+			}
+			return false;
+		}
+#if !defined(__SINGLE_THREAD__)
+		if (!isolated && push(static_cast<work_request &>(request)))
 		{
 			return true;
 		}

@@ -44,6 +44,9 @@ concept inplace_conversion = (annotated_operand<T> || (annotated_operand<A> || .
 template <bool Line>
 struct concat_destination { static constexpr bool append_line{Line}; };
 
+template <typename Destination>
+concept concatenation_destination = requires { Destination::append_line; };
+
 /** @brief Continues inline or passes control to the observer that borrowed this conversion. */
 struct conversion_transfer
 {
@@ -175,12 +178,12 @@ consteval ::std::size_t conversion_spelling_maximum() noexcept
 	}
 }
 
-/** @brief Includes producer and scanner cursor alignment even when a coroutine ABI reports only its frame size. */
-template <typename C, bool ScanTarget, typename Destination, typename... Saved>
+/** @brief Includes the result and both cursor alignments even when the coroutine ABI reports only its frame size. */
+template <typename C, typename Result, bool ScanTarget, typename Destination, typename... Saved>
 consteval ::std::size_t conversion_frame_alignment() noexcept
 {
 	using cursors = ::fast_io::containers::tuple<typename conversion_print_cursor<C,Saved>::type...>;
-	constexpr ::std::size_t alignments[]{alignof(Destination),alignof(::fast_io::containers::tuple<Saved...>),
+	constexpr ::std::size_t alignments[]{alignof(task_value<Result>),alignof(Destination),alignof(::fast_io::containers::tuple<Saved...>),
 		alignof(cursors),[] { if constexpr (ScanTarget) return alignof(scan_cursor_type<C,Destination>); else return alignof(C); }()};
 	::std::size_t n{1};
 	for (auto a : alignments) if (a > n) n = a;
@@ -252,6 +255,19 @@ inline C const *conversion_scan_window_end(C const *first, C const *end, ::std::
 	return has_layer_peer() ? first + window : end;
 }
 
+/** @brief Gives the complete initialized range to the ordinary target normalization and scan CPOs. */
+template <typename C, typename Result, ::std::size_t Maximum, typename D>
+FAST_IO_GNU_ALWAYS_INLINE inline Result scan_conversion_spelling(D &destination, basic_io_scatter_t<C> spelling) FAST_IO_ASYNC_THROWS
+{
+	if constexpr (::std::is_void_v<Result>)
+	{
+		auto &target{destination.get()};
+		::fast_io::basic_inplace_to<C>(target, ::fast_io::details::to_materialized_source<decltype(target), Maximum>(spelling));
+	}
+	else
+		return ::fast_io::basic_to<C, Result>(::fast_io::details::to_materialized_source<Result, Maximum>(spelling));
+}
+
 /** @brief Formats directly into private growable storage and consumes its contiguous prefix with the selected scanner.
  * @details A single root owns every cursor, publication, byte and final result. A parked start observer can
  * resume the same frame before the producer finishes. Ordinary source values are fixed at issue. The internal
@@ -261,12 +277,12 @@ inline C const *conversion_scan_window_end(C const *first, C const *end, ::std::
  */
 template <typename C, typename Result, typename Binding, bool ScanTarget, ::std::size_t Maximum, typename Destination, typename... Saved,
 	typename Storage, ::std::size_t... I, ::std::size_t... Position>
-inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_alignment<C,ScanTarget,Destination,Saved...>()>,
+inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_alignment<C,Result,ScanTarget,Destination,Saved...>()>,
 	::std::conditional_t<::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>,Destination,Destination &> destination,
 	::std::conditional_t<::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>,::fast_io::containers::tuple<Saved...>,::fast_io::containers::tuple<Saved...> &> values,
 	::std::index_sequence<I...>, ::std::index_sequence<Position...>) FAST_IO_ASYNC_THROWS
 	-> ::std::conditional_t<::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>,task<Result>,
-		scoped_conversion_task<Result,conversion_frame_alignment<C,ScanTarget,Destination,Saved...>()>>
+		scoped_conversion_task<Result,conversion_frame_alignment<C,Result,ScanTarget,Destination,Saved...>()>>
 {
 	constexpr bool independent{::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>};
 	using graph = typename Binding::graph_type;
@@ -393,7 +409,7 @@ inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_al
 		}
 	}
 	basic_io_scatter_t<C> spelling{text.begin_ptr,static_cast<::std::size_t>(text.curr_ptr-text.begin_ptr)};
-	if constexpr (requires { Destination::append_line; })
+	if constexpr (concatenation_destination<Destination>)
 	{
 		if constexpr (::std::is_nothrow_move_constructible_v<Result> && requires {
 			{ strlike_concat_elide_result_move(io_strlike_type<C,Result>) } noexcept -> ::std::same_as<::std::true_type>;
@@ -408,12 +424,11 @@ inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_al
 	}
 	else if constexpr (!::std::is_void_v<Result>)
 	{
-		co_return ::fast_io::basic_to<C, Result>(::fast_io::details::to_materialized_source<Result, Maximum>(spelling));
+		co_return scan_conversion_spelling<C,Result,Maximum>(destination,spelling);
 	}
 	else if constexpr (!ScanTarget)
 	{
-		auto &target{destination.get()};
-		::fast_io::basic_inplace_to<C>(target, ::fast_io::details::to_materialized_source<decltype(target), Maximum>(spelling));
+		scan_conversion_spelling<C,Result,Maximum>(destination,spelling);
 	}
 	else
 	{
@@ -479,11 +494,11 @@ inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_al
 }
 
 /** @brief Owns all issue-time snapshots. Only ordinary C++ objects move before a driver starts. */
-template <typename C, typename T, typename Binding, bool ScanTarget, typename D, typename Positions, typename Values, ::std::size_t Maximum>
+template <typename C, typename T, typename Binding, bool ScanTarget, bool Frozen, typename D, typename Positions, typename Values, ::std::size_t Maximum>
 struct conversion_plan;
 
-template <typename C, typename T, typename Binding, bool ScanTarget, typename D, typename Positions, ::std::size_t Maximum, typename... Saved>
-struct conversion_plan<C,T,Binding,ScanTarget,D,Positions,::fast_io::containers::tuple<Saved...>,Maximum>
+template <typename C, typename T, typename Binding, bool ScanTarget, bool Frozen, typename D, typename Positions, ::std::size_t Maximum, typename... Saved>
+struct conversion_plan<C,T,Binding,ScanTarget,Frozen,D,Positions,::fast_io::containers::tuple<Saved...>,Maximum>
 {
 	D destination;
 	::fast_io::containers::tuple<Saved...> values;
@@ -492,6 +507,11 @@ struct conversion_plan<C,T,Binding,ScanTarget,D,Positions,::fast_io::containers:
 	 * size of any non-elided frame, including padding and compiler-specific spills.
 	 */
 	static constexpr bool bounded = [] {
+		if constexpr (Frozen)
+		{
+			struct captures { task_value<T> result; D destination; decltype(values) saved; };
+			return ::fast_io::details::context_state_inline_v<captures>;
+		}
 		using scanner = typename decltype([] {
 			if constexpr (ScanTarget) return io_type<scan_cursor_type<C,D>>;
 			else return io_type<char>;
@@ -508,17 +528,192 @@ struct conversion_plan<C,T,Binding,ScanTarget,D,Positions,::fast_io::containers:
 		return ::fast_io::details::context_state_inline_v<working_set>;
 	}();
 
+	/** @brief All record owners exist before any formatter runs, including when a later capture throws. */
+	template <typename... Source>
+	void capture(Source &&...source) FAST_IO_ASYNC_THROWS requires Frozen
+	{
+		auto save = []<typename S, typename A>(S &saved, A &&arg) FAST_IO_ASYNC_THROWS {
+			if constexpr (is_conversion_scalar<S>) saved.value = arg;
+			else freeze_print_record(saved,static_cast<A &&>(arg));
+		};
+		[&]<::std::size_t... I>(::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS {
+			(save(::fast_io::containers::get<I>(values),static_cast<Source &&>(source)), ...);
+		}(::std::index_sequence_for<Source...>{});
+	}
+
+	/** @brief The ordinary scanner receives the complete spelling at consumption, including its original failure boundary. */
+	T operator()() FAST_IO_ASYNC_THROWS requires Frozen
+	{
+		typename print_record<C>::base text;
+		::fast_io::details::empty cursor;
+		[&]<::std::size_t... I>(::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS {
+			(static_cast<void>(conversion_field_step<C,false>(text,cursor,::fast_io::containers::get<I>(values))), ...);
+		}(::std::index_sequence_for<Saved...>{});
+		return scan_conversion_spelling<C,T,Maximum>(destination,
+			{text.begin_ptr,static_cast<::std::size_t>(text.curr_ptr - text.begin_ptr)});
+	}
+
 	/** @brief Instantiates the same conversion body for the selected ownership and suspension contract. */
 	template <typename Storage>
 	auto operator()(Storage &storage) FAST_IO_ASYNC_THROWS
 	{
-		using hint = frame_alignment_hint<conversion_frame_alignment<C,ScanTarget,D,Saved...>()>;
-		if constexpr (::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>)
+		using hint = frame_alignment_hint<conversion_frame_alignment<C,T,ScanTarget,D,Saved...>()>;
+		if constexpr (Frozen)
+			return invoke_immediate(static_cast<conversion_plan &&>(*this));
+		else if constexpr (::std::same_as<::std::remove_cv_t<Storage>,independent_conversion_frame>)
 			return drive_conversion<C,T,Binding,ScanTarget,Maximum,D,Saved...>(storage,hint{},static_cast<D &&>(destination),
 				static_cast<decltype(values) &&>(values),::std::index_sequence_for<Saved...>{},Positions{});
 		else
 			return drive_conversion<C,T,Binding,ScanTarget,Maximum,D,Saved...>(storage,hint{},destination,values,
 				::std::index_sequence_for<Saved...>{},Positions{});
+	}
+};
+
+/** @brief These captures have no intermediate publications and terminate at an ordinary scanner. */
+template <typename C, typename Graph, bool ScanTarget, typename D, typename... A>
+concept frozen_conversion = sizeof...(A) != 0u && Graph::count == 0u && !ScanTarget && !concatenation_destination<D> &&
+	((!annotated_operand<A> || !async_print_producer<C,unannotated_t<A>>) && ...) &&
+	((::std::same_as<typename conversion_capture<C,A>::type,print_record<C>> ||
+		is_conversion_scalar<typename conversion_capture<C,A>::type>) && ...);
+
+/** @brief Bounds an explicitly materializable leaf whose ordinary private-buffer print selects its static reserve writer.
+ * @details Named input normalization must transport the same leaf. A semantic, status, or competing formatter owns
+ * its own effects and spelling. Such a source goes through freeze_print_record on the original buffer type.
+ */
+template <typename C, typename A>
+consteval ::std::size_t frozen_conversion_reserve() noexcept
+{
+	using source = ::std::remove_reference_t<unannotated_t<A>>;
+	using V = ::std::remove_cv_t<source>;
+	using ref = output_ref_type<typename print_record<C>::base &>;
+	// A plain companion also needs the provider's promise of destination-independent spelling.
+	if constexpr (async_print_materializable<C,V> && ::fast_io::reserve_printable<C,V> &&
+		!::std::is_volatile_v<source> && requires { sizeof(V); } && ::std::is_trivially_copyable_v<V> &&
+		!::fast_io::alias_printable<source &> && !::fast_io::alias_printable<source &&> &&
+		!::fast_io::status_io_print_forwardable<C,source &> && !::fast_io::status_io_print_forwardable<C,source &&> &&
+		!::fast_io::details::decay::print_semantic_execution_node_v<V> &&
+		!::fast_io::operations::decay::print_all_static_provider_components_v<V> &&
+		!::fast_io::compiler_constant_materialization_graph_proven_source_shape<C,V> &&
+		!::fast_io::details::decay::print_static_scatter_traits<C,V>::available &&
+		!::fast_io::operations::decay::defines::has_status_print_define<false,ref,V> &&
+		!::fast_io::scatter_printable_for<C,V &> && !::fast_io::dynamic_reserve_printable<C,V> &&
+		!::fast_io::reserve_scatters_printable<C,V> && !::fast_io::dynamic_reserve_scatters_printable<C,V> &&
+		!::fast_io::precise_reserve_printable<C,V> && !::fast_io::static_precise_reserve_printable<C,V> &&
+		!::fast_io::context_printable<C,V> && !::fast_io::staged_printable<C,V> &&
+		!::fast_io::details::direct_printable_to<C,ref,V>)
+	{
+		using forwarded = ::fast_io::details::decay::print_semantic_stable_input_forward_t<C,source &>;
+		using transport = ::std::remove_cvref_t<forwarded>;
+		using leaf = ::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_expression_t<forwarded>;
+		// The ordinary named transport may own the value or hold its exact reference. The library's
+		// parameter transports delegate leaf CPOs to that referent, but a whole-record status still
+		// observes the transport type itself before the dispatcher unwraps it.
+		if constexpr ((::std::same_as<transport,V> || ::std::same_as<transport,::fast_io::parameter<source &>>) &&
+			::std::same_as<::std::remove_cvref_t<leaf>,V> &&
+			!::fast_io::operations::decay::defines::has_status_print_define<false,ref,transport> &&
+			requires(C *out, leaf value) {
+				{ print_reserve_define(io_reserve_type<C,V>,out,value) } noexcept -> ::std::same_as<C *>;
+				requires FAST_IO_HERBCEPTIONS_NOTHROWS(print_reserve_define(io_reserve_type<C,V>,out,value));
+			})
+			return print_reserve_size(io_reserve_type<C,V>);
+	}
+	return SIZE_MAX;
+}
+
+/** @brief Each admitted spelling uses the same source and formatter as its normal issue-time capture. */
+template <typename C,typename A>
+consteval ::std::size_t frozen_field_capacity() noexcept
+{
+	using V = ::std::remove_reference_t<unannotated_t<A>>;
+	using captured = typename conversion_capture<C,A>::type;
+	using traits = ::fast_io::details::decay::print_static_scatter_traits<C,::std::remove_cv_t<V>>;
+	if constexpr (is_conversion_scalar<captured>) return captured::capacity;
+	else if constexpr (::std::same_as<::std::remove_cv_t<V>,::fast_io::io_null_t>) return 0u;
+	else if constexpr (!::std::is_volatile_v<V> && requires { requires traits::available && traits::size <= inline_record_capacity; })
+		return traits::size;
+	else return frozen_conversion_reserve<C,A>();
+}
+
+template <typename C,typename A>
+FAST_IO_GNU_ALWAYS_INLINE inline C *emit_frozen_field(C *out,A &&source) FAST_IO_ASYNC_THROWS
+{
+	auto &&field{value_operand(static_cast<A &&>(source))};
+	using V = ::std::remove_cvref_t<decltype(field)>;
+	using traits = ::fast_io::details::decay::print_static_scatter_traits<C,V>;
+	if constexpr (is_conversion_scalar<typename conversion_capture<C,A>::type>)
+		return emit_reserved_snapshot(out,field);
+	else if constexpr (::std::same_as<V,::fast_io::io_null_t>) return out;
+	else if constexpr (traits::available)
+	{
+		auto scatter{traits::define(field)};
+		if constexpr (traits::size == 0u) return out;
+		else return ::fast_io::details::non_overlapped_copy_n(scatter.base,scatter.len,out);
+	}
+	else
+	{
+		decltype(auto) forwarded{::fast_io::details::decay::print_semantic_input_forward<C>(field)};
+		auto &value{::fast_io::details::decay::print_runtime_scatter_plan_unwrap(forwarded)};
+		return print_reserve_define(io_reserve_type<C,::std::remove_cvref_t<decltype(value)>>,out,value);
+	}
+}
+
+/** @brief The complete frozen pack shares the conversion stack budget in the selected character domain. */
+template <typename C>
+inline constexpr auto frozen_spelling_capacity{::fast_io::details::to_small_stack_capacity<C>()};
+
+/** @brief An owned, relocatable reserve. Only the writer's returned prefix is presented to the scanner. */
+template <typename C, ::std::size_t Capacity>
+struct frozen_conversion_record
+{
+	using size_type = ::std::conditional_t<(Capacity <= ::std::numeric_limits<::std::uint_least8_t>::max()),
+		::std::uint_least8_t,::std::uint_least16_t>;
+	static_assert(Capacity <= ::std::numeric_limits<size_type>::max());
+	C units[Capacity ? Capacity : 1u]{};
+	size_type size{};
+	C const *begin() const noexcept { return units; }
+	C const *end() const noexcept { return units+size; }
+};
+
+/** @brief Retains the complete spelling through consumption, including across moves or submission. */
+template <typename C, typename T, typename D, ::std::size_t Maximum, ::std::size_t Reserve>
+struct frozen_conversion_plan
+{
+	using record_type = ::std::conditional_t<(Reserve <= frozen_spelling_capacity<C>),frozen_conversion_record<C,Reserve>,print_record<C>>;
+	D destination;
+	record_type spelling;
+	static constexpr bool bounded = [] {
+		struct working_set { task_value<T> result; D destination; record_type spelling; };
+		return ::fast_io::details::context_state_inline_v<working_set>;
+	}();
+
+	template <typename... Source>
+	void capture(Source &&...source) FAST_IO_ASYNC_THROWS
+	{
+		if constexpr (Reserve <= frozen_spelling_capacity<C>)
+		{
+			auto *last{spelling.units};
+			((last = emit_frozen_field(last,static_cast<Source &&>(source))),...);
+			spelling.size = static_cast<typename record_type::size_type>(last-spelling.units);
+		}
+		else
+		{
+			static_assert(sizeof...(Source) == 1u);
+			(freeze_print_record(spelling,static_cast<Source &&>(source)),...);
+		}
+	}
+
+	/** @brief Rebases the view only after the final owner has taken its position. */
+	FAST_IO_GNU_ALWAYS_INLINE T operator()() FAST_IO_ASYNC_THROWS
+	{
+		auto first{spelling.begin()};
+		return scan_conversion_spelling<C,T,(Reserve == SIZE_MAX ? Maximum : Reserve)>(
+			destination,{first,static_cast<::std::size_t>(spelling.end()-first)});
+	}
+
+	/** @brief The scheduler owns the spelling and destination for as long as an independent result is pending. */
+	auto operator()(independent_conversion_frame const &) FAST_IO_ASYNC_THROWS
+	{
+		return invoke_immediate(static_cast<frozen_conversion_plan &&>(*this));
 	}
 };
 
@@ -545,35 +740,63 @@ inline auto issue_conversion_with(T &&target, Lower lower)
 {
 	using binding = bound_points<Request,Graph>;
 	using observed = observed_graph<Graph,binding>;
-	auto prepare = [&]() FAST_IO_ASYNC_THROWS {
+	auto prepare = [&](auto *slot) FAST_IO_ASYNC_THROWS {
 		auto start = [&](auto &&destination) FAST_IO_ASYNC_THROWS {
 			return lower([&]<typename Positions, typename... A>(Positions, A &&...args) FAST_IO_ASYNC_THROWS {
 				using values = ::fast_io::containers::tuple<typename conversion_capture<C,A>::type...>;
 				using destination_type = ::std::remove_cvref_t<decltype(destination)>;
 				constexpr bool scan_target{annotated_operand<T> && async_scan_consumer<C,unannotated_t<T>>};
-				constexpr bool needs_bound{!scan_target && !requires { destination_type::append_line; }};
-				using plan = conversion_plan<C,Result,binding,scan_target,destination_type,Positions,values,
-					conversion_spelling_maximum<C, needs_bound, A...>()>;
+				constexpr bool needs_bound{!scan_target && !concatenation_destination<destination_type>};
+				constexpr auto maximum{conversion_spelling_maximum<C,needs_bound,A...>()};
+				constexpr bool frozen{frozen_conversion<C,Graph,scan_target,destination_type,A...>};
+				constexpr auto capacity{[] {
+					if constexpr (frozen) return ::fast_io::details::to_spelling_maximum<frozen_field_capacity<C,A>()...>();
+					else return SIZE_MAX;
+				}()};
+				using plan = ::std::conditional_t<frozen && (sizeof...(A) == 1u || capacity <= frozen_spelling_capacity<C>),
+					frozen_conversion_plan<C,Result,destination_type,maximum,capacity>,
+					conversion_plan<C,Result,binding,scan_target,frozen,destination_type,Positions,values,maximum>>;
+				if constexpr (!::std::is_void_v<::std::remove_pointer_t<decltype(slot)>>)
+				{
+					auto *address{static_cast<void *>(::fast_io::freestanding::addressof(slot->value))};
+					if constexpr (frozen)
+					{
+						auto *owner{::new(address) plan{static_cast<decltype(destination)>(destination),{}}};
+						struct rollback
+						{
+							plan *owner;
+							~rollback() { if (owner) owner->~plan(); }
+						} guard{owner};
+						owner->capture(static_cast<A &&>(args)...);
+						guard.owner = nullptr;
+					}
+					else
+					{
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmissing-braces"
 #endif
-				return plan{static_cast<decltype(destination)>(destination),{capture_conversion_source<C>(static_cast<A &&>(args))...}};
+						::new(address) plan{static_cast<decltype(destination)>(destination),
+							{capture_conversion_source<C>(static_cast<A &&>(args))...}};
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
+					}
+					slot->active = true;
+				}
+				return io_type<plan>;
 			});
 		};
 		if constexpr (::std::is_void_v<Result>)
 		{
 			using destination = typename bind_field_type<C,T>::type;
-			issue_slot<destination> slot;
-			bind_field<C>(slot,static_cast<T &&>(target));
-			return start(static_cast<destination &&>(slot.value));
+			issue_slot<destination> target_slot;
+			bind_field<C>(target_slot,static_cast<T &&>(target));
+			return start(static_cast<destination &&>(target_slot.value));
 		}
 		else return start(target);
 	};
-	using plan = decltype(prepare());
+	using plan = typename decltype(prepare(static_cast<void *>(nullptr)))::type;
 	using work = conversion_work<Result,observed,plan>;
 	auto factory = [&] {
 		if constexpr (plan::bounded && ::fast_io::details::context_state_inline_v<work> && ::std::is_nothrow_move_constructible_v<plan>)
@@ -591,7 +814,11 @@ inline auto issue_conversion_with(T &&target, Lower lower)
 #endif
 			return job;
 		}
-		else return make_io_operation<false,true>([&]() FAST_IO_ASYNC_THROWS { return prepare()(independent_conversion); });
+		else return make_io_operation<false,true>([&]() FAST_IO_ASYNC_THROWS {
+			issue_slot<plan> captures;
+			prepare(::fast_io::freestanding::addressof(captures));
+			return captures.value(independent_conversion);
+		});
 	};
 	return async_operation<observed,decltype(factory())>{io_type<binding>,factory};
 }

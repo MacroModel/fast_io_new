@@ -148,6 +148,7 @@ concept transfer_pair = input_device<operand_type<I>> && output_device<operand_t
  } // namespace details
 } // namespace fast_io::async
 #include "decorated_io.h"
+#include "transcode_composition.h"
 namespace fast_io::async::details
 {
 /** @brief Finishes an owned temporary only after all its writes succeed, allowing a worker to flush a blocking sink. */
@@ -179,10 +180,14 @@ inline decltype(auto) direct_transfer_request(I &input, O &output) FAST_IO_ASYNC
 template <typename I, typename O>
 inline task<::fast_io::transmit_result> transfer_native(capture<I> input, capture<O> output) FAST_IO_ASYNC_THROWS
 {
-	auto &&source{captured_operand(input)};
-	auto &&destination{captured_operand(output)};
+	constexpr bool standard{!direct_transfer<input_ref_type<I>,output_ref_type<O>> &&
+		transfer_composable_layers<true,I,input_ref_type<I>>() && transfer_composable_layers<false,O,output_ref_type<O>>()};
+	auto plan{::fast_io::details::prepare_transcode_transfer<true,standard>(captured_operand(input),captured_operand(output))};
+	auto &&source{plan.input.endpoint()};
+	auto &&destination{plan.output.endpoint()};
 	decltype(auto) in{::fast_io::operations::input_stream_ref(source)};
-	::fast_io::operations::basic_output_operation_guard<decltype(destination)> guard{destination};
+	using output_guard = ::fast_io::operations::basic_output_operation_guard<decltype(destination)>;
+	output_guard guard{destination};
 	auto &out{guard.ref()};
 	using input_char = typename input_ref_type<I>::input_char_type;
 	using output_char = typename output_ref_type<O>::output_char_type;
@@ -202,7 +207,7 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 		}
 		if (direct.complete)
 		{
-			if constexpr (decltype(guard)::checked_finish) co_await finish_output_guard(guard);
+			if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
 			co_return result;
 		}
 	}
@@ -400,9 +405,9 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 		transmit_integer_add_define(progress, elements);
 	}
 	co_await publish_observation{observation_history::input_closed,1};
-	if constexpr (decltype(guard)::checked_finish && uses_selected_io_layers<false, O, output_ref_type<O>>)
+	if constexpr (output_guard::checked_finish && uses_selected_io_layers<false, O, output_ref_type<O>>)
 		co_await write_layer<typename O::layer_path, 0, layer_action::finish>(out, nullptr, 0, receipt.activity);
-	else if constexpr (decltype(guard)::checked_finish) co_await finish_output_guard(guard);
+	else if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
 	co_return result;
 }
 
@@ -630,7 +635,8 @@ template <bool AsyncDevice = true, typename O, ::std::integral Char>
 inline task<void> emit_record(capture<O> output, print_record<Char> record) FAST_IO_ASYNC_THROWS
 {
 	auto &&stream{captured_operand(output)};
-	::fast_io::operations::basic_output_operation_guard<decltype(stream)> guard{stream};
+	using output_guard = ::fast_io::operations::basic_output_operation_guard<decltype(stream)>;
+	output_guard guard{stream};
 	if constexpr (uses_selected_io_layers<false, O, output_ref_type<O>>)
 	{
 		co_await emit_decorated<O>(guard, record.begin(), record.end());
@@ -700,7 +706,7 @@ inline task<void> emit_record(capture<O> output, print_record<Char> record) FAST
 				co_await invoke_blocking([&] { write_observed(out, record.begin(), record.end()); });
 			}
 		}
-		if constexpr (decltype(guard)::checked_finish) co_await finish_output_guard(guard);
+		if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
 	}
 }
 
@@ -1776,13 +1782,22 @@ inline namespace io
 /** @brief Preserves the original synchronous transmit call when neither endpoint is annotated. */
 template <typename I,typename O>
 	requires (!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) && async::details::transfer_pair<I,O>
-inline constexpr auto transmit(I &&in,O &&out)
 #if defined(__HERBCEPTIONS__)
-	throws(::fast_io::details::uses_checked_transmit_eof<false, true, O, I>)
+	&& (!::fast_io::details::uses_checked_transmit_eof<false,true,O,I>)
 #endif
+inline constexpr auto transmit(I &&in,O &&out)
 {
 	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out),static_cast<I &&>(in));
 }
+#if defined(__HERBCEPTIONS__)
+template <typename I,typename O>
+	requires (!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
+		async::details::transfer_pair<I,O> && ::fast_io::details::uses_checked_transmit_eof<false,true,O,I>
+inline constexpr auto transmit(I &&in,O &&out) throws
+{
+	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out),static_cast<I &&>(in));
+}
+#endif
 
 /** @brief Formats a record using the selections attached to its file and original values. */
 template <typename O, typename... Args>

@@ -165,17 +165,21 @@ namespace fast_io::details
  *  @details Only the device operation is marked. Unmarked fields are evaluated with the same
  *  declared effects as a synchronous print before borrowed input can go out of scope.
  */
+#if defined(__HERBCEPTIONS__)
 template <bool Line, typename Output, typename... Args>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void print_snapshot_fields(Output &&out, Args &&...args)
-#if defined(__HERBCEPTIONS__)
-	throws(checked_print_record<Line, Output, Args...>)
-#endif
+	requires checked_print_record<Line, Output, Args...>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void print_snapshot_fields(Output &&out, Args &&...args) throws
 {
-#if defined(__HERBCEPTIONS__)
-	if constexpr (checked_print_record<Line, Output, Args...>)
-		print_checked_record<Line>(::std::forward<Output>(out), ::std::forward<Args>(args)...);
-	else
+	print_checked_record<Line>(::std::forward<Output>(out), ::std::forward<Args>(args)...);
+}
 #endif
-		::fast_io::operations::print_freestanding<Line>(::std::forward<Output>(out), ::std::forward<Args>(args)...);
+
+template <bool Line, typename Output, typename... Args>
+#if defined(__HERBCEPTIONS__)
+	requires (!checked_print_record<Line, Output, Args...>)
+#endif
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void print_snapshot_fields(Output &&out, Args &&...args)
+{
+	::fast_io::operations::print_freestanding<Line>(::std::forward<Output>(out), ::std::forward<Args>(args)...);
 }
 }

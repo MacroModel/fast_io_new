@@ -14,11 +14,6 @@ enum class scan_ipv4_context_phase : ::std::uint_least8_t
 	addr3
 };
 
-enum class scan_ipv6_context_phase : ::std::uint_least8_t
-{
-	nothing,
-};
-
 enum class scan_integral_context_phase : ::std::uint_least8_t;
 template <typename phase_t, ::std::integral char_type>
 struct ip_scan_state_t
@@ -43,7 +38,13 @@ struct ip_scan_state_t
 template <::std::integral char_type>
 using ipv4_scan_state_t = ip_scan_state_t<scan_ipv4_context_phase, char_type>;
 template <::std::integral char_type>
-using ipv6_scan_state_t = ip_scan_state_t<scan_ipv6_context_phase, char_type>;
+struct ipv6_scan_state_t
+{
+	// 45 address characters, two brackets, a colon and five port digits, plus lookahead.
+	static inline constexpr ::std::size_t capacity{54};
+	char_type spelling[capacity];
+	::std::size_t size{};
+};
 template <::std::integral char_type>
 using ip_port_scan_state_t = ip_scan_state_t<::std::uint_least8_t, char_type>;
 
@@ -670,40 +671,26 @@ scn_cnt_define_in6addr_impl(char_type const *begin, char_type const *end, posix_
 		}
 		return {inner_end + 1, parse_code::ok};
 	}
-	if constexpr (allowv6shorten)
+	if constexpr (!allowv6shorten)
 	{
-		return scn_cnt_define_in6addr_shorten_impl<allowv6uppercase, allowv4mapped_ipv4>(begin, end, t);
+		auto group{begin};
+		for (auto p{begin};; ++p)
+		{
+			if (p == end || *p == char_literal_v<u8':', char_type>)
+			{
+				if (p == group || (requirev6full && p - group != 4))
+				{
+					return {p, parse_code::invalid};
+				}
+				if (p == end)
+				{
+					break;
+				}
+				group = p + 1;
+			}
+		}
 	}
-	else if constexpr (requirev6full)
-	{
-		return scn_cnt_define_in6addr_full_impl<allowv6uppercase>(begin, end, t);
-	}
-	else
-	{
-		return scn_cnt_define_in6addr_nonshorten_impl<allowv6uppercase>(begin, end, t);
-	}
-}
-
-template <bool allowv4mapped_ipv4, ::std::integral char_type>
-inline constexpr parse_result<char_type const *>
-scn_ctx_define_in6addr_impl(ipv6_scan_state_t<char_type> &state, char_type const *begin, char_type const *end,
-							posix_in6_addr &addr) noexcept
-{
-	auto result{
-		scn_cnt_define_in6addr_impl<true, true, true, false, allowv4mapped_ipv4>(begin, end, addr)};
-	// If parsing fails exactly at the buffer end, treat it as a "need more input" case
-	// for the streaming context scanner, similar to IPv4 behavior.
-	if (result.code == parse_code::invalid && result.iter == end)
-	{
-		state.size = 1; // mark that we have an unfinished IPv6 parse for EOF handling
-		result.code = parse_code::partial;
-	}
-	else if (result.code != parse_code::partial)
-	{
-		state.size = 0;
-		state.integer_phase = scan_integral_context_phase::zero;
-	}
-	return result;
+	return scn_cnt_define_in6addr_shorten_impl<allowv6uppercase, allowv4mapped_ipv4>(begin, end, t);
 }
 
 } // namespace details
@@ -827,24 +814,41 @@ scan_contiguous_define(io_reserve_type_t<char_type, manipulators::ip_scan_manip_
 		{
 			return ::fast_io::details::scn_cnt_define_port_impl(begin, end, val.reference->port);
 		}
-
-		return result;
-	}
-	else if constexpr (::std::same_as<iptype, ::fast_io::ip_address>)
-	{
-		/// @todo forgot?
-		// return ::fast_io::details::prtrsv_ip_address_define_impl<flags.v6shorten, flags.v6uppercase,
-		//	flags.showport ? true : flags.v6bracket, flags.v6full,
-		//	flags.showport>(iter, val.reference);
-		return {};
 	}
 	else
 	{
-		/// @todo forgot?
-		// return ::fast_io::details::prtrsv_ip_define_impl<flags.v6shorten, flags.v6uppercase,
-		//	flags.showport ? true : flags.v6bracket, flags.v6full,
-		//	flags.showport>(iter, val.reference);
-		return {};
+		begin = details::find_space_common_impl<false, true>(begin, end);
+		auto p{begin};
+		while (p != end && ::fast_io::char_category::is_c_digit(*p))
+		{
+			++p;
+		}
+		// A dotted first component selects IPv4. A mapped IPv6 address starts with a hextet or a colon.
+		auto parse = [&]<typename Address>(Address &address) {
+			using manip = manipulators::ip_scan_manip_t<flags, Address *>;
+			auto result{scan_contiguous_define(io_reserve_type<char_type, manip>, begin, end,
+											   manip{__builtin_addressof(address)})};
+			if (result.code == parse_code::ok)
+			{
+				ip value{address};
+				if constexpr (::std::same_as<iptype, ip>)
+				{
+					*val.reference = value;
+				}
+				else
+				{
+					*val.reference = value.address;
+				}
+			}
+			return result;
+		};
+		if (p != begin && p != end && *p == char_literal_v<u8'.', char_type>)
+		{
+			ipv4 address{};
+			return parse(address);
+		}
+		ipv6 address{};
+		return parse(address);
 	}
 }
 
@@ -950,103 +954,117 @@ inline constexpr parse_code scan_context_eof_define(
 	}
 }
 
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
-inline constexpr io_type_t<ipv6_scan_state_t<char_type>>
-scan_context_type(io_reserve_type_t<char_type, ::fast_io::manipulators::ip_scan_manip_t<flags, posix_in6_addr *>>) noexcept
+namespace details
+{
+
+template <typename T>
+concept buffered_ip_scan_target = ::std::same_as<T, posix_in6_addr> || ::std::same_as<T, ipv6> ||
+								  ::std::same_as<T, ip_address> || ::std::same_as<T, ip>;
+
+}
+
+template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
+inline constexpr io_type_t<ipv6_scan_state_t<Char>>
+scan_context_type(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>>) noexcept
 {
 	return {};
 }
 
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
-inline constexpr io_type_t<ipv6_scan_state_t<char_type>>
-scan_context_type(io_reserve_type_t<char_type, ::fast_io::manipulators::ip_scan_manip_t<flags, ipv6 *>>) noexcept
+template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
+inline constexpr parse_result<Char const *>
+scan_context_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>> tag,
+					ipv6_scan_state_t<Char> &state, Char const *first, Char const *last,
+					manipulators::ip_scan_manip_t<flags, T *> target) noexcept
 {
-	return {};
-}
-
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
-inline constexpr parse_result<char_type const *>
-scan_context_define(
-	io_reserve_type_t<char_type,
-					  ::fast_io::manipulators::ip_scan_manip_t<flags, posix_in6_addr *>>,
-	ipv6_scan_state_t<char_type> &state, char_type const *begin, char_type const *end,
-	::fast_io::manipulators::ip_scan_manip_t<flags, posix_in6_addr *> t) noexcept
-{
-	// IPv6 only has one parsing stage, entering it means full parsing
-	auto result{
-		::fast_io::details::scn_ctx_define_in6addr_impl<flags.ipv4_mapped_ipv6>(state, begin, end, *t.reference)};
-	return result;
-}
-
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
-inline constexpr parse_result<char_type const *>
-scan_context_define(
-	io_reserve_type_t<char_type,
-					  ::fast_io::manipulators::ip_scan_manip_t<flags, ipv6 *>>,
-	ipv6_scan_state_t<char_type> &state, char_type const *begin, char_type const *end,
-	::fast_io::manipulators::ip_scan_manip_t<flags, ipv6 *> t) noexcept
-{
-	auto result{
-		::fast_io::details::scn_ctx_define_in6addr_impl<flags.ipv4_mapped_ipv6>(state, begin, end,
-																				t.reference->address)};
-
-	if (result.code != parse_code::ok)
+	constexpr auto open{char_literal_v<u8'[', Char>}, close{char_literal_v<u8']', Char>};
+	if (state.size == 0)
 	{
-		return result;
+		first = details::find_space_common_impl<false, true>(first, last);
+		if constexpr (flags.allowv6bracket)
+		{
+			if (first != last && *first == open)
+			{
+				state.spelling[state.size++] = *first++;
+			}
+		}
+	}
+	if (state.size == 1 && state.spelling[0] == open)
+	{
+		first = details::find_space_common_impl<false, true>(first, last);
+	}
+	if (first == last)
+	{
+		return {first, parse_code::partial};
 	}
 
-	if constexpr (flags.requireport == false)
+	auto const old_size{state.size};
+	auto n{static_cast<::std::size_t>(last - first)};
+	if (n > state.capacity - old_size)
 	{
-		t.reference->port = 0;
-		return result;
+		n = state.capacity - old_size;
 	}
-
-	// port parsing
-	auto newstate = ::std::bit_cast<ip_port_scan_state_t<char_type>>(state);
-	newstate.ip_phase = newstate.port_mark;
-
-	auto result2{
-		::fast_io::details::scn_ctx_define_port_impl(newstate, result.iter, end,
-													 t.reference->port)};
-
-	state = ::std::bit_cast<ipv6_scan_state_t<char_type>>(newstate);
-	return result2;
+	Char const *text{first};
+	if (old_size)
+	{
+		::fast_io::freestanding::non_overlapped_copy_n(first, n, state.spelling + old_size);
+		text = state.spelling;
+	}
+	auto const end{text + old_size + n};
+	// A valid prefix may become invalid in a later chunk. Publish only a terminal parse.
+	T value{};
+	auto result{scan_contiguous_define(tag, text, end, manipulators::ip_scan_manip_t<flags, T *>{__builtin_addressof(value)})};
+	auto const current{text + old_size};
+	auto const cursor{result.iter < current ? first : first + (result.iter - current)};
+	if (result.code == parse_code::ok)
+	{
+		if (result.iter != end || (!flags.requireport && text[0] == open && end[-1] == close))
+		{
+			*target.reference = value;
+			return {cursor, result.code};
+		}
+	}
+	else
+	{
+		// A close bracket seals the IPv6 address. An error inside it cannot be repaired by the next chunk.
+		for (auto p{text}; p != end; ++p)
+		{
+			if (*p == close && result.iter <= p)
+			{
+				scan_contiguous_define(tag, text, end, target);
+				return {cursor, result.code};
+			}
+			auto digit{static_cast<::std::make_unsigned_t<Char>>(*p)};
+			if (details::char_digit_to_literal<16, Char>(digit) && *p != char_literal_v<u8'.', Char> &&
+				*p != char_literal_v<u8':', Char> && *p != open && *p != close)
+			{
+				scan_contiguous_define(tag, text, end, target);
+				return {cursor, result.code};
+			}
+		}
+	}
+	if (old_size + n == state.capacity)
+	{
+		scan_contiguous_define(tag, text, end, target);
+		return {cursor, result.code == parse_code::ok ? parse_code::overflow : result.code};
+	}
+	if (!old_size)
+	{
+		::fast_io::freestanding::non_overlapped_copy_n(first, n, state.spelling);
+	}
+	state.size = old_size + n;
+	return {last, parse_code::partial};
 }
 
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
+template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
 inline constexpr parse_code
-scan_context_eof_define(
-	io_reserve_type_t<char_type,
-					  ::fast_io::manipulators::ip_scan_manip_t<flags, posix_in6_addr *>>,
-	ipv6_scan_state_t<char_type> &state,
-	::fast_io::manipulators::ip_scan_manip_t<flags, posix_in6_addr *>) noexcept
+scan_context_eof_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>> tag,
+						ipv6_scan_state_t<Char> &state, manipulators::ip_scan_manip_t<flags, T *> target) noexcept
 {
-	// IPv6 itself does not have the concept of "the last group of partial digits"
-	// So if it's not parsed, it's end_of_file
-	return state.size == 0
-			   ? parse_code::ok
-			   : parse_code::invalid;
-}
-
-template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags>
-inline constexpr parse_code
-scan_context_eof_define(
-	io_reserve_type_t<char_type,
-					  ::fast_io::manipulators::ip_scan_manip_t<flags, ipv6 *>>,
-	ipv6_scan_state_t<char_type> &state,
-	::fast_io::manipulators::ip_scan_manip_t<flags, ipv6 *> t) noexcept
-{
-	if constexpr (flags.requireport == false)
+	if (!state.size)
 	{
-		return parse_code::ok;
+		return parse_code::end_of_file;
 	}
-
-	// Try to complete the integer tail
-	return ::fast_io::details::scan_int_contiguous_none_space_part_define_impl<10>(
-			   state.buffer.data(),
-			   state.buffer.data() + state.size,
-			   t.reference->port)
-		.code;
+	return scan_contiguous_define(tag, state.spelling, state.spelling + state.size, target).code;
 }
 
 } // namespace fast_io

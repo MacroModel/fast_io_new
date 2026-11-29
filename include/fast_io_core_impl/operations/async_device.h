@@ -89,6 +89,10 @@ struct basic_async : details::capture<T>
 	using stream_category=T;
 	using selection_type=Selection;
 	using operand_type=T;
+	/** @brief An owning marker retains the same ordinary endpoint at its original selected layer. */
+	friend constexpr T &transcode_stage_owned_operand_define(basic_async &marker) noexcept
+		requires (!::std::is_lvalue_reference_v<T>)
+	{ return marker.get(); }
 };
 namespace details
 {

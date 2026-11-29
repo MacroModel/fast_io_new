@@ -1,5 +1,5 @@
 #include <fast_io.h>
-#include <fast_io_format.h>
+#include <fast_io_format/format.h>
 
 // Compile this probe in both C++20 and C++23 modes. GCC exposes its native
 // `_Float64` extension in both modes, so the optimizer-proven proxy must have
