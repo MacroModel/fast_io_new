@@ -4,6 +4,7 @@
 #include <utility>
 
 #include <fast_io.h>
+#include "../scan_outcome.h"
 
 namespace
 {
@@ -182,6 +183,7 @@ inline constexpr ::std::true_type scan_proxy_value_transport_safe(
 	return {};
 }
 
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 struct transport_test_exception
 {};
 
@@ -189,7 +191,7 @@ struct throwing_safe_target
 {
 	char value{};
 	::std::size_t calls{};
-	bool throws{};
+	bool fail{};
 };
 
 struct throwing_safe_proxy
@@ -212,10 +214,17 @@ inline constexpr ::std::size_t scan_precise_reserve_size(
 inline constexpr void scan_precise_reserve_define(
 	::fast_io::io_reserve_type_t<char, throwing_safe_proxy>, char const *buffer,
 	throwing_safe_proxy &proxy)
+#if defined(__HERBCEPTIONS__) && !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
+	throws
+#endif
 {
-	if (proxy.target->throws)
+	if (proxy.target->fail)
 	{
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 		throw transport_test_exception{};
+#else
+		throw throws ::std::parse_errc::invalid;
+#endif
 	}
 	proxy.target->value = *buffer;
 	++proxy.target->calls;
@@ -234,6 +243,7 @@ inline constexpr ::std::true_type scan_proxy_value_transport_safe(
 	// same observable prefix and cursor schedule whether the fallback retained the original descriptor or copied it.
 	return {};
 }
+#endif
 
 struct move_only_status_source
 {
@@ -414,14 +424,16 @@ inline constexpr ::std::true_type scan_proxy_value_transport_safe(
 }
 
 static_assert(::fast_io::value_transport_safe_scan_proxy<char, safe_proxy>);
-static_assert(::fast_io::value_transport_safe_scan_proxy<char, throwing_safe_proxy>);
 static_assert(!::fast_io::value_transport_safe_scan_proxy<char, unmarked_proxy>);
 static_assert(::fast_io::value_transport_safe_scan_proxy<
 	char, ::fast_io::parameter<int &>>);
 static_assert(!::fast_io::value_transport_safe_scan_proxy<
 	char, ::fast_io::parameter<int>>);
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
+static_assert(::fast_io::value_transport_safe_scan_proxy<char, throwing_safe_proxy>);
 static_assert(!::fast_io::details::decay::batch_precise_aggregate_commit_safe<
 	char, throwing_safe_proxy>);
+#endif
 
 static_assert(::fast_io::operations::decay::scan_owned_proxy_pack_eligible<
 	terminal_input_ref, safe_proxy, safe_proxy>);
@@ -571,13 +583,13 @@ static_assert(!chunked_pack_with_rejected_type<over_aligned_safe_proxy>(
 template <typename target_type, ::std::size_t count, ::std::size_t... indices>
 inline bool scan_pack(
 	terminal_input &input, ::std::array<target_type, count> &targets,
-	::std::index_sequence<indices...>)
+	::std::index_sequence<indices...>) FAST_IO_TEST_THROWS
 {
-	return ::fast_io::io::scan<true>(input, targets[indices]...);
+	return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, targets[indices]...); });
 }
 
 template <typename target_type, ::std::size_t count>
-inline bool complete_pack_is_correct()
+inline bool complete_pack_is_correct() FAST_IO_TEST_THROWS
 {
 	::std::array<char, count> storage{};
 	::std::array<target_type, count> targets{};
@@ -601,8 +613,9 @@ inline bool complete_pack_is_correct()
 	return true;
 }
 
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 template <::std::size_t count>
-inline bool short_cold_fallback_is_correct()
+inline bool short_cold_fallback_is_correct() FAST_IO_TEST_THROWS
 {
 	static_assert(count > 1u);
 	::std::array<char, count - 1u> storage{};
@@ -644,17 +657,29 @@ inline bool chunked_exception_prefix_is_correct()
 	{
 		storage[i] = static_cast<char>('a' + i % 26u);
 	}
-	targets[16u].throws = true;
+	targets[16u].fail = true;
 	terminal_input input{storage.data(), storage.data(), storage.data() + storage.size()};
 	bool caught{};
 	try
 	{
 		(void)scan_pack(input, targets, ::std::make_index_sequence<targets.size()>{});
 	}
+#if defined(__HERBCEPTIONS__)
+	catch throws (::std::error error)
+	{
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+		caught = ::std::exception_cast_std_error<transport_test_exception const *>(error) != nullptr;
+#else
+		caught = error == ::std::parse_errc::invalid;
+#endif
+	}
+#endif
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	catch (transport_test_exception const &)
 	{
 		caught = true;
 	}
+#endif
 	if (!caught || input.current != storage.data() + 17u || input.commits != 17u)
 	{
 		return false;
@@ -673,58 +698,72 @@ inline bool chunked_exception_prefix_is_correct()
 	}
 	return true;
 }
+#endif
 
-inline bool noncopyable_reference_is_correct()
+inline bool noncopyable_reference_is_correct() FAST_IO_TEST_THROWS
 {
 	char storage{'R'};
 	reference_target target;
 	terminal_input input{__builtin_addressof(storage), __builtin_addressof(storage),
 						 __builtin_addressof(storage) + 1u};
-	return ::fast_io::io::scan<true>(input, target) && input.current == input.end &&
+	::fast_io::io::scan(input, target);
+	return input.current == input.end &&
 		   target.value == storage && target.calls == 1u;
 }
 
-inline bool move_only_status_observer_is_correct()
+inline bool move_only_status_observer_is_correct() FAST_IO_TEST_THROWS
 {
 	move_only_status_source source;
 	safe_target first;
 	safe_target second;
-	return ::fast_io::io::scan<true>(source, first, second) && source.calls == 1u &&
+	::fast_io::io::scan(source, first, second);
+	return source.calls == 1u &&
 		   first.value == 'S' && second.value == 'S' && first.calls == 1u && second.calls == 1u;
 }
 
-inline bool context_pair_is_correct()
+inline bool context_pair_is_correct() FAST_IO_TEST_THROWS
 {
 	char storage[2u]{'L', 'R'};
 	terminal_input input{storage, storage, storage + 2u};
 	context_safe_target first;
 	context_safe_target second;
-	return ::fast_io::io::scan<true>(input, first, second) && input.current == input.end &&
+	::fast_io::io::scan(input, first, second);
+	return input.current == input.end &&
 		   input.commits == 2u && first.value == storage[0u] && second.value == storage[1u] &&
 		   first.calls == 1u && second.calls == 1u;
+}
+
+bool run() FAST_IO_TEST_THROWS
+{
+	// Counts 16/17 and 32/33 straddle the conservative native and Linux whole-owner boundaries; 64 proves that repeated
+	// cold chunks preserve one linear controller. The unmarked trivial pack proves object traits alone do not opt a
+	// customization in, while the deleted-copy alias proves exact lvalue identity remains accepted.
+	return complete_pack_is_correct<safe_target, 9u>() &&
+			   complete_pack_is_correct<safe_target, 16u>() &&
+			   complete_pack_is_correct<safe_target, 17u>() &&
+			   complete_pack_is_correct<safe_target, 32u>() &&
+			   complete_pack_is_correct<safe_target, 33u>() &&
+			   complete_pack_is_correct<safe_target, 64u>() &&
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
+			   short_cold_fallback_is_correct<9u>() &&
+			   short_cold_fallback_is_correct<17u>() &&
+			   short_cold_fallback_is_correct<33u>() &&
+			   short_cold_fallback_is_correct<64u>() &&
+			   chunked_exception_prefix_is_correct() &&
+#endif
+			   complete_pack_is_correct<unmarked_target, 2u>() &&
+			   noncopyable_reference_is_correct() && move_only_status_observer_is_correct() &&
+			   context_pair_is_correct();
 }
 
 } // namespace
 
 int main()
 {
-	// Counts 16/17 and 32/33 straddle the conservative native and Linux whole-owner boundaries; 64 proves that repeated
-	// cold chunks preserve one linear controller. The unmarked trivial pack proves object traits alone do not opt a
-	// customization in, while the deleted-copy alias proves exact lvalue identity remains accepted.
-	return complete_pack_is_correct<safe_target, 9u>() &&
-			   short_cold_fallback_is_correct<9u>() &&
-			   complete_pack_is_correct<safe_target, 16u>() &&
-			   complete_pack_is_correct<safe_target, 17u>() &&
-			   complete_pack_is_correct<safe_target, 32u>() &&
-			   complete_pack_is_correct<safe_target, 33u>() &&
-			   complete_pack_is_correct<safe_target, 64u>() &&
-			   short_cold_fallback_is_correct<17u>() &&
-			   short_cold_fallback_is_correct<33u>() &&
-			   short_cold_fallback_is_correct<64u>() &&
-			   chunked_exception_prefix_is_correct() &&
-			   complete_pack_is_correct<unmarked_target, 2u>() &&
-			   noncopyable_reference_is_correct() && move_only_status_observer_is_correct() &&
-			   context_pair_is_correct()
-			   ? 0
-			   : 1;
+#if defined(__HERBCEPTIONS__)
+	try { return run() ? 0 : 1; }
+	catch throws (::std::error) { return 2; }
+#else
+	return run() ? 0 : 1;
+#endif
 }

@@ -68,7 +68,7 @@ FAST_IO_PADDING_ATOF_NOINLINE
 	floating_type value{};
 	::fast_io::basic_ibuffer_view<char> input{
 		first, first + semantic_size};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	auto const fields{::fast_io::details::get_punned_result(value)};
 	return static_cast<::std::uint_least64_t>(fields.mantissa) ^
 		   (static_cast<::std::uint_least64_t>(fields.exponent) << 32u) ^
@@ -76,7 +76,7 @@ FAST_IO_PADDING_ATOF_NOINLINE
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 40u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 62u);
+		   (::std::uint_least64_t{1} << 62u);
 }
 
 template <typename floating_type>
@@ -87,7 +87,7 @@ FAST_IO_PADDING_ATOF_NOINLINE
 	floating_type value{};
 	::fast_io::basic_padded_ibuffer_view<char> input{
 		first, first + semantic_size, 64u};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	auto const fields{::fast_io::details::get_punned_result(value)};
 	return static_cast<::std::uint_least64_t>(fields.mantissa) ^
 		   (static_cast<::std::uint_least64_t>(fields.exponent) << 32u) ^
@@ -95,7 +95,7 @@ FAST_IO_PADDING_ATOF_NOINLINE
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 40u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 62u);
+		   (::std::uint_least64_t{1} << 62u);
 }
 
 inline volatile ::std::uint_least64_t benchmark_sink{};

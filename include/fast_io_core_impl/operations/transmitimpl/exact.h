@@ -277,18 +277,16 @@ template <typename Out, typename In>
 #if __has_cpp_attribute(__gnu__::__noinline__) && __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__noinline__, __gnu__::__cold__]]
 #endif
+#if defined(__ELF__) && defined(__x86_64__) && __has_cpp_attribute(clang::preserve_most)
+[[clang::preserve_most]]
+#endif
 inline ::std::size_t transmit_fixed_window_miss(Out *destination, ::std::ptrdiff_t writable,
 	In const *source, ::std::size_t readable, ::fast_io::uintfpos_t exact, ::std::size_t block) noexcept
 {
 	auto const complete{readable < exact ? readable - readable % block : static_cast<::std::size_t>(exact)};
 	auto const capacity{writable < 0 ? 0u : static_cast<::std::size_t>(writable)};
 	if (complete > capacity) [[unlikely]]
-	{
-		auto const prefix{capacity - capacity % block};
-		if (prefix != 0u)
-			transmit_move_large_window(destination, source, prefix, block);
-		::fast_io::fast_terminate();
-	}
+		transmit_terminal_put_overflow(destination, source, writable, block);
 	if (complete != 0u)
 		transmit_move_large_window(destination, source, complete, block);
 	return complete;

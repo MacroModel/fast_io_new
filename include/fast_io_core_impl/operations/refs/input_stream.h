@@ -58,6 +58,18 @@ concept has_read_some_underflow_define = requires(T instm, typename decltype(ins
 	{ read_some_underflow_define(instm, ptr, ptr) } -> ::std::same_as<typename decltype(instm)::input_char_type *>;
 };
 
+/**
+ * @brief Admits a typed read that owns its resident buffer and refill.
+ * @details Both paths commit a prefix and return the first unfilled pointer.
+ * The implementation must handle an empty destination and report EOF as
+ * zero progress. Generic reads still establish the normalized observer and
+ * mutex scope before calling the primitive.
+ */
+template <typename T>
+concept has_read_some_buffered_define = has_ibuffer_basic_operations<T> && requires(T &stream, typename T::input_char_type *ptr) {
+	{ read_some_buffered_define(stream, ptr, ptr) } -> ::std::same_as<typename T::input_char_type *>;
+};
+
 template <typename T>
 concept has_read_all_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
 	{ read_all_underflow_define(instm, ptr, ptr) } -> ::std::same_as<void>;

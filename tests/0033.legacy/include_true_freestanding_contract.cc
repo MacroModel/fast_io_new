@@ -28,7 +28,7 @@ static_assert((::fast_io::chars_format::fixed |
 			   ::fast_io::chars_format::scientific) ==
 			  ::fast_io::chars_format::general);
 
-int main()
+extern "C" int main()
 {
 	char buffer[64]{};
 	auto const converted{::fast_io::to_chars(

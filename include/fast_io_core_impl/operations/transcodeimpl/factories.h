@@ -63,7 +63,7 @@ template <typename requested_public_char = void, typename handle,
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
-inline auto make_otranscoder(handle &&output, engine &&transcode_engine, Capacity = {})
+inline auto make_otranscoder(handle &&output, engine &&transcode_engine, Capacity)
 {
 	// The engine source is the adapter's public output domain. The engine target
 	// is independently checked against the normalized underlying output ref by
@@ -101,7 +101,7 @@ template <typename requested_public_char = void, typename handle,
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
-inline auto make_itranscoder(handle &&input, engine &&transcode_engine, Capacity = {})
+inline auto make_itranscoder(handle &&input, engine &&transcode_engine, Capacity)
 {
 	// Input direction reverses that relation: the underlying stream feeds the
 	// engine source and the engine target defines the public decoded domain.
@@ -148,7 +148,7 @@ template <typename requested_input_char = void,
 									   output_engine &&> && details::is_transcode_buffer_capacity<InputCapacity> &&
 			 details::is_transcode_buffer_capacity<OutputCapacity>)
 inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine,
-							  output_engine &&output_transcode_engine, InputCapacity = {}, OutputCapacity = {})
+							  output_engine &&output_transcode_engine, InputCapacity, OutputCapacity = {})
 {
 	// Both directional character domains are inferred independently before the
 	// parent constructs two child adapters over one shared handle storage.
@@ -187,6 +187,79 @@ inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine
 			::std::forward<input_engine>(input_transcode_engine)),
 		output_engine_type(
 			::std::forward<output_engine>(output_transcode_engine))};
+}
+
+/** @brief Creates a default-capacity output adapter with the original two-argument factory signature. */
+template <typename requested_public_char = void, typename handle,
+		  typename engine>
+	requires((::std::same_as<requested_public_char, void> ||
+			  ::std::integral<requested_public_char>) &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
+			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
+inline auto make_otranscoder(handle &&output, engine &&transcode_engine)
+{
+	return ::fast_io::make_otranscoder<requested_public_char>(
+		::std::forward<handle>(output), ::std::forward<engine>(transcode_engine), transcode_buffer_capacity<>{});
+}
+
+/** @brief Creates a default-capacity input adapter with the original two-argument factory signature. */
+template <typename requested_public_char = void, typename handle,
+		  typename engine>
+	requires((::std::same_as<requested_public_char, void> ||
+			  ::std::integral<requested_public_char>) &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
+			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
+inline auto make_itranscoder(handle &&input, engine &&transcode_engine)
+{
+	return ::fast_io::make_itranscoder<requested_public_char>(
+		::std::forward<handle>(input), ::std::forward<engine>(transcode_engine), transcode_buffer_capacity<>{});
+}
+
+/** @brief Creates a duplex adapter with the default input and output capacities. */
+template <typename requested_input_char = void,
+		  typename requested_output_char = void, typename handle,
+		  typename input_engine, typename output_engine>
+	requires((::std::same_as<requested_input_char, void> ||
+			  ::std::integral<requested_input_char>) &&
+			 (::std::same_as<requested_output_char, void> ||
+			  ::std::integral<requested_output_char>) &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<input_engine>> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<output_engine>> &&
+			 ::std::constructible_from<::std::remove_cvref_t<input_engine>,
+									   input_engine &&> &&
+			 ::std::constructible_from<::std::remove_cvref_t<output_engine>,
+									   output_engine &&>)
+inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine,
+							  output_engine &&output_transcode_engine)
+{
+	return ::fast_io::make_iotranscoder<requested_input_char, requested_output_char>(
+		::std::forward<handle>(io), ::std::forward<input_engine>(input_transcode_engine),
+		::std::forward<output_engine>(output_transcode_engine), transcode_buffer_capacity<>{});
+}
+
+/** @brief Accepts a capacity supplied exclusively in the explicit template argument list. */
+template <typename Char, typename Handle, typename Engine, typename Capacity>
+inline auto make_otranscoder(Handle &&out, Engine &&engine)
+	-> decltype(::fast_io::make_otranscoder<Char>(::std::forward<Handle>(out), ::std::forward<Engine>(engine), Capacity{}))
+{
+	return ::fast_io::make_otranscoder<Char>(::std::forward<Handle>(out), ::std::forward<Engine>(engine), Capacity{});
+}
+
+template <typename Char, typename Handle, typename Engine, typename Capacity>
+inline auto make_itranscoder(Handle &&in, Engine &&engine)
+	-> decltype(::fast_io::make_itranscoder<Char>(::std::forward<Handle>(in), ::std::forward<Engine>(engine), Capacity{}))
+{
+	return ::fast_io::make_itranscoder<Char>(::std::forward<Handle>(in), ::std::forward<Engine>(engine), Capacity{});
+}
+
+template <typename InputChar, typename OutputChar, typename Handle, typename Input, typename Output,
+		  typename InputCapacity, typename OutputCapacity = transcode_buffer_capacity<>>
+inline auto make_iotranscoder(Handle &&io, Input &&input, Output &&output)
+	-> decltype(::fast_io::make_iotranscoder<InputChar, OutputChar>(::std::forward<Handle>(io),
+		::std::forward<Input>(input), ::std::forward<Output>(output), InputCapacity{}, OutputCapacity{}))
+{
+	return ::fast_io::make_iotranscoder<InputChar, OutputChar>(::std::forward<Handle>(io),
+		::std::forward<Input>(input), ::std::forward<Output>(output), InputCapacity{}, OutputCapacity{});
 }
 
 /**

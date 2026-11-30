@@ -11,9 +11,17 @@ int main()
 	{
 		fast_io::timer t(u8"input");
 		fast_io::u8ibuf_file ibf(u8"ibuf_white_hole_engine.txt");
-		for (std::u8string str; scan<true>(ibf, fast_io::mnp::line_get(str));)
+		try
 		{
-			++lines;
+			for (std::u8string str;;)
+			{
+				scan(ibf, fast_io::mnp::line_get(str));
+				++lines;
+			}
+		}
+		catch (fast_io::error error)
+		{
+			if (error != fast_io::parse_code::end_of_file) throw;
 		}
 	}
 	println(lines);

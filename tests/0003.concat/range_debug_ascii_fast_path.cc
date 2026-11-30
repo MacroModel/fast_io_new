@@ -223,9 +223,9 @@ template <typename char_type>
 	char zero_storage{};
 	::fast_io::obuffer_view zero_output{&zero_storage, &zero_storage};
 	::fast_io::basic_obuffer_view_ref<char> zero_output_ref{&zero_output};
-	auto const field{::fast_io::fmt::details::make_debug_string_field(
-		::fast_io::basic_io_scatter_t<char>{"x", 1u}, {})};
-	if (::fast_io::fmt::details::emit_default_debug_string_to_obuffer(
+	auto field{::fast_io::fmt::details::make_default_debug_string_field(
+		::fast_io::basic_io_scatter_t<char>{"x", 1u})};
+	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_put_area<false, char>(
 			zero_output_ref, field) ||
 		zero_output.size() != 0u || zero_storage != char{})
 	{
@@ -233,7 +233,7 @@ template <typename char_type>
 	}
 	::fast_io::obuffer_view null_output{};
 	::fast_io::basic_obuffer_view_ref<char> null_output_ref{&null_output};
-	if (::fast_io::fmt::details::emit_default_debug_string_to_obuffer(
+	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_put_area<false, char>(
 			null_output_ref, field))
 	{
 		return false;
@@ -242,7 +242,7 @@ template <typename char_type>
 	::fast_io::obuffer_view reversed_output{
 		reversed_storage + 1u, reversed_storage};
 	::fast_io::basic_obuffer_view_ref<char> reversed_output_ref{&reversed_output};
-	if (::fast_io::fmt::details::emit_default_debug_string_to_obuffer(
+	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_put_area<false, char>(
 			reversed_output_ref, field))
 	{
 		return false;
@@ -250,12 +250,17 @@ template <typename char_type>
 	char policy_storage[32u]{};
 	::fast_io::obuffer_view policy_output{
 		policy_storage, policy_storage + 32u};
-	::fast_io::basic_obuffer_view_ref<char> policy_output_ref{&policy_output};
-	auto policy_field{field};
+	// Width-limited text has a different semantic leaf. Check its admission and
+	// its actual bytes through the ordinary print path.
+	auto policy_field{::fast_io::fmt::details::make_debug_string_field(field.source, {})};
 	policy_field.options.maximum_display_width = 1u;
-	if (::fast_io::fmt::details::emit_default_debug_string_to_obuffer(
-			policy_output_ref, policy_field) ||
-		policy_output.size() != 0u)
+	static_assert(!::fast_io::single_pass_bounded_materialization_source<char, decltype(policy_field)>);
+	auto const policy_tag{::fast_io::io_reserve_type<char, decltype(policy_field)>};
+	char expected[32]{};
+	auto last{::fast_io::print_reserve_define(policy_tag, expected, policy_field)};
+	::fast_io::io::print(policy_output, policy_field);
+	if (std::string_view{policy_storage, policy_output.size()} !=
+		std::string_view{expected, static_cast<std::size_t>(last - expected)})
 	{
 		return false;
 	}

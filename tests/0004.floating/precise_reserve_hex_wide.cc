@@ -38,16 +38,26 @@ bool check_value(flt value, ::std::size_t precision) noexcept
 
 	auto compare = [&](auto manipulator) noexcept {
 		using manipulator_type = decltype(manipulator);
-		auto const size{::fast_io::print_reserve_precise_size(
-			::fast_io::io_reserve_type<char_type, manipulator_type>, manipulator)};
-		if (sizeof(ordinary) / sizeof(*ordinary) < size)
+		constexpr auto tag{::fast_io::io_reserve_type<char_type, manipulator_type>};
+		auto const size{::fast_io::print_reserve_precise_size(tag, manipulator)};
+		auto const reserve_size{[&]() noexcept {
+			if constexpr (requires { ::fast_io::print_reserve_size(tag, manipulator); })
+			{
+				return ::fast_io::print_reserve_size(tag, manipulator);
+			}
+			else
+			{
+				return ::fast_io::print_reserve_size(tag);
+			}
+		}()};
+		if (reserve_size < size || sizeof(ordinary) / sizeof(*ordinary) < size)
 		{
 			return false;
 		}
 		auto const ordinary_end{::fast_io::print_reserve_define(
-			::fast_io::io_reserve_type<char_type, manipulator_type>, ordinary, manipulator)};
+			tag, ordinary, manipulator)};
 		auto const precise_end{::fast_io::print_reserve_precise_define(
-			::fast_io::io_reserve_type<char_type, manipulator_type>, precise, size, manipulator)};
+			tag, precise, size, manipulator)};
 		if (static_cast<::std::size_t>(ordinary_end - ordinary) != size ||
 			static_cast<::std::size_t>(precise_end - precise) != size)
 		{
@@ -151,10 +161,10 @@ consteval bool wide_decimal_capability_has_scalar_and_precise() noexcept
 }
 
 template <typename flt>
-bool check_binary80_impl() noexcept
+bool check_wide_long_double() noexcept
 {
-	if constexpr ((::std::numeric_limits<flt>::digits) == 64 &&
-				  (::std::numeric_limits<flt>::max_exponent) == 16384)
+	if constexpr (::fast_io::details::print_floating_decimal_exact_supported<flt> &&
+				  ::std::numeric_limits<flt>::max_exponent == 16384)
 	{
 		static_assert(wide_decimal_capability_has_scalar_and_precise<flt>());
 		flt const values[]{
@@ -171,11 +181,6 @@ bool check_binary80_impl() noexcept
 		return check_all_characters(values);
 	}
 	return true;
-}
-
-bool check_binary80() noexcept
-{
-	return check_binary80_impl<long double>();
 }
 
 // This gate describes the compiler ABI needed to construct binary128 test
@@ -220,5 +225,5 @@ bool check_binary128() noexcept
 
 int main()
 {
-	return !(check_binary80() && check_binary128());
+	return !(check_wide_long_double<long double>() && check_binary128());
 }

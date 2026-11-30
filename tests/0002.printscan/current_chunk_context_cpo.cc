@@ -9,6 +9,7 @@
 
 #include <fast_io.h>
 
+#include "../scan_outcome.h"
 #include "scan_concept_support.h"
 
 namespace current_chunk_context_test
@@ -26,6 +27,7 @@ struct transactional_target
 	::std::array<char, 32u> value{};
 	::std::size_t size{};
 	::std::size_t current_chunk_commits{};
+	::std::size_t terminal_commits{};
 	::std::size_t context_calls{};
 };
 
@@ -120,6 +122,34 @@ scan_context_current_chunk_define(
 	}
 	++proxy.target->current_chunk_commits;
 	return {current + 1u, ::fast_io::parse_code::ok};
+}
+
+/** @brief Accepts complete words on a borrowed terminal span and delegates words starting with '?'. */
+inline constexpr char const *scan_context_try_terminal_define(
+	::fast_io::io_reserve_type_t<char, transactional_proxy>, char const *first, char const *last,
+	transactional_proxy &proxy) noexcept
+{
+	if (*first == '?')
+	{
+		return nullptr;
+	}
+	auto next{first};
+	while (next != last && *next != '|')
+	{
+		++next;
+	}
+	auto const size{static_cast<::std::size_t>(next - first)};
+	if (size > proxy.target->value.size())
+	{
+		return nullptr;
+	}
+	for (::std::size_t i{}; i != size; ++i)
+	{
+		proxy.target->value[i] = first[i];
+	}
+	proxy.target->size = size;
+	++proxy.target->terminal_commits;
+	return next == last ? next : next + 1;
 }
 
 inline constexpr ::std::size_t wide_storage_size{64u};
@@ -242,7 +272,7 @@ static_assert(::fast_io::details::scan_context_current_chunk_dispatch_available<
 static_assert(!::fast_io::details::scan_context_current_chunk_dispatch_available<
 			  ::scan_concept_harness::bounded_refill_source_ref, integer_proxy>);
 
-inline void test_generic_transactional_dispatch()
+inline void test_generic_transactional_dispatch() FAST_IO_TEST_THROWS
 {
 	using namespace ::current_chunk_context_test;
 
@@ -252,7 +282,7 @@ inline void test_generic_transactional_dispatch()
 	auto direct_ref{input_stream_ref_define(direct_source)};
 	assert(ibuffer_underflow(direct_ref));
 	transactional_target direct;
-	assert(::fast_io::io::scan<true>(direct_source, direct));
+	::fast_io::io::scan(direct_source, direct);
 	assert(equals(direct, "direct"));
 	assert(direct.current_chunk_commits == 1u && direct.context_calls == 0u);
 
@@ -262,12 +292,12 @@ inline void test_generic_transactional_dispatch()
 	auto split_ref{input_stream_ref_define(split_source)};
 	assert(ibuffer_underflow(split_ref));
 	transactional_target split;
-	assert(::fast_io::io::scan<true>(split_source, split));
+	::fast_io::io::scan(split_source, split);
 	assert(equals(split, "boundary"));
-	assert(split.current_chunk_commits == 0u && split.context_calls != 0u);
+	assert(split.current_chunk_commits == 0u && split.terminal_commits == 0u && split.context_calls != 0u);
 }
 
-inline void test_integer_fragmented_context_path()
+inline void test_integer_fragmented_context_path() FAST_IO_TEST_THROWS
 {
 	using namespace ::scan_concept_harness;
 	for (::std::size_t chunk_size{1u}; chunk_size <= refill_storage_size; ++chunk_size)
@@ -277,14 +307,14 @@ inline void test_integer_fragmented_context_path()
 		::std::int64_t minimum{};
 		::std::uint64_t zero{1u};
 		::std::uint64_t maximum{};
-		assert(::fast_io::io::scan<true>(source, minimum, zero, maximum));
+		::fast_io::io::scan(source, minimum, zero, maximum);
 		assert(minimum == (::std::numeric_limits<::std::int64_t>::min)());
 		assert(zero == 0u);
 		assert(maximum == (::std::numeric_limits<::std::uint64_t>::max)());
 	}
 }
 
-inline void test_integer_current_chunk_and_boundary_miss()
+inline void test_integer_current_chunk_and_boundary_miss() FAST_IO_TEST_THROWS
 {
 	using namespace ::current_chunk_context_test;
 
@@ -293,7 +323,7 @@ inline void test_integer_current_chunk_and_boundary_miss()
 	auto direct_ref{input_stream_ref_define(direct_source)};
 	assert(ibuffer_underflow(direct_ref));
 	::std::uint64_t direct{};
-	assert(::fast_io::io::scan<true>(direct_source, direct));
+	::fast_io::io::scan(direct_source, direct);
 	assert(direct == 123456789u);
 	assert(direct_source.current != direct_source.storage.data());
 
@@ -304,7 +334,7 @@ inline void test_integer_current_chunk_and_boundary_miss()
 	auto split_ref{input_stream_ref_define(split_source)};
 	assert(ibuffer_underflow(split_ref));
 	::std::uint64_t split{77u};
-	assert(::fast_io::io::scan<true>(split_source, split));
+	::fast_io::io::scan(split_source, split);
 	assert(split == 1234567890u);
 	assert(split_source.underflows >= 2u);
 
@@ -313,19 +343,36 @@ inline void test_integer_current_chunk_and_boundary_miss()
 	auto hexadecimal_ref{input_stream_ref_define(hexadecimal_source)};
 	assert(ibuffer_underflow(hexadecimal_ref));
 	::std::uint64_t hexadecimal{};
-	assert(::fast_io::io::scan<true>(
-		hexadecimal_source, ::fast_io::mnp::hex0x_get(hexadecimal)));
+	::fast_io::io::scan(
+		hexadecimal_source, ::fast_io::mnp::hex0x_get(hexadecimal));
 	assert(hexadecimal == (::std::numeric_limits<::std::uint64_t>::max)());
 }
 
-inline void test_terminal_integer_semantics()
+/** @brief A terminal word can consume the last byte. A declined transaction resumes from its original cursor. */
+inline void test_terminal_prefix() FAST_IO_TEST_THROWS
+{
+	using namespace ::current_chunk_context_test;
+	static_assert(::fast_io::terminal_prefix_context_scannable<char, transactional_proxy>);
+	::std::string_view text{"?fallback|last"};
+	::fast_io::ibuffer_view input{text};
+	transactional_target fallback{}, last{};
+	::fast_io::io::scan(input, fallback);
+	assert(equals(fallback, "?fallback"));
+	assert(fallback.terminal_commits == 0u && fallback.context_calls != 0u);
+	assert(input.curr_ptr == text.data() + 10);
+	::fast_io::io::scan(input, last);
+	assert(equals(last, "last"));
+	assert(last.terminal_commits == 1u && last.context_calls == 0u && input.curr_ptr == input.end_ptr);
+}
+
+inline void test_terminal_integer_semantics() FAST_IO_TEST_THROWS
 {
 	::std::string_view text{
 		"18446744073709551615 7 terminal-suffix-keeps-the-view-wide"};
 	::fast_io::ibuffer_view input{text};
 	::std::uint64_t maximum{};
 	::std::uint64_t seven{};
-	assert(::fast_io::io::scan<true>(input, maximum, seven));
+	::fast_io::io::scan(input, maximum, seven);
 	assert(maximum == (::std::numeric_limits<::std::uint64_t>::max)());
 	assert(seven == 7u);
 	assert(input.curr_ptr != input.end_ptr);
@@ -335,8 +382,17 @@ inline void test_terminal_integer_semantics()
 
 int main()
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
 	test_generic_transactional_dispatch();
+	test_terminal_prefix();
 	test_integer_fragmented_context_path();
 	test_integer_current_chunk_and_boundary_miss();
 	test_terminal_integer_semantics();
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

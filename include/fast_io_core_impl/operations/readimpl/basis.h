@@ -808,6 +808,10 @@ read_some_impl(instmtype &insm, typename instmtype::input_char_type *first, type
 				"an input mutex marker requires a complete, character-preserving, type-progressing unlocked protocol");
 		}
 	}
+	else if constexpr (::fast_io::operations::decay::defines::has_read_some_buffered_define<instmtype>)
+	{
+		return read_some_buffered_define(insm, first, last);
+	}
 	else
 	{
 		if constexpr (::fast_io::operations::decay::defines::has_ibuffer_basic_operations<instmtype>)

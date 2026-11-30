@@ -10,7 +10,7 @@ inline constexpr foo output_stream_ref_define(foo f) noexcept
 	return f;
 }
 
-inline void write(foo, char8_t const *first, char8_t const *last)
+inline void write_all_overflow_define(foo, char8_t const *first, char8_t const *last)
 {
 	char8_t val{};
 	auto diff{last - first};
@@ -18,7 +18,7 @@ inline void write(foo, char8_t const *first, char8_t const *last)
 	{
 		val ^= *first;
 	}
-	println(fast_io::u8out(), diff, " ", fast_io::mnp::dec(val));
+	println(fast_io::u8out(), diff, u8" ", fast_io::mnp::dec(val));
 }
 
 struct new_type

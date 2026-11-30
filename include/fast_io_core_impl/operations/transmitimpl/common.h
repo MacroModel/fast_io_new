@@ -870,11 +870,15 @@ inline constexpr decltype(auto) transmit_terminal_window_miss(Args &...args) thr
  * @details With rightward overlap, each write can change the next unread
  * block. Separate memmoves preserve that order without a temporary buffer.
  * All other layouts allow a single memmove. Keep the loop out of small-copy
- * callers so its registers and branches do not enter their hot path.
+ * callers so its branches do not enter their hot path. On x64 ELF, the
+ * preserving ABI also leaves the caller's live cursors in registers.
  */
 template <typename OutputChar, typename InputChar>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
+#endif
+#if defined(__ELF__) && defined(__x86_64__) && __has_cpp_attribute(clang::preserve_most)
+[[clang::preserve_most]]
 #endif
 inline void transmit_move_large_window(
 	OutputChar *destination, InputChar const *source, ::std::size_t count, ::std::size_t block) noexcept
@@ -893,6 +897,30 @@ inline void transmit_move_large_window(
 		} while (count > block);
 	}
 	::fast_io::freestanding::my_memmove(destination, source, count * sizeof(InputChar));
+}
+
+/**
+ * @brief Publishes completed blocks before the next bulk write exceeds a terminal put area.
+ * @details The caller has a positive requested extent larger than writable. With B the
+ * staging capacity, the result prefix is exactly floor(max(writable,0)/B) full blocks.
+ * The next write cannot fit and its terminal overflow contract publishes no bytes.
+ * Moving those complete blocks with the usual overlap ordering reproduces their payload.
+ */
+template <typename OutputChar, typename InputChar>
+#if __has_cpp_attribute(__gnu__::__noinline__) && __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__noinline__, __gnu__::__cold__]]
+#endif
+[[noreturn]] inline void transmit_terminal_put_overflow(OutputChar *destination, InputChar const *source,
+	::std::ptrdiff_t writable, ::std::size_t block) noexcept
+{
+	if (writable > 0)
+	{
+		auto const capacity{static_cast<::std::size_t>(writable)};
+		auto const prefix{capacity - capacity % block};
+		if (prefix != 0u)
+			transmit_move_large_window(destination, source, prefix, block);
+	}
+	::fast_io::fast_terminate();
 }
 
 /** @brief Selects completion, ordinary transfer, or a proved first-block EOF. */
@@ -971,10 +999,15 @@ inline constexpr transmit_terminal_window_result transmit_try_direct_terminal_wi
 
 	auto *destination{obuffer_curr(out)}, *destination_end{obuffer_end(out)};
 	// The selected count cannot exceed the nonnegative source ptrdiff_t.
-	if (::std::is_constant_evaluated() ||
-		destination_end - destination < static_cast<::std::ptrdiff_t>(count))
-	{
+	if (::std::is_constant_evaluated())
 		return Result::staging;
+	auto const writable{destination_end - destination};
+	if (writable < static_cast<::std::ptrdiff_t>(count))
+	{
+		if constexpr (!Exact && ::fast_io::terminal_put_area<Output> && transmit_exact_terminal_cursor<Bytes, Input>)
+			transmit_terminal_put_overflow(destination, first, writable, block);
+		else
+			return Result::staging;
 	}
 
 	auto const *last{first + count};

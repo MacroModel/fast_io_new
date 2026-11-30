@@ -994,11 +994,9 @@ inline void test_output_adapter_matrix()
 		require(physical_output.size() == record.encoded_size);
 		require_equal(
 			storage.data(), record.encoded.data(), record.encoded_size);
-		char const forbidden_write{'!'};
-		require(rejects_invalid_state([&] {
-			::fast_io::operations::write_all(
-				output, __builtin_addressof(forbidden_write),
-				__builtin_addressof(forbidden_write) + 1u);
+		require(rejects_invalid_state([&output] {
+			char const forbidden_write[]{'!'};
+			::fast_io::operations::write_all(output, forbidden_write, forbidden_write + 1u);
 		}));
 	}
 }

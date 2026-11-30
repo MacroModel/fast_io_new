@@ -1,17 +1,90 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
+#include <fast_io.h>
+#include <fast_io_unit/binary.h>
+#include <fast_io_format/format.h>
 #include <fast_io_freestanding.h>
+
+namespace
+{
+template <typename value_type>
+bool check_software_alias()
+#if defined(__HERBCEPTIONS__)
+	throws
+#endif
+{
+	using namespace ::fast_io;
+	if constexpr (::std::same_as<value_type, software_bfloat16>)
+	{
+		static_assert(!details::binary_io_native_available<value_type>);
+		constexpr auto sample{value_type::from_bits(0x3fa0u)};
+		constexpr auto negative_zero{value_type::from_bits(0x8000u)};
+		static_assert(static_cast<float>(sample) == 1.25f);
+		static_assert(static_cast<value_type>(static_cast<decimal64_dpd>(sample)).to_bits() == sample.to_bits());
+		static_assert(static_cast<value_type>(static_cast<decimal32_bid>(negative_zero)).to_bits() == 0x8000u);
+		static_assert(static_cast<value_type>(2).to_bits() == 0x4000u);
+		static_assert(static_cast<value_type>(1.00390625).to_bits() == 0x3f80u);
+
+		char buffer[96]{};
+		obuffer_view output{buffer, buffer + sizeof(buffer)};
+		::fast_io::print(output, sample, "|", mnp::hexfloat0x(sample));
+		if (::std::string_view{buffer, output.size()} != "1.25|0x1.4p+0" ||
+			fmt::concat_std<"{:.2f}|{:a}">(sample, sample) != "1.25|0x1.4p+0" ||
+			concat_std(mnp::exact_decimal(negative_zero)) != "-0" ||
+			to<value_type>("9e-41").to_bits() != 1u)
+		{
+			return false;
+		}
+
+		::std::string_view token{" 1.25 -0x0p+0"};
+		ibuffer_view input{token};
+		value_type decimal{}, hexadecimal{};
+		::fast_io::scan(input, decimal, mnp::hexfloat_get<false, true>(hexadecimal));
+		constexpr char midpoint[]{"1.00390625"};
+		auto rounded{sample};
+		auto field{mnp::rounding_get<mnp::floating_rounding::nearest_to_even>(rounded)};
+		auto const tag{io_reserve_type<char, decltype(field)>};
+		using state_type = typename decltype(scan_context_type(tag))::type;
+		state_type state{};
+		for (auto p{midpoint}; p != midpoint + sizeof(midpoint) - 1u; ++p)
+		{
+			auto const result{scan_context_define(tag, state, p, p + 1u, field)};
+			if (result.iter != p + 1u || result.code != parse_code::partial ||
+				rounded.to_bits() != sample.to_bits())
+			{
+				return false;
+			}
+		}
+		return decimal.to_bits() == sample.to_bits() && hexadecimal.to_bits() == 0x8000u &&
+			   scan_context_eof_define(tag, state, field) == parse_code::ok && rounded.to_bits() == 0x3f80u;
+	}
+	return true;
+}
+} // namespace
 
 int main()
 {
+#if defined(FAST_IO_FORCE_SOFTWARE_BFLOAT16) || defined(FAST_IO_DETAIL_I386_SOFTWARE_SHORT_FLOAT) || \
+	(!defined(FAST_IO_CLANG_HAS_BFLOAT16_TYPE) && !defined(__STDCPP_BFLOAT16_T__) && !defined(__BFLT16_MANT_DIG__))
+	static_assert(::std::same_as<::fast_io::bfloat16, ::fast_io::software_bfloat16>);
+#endif
+	if (!check_software_alias<::fast_io::bfloat16>())
+	{
+		return 7;
+	}
 	// GCC exposes the __bf16 type in C++20 before the standard bf16 literal
 	// suffix becomes available.  This guard tests precisely that vendor domain;
 	// other frontends and targets cannot name the type and therefore have no
 	// corresponding compile-time contract to exercise here.
-#if defined(__GNUC__) && !defined(__clang__) && defined(__BFLT16_MANT_DIG__)
+#if defined(__GNUC__) && !defined(__clang__) && defined(__BFLT16_MANT_DIG__) && \
+	!defined(FAST_IO_DETAIL_I386_SOFTWARE_SHORT_FLOAT)
 	static_assert(::fast_io::details::my_floating_point<__bf16>);
+#if !defined(FAST_IO_FORCE_SOFTWARE_BFLOAT16)
+	static_assert(::std::same_as<::fast_io::bfloat16, __bf16>);
+#endif
 	using namespace ::fast_io::mnp;
 	__bf16 value{static_cast<__bf16>(0.10009765625f)};
 	char buffer[128u];
@@ -52,6 +125,9 @@ int main()
 #if defined(FAST_IO_CLANG_HAS_BFLOAT16_TYPE) && defined(__clang__) && \
 	(defined(__x86_64__) || defined(_M_X64))
 	static_assert(sizeof(__bf16) == sizeof(::std::uint_least16_t));
+#if !defined(FAST_IO_FORCE_SOFTWARE_BFLOAT16)
+	static_assert(::std::same_as<::fast_io::bfloat16, __bf16>);
+#endif
 	static_assert(
 		::fast_io::details::print_floating_requires_object_field_capture<
 			__bf16>);

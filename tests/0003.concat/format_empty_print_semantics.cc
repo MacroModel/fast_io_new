@@ -376,7 +376,7 @@ int main()
 		return 2;
 	}
 	status = {};
-	if (::fast_io::details::panic_try_compiler_constant_pre_normalization<false>(
+	if (::fast_io::details::panic_try_compiler_constant_pre_normalization<false, decltype((status_sink))>(
 			status_sink) ||
 		status.output_references != 0u || status.status_calls != 0u)
 	{

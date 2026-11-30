@@ -61,7 +61,7 @@ Built-in common-interface cases are:
 
 - `print_pack_1`, `print_pack_8`, and `print_pack_32`;
 - `concat_pack_1`, `concat_pack_8`, and `concat_pack_32`;
-- `scan_scalar`, which enters through public `fast_io::io::scan<true>` and
+- `scan_scalar`, which enters through public `fast_io::io::scan` and
   instantiates the input/target state machine;
 - `transmit_all`, which instantiates an exact-count input-to-output transfer.
 
@@ -208,7 +208,7 @@ It accepts exactly one Clang driver rather than a compiler matrix.  The default
 is the currently provisioned explicit driver:
 
 ```text
-/Users/liyinan/Documents/MacroModel/tool-chain/tools/aarch64-apple-darwin-llvm/llvm/bin/clang++
+/path/to/aarch64-apple-darwin-llvm/bin/clang++
 ```
 
 Override it with `--compiler /absolute/path/to/clang++`.  The driver is resolved

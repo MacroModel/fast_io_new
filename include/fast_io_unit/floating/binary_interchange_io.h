@@ -730,6 +730,25 @@ constexpr parse_result<C const *> scan_contiguous_define(io_reserve_type_t<C, M>
 	return result;
 }
 
+/** @brief Relays the native borrowed-terminal transaction when the bridge provides it. */
+template <::std::integral C, details::binary_text_input M,
+	typename T = typename details::binary_input_policy<M>::value_type>
+	requires(details::binary_io_native_available<T> &&
+			 terminal_prefix_context_scannable<C, decltype(details::binary_native_input(
+				 ::std::declval<M>(), ::std::declval<details::binary_io_native<T::format> &>()))>)
+[[nodiscard]] inline constexpr C const *scan_context_try_terminal_define(
+	io_reserve_type_t<C, M>, C const *first, C const *last, M field) noexcept
+{
+	details::binary_io_native<T::format> value{};
+	auto bridge{details::binary_native_input(field, value)};
+	auto const next{scan_context_try_terminal_define(io_reserve_type<C, decltype(bridge)>, first, last, bridge)};
+	if (next)
+	{
+		details::binary_native_publish(field.reference, value, parse_code::ok);
+	}
+	return next;
+}
+
 /// @brief Relays the native decimal lexer's rewind count for a tentative special-token suffix.
 template <::std::integral C, details::binary_text_input M>
 	requires(details::binary_io_native_available<typename details::binary_input_policy<M>::value_type> &&

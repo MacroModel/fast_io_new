@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "../simd/x86_vector_width.h"
+
 /*
 This implementation requires the complete compile-target contract used by its
 instruction sequence: IFMA for 52-bit integer fused multiply-add, VBMI for the
@@ -8,7 +10,9 @@ the declarations and raw builtins from entering any weaker target; it is not a
 run-time CPUID dispatch.  SDE correctness and generated assembly were checked,
 but the archived virtualized host does not support a native throughput claim.
 */
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#if defined(FAST_IO_DETAIL_X86_VECTOR512) && defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && \
+	defined(__AVX512BW__) && defined(__AVX512VL__)
+#define FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 
 namespace fast_io::details::jeaiii
 {

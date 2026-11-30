@@ -339,7 +339,7 @@ int main()
 
 	operation_source scan_source;
 	scan_target target;
-	test_require(::fast_io::io::scan<true>(scan_source, target));
+	::fast_io::io::scan(scan_source, target);
 	test_require(target.value);
 	test_require(scan_source.state.scan_calls == 1u);
 	require_one_completed_lock(scan_source.state.lock);

@@ -10,6 +10,28 @@
 namespace
 {
 
+struct empty_alias_source
+{
+	unsigned *calls;
+};
+
+/// @brief Counts alias normalization even when both alternatives contribute zero characters.
+inline constexpr ::fast_io::io_null_t print_alias_define(::fast_io::io_alias_t, empty_alias_source source) noexcept
+{
+	++*source.calls;
+	return ::fast_io::io_null;
+}
+
+/// @brief Every argument passes through its alias CPO once, including an unselected empty arm.
+static_assert([] {
+	unsigned first{}, second{};
+	auto one{::fast_io::mnp::cond(false, empty_alias_source{&first})};
+	auto two{::fast_io::mnp::cond(true, empty_alias_source{&first}, empty_alias_source{&second})};
+	static_assert(::std::same_as<decltype(one), ::fast_io::io_null_t>);
+	static_assert(::std::same_as<decltype(two), ::fast_io::io_null_t>);
+	return first == 2u && second == 1u;
+}());
+
 struct alias_proxy
 {
 	char value{};

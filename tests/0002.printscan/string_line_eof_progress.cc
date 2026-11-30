@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include <fast_io.h>
+#include "../scan_outcome.h"
 #include <fast_io_dsal/string.h>
 
 namespace
@@ -18,10 +19,10 @@ void check_line_get_eof()
 		::fast_io::ibuffer_view input{source};
 		string_type line{"stale"};
 
-		assert(scan<true>(input, ::fast_io::mnp::line_get(line)));
+		scan(input, ::fast_io::mnp::line_get(line));
 		assert(line.size() == source.size());
 		assert((::std::string_view{line.data(), line.size()} == source));
-		assert(!scan<true>(input, ::fast_io::mnp::line_get(line)));
+		assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { scan(input, ::fast_io::mnp::line_get(line)); }));
 	}
 
 	{
@@ -29,9 +30,9 @@ void check_line_get_eof()
 		::fast_io::ibuffer_view input{source};
 		string_type line{"stale"};
 
-		assert(scan<true>(input, ::fast_io::mnp::line_get(line)));
+		scan(input, ::fast_io::mnp::line_get(line));
 		assert(line.empty());
-		assert(!scan<true>(input, ::fast_io::mnp::line_get(line)));
+		assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { scan(input, ::fast_io::mnp::line_get(line)); }));
 	}
 }
 
@@ -43,9 +44,9 @@ void check_strlike_line_get_eof()
 	::fast_io::ibuffer_view input{source};
 	::fast_io::string line{"stale"};
 
-	assert(scan<true>(input, ::fast_io::mnp::strlike_line_get(line)));
+	scan(input, ::fast_io::mnp::strlike_line_get(line));
 	assert((::std::string_view{line.data(), line.size()} == source));
-	assert(!scan<true>(input, ::fast_io::mnp::strlike_line_get(line)));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { scan(input, ::fast_io::mnp::strlike_line_get(line)); }));
 }
 
 } // namespace

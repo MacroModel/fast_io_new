@@ -61,12 +61,12 @@ extern "C" FAST_IO_PADDING_ABI_NOINLINE
 	::std::uint_least64_t &value)
 {
 	::fast_io::basic_ibuffer_view<char> input{first, last};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	return value ^
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 48u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 63u);
+		   (::std::uint_least64_t{1} << 63u);
 }
 #endif
 
@@ -76,7 +76,7 @@ extern "C" FAST_IO_PADDING_ABI_NOINLINE
 	char const *first, char const *last, double &value)
 {
 	::fast_io::basic_ibuffer_view<char> input{first, last};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	auto const fields{::fast_io::details::get_punned_result(value)};
 	return static_cast<::std::uint_least64_t>(fields.mantissa) ^
 		   (static_cast<::std::uint_least64_t>(fields.exponent) << 32u) ^
@@ -84,6 +84,6 @@ extern "C" FAST_IO_PADDING_ABI_NOINLINE
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 48u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 62u);
+		   (::std::uint_least64_t{1} << 62u);
 }
 #endif

@@ -17,18 +17,34 @@ object stores a single byte-oriented key schedule.
 
 Backend layout:
 	details::aes::* in aes_scalar.h is the portable constexpr software
-implementation. A target advertising x86 AES instructions can process
+implementation. A target advertising AES instructions can process
 independent runtime blocks with the same stored encryption key schedule.
 */
 
 #include "aes_scalar.h"
+#include "../details/target.h"
 
-#if defined(__AES__) && (defined(__x86_64__) || defined(__i386__)) && defined(__has_builtin)
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__AES__) && \
+	(defined(__x86_64__) || defined(__i386__)) && defined(__has_builtin)
 #if __has_builtin(__builtin_ia32_aesenc128) && __has_builtin(__builtin_ia32_aesenclast128) && \
 	__has_builtin(__builtin_ia32_aesdec128) && __has_builtin(__builtin_ia32_aesdeclast128) && __has_builtin(__builtin_ia32_aesimc128)
 #define FAST_IO_AES_CONTEXT_X86_ROUNDS
 #include "aes_x86.h"
 #endif
+#endif
+
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__aarch64__) && !defined(__AARCH64EB__) && defined(__ARM_FEATURE_AES) && \
+	(defined(__GNUC__) || defined(__clang__))
+#define FAST_IO_AES_CONTEXT_ARM_ROUNDS
+#include "aes_arm.h"
+#endif
+
+#if defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT)
+#include "aes_riscv.h"
+#endif
+
+#ifdef FAST_IO_DETAIL_CRYPTO_POWER
+#include "aes_power.h"
 #endif
 
 namespace fast_io
@@ -75,6 +91,16 @@ private:
 		{
 			return ::fast_io::details::aes::x86_aes_ctr_bulk<rounds>(round_keys, counter, source, destination, size);
 		}
+#elif defined(FAST_IO_AES_CONTEXT_ARM_ROUNDS)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::arm_aes_ctr_bulk<rounds>(round_keys, counter, source, destination, size);
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_POWER)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::power_aes_ctr_bulk<rounds>(round_keys, counter, source, destination, size);
+		}
 #endif
 		(void)counter;
 		(void)source;
@@ -91,6 +117,24 @@ public:
 		if (!::std::is_constant_evaluated())
 		{
 			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::x86_aes_sub_word>(key, round_keys);
+			return;
+		}
+#elif defined(FAST_IO_AES_CONTEXT_ARM_ROUNDS)
+		if (!::std::is_constant_evaluated())
+		{
+			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::arm_aes_sub_word>(key, round_keys);
+			return;
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT)
+		if (!::std::is_constant_evaluated())
+		{
+			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::riscv_aes_sub_word>(key, round_keys);
+			return;
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_POWER)
+		if (!::std::is_constant_evaluated())
+		{
+			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::power_aes_sub_word>(key, round_keys);
 			return;
 		}
 #endif
@@ -127,6 +171,21 @@ public:
 		{
 			return ::fast_io::details::aes::x86_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
 		}
+#elif defined(FAST_IO_AES_CONTEXT_ARM_ROUNDS)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::arm_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::riscv_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_POWER)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::power_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
+		}
 #endif
 		::fast_io::details::aes::encrypt<nk>(round_keys, from, nblocks, to);
 	}
@@ -140,6 +199,21 @@ public:
 		{
 			return ::fast_io::details::aes::x86_aes_blocks<rounds, true>(round_keys, from, nblocks, to);
 		}
+#elif defined(FAST_IO_AES_CONTEXT_ARM_ROUNDS)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::arm_aes_blocks<rounds, true>(round_keys, from, nblocks, to);
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::riscv_aes_blocks<rounds, true>(round_keys, from, nblocks, to);
+		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_POWER)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::power_aes_blocks<rounds, true>(round_keys, from, nblocks, to);
+		}
 #endif
 		::fast_io::details::aes::decrypt<nk>(round_keys, from, nblocks, to);
 	}
@@ -152,3 +226,4 @@ using aes256 = aes_ctx<32>;
 } // namespace fast_io
 
 #undef FAST_IO_AES_CONTEXT_X86_ROUNDS
+#undef FAST_IO_AES_CONTEXT_ARM_ROUNDS

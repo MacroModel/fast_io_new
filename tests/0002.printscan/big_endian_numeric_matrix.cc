@@ -120,6 +120,7 @@ template <::std::integral char_type>
 		return 1;
 	}
 
+#if !defined(FAST_IO_DISABLE_FLOATING_POINT)
 	double comma_value{};
 	auto comma_scanner{
 		::fast_io::manipulators::comma_decimal_get(comma_value)};
@@ -145,7 +146,23 @@ template <::std::integral char_type>
 				   infinity == 0.0
 			   ? 0
 			   : 4;
+#else
+	return 0;
+#endif
 }
+
+#if !defined(FAST_IO_DISABLE_FLOATING_POINT)
+template <typename printable_type, ::std::size_t extent>
+[[nodiscard]] bool check_float_print(
+	printable_type value, char8_t const (&expected)[extent]) noexcept
+{
+	auto printable{::fast_io::io_print_forward<char>(::fast_io::io_print_alias(value))};
+	constexpr auto tag{::fast_io::io_reserve_type<char, decltype(printable)>};
+	char storage[::fast_io::print_reserve_size(tag)]{};
+	auto const *const end{::fast_io::print_reserve_define(tag, storage, printable)};
+	return equal_ascii(storage, end, expected);
+}
+#endif
 
 template <::std::integral char_type>
 [[nodiscard]] int check_character_type() noexcept
@@ -175,6 +192,20 @@ template <::std::integral char_type>
 	{
 		return 4 + code;
 	}
+#if !defined(FAST_IO_DISABLE_FLOATING_POINT)
+	if constexpr (::std::same_as<char_type, char>)
+	{
+		if (!check_float_print((::std::numeric_limits<double>::min)(),
+							   u8"2.2250738585072014e-308") ||
+			!check_float_print(1.2345678901234567, u8"1.2345678901234567") ||
+			!check_float_print(1234567890.1234567, u8"1234567890.1234567") ||
+			!check_float_print(::fast_io::mnp::scientific<true>(1.2345678901234567),
+							   u8"1.2345678901234567E+00"))
+		{
+			return 9;
+		}
+	}
+#endif
 	return 0;
 }
 
@@ -182,6 +213,10 @@ template <::std::integral char_type>
 
 int main()
 {
+#if defined(FAST_IO_NUMERIC_MATRIX_CHAR_TYPE)
+	// A split image keeps each instantiation within a 16-bit target's address space.
+	return check_character_type<FAST_IO_NUMERIC_MATRIX_CHAR_TYPE>();
+#else
 	if (auto const code{check_character_type<char>()})
 	{
 		return code;
@@ -211,4 +246,5 @@ int main()
 		return 60 + code;
 	}
 	return 0;
+#endif
 }

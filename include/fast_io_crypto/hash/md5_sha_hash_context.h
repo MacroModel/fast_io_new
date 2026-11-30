@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "../details/target.h"
+
 namespace fast_io::details
 {
 
@@ -271,7 +273,8 @@ inline constexpr void hash_digest_to_byte_ptr_common(digest_value_type const *di
 {
 	constexpr ::std::size_t sz{digest_size / sizeof(digest_value_type)};
 	static_assert(sz != 0);
-#if (!defined(_MSC_VER) || defined(__clang__)) && (defined(__SSE4_2__) || defined(__wasm_simd128__))
+#if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && (!defined(_MSC_VER) || defined(__clang__)) && \
+	(defined(__SSE4_2__) || defined(__wasm_simd128__))
 	if constexpr (sz % 16u == 0)
 	{
 		hash_digest_to_byte_ptr_simd16_impl<end>(digest, sz, ptr);

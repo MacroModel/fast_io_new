@@ -1,0 +1,8 @@
+[Unit]
+Description=Memory budget for fast_io native builds and measurements
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=14G
+MemoryMax=16G
+MemorySwapMax=0

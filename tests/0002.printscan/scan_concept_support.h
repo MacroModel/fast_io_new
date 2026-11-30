@@ -13,6 +13,7 @@
 #define FAST_IO_SCAN_CONCEPT_HARNESS_RESTORE_FLOATING_MACRO
 #endif
 #include <fast_io.h>
+#include "../scan_outcome.h"
 #if defined(FAST_IO_SCAN_CONCEPT_HARNESS_RESTORE_FLOATING_MACRO)
 #undef FAST_IO_SCAN_CONCEPT_HARNESS_RESTORE_FLOATING_MACRO
 #undef FAST_IO_DISABLE_FLOATING_POINT
@@ -40,6 +41,14 @@ struct fixed_record_target
 	::std::array<char, extent> value{};
 	::std::size_t calls{};
 };
+
+/** @brief Reuses the synchronous fixed-record scanner on its exclusively borrowed lvalue target. */
+template <::std::size_t extent>
+inline constexpr auto async_scan_reuse_define(
+	::fast_io::io_reserve_type_t<char, fixed_record_target<extent>>) noexcept
+{
+	return ::fast_io::async::borrow_scan_target;
+}
 
 template <::std::size_t extent>
 inline constexpr fixed_record_proxy<extent>
@@ -266,6 +275,14 @@ struct literal_target
 	::std::size_t context_calls{};
 	::std::size_t commits{};
 };
+
+/** @brief Reuses the synchronous literal scanner while its caller-owned target remains exclusive. */
+template <bool contiguous_enabled>
+inline constexpr auto async_scan_reuse_define(
+	::fast_io::io_reserve_type_t<char, literal_target<contiguous_enabled>>) noexcept
+{
+	return ::fast_io::async::borrow_scan_target;
+}
 
 template <bool contiguous_enabled>
 inline constexpr literal_proxy<contiguous_enabled>
@@ -621,27 +638,27 @@ inline constexpr status_source_ref input_stream_unlocked_ref_define(locked_statu
 template <typename input_type, ::std::size_t extent, ::std::size_t count, ::std::size_t... indices>
 inline bool scan_fixed_pack_impl(
 	input_type &input, ::std::array<fixed_record_target<extent>, count> &targets,
-	::std::index_sequence<indices...>)
+	::std::index_sequence<indices...>) FAST_IO_TEST_THROWS
 {
-	return ::fast_io::io::scan<true>(input, targets[indices]...);
+	return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, targets[indices]...); });
 }
 
 template <typename input_type, ::std::size_t extent, ::std::size_t count>
 inline bool scan_fixed_pack(
-	input_type &input, ::std::array<fixed_record_target<extent>, count> &targets)
+	input_type &input, ::std::array<fixed_record_target<extent>, count> &targets) FAST_IO_TEST_THROWS
 {
 	return scan_fixed_pack_impl(input, targets, ::std::make_index_sequence<count>{});
 }
 
 template <typename source_type, ::std::size_t count, ::std::size_t... indices>
 inline bool scan_status_pack_impl(source_type &source, ::std::array<status_target, count> &targets,
-								  ::std::index_sequence<indices...>)
+								  ::std::index_sequence<indices...>) FAST_IO_TEST_THROWS
 {
-	return ::fast_io::io::scan<true>(source, targets[indices]...);
+	return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(source, targets[indices]...); });
 }
 
 template <typename source_type, ::std::size_t count>
-inline bool scan_status_pack(source_type &source, ::std::array<status_target, count> &targets)
+inline bool scan_status_pack(source_type &source, ::std::array<status_target, count> &targets) FAST_IO_TEST_THROWS
 {
 	return scan_status_pack_impl(source, targets, ::std::make_index_sequence<count>{});
 }

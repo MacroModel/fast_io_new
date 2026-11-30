@@ -126,19 +126,19 @@ class win32_registered_socket
 		}
 		if (wait_mode == win32_rio_wait::event)
 		{
-			return ::fast_io::win32::nt::NtWaitForSingleObject(signal.value, 0, nullptr) == 0u;
+			return ::fast_io::win32::nt::NtWaitForSingleObject(signal.handle, 0, nullptr) == 0u;
 		}
 		if (remove_notification != nullptr)
 		{
 			void *key{}, *operation{};
 			::fast_io::win32::nt::io_status_block result;
-			return remove_notification(signal.value, &key, &operation, &result, nullptr) == 0u &&
+			return remove_notification(signal.handle, &key, &operation, &result, nullptr) == 0u &&
 				key == this && operation == &notification_operation;
 		}
 		u32 bytes{};
 		::std::size_t key{};
 		::fast_io::win32::overlapped *operation{};
-		return ::fast_io::win32::GetQueuedCompletionStatus(signal.value, &bytes, &key, &operation, UINT32_MAX) != 0 &&
+		return ::fast_io::win32::GetQueuedCompletionStatus(signal.handle, &bytes, &key, &operation, UINT32_MAX) != 0 &&
 			key == reinterpret_cast<::std::uintptr_t>(this) && operation == &notification_operation;
 	}
 
@@ -232,7 +232,7 @@ class win32_registered_socket
 							auto &self{static_cast<socket_work &>(work)};
 							self.result = self.owner.finish(self.length);
 						};
-						context->submit_callback_event(*this, owner.signal.value);
+						context->submit_callback_event(*this, owner.signal.handle);
 						return true;
 					}
 					owner.notifications = false;
@@ -277,34 +277,34 @@ public:
 		::fast_io::async::details::win32_rio_notification notification{};
 		if (wait == win32_rio_wait::event)
 		{
-			auto const status{NtCreateEvent(&signal.value, 0x100002u, nullptr, event_type::SynchronizationEvent, 0)};
+			auto const status{NtCreateEvent(&signal.handle, 0x100002u, nullptr, event_type::SynchronizationEvent, 0)};
 			if (status != 0u)
 			{
 				::fast_io::throw_nt_error(status);
 			}
 			notification.type = 1u; // RIO_EVENT_COMPLETION
-			notification.event = {signal.value, 0};
+			notification.event = {signal.handle, 0};
 		}
 		else if (wait == win32_rio_wait::completion_port)
 		{
 			auto const &native{::fast_io::win32::nt::details::get_async_native_exports()};
 			if (native.create_completion != nullptr && native.remove_completion != nullptr &&
-				native.create_completion(&signal.value, 0x100003u, nullptr, 1u) == 0u)
+				native.create_completion(&signal.handle, 0x100003u, nullptr, 1u) == 0u)
 			{
 				remove_notification = native.remove_completion;
 			}
 			else
 			{
-				signal.value = ::fast_io::win32::CreateIoCompletionPort(reinterpret_cast<void *>(UINTPTR_MAX), nullptr, 0u, 1u);
-				if (signal.value == nullptr)
+				signal.handle = ::fast_io::win32::CreateIoCompletionPort(reinterpret_cast<void *>(UINTPTR_MAX), nullptr, 0u, 1u);
+				if (signal.handle == nullptr)
 				{
 					::fast_io::throw_win32_error();
 				}
 			}
 			notification.type = 2u; // RIO_IOCP_COMPLETION
-			notification.port = {signal.value, this, &notification_operation};
+			notification.port = {signal.handle, this, &notification_operation};
 		}
-		queue = api.create_queue(2u, signal.value == nullptr ? nullptr : &notification);
+		queue = api.create_queue(2u, signal.handle == nullptr ? nullptr : &notification);
 		if (queue == nullptr)
 		{
 			::fast_io::throw_win32_error(static_cast<u32>(WSAGetLastError()));

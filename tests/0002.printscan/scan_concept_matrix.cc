@@ -1,4 +1,5 @@
 #include <array>
+#include "../scan_outcome.h"
 #include <cassert>
 #include <cstddef>
 #include <string_view>
@@ -22,7 +23,7 @@ static_assert(!::fast_io::operations::decay::scan_owned_proxy_precise_prefix_ava
 	::fast_io::basic_ibuffer_view<char>, literal_proxy<false>, literal_proxy<false>>());
 
 template <::std::size_t count>
-inline void test_precise_pack()
+inline void test_precise_pack() FAST_IO_TEST_THROWS
 {
 	::std::array<char, count> input_storage{};
 	for (::std::size_t i{}; i != count; ++i)
@@ -40,7 +41,7 @@ inline void test_precise_pack()
 	}
 }
 
-inline void test_precise_and_reference_alias()
+inline void test_precise_and_reference_alias() FAST_IO_TEST_THROWS
 {
 	// Counts 1, 9, and 64 cover the scalar path, the first nontrivial pack, and a pack large enough to expose
 	// accidental recursive copying or quadratic template/run-time work.
@@ -51,17 +52,17 @@ inline void test_precise_and_reference_alias()
 	::std::string_view empty;
 	::fast_io::basic_ibuffer_view<char> empty_input(empty);
 	fixed_record_target<0u> zero;
-	assert(::fast_io::io::scan<true>(empty_input, zero));
+	::fast_io::io::scan(empty_input, zero);
 	assert(zero.calls == 1u);
 
 	::std::string_view one{"R"};
 	::fast_io::basic_ibuffer_view<char> one_input(one);
 	reference_alias_target target;
-	assert(::fast_io::io::scan<true>(one_input, target));
+	::fast_io::io::scan(one_input, target);
 	assert(target.value == 'R');
 }
 
-inline void test_terminal_parse_and_to_protocol()
+inline void test_terminal_parse_and_to_protocol() FAST_IO_TEST_THROWS
 {
 	char const delimited[]{'a', 'b', 'c', '|'};
 	literal_target<false> parsed;
@@ -131,12 +132,12 @@ inline void test_terminal_parse_and_to_protocol()
 	assert(referenced_value.value == 'T');
 }
 
-inline void test_terminal_and_refill_dispatch()
+inline void test_terminal_and_refill_dispatch() FAST_IO_TEST_THROWS
 {
 	::std::string_view terminal_text{"terminal|suffix"};
 	::fast_io::basic_ibuffer_view<char> terminal_input(terminal_text);
 	literal_target<true> terminal;
-	assert(::fast_io::io::scan<true>(terminal_input, terminal));
+	::fast_io::io::scan(terminal_input, terminal);
 	assert(literal_equals(terminal, "terminal"));
 	assert(terminal.contiguous_calls == 1u);
 	assert(terminal.context_calls == 0u);
@@ -148,7 +149,7 @@ inline void test_terminal_and_refill_dispatch()
 		bounded_refill_source source;
 		source.reset("cross-boundary|tail", chunk_size);
 		literal_target<true> hybrid;
-		assert(::fast_io::io::scan<true>(source, hybrid));
+		::fast_io::io::scan(source, hybrid);
 		assert(literal_equals(hybrid, "cross-boundary"));
 		// A contiguous scanner cannot prove that a refillable chunk is the complete token.  Context-only dispatch is
 		// therefore the safe composition even though this target also advertises the terminal fast path.
@@ -160,30 +161,32 @@ inline void test_terminal_and_refill_dispatch()
 	bounded_refill_source eof_source;
 	eof_source.reset("eof-terminated", 3u);
 	literal_target<false> eof_target;
-	assert(::fast_io::io::scan<true>(eof_source, eof_target));
+	::fast_io::io::scan(eof_source, eof_target);
 	assert(literal_equals(eof_target, "eof-terminated"));
 	assert(eof_target.commits == 1u);
 
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	bounded_refill_source empty_source;
 	empty_source.reset({}, 2u);
 	literal_target<false> empty_target;
-	assert(!::fast_io::io::scan<true>(empty_source, empty_target));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(empty_source, empty_target); }));
 	assert(empty_target.commits == 0u);
 
 	bounded_refill_source short_precise_source;
 	short_precise_source.reset("XY", 1u);
 	fixed_record_target<4u> short_precise;
-	assert(!::fast_io::io::scan<true>(short_precise_source, short_precise));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(short_precise_source, short_precise); }));
 	assert(short_precise.calls == 0u);
+#endif
 }
 
-inline void test_mixed_and_context_packs()
+inline void test_mixed_and_context_packs() FAST_IO_TEST_THROWS
 {
 	bounded_refill_source mixed_source;
 	mixed_source.reset("HEADbody|", 3u);
 	fixed_record_target<4u> header;
 	literal_target<false> body;
-	assert(::fast_io::io::scan<true>(mixed_source, header, body));
+	::fast_io::io::scan(mixed_source, header, body);
 	assert((header.value == ::std::array<char, 4u>{'H', 'E', 'A', 'D'}));
 	assert(literal_equals(body, "body"));
 
@@ -191,7 +194,7 @@ inline void test_mixed_and_context_packs()
 	context_source.reset("first|second|", 2u);
 	literal_target<false> first;
 	literal_target<false> second;
-	assert(::fast_io::io::scan<true>(context_source, first, second));
+	::fast_io::io::scan(context_source, first, second);
 	assert(literal_equals(first, "first"));
 	assert(literal_equals(second, "second"));
 	assert(first.commits == 1u && second.commits == 1u);
@@ -200,13 +203,13 @@ inline void test_mixed_and_context_packs()
 	::fast_io::basic_ibuffer_view<char> terminal_pack_input(terminal_pack_text);
 	literal_target<true> left;
 	literal_target<true> right;
-	assert(::fast_io::io::scan<true>(terminal_pack_input, left, right));
+	::fast_io::io::scan(terminal_pack_input, left, right);
 	assert(literal_equals(left, "left"));
 	assert(literal_equals(right, "right"));
 	assert(left.contiguous_calls == 1u && right.contiguous_calls == 1u);
 }
 
-inline void test_status_and_mutex_composition()
+inline void test_status_and_mutex_composition() FAST_IO_TEST_THROWS
 {
 	static_assert(::fast_io::operations::decay::defines::has_status_scan_define<status_source_ref, status_proxy &>);
 	static_assert(!::fast_io::operations::decay::defines::has_status_scan_define<status_source_ref, int &>);
@@ -239,9 +242,17 @@ inline void test_status_and_mutex_composition()
 
 int main()
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
 	test_precise_and_reference_alias();
 	test_terminal_parse_and_to_protocol();
 	test_terminal_and_refill_dispatch();
 	test_mixed_and_context_packs();
 	test_status_and_mutex_composition();
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

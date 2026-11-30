@@ -186,11 +186,33 @@ the common grammar at the correct cursor.
 #endif
 }
 
+/** @brief Checks adjacent decimals on both sides of a binary16 subnormal midpoint and both tie parities. */
+[[nodiscard]] bool check_binary16_midpoints() noexcept
+{
+#if defined(__FLT16_MANT_DIG__) && __FLT16_MANT_DIG__ == 11 && defined(__FLT16_MAX_EXP__) && __FLT16_MAX_EXP__ == 16
+	auto check = []<std::size_t N>(char const (&token)[N], unsigned bits, std::errc expected) {
+		_Float16 value{};
+		auto const result{fast_io::from_chars(token, token + N - 1u, value)};
+		// The status reports a nonzero decimal rounded to zero. On success inspect every bit.
+		return result.ptr == token + N - 1u && result.ec == expected &&
+			   (expected != std::errc{} || std::bit_cast<std::uint16_t>(value) == bits);
+	};
+	return check("298023223876953124e-25", 0u, std::errc::result_out_of_range) &&
+		   check("298023223876953125e-25", 0u, std::errc::result_out_of_range) &&
+		   check("-2980232238769531250e-26", 0x8000u, std::errc::result_out_of_range) &&
+		   check("298023223876953126e-25", 1u, {}) &&
+		   check("894069671630859375e-25", 2u, {}) &&
+		   check("-1490116119384765625e-25", 0x8002u, {});
+#else
+	return true;
+#endif
+}
+
 } // namespace
 
 int main()
 {
 	return !(check_scalar_peel_boundaries() &&
 			 check_transactional_prefix_delegation() &&
-			 check_extended_ieee_exponent_metadata());
+			 check_extended_ieee_exponent_metadata() && check_binary16_midpoints());
 }

@@ -109,9 +109,11 @@ int main()
 		}
 		print(fast_io::u8c_stdout(), rounds, u8"/", correct_rounds, u8": Romaji of ", fast_io::mnp::os_c_str(s),
 			  u8" is??\n");
-		if (!scan<true>(fast_io::u8c_stdin(), buffer))
+		try { scan(fast_io::u8c_stdin(), buffer); }
+		catch (fast_io::error error)
 		{
-			break;
+			if (error == fast_io::parse_code::end_of_file) break;
+			throw;
 		}
 		bool correct{};
 		if (buffer == std::u8string_view(romaji[correct_pos]))

@@ -1500,6 +1500,23 @@ to_chars_floating_standard_shortest_da_ascii(
 				nearest_to_even>()};
 	auto const fields{
 		::fast_io::details::to_chars_floating_capture_fields(value)};
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
+	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
+	if constexpr (trait::mbits == 23u)
+	{
+		if (fields.exponent - 118u <= 24u && fields.mantissa)
+		{
+			return {::fast_io::details::da::print_ascii_binary32_shortest_fixed<false, false, false>(
+				first, fields.mantissa, fields.exponent, fields.sign != 0u), {}};
+		}
+		if (!fields.exponent && fields.mantissa)
+		{
+			return {::fast_io::details::print_rsvflt_binary32_subnormal_shortest<flags, floating_type>(
+				first, fields.mantissa, fields.sign != 0u), {}};
+		}
+	}
+#endif
 
 	if (!::fast_io::details::
 			to_chars_floating_fields_require_exact_fixed_arbitration<
@@ -1745,152 +1762,56 @@ to_chars_floating_standard_shortest(
 			first, last, value);
 }
 
-template <::fast_io::manipulators::floating_rounding rounding,
-		  ::fast_io::details::my_floating_point T,
-		  ::fast_io::details::character char_type>
-#if __has_cpp_attribute(__gnu__::__cold__)
-[[__gnu__::__cold__]]
-#endif
+/**
+ * @brief Writes the shortest normalized hexadecimal spelling of a nonzero subnormal.
+ * @details The highest set bit becomes the leading one. Align the remaining
+ *          bits once to an integral number of nibbles, then remove complete
+ *          trailing zero nibbles. The normalized exponent is the old binary
+ *          quantum plus the index of the highest set bit. A length check
+ *          covers the exact spelling before the first store.
+ */
+template <typename T, ::fast_io::details::character Char>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
 #endif
-inline constexpr ::fast_io::basic_to_chars_result<char_type>
-to_chars_floating_subnormal_hex(
-	char_type *first, char_type *last, T value) noexcept
+inline constexpr ::fast_io::basic_to_chars_result<Char> to_chars_floating_subnormal_hex(
+	Char *first, Char *last, typename ::fast_io::details::iec559_traits<T>::mantissa_type mantissa,
+	bool negative) noexcept
 {
-	(void)rounding; // An exact radix-16 expansion has no rounding decision.
-	using floating_type = ::std::remove_cv_t<T>;
-	using trait = ::fast_io::details::iec559_traits<floating_type>;
+	using trait = ::fast_io::details::iec559_traits<T>;
 	using mantissa_type = typename trait::mantissa_type;
-	auto const fields{
-		::fast_io::details::to_chars_floating_capture_fields(value)};
-	auto mantissa{fields.mantissa};
-
-	::std::uint_least32_t highest_bit{};
-	/*
-	This helper is called only for exponent==0 and mantissa!=0.  Repeated
-	division by two therefore terminates with probe==1, and the iteration count
-	is exactly floor(log2(mantissa)).  That bit becomes the explicit leading
-	hexadecimal `1` of the normalized subnormal spelling.
-	*/
-	for (auto probe{mantissa}; 1u < probe; probe >>= 1u)
+	auto const highest{static_cast<unsigned>(scan_hexfloat_bit_width(mantissa) - 1)};
+	auto const removed{static_cast<mantissa_type>(mantissa_type{1u} << highest)};
+	auto const padding{(0u - highest) & 3u};
+	auto fraction{static_cast<mantissa_type>((mantissa ^ removed) << padding)};
+	::std::size_t fractional_digits{};
+	if (fraction)
 	{
-		++highest_bit;
+		auto const omitted{static_cast<unsigned>(my_countr_zero_unchecked(fraction)) / 4u};
+		fractional_digits = (highest + padding) / 4u - omitted;
+		fraction = static_cast<mantissa_type>(fraction >> (4u * omitted));
 	}
-	auto fractional_digits{
-		static_cast<::std::uint_least32_t>((highest_bit + 3u) / 4u)};
-	/*
-	After removing the leading bit, ceil(highest_bit/4) nibbles cover every
-	remaining lower bit.  The lambda aligns nibble `index` immediately below
-	the leading bit; its two shift branches are the algebraic cases for a
-	nonnegative or negative alignment distance.
-	*/
-	auto const nibble_at = [mantissa, highest_bit](
-							 ::std::uint_least32_t index) constexpr noexcept
-	{
-		auto const right_position{
-			static_cast<::std::int_least32_t>(highest_bit) -
-			static_cast<::std::int_least32_t>(4u * (index + 1u))};
-		if (0 <= right_position)
-		{
-			/*
-			A nonnegative position selects bits [r,r+3] by a right shift and
-			mask.  Since r<=highest_bit<the carrier width, the shift is defined.
-			*/
-			return static_cast<::std::uint_least32_t>(
-				(mantissa >> static_cast<unsigned>(right_position)) &
-				static_cast<mantissa_type>(0xfu));
-		}
-		/*
-		For a negative position, at most three zero bits must be appended on
-		the right to complete the final nibble.  Left-shifting by that amount
-		and masking is exactly the same four-bit window, with no significant
-		bit shifted beyond the carrier because this is the terminal partial
-		nibble.
-		*/
-		return static_cast<::std::uint_least32_t>(
-			(mantissa << static_cast<unsigned>(-right_position)) &
-			static_cast<mantissa_type>(0xfu));
-	};
-	while (fractional_digits &&
-		   nibble_at(fractional_digits - 1u) == 0u)
-	{
-		/*
-		Removing a terminal zero nibble multiplies the written fractional
-		coefficient by 16 while reducing its radix scale by 16, so the value is
-		unchanged.  The loop stops at the last nonzero nibble and thus proves
-		shortest hexadecimal fractional length.
-		*/
-		--fractional_digits;
-	}
-
-	/*
-	The largest supported exact spelling is binary128:
-	sign + "1." + 28 hexadecimal digits + "p-" + 5 exponent digits.
-	Sixty-four code units therefore cover every admitted type independently of
-	the destination character width.
-	*/
-	char_type buffer[64]{};
-	auto iter{buffer};
-	if (fields.sign)
-	{
-		/*
-		The magnitude derivation is sign-independent; prefixing `-` is the
-		exact multiplication by -1 and preserves negative subnormals.
-		*/
-		*iter++ = ::fast_io::char_literal_v<u8'-', char_type>;
-	}
-	*iter++ = ::fast_io::char_literal_v<u8'1', char_type>;
-	if (fractional_digits)
-	{
-		/*
-		A radix point is necessary iff at least one nonzero fractional nibble
-		remains.  Omitting both for an exact power of two yields the shorter
-		equivalent spelling `1pE`.
-		*/
-		*iter++ = ::fast_io::char_literal_v<u8'.', char_type>;
-		for (::std::uint_least32_t index{};
-			 index != fractional_digits; ++index)
-		{
-			*iter++ =
-				::fast_io::details::charliteralofnumber<char_type, false>(
-					static_cast<char8_t>(nibble_at(index)));
-		}
-	}
-	*iter++ = ::fast_io::char_literal_v<u8'p', char_type>;
 	constexpr auto bias{static_cast<::std::int_least32_t>(
-		(static_cast<::std::uint_least32_t>(1u)
-		 << (trait::ebits - 1u)) -
-		1u)};
-	auto const exponent{static_cast<::std::int_least32_t>(
-		1 - bias - static_cast<::std::int_least32_t>(trait::mbits) +
-		static_cast<::std::int_least32_t>(highest_bit))};
-	/*
-	A subnormal is mantissa*2^(1-bias-mbits).  Factoring its highest set bit
-	into the written leading one adds `highest_bit` to the exponent, giving the
-	expression above exactly.
-	*/
-	iter = ::fast_io::details::with_sign_prt_rsv_exponent_hex_impl<
-		trait::e2hexdigits>(iter, exponent);
-	auto const size{static_cast<::std::size_t>(iter - buffer)};
+		(::std::uint_least32_t{1u} << (trait::ebits - 1u)) - 1u)};
+	auto const exponent{1 - bias - static_cast<::std::int_least32_t>(trait::mbits) +
+		static_cast<::std::int_least32_t>(highest)};
+	auto const size{1u + static_cast<unsigned>(negative) +
+		(fractional_digits ? 1u + fractional_digits : 0u) +
+		floating_precise_hex_exponent_size(exponent)};
 	if (static_cast<::std::size_t>(last - first) < size)
 	{
-		/*
-		All construction occurred in local storage, so an insufficient
-		destination has not been touched.  Returning `last` satisfies the
-		to_chars failure cursor contract.
-		*/
 		return {last, ::fast_io::charconv_errc::value_too_large};
 	}
-	/*
-	The preceding inequality proves [first,first+size) is inside the caller's
-	range.  This scalar copy writes exactly that interval and no SIMD slack.
-	*/
-	for (::std::size_t index{}; index != size; ++index)
+	auto out{print_rsv_fp_sign_impl<false>(first, negative)};
+	*out++ = ::fast_io::char_literal_v<u8'1', Char>;
+	if (fractional_digits)
 	{
-		first[index] = buffer[index];
+		*out++ = ::fast_io::char_literal_v<u8'.', Char>;
+		out += fractional_digits;
+		print_rsvhexfloat_mantissa_fixed_impl<false>(out, fraction, fractional_digits);
 	}
-	return {first + size, {}};
+	*out++ = ::fast_io::char_literal_v<u8'p', Char>;
+	return {with_sign_prt_rsv_exponent_hex_impl<trait::e2hexdigits>(out, exponent), {}};
 }
 
 template <::fast_io::manipulators::floating_rounding rounding,
@@ -1909,8 +1830,8 @@ to_chars_floating_standard_hex(
 		formatter's `0.xxxp(min_normal_exp)` form.  The predicate excludes zero
 		and all normal/special encodings exactly by their IEC fields.
 		*/
-		return ::fast_io::details::to_chars_floating_subnormal_hex<
-			rounding>(first, last, value);
+		return ::fast_io::details::to_chars_floating_subnormal_hex<T>(
+			first, last, fields.mantissa, fields.sign);
 	}
 	/*
 	Normal values, signed zero, infinity, and NaN already use the charconv

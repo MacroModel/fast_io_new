@@ -1,6 +1,7 @@
 #include <cassert>
 #include <string_view>
 
+#include "../scan_outcome.h"
 #include "scan_concept_support.h"
 
 namespace
@@ -35,7 +36,7 @@ static_assert(4u <=
 	::fast_io::details::scan_precise_inline_staging_capacity<char, inline_stack_policy>());
 
 template <typename stack_policy>
-inline void test_refill_staging_policy()
+inline void test_refill_staging_policy() FAST_IO_TEST_THROWS
 {
 	::scan_concept_harness::bounded_refill_source source;
 	source.reset("ABCD", 1u);
@@ -54,6 +55,10 @@ inline void test_refill_staging_policy()
 
 int main()
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
 	// Exercise both policy-specialized scalar dispatchers. The one-character refill guarantees that neither case can
 	// use the direct current-chunk path, so execution reaches the policy-dependent staging specialization above.
 	test_refill_staging_policy<disabled_stack_policy>();
@@ -69,4 +74,8 @@ int main()
 	assert(::fast_io::operations::decay::scan_freestanding_decay<disabled_stack_policy>(
 		input_stream_ref_define(source), first_proxy, second_proxy));
 	assert(first.calls == 1u && second.calls == 1u);
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

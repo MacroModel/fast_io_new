@@ -31,11 +31,11 @@ inline constexpr char_type *uprsv_hex_handle8_impl(char_type *iter, ::std::uint_
 			else
 			{
 				::std::uint_least32_t const f0{static_cast<::std::uint_least32_t>(first4 >> 8)};
-				::std::uint_least32_t const f2{static_cast<::std::uint_least32_t>(f0 & mask8)};
+				::std::uint_least32_t const f2{static_cast<::std::uint_least32_t>(first4 & mask8)};
 				bool const lessthan16{f0 < static_cast<::std::uint_least32_t>(0x10)};
 				::fast_io::details::intrinsics::typed_memcpy(iter, digitstb + lessthan16 + (f0 << 1), tocopybytes);
 				iter += 1 + (!lessthan16);
-				::fast_io::details::intrinsics::typed_memcpy(iter, digitstb + f2, tocopybytes);
+				::fast_io::details::intrinsics::typed_memcpy(iter, digitstb + (f2 << 1), tocopybytes);
 				iter += 2;
 			}
 		}

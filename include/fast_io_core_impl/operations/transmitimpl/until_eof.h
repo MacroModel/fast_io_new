@@ -314,14 +314,21 @@ inline constexpr bool has_transmit_count_candidate = [] {
 template <bool Bytes,bool Exact,typename I,typename O>
 constexpr auto prepare_counted_transcode(I &&in,O &&out) noexcept
 {
-	using In = ::std::remove_cvref_t<decltype(operations::input_stream_ref(in))>;
-	using Out = ::std::remove_cvref_t<decltype(operations::output_stream_ref(out))>;
-	constexpr bool same_domain = !Bytes ||
-		(::std::same_as<typename In::input_char_type,typename Out::output_char_type> &&
-		transcode_window_compatible<::std::byte,typename In::input_char_type,In> &&
-		transcode_window_compatible<::std::byte,typename Out::output_char_type,Out>);
-	return prepare_transcode_transfer<true,same_domain && !has_transmit_count_candidate<Bytes,Exact,Out,In>>(
-		::std::forward<I>(in),::std::forward<O>(out));
+	constexpr bool eligible = [] {
+		if constexpr (!projectable_transcode_stage<true,I> && !projectable_transcode_stage<false,O>)
+			return false;
+		else
+		{
+			using In = ::std::remove_cvref_t<decltype(operations::input_stream_ref(::std::declval<I &>()))>;
+			using Out = ::std::remove_cvref_t<decltype(operations::output_stream_ref(::std::declval<O &>()))>;
+			if constexpr (Bytes && !(::std::same_as<typename In::input_char_type,typename Out::output_char_type> &&
+				transcode_window_compatible<::std::byte,typename In::input_char_type,In> &&
+				transcode_window_compatible<::std::byte,typename Out::output_char_type,Out>))
+				return false;
+			else return !has_transmit_count_candidate<Bytes,Exact,Out,In>;
+		}
+	}();
+	return prepare_transcode_transfer<true,eligible>(::std::forward<I>(in),::std::forward<O>(out));
 }
 }
 

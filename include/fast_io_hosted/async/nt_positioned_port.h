@@ -37,20 +37,20 @@ class nt_positioned_port
 
 		nt_positioned_handle candidate;
 		constexpr nt_read_status access{0x100003u}; // SYNCHRONIZE | IO_COMPLETION_QUERY_STATE | IO_COMPLETION_MODIFY_STATE
-		if (api.create_completion(&candidate.value, access, nullptr, 1u) != 0u)
+		if (api.create_completion(&candidate.handle, access, nullptr, 1u) != 0u)
 		{
 			return false;
 		}
 		struct association
 		{
 			void *port, *key;
-		} target{candidate.value, this};
+		} target{candidate.handle, this};
 		block result;
 		if (NtSetInformationFile(file, &result, &target, sizeof(target), file_information_class::FileCompletionInformation) != 0u)
 		{
 			return false;
 		}
-		port.value = ::std::exchange(candidate.value, nullptr);
+		port.handle = ::std::exchange(candidate.handle, nullptr);
 		native = &api;
 
 		nt_read_status flags{3u}; // FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE
@@ -62,8 +62,8 @@ class nt_positioned_port
 	bool open_win32(void *file) noexcept
 	{
 		using namespace ::fast_io::win32;
-		port.value = CreateIoCompletionPort(file, nullptr, reinterpret_cast<::std::uintptr_t>(this), 1u);
-		if (port.value == nullptr)
+		port.handle = CreateIoCompletionPort(file, nullptr, reinterpret_cast<::std::uintptr_t>(this), 1u);
+		if (port.handle == nullptr)
 		{
 			return false;
 		}
@@ -107,8 +107,8 @@ class nt_positioned_port
 		{
 			nt_read_status removed{1u};
 			auto const result{native->remove_completion_ex != nullptr
-								  ? native->remove_completion_ex(port.value, packets, pending, &removed, nullptr, 0u)
-								  : native->remove_completion(port.value, &packets[0].key, &packets[0].context, &packets[0].result, nullptr)};
+								  ? native->remove_completion_ex(port.handle, packets, pending, &removed, nullptr, 0u)
+								  : native->remove_completion(port.handle, &packets[0].key, &packets[0].context, &packets[0].result, nullptr)};
 			if (result != 0u || removed == 0u || pending < removed) [[unlikely]]
 			{
 				::fast_io::fast_terminate();
@@ -176,7 +176,7 @@ class nt_positioned_port
 			{
 				overlapped_entry entries[nt_positioned_batch_capacity];
 				nt_read_status removed{};
-				if (get_many(port.value, entries, pending, &removed, UINT32_MAX, 0) == 0 || removed == 0u || pending < removed) [[unlikely]]
+				if (get_many(port.handle, entries, pending, &removed, UINT32_MAX, 0) == 0 || removed == 0u || pending < removed) [[unlikely]]
 				{
 					::fast_io::fast_terminate();
 				}
@@ -191,7 +191,7 @@ class nt_positioned_port
 				nt_read_status bytes{};
 				::std::size_t key{};
 				overlapped *operation{};
-				GetQueuedCompletionStatus(port.value, &bytes, &key, &operation, UINT32_MAX);
+				GetQueuedCompletionStatus(port.handle, &bytes, &key, &operation, UINT32_MAX);
 				retire(key, operation, bytes);
 				--pending;
 			}
@@ -203,7 +203,7 @@ public:
 	{
 		if (tried)
 		{
-			return port.value != nullptr;
+			return port.handle != nullptr;
 		}
 		tried = true;
 		return open_native(file) || open_win32(file);

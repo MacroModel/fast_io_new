@@ -549,6 +549,19 @@ floating_precise_prepare_wide_window_metadata(
 			1 - bias - static_cast<::std::int_least32_t>(trait::mbits);
 	}
 	::fast_io::details::exact_precision_compact_window_decimal decimal{};
+	if (::fast_io::details::exact_precision_uses_small_wide_fixed(format, precision_mode, precision))
+	{
+		auto const coefficient{::fast_io::details::exact_precision_compute_wide_small_fixed(
+			significand, binary_exponent, precision, rounding, negative,
+			precision_mode == ::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero)};
+		if (coefficient.success)
+		{
+			decimal.size = ::fast_io::details::exact_precision_wide_write_small_coefficient(
+				decimal.digits, coefficient.value);
+			decimal.exponent = coefficient.exponent;
+			return {floating_precise_make_decimal_metadata<true>(decimal), decimal.size, true};
+		}
+	}
 	::std::size_t significant{};
 	if (!::fast_io::details::exact_precision_wide_prepare(
 			decimal.digits, decimal.size, decimal.exponent, significant,
@@ -1632,7 +1645,9 @@ floating_precise_prepare_full_exact_metadata(
 	::std::uint_least32_t exponent, ::std::size_t precision,
 	::std::int_least32_t fixed_keep, bool fractional_grid, bool negative) noexcept
 {
-	auto decimal{::fast_io::details::exact_precision_from_binary<flt>(mantissa, exponent)};
+	auto const limit{!fractional_grid && 0 < fixed_keep
+		? static_cast<::std::size_t>(fixed_keep) : static_cast<::std::size_t>(SIZE_MAX)};
+	auto decimal{::fast_io::details::exact_precision_decimal_for_rounding<flt>(mantissa, exponent, precision, limit)};
 	auto keep{fixed_keep};
 	if (fractional_grid)
 	{

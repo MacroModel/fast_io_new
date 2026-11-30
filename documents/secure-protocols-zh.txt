@@ -1,0 +1,190 @@
+fast_io_new 的协议会话、认证记录与异步观察点
+========================================
+
+一　把哪一种能力放在哪一层
+
+普通转码器的 process 消费一个有界输入区间，产生一个有界输出区间。字符集转换、换行转换和已经取到完整记录的密码算法都可以沿用这个契约。TLS 握手还需要表达另一件事。应用层正在写，协议机却需要先从对端读；应用层正在读，协议机也可能先产生必须发给对端的控制数据。
+
+fast_io_protocol.h 提供 freestanding C++20 的 duplex_protocol_engine 概念。provider 通过 ADL 提供 protocol_step_define、输入窗口及其 commit、输出窗口及其 consume。会话持有协议状态和密文窗口，调度器只借用当前窗口。协议层、调度层均可替换。普通转码器不需要实现双工握手。
+
+构造表达式仍然是一棵树。运行中的一次会话操作是一张有反馈的图。例如同一次应用写可产生下面的轨迹。
+
+    开始写 → 发握手片段 → 等待读 → 发握手片段 → 等待读 → 发应用数据 → 完成
+
+每发生一次传输就生成新的事件。同一层可以重复出现，次数取决于协商、实际分片和背压。把某次运行的各事件按发生次数展开，就能描述该次运行中每个前置条件。两个不同连接之间保留各自的依赖。一个 TLS 连接共享一套协议状态，同时只有一个在途操作，外部跨线程使用需要串行化。
+
+二　同步、协程和多点观察
+
+basic_protocol_session<Engine>::start 接受 handshake、read、write、close_write 或 shutdown。应用区间在操作完成之前必须有效，写区间内容必须稳定。poll() 只处理本地协议状态，返回 receive、send、complete 或 failed。send 和 receive 的 size 表示当前连续窗口中的密文字节数，complete 的 size 表示已交付的应用字节数。failed 带 fast_io::error。重复 poll 同一个未提交的边会看到同一个窗口。
+
+传输层实际交付 n 字节后调用 commit(n)。短写保留剩余后缀，短读只提交收到的前缀。遇到 would-block，调度器保留该窗口等待就绪；零字节读是物理 EOF。只要还有待发控制数据，驱动就先发出去，再等待对端或返回应用结果。若中途放弃一个未完成的操作，会话进入失败状态，避免以已经分歧的协议状态重试。已提交给异步设备的缓冲区必须保持有效，直到相应完成通知被收取。
+
+支持协程的编译器在包含 fast_io_tls.h 时也会得到其异步定制。fast_io_protocol_async.h 把同一组边接到 fast_io 现有的协程后端。一个应用层读写借用一个驱动协程，多个实际 I/O 完成可依次恢复它。若 provider 在本地就能完成，驱动直接返回。每个状态转换都建立线程或新协程没有必要。底层设备提供异步字节完成，且写入后对端可见时，print 和 transmit 选择组合协程。需要另外 flush 的缓冲传输仍由同步会话驱动显式刷新；现有高层异步策略可以使用其已有的回退路径。通用 scan 继续使用已有扫描器和输入缓冲策略。
+
+TLS 的握手、应用记录处理和实际传输可以各自在进入工作时发布开始点。协商已经完成的会话可跳过本次握手。会话等待 WANT_READ 或 WANT_WRITE 的次数随对端响应而变。认证和资源释放另有完成语义，开始时仍须保留缓冲、预期对端和关联数据。当前 TLS 驱动报告传输参与情况；其旧的状态回执不能证明某条记录或握手开始的时刻。逐层事件契约见 async-design-zh.txt。
+
+下面的写法选择协议和其下的端点。wire 是有序的双工字节传输，trust 及对端名称供客户端校验使用。复用同一条连接时，应用持有并复用命名会话。
+
+    using fast_io::async::async;
+    auto session = fast_io::secure::tls_client(async(wire), trust, "api.example.org");
+    auto job = fast_io::io::print(async(session), "x=", 123);
+    co_await job;
+
+最后一次 await 取得本次应用写入的结果或异常。调用方若需要远端应用读取或持久化确认，应按应用协议等待相应回复。
+
+三　TLS 1.3 实现
+
+fast_io_tls.h 使用 OpenSSL 3 的 TLS 协议机和有界 BIO pair。握手、证书验证、密钥派生、记录认证、握手后控制消息和 close_notify 使用 libssl。客户端必须提供预期身份。DNS 使用 SAN 校验并发送 SNI，数字 IP 使用 iPAddress SAN。DNS 接受 ASCII A-label，禁止空名称、通配符参考名和后缀匹配。客户端可用系统信任库或指定 CA 文件。服务端提供 PEM 证书链和私钥。服务端配置 client_ca_file 时要求经该 CA 验证的客户端证书。应用仍需依据其授权规则决定该客户端可以做什么。实现固定 TLS 1.3、禁用 0-RTT，安全级别至少为 OpenSSL level 2。
+
+    #include <fast_io.h>
+    #include <fast_io_tls.h>
+    #include <fast_io_protocol_async.h>
+
+    fast_io::secure::tls_client_context trust{"ca.pem"};
+    auto tls = fast_io::secure::make_tls_client(connected_socket, trust, "api.example.org");
+    tls.handshake();
+    fast_io::io::print(tls, "request\n");
+    tls.close_write();
+    // Read application replies to authenticated EOF.
+    tls.shutdown();
+
+服务端使用 fast_io::secure::tls_server_context identity{{"chain.pem", "key.pem"}} 和 fast_io::secure::make_tls_server(connected_socket, identity)。首次应用读写也可以驱动握手。close_write 发送本端结束通知，同时保留接收对端应用数据的能力。shutdown 等待双方的通知。若对端还有应用数据，应先读完再双向关闭。网络断开与 TLS 认证关闭分别处理。对端拒绝时，待发的 fatal alert 有机会先退出本地 BIO，然后向调用方报告失败。
+
+TLS 支持有序的双工字节传输，包括套接字及其文件描述符或缓冲包装。普通磁盘文件本身无法充当实时握手对端。对存档和文件内容加密使用下述记录流。TLS 和 AEAD 均采用左值借用、右值持有的工厂语义。拥有的临时输出流在成功的终结操作中发送自己的终结信息。析构不会代替需要报告错误的显式结束操作。
+
+tls_client 和 tls_server 在构造时各自保留认证配置。证书方式为 SSL_CTX 增加一个引用，客户端另持有经过检查的 DNS 名称或数字 IP。外部 PSK 方式复制公开身份以及可擦除的 32 字节密钥。此后调用方可以销毁原上下文或覆盖原参数。首次驱动协议时，证书后端才建立 SSL 对象和 BIO，外部 PSK 后端才申请记录工作区并建立握手状态。仅查询握手是否待执行、查询空的传输窗口、放弃尚未使用的装饰器，都不会发起握手。首次建立会话失败会保留错误，下一次轮询返回同一错误。直接构造底层 tls_engine 或 tls13_psk_engine 时仍在构造处建立引擎。
+
+四　AEAD 认证记录与发布保证
+
+fast_io_aead.h 实现 RFC 8188 aes128gcm。它使用 fast_io 的 HKDF-SHA-256 和 AES-128-GCM。每次新建写流都从密码学 RNG 取 128 位 salt。给定同一主密钥，salt 必须唯一；该接口自行产生 salt。用两个不同的 HKDF 标签分别导出内容密钥和基础 nonce，再通过异或大端记录序号产生逐条 nonce。写流不可复制。每条记录验证完整的 128 位 tag。每个派生密钥保守限定在 2^40 个计费块之内，计入分组取整和逐条开销，低于 RFC 8188 第 4.4 节的上限。
+
+调用方提供 16 至 64 字节高熵主密钥，密钥分发和轮换由应用管理。默认接受最大 16 KiB 的线记录，写端默认记录大小为 4096 字节。模板容量可以在 18 字节至 1 MiB 内配置，先检查不可信 rs 才进行记录处理。显式 key_id 要和读端配置一致。RFC 8188 使用空 AAD，头部的 rs 和 key_id 都没有独立的标签保护。文件名、业务身份、版本号和重放控制需要在应用协议中绑定。单独的文件密文可以整体重放。
+
+    #include <fast_io.h>
+    #include <fast_io_device.h>
+    #include <fast_io_aead.h>
+
+    auto enc = fast_io::secure::make_aead_output(output_file, key);
+    fast_io::io::print(enc, "record ", 42);
+    enc.finish();
+
+    auto dec = fast_io::secure::make_aead_input(input_file, key);
+    fast_io::io::transmit(dec, destination);
+    // When intentionally stopping an ordinary read early, validate the rest explicitly.
+    dec.drain_and_finish();
+
+authenticated_record_transcoder 是给输入适配器的语义承诺。引擎必须在私有缓冲里完成解密和认证。只有验证过标签、分隔符和记录长度的明文才可以进入公开 get area。读者可以陆续看到先前已验证的非末记录。流末记录还必须与物理 EOF 一致。空文件也必须有经过认证的末记录。缺少末记录、末记录后追加数据、错密钥、篡改或交换记录都会导致失败。应用若要求整个文件原子可见，可写入私有临时文件，在读取到经过验证的 EOF 后再提交。
+
+输出可通过 flush() 产生填充到固定长度的非末记录，接收方可以在长连接上尽早消费该记录。finish() 生成唯一的末记录。套接字承载一个裸 RFC 8188 消息时，发送端需要在消息后给出写半关闭，或由上层提供一个有确切消息边界的输入视图。嵌套于 TLS 时可先 enc.finish()，再 tls.close_write()。接收端用 make_aead_input(tls, key) 解密。记录认证要求私有暂存，底层有共享缓冲也不能把尚未验证的明文放进应用可读区域。
+
+五　构建与复验
+
+普通核心头独立于 OpenSSL。在裸机编译 fast_io_core.h 时沿用 fast_io 已有的板级 custom_global_allocator 声明契约。会话轮询对象自身不分配内存。证书 TLS 后端 fast_io_tls.h 链接 libssl 和 libcrypto，由 OpenSSL 选择可用的机器指令。外部 PSK-DHE 后端 fast_io_tls_psk.h 和 RFC 8188 后端 fast_io_aead.h 使用 fast_io 的密码实现与系统随机源。构建可选测试的命令为
+
+    cmake -S . -B build-secure -DENABLE_SECURE_TESTS=ON
+    cmake --build build-secure
+    ctest --test-dir build-secure --output-on-failure
+
+POSIX 套接字测试使用本地临时 CA、证书和私钥，结束时删除。独立 RFC 8188 互操作测试使用 Python cryptography。随机测试可以指定消息数、持续秒数和随机种子。TLS 随机测试复用证书，逐连接重新握手，改变数据和 BIO 容量、发送分片及短读长度。
+
+    build-secure/tests/integration/secure/secure_aead_test 1000000 900 8188
+    tests/integration/secure/run-tls.sh build-secure/tests/integration/secure/secure_tls_test 900 9846 1000000
+
+TLS 命令的最后三个参数依次是最短运行秒数、分片随机种子和最少新建连接数。测试在时间和数量均满足后退出。复用随机种子可以重现分片序列，TLS 握手和证书仍使用密码学随机源。
+
+收到协议拒绝后，会话可以先冲洗 fatal alert，再由 poll() 交付带原始 fast_io 错误域与代码的 failed 事件。OpenSSL 证书后端由其显式状态报告这类错误。自有 PSK 后端在 C++ 或 HC 异常启用时把记录长度、消息类型、身份与标签错误归到各自的 secure::errc，继续轮询仍返回第一次错误。双开时内部优先使用 HC。两个异常通道都关闭时，自有 PSK 后端对不合法密文按 fast_io 的终止配置处理。通用 HC 协程面对协议 failed 事件时交付 std::errc::protocol_error，传输层原有错误依其 native_error 传播。同步字节流上的损坏 AEAD 数据和阻塞 TLS 的失败仍使用传统异常边界。
+
+状态机的正确性依赖每个 provider 遵守 ADL 契约。编译期 concept 能检查接口，不能证明密码算法的安全性。安全性质可对照 TLS 1.3、RFC 8188 和 OpenSSL 对 BIO pair 与关闭行为的说明。
+
+    https://www.rfc-editor.org/info/rfc9846/
+    https://www.rfc-editor.org/rfc/rfc8188.txt
+    https://docs.openssl.org/3.5/man3/BIO_s_bio/
+    https://docs.openssl.org/3.5/man3/SSL_shutdown/
+
+六　Linux 实测的观察点
+
+本地套接字的两端分别包上 TLS 1.3 和 RFC 8188 记录流。发送端 print 以一个自定义参数拼接 JSON，发出后立即改写原参数。接收端 scan 在读到换行后才向目标字符串提交整条 JSON。两个用例都收到了发出时捕获的数字。下面的结果来自 tests/integration/secure/tls.cc 中的 value_layers。
+
+    数字参数长度       参数格式化点     AEAD 输出点     TLS 输出点      传输点
+    2 个字符           complete         complete        unused          unused
+    160000 个字符      complete         complete        complete        complete
+
+表格记录的是该次 print 的完成状态。短消息由后续显式 finish() 生成末记录并交付给 TLS。接收端两个用例的扫描参数点均为 complete。另一个测试向未关闭的套接字写入两个字节，读取首字节后，iobuf_file 必须立即交付已缓存的第二个字节，即使目标区域还有 15 字节空间。若此时继续向内核读取，两端可能相互等待。buffered_wire_prefix 在非阻塞描述符上可确定性地检出多余的读取。
+
+七　独立的 TLS 1.3 外部 PSK 双工装饰器
+
+fast_io_tls_psk.h 提供 TLS 1.3 的外部 PSK-DHE 会话。tls_client 和 tls_server 共享记录转换与流控实现，分别执行客户端和服务端握手。这个配置协商 X25519、TLS_AES_128_GCM_SHA256 和预置身份。在相连的双工传输上，两端分别调用自己的角色函数。下面的函数接收应用已经安全分发的身份字节与密钥。
+
+    #include <fast_io.h>
+    #include <fast_io_tls_psk.h>
+
+    template <typename Wire>
+    void send_status(Wire &wire, std::span<std::byte const> identity,
+                     std::span<std::byte const, 32> pair_key)
+    {
+        fast_io::secure::tls13_external_psk psk{identity, pair_key};
+        auto session = fast_io::secure::tls_client(wire, psk);
+        fast_io::io::print(session, "ready\n");
+        session.close_write();
+    }
+
+初次应用写会驱动整个握手。服务端用 tls_server(wire, psk) 读取。握手的最后一个 TLS 字节写入传输后，该会话上的应用记录才进入下一阶段。套接字上的 close_write 发送认证过的单向结束，shutdown 还要等对端发来它的结束记录。
+
+验证对端的依据是为这对角色单独分发的 32 字节高熵 PSK。身份会在 ClientHello 中明文发送。TLS 握手每次生成新的 X25519 私钥，binder 和双方的 Finished 把密钥交换绑定到握手摘要，AES-GCM 同时认证密文与记录头。接收端验证标签后才交付明文。应用应为不同的主机对和使用目的分配不同的 PSK。部署证书认证时可使用上文的证书配置。该外部 PSK 配置使用完整握手，无 0-RTT 或会话恢复。
+
+RFC 9846 第 4.7.3 节限制发送方向的密钥代数。实现把对端请求合并到下一次应用写，在旧密钥保护下发出 KeyUpdate，在新密钥下发应用数据。每个发送密钥至多用于 2^24 个记录，发送方向最多更新 2^48−1 次。客户端忽略收到的会话票据。协议互操作测试会覆盖 KeyUpdate、对端协商失败、分片、单字节写入和认证关闭。
+
+规范来源见 [TLS 1.3](https://www.rfc-editor.org/rfc/rfc9846.html) 和 [外部 PSK 配置](https://www.rfc-editor.org/rfc/rfc9257.html)。
+
+单值表示、语义操纵器与流装饰器
+==============================
+
+流装饰器的操作数是输入输出端点。一个装饰器可以跨字段、跨多次读写保存算法状态，
+也可以提供多个有顺序的协议步骤。例如 RFC 8188 装饰器负责完整消息的分帧、nonce
+派生及终止记录。多个装饰器可以嵌套，数据沿每一层在相应方向上传递。端点或装饰器
+提供异步适配时，可以在该层标记 async 或选取其声明的观察点。
+
+单值转换的操作数是一个被输出值或一个输入目标。mnp::code_cvt 改变一个值的字符表示，
+mnp::leb128_put 改变一个整数的字节表示，mnp::leb128_get(t) 借用一个整数作为解析目标。
+单级指一个包装表达一个字段操作。一次字段操作可以执行多个算法步骤，也可以跨多次
+refill。底层输入 CPO 返回迭代器和 parse_code，公开 scan 根据配置向调用者交付异常。
+不同字段可以有不同的提交契约。leb128_get 会在 partial 时累计到目标整数，调用者应等到
+扫描成功才使用结果。认证解密的目标则必须在标签验证前保持原值。
+
+语义操纵器描述 I/O 入口如何组合字段。mnp::cond 选择一个分支，mnp::pack 按源顺序
+展开子项，mnp::width 对子项的输出应用宽度和填充。print 和 concat 能递归识别这些
+结构。fast_io::io_null 是其中的空叶子，静态精确长度为零，没有子项可展开。如果端点
+为显式 io_null 参数提供了 status_print_define，直接调用 print(out, io_null) 时，
+端点仍可以观察到该参数。输出字节数和端点能观察到的调用是两个不同的契约。
+构造 cond 时，C++ 会求值所有函数实参，工厂对每个实参做一次别名归一化。即使某个
+自定义别名返回 io_null，这次调用也要发生。两支具有相同且可平凡复制的表示、且满足
+移动条件时，工厂可以直接返回选中的值。只有选中分支的值参与后续输出格式化。
+
+例如 print(out, mnp::cond(send, mnp::leb128_put(129u)), "z") 在 send 为真时写出
+十六进制 81 01 7A，为假时只写 7A（此处使用 ASCII 字符端点）。同一整数若用
+scan(in, mnp::leb128_get(n)) 分两次读入，第一段 81 返回 partial 并将 n 写为 1，
+第二段 01 完成时 n 为 129，紧随其后的 7A 留给下一个字段。
+
+单值密码转换位于独立头 fast_io_crypto_manipulators.h。AES-128-GCM 的固定长度消息
+可以直接标记。iv 为 12 字节，key 为 16 字节，输出为密文紧接 16 字节认证标签，
+可选 AAD 不占输出空间。同一把密钥下每条新消息使用唯一 nonce。应用协议负责传递
+nonce 和消息长度。以下两个调用分别作用于一个输出值和一个输入目标。
+
+    fast_io::io::print(out, fast_io::mnp::aes128_gcm_encode(key, iv, plaintext, aad));
+    fast_io::io::scan(in, fast_io::mnp::aes128_gcm_decoded_get(key, iv, destination, aad));
+
+destination.size() 决定本字段的密文长度。扫描成功时输入恰好前进这个长度加 16，
+下一字段可以立即接着扫描。读到部分字段后遇到 EOF 或认证失败，字段返回 invalid。
+在字段开始前遇到 EOF，返回 end_of_file。任一失败都保留 destination 的原有内容。
+记录和目标完全重合时可原位解密。多个分片或局部重合时先保存密文，只在完整验证
+标签后写目标。输入目标应与后续待读字段分离。
+
+动态消息可以先用 secure::gcm_input::try_bind(plaintext, aad) 校验长度，取得的值可
+直接传给 mnp::aes128_gcm_encode(key, iv, *input)。格式化过程没有异常通道。签名
+用 mnp::ed25519_sign(seed, message)，X25519 公钥派生用 mnp::x25519_public(scalar)。
+这两个输出包装都接受 32 字节种子或私有标量。构造、测长和未选中的字段不执行密码
+运算。输出缓冲区应与借用的输入分离，密钥、消息和 AAD 在格式化期间保持有效。
+
+这些密码字段只提供同步值 CPO。标记已适配的文件，例如 print(async(out), value)，
+仍可启动文件异步操作。async(value) 要求该值类型自身提供异步适配。操纵器类别
+本身不产生异步能力。标记输入端点时，目标和绑定的只读数据必须保持有效直到操作完成。

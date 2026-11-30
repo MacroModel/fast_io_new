@@ -571,6 +571,89 @@ the symmetric cell (1).  It differs from binary32 only in using the complete
 	return {integral, decimal_exponent, digit, !(round_up || round_down)};
 }
 
+/**
+ * @brief Supplies the normalized downward endpoints for binary64 subnormals.
+ * @details For each q in [323, 338], the entry is exactly
+ * floor(10^q / 2^(floor(log2(10^q)) - 127)). Normalizing a nonzero
+ * subnormal by s bits gives a 53-bit significand and exponent -1074-s,
+ * s in [1, 52]. Its decimal scale is q = -floor(log10(2^(-1074-s)))-1.
+ * The same cached product bound as for a normal value applies.
+ */
+inline constexpr uint64x2 binary64_subnormal_scientific_powers[]{
+	{UINT64_C(0xfcf62c1dee382c42), UINT64_C(0x46729e03dd9ed7b5)},
+	{UINT64_C(0x9e19db92b4e31ba9), UINT64_C(0x6c07a2c26a8346d1)},
+	{UINT64_C(0xc5a05277621be293), UINT64_C(0xc7098b7305241885)},
+	{UINT64_C(0xf70867153aa2db38), UINT64_C(0xb8cbee4fc66d1ea7)},
+	{UINT64_C(0x9a65406d44a5c903), UINT64_C(0x737f74f1dc043328)},
+	{UINT64_C(0xc0fe908895cf3b44), UINT64_C(0x505f522e53053ff2)},
+	{UINT64_C(0xf13e34aabb430a15), UINT64_C(0x647726b9e7c68fef)},
+	{UINT64_C(0x96c6e0eab509e64d), UINT64_C(0x5eca783430dc19f5)},
+	{UINT64_C(0xbc789925624c5fe0), UINT64_C(0xb67d16413d132072)},
+	{UINT64_C(0xeb96bf6ebadf77d8), UINT64_C(0xe41c5bd18c57e88f)},
+	{UINT64_C(0x933e37a534cbaae7), UINT64_C(0x8e91b962f7b6f159)},
+	{UINT64_C(0xb80dc58e81fe95a1), UINT64_C(0x723627bbb5a4adb0)},
+	{UINT64_C(0xe61136f2227e3b09), UINT64_C(0xcec3b1aaa30dd91c)},
+	{UINT64_C(0x8fcac257558ee4e6), UINT64_C(0x213a4f0aa5e8a7b1)},
+	{UINT64_C(0xb3bd72ed2af29e1f), UINT64_C(0xa988e2cd4f62d19d)},
+	{UINT64_C(0xe0accfa875af45a7), UINT64_C(0x93eb1b80a33b8605)},
+};
+
+/**
+ * @brief Packs the DA cache index and aligned shift for each subnormal leading bit.
+ * @details The alignment helper returns its signed displacement modulo the
+ * width of its result type. Applying the guard shift in that same type
+ * recovers the nonnegative alignment before adding the normalization shift.
+ * Every entry must keep the shift below 64 and the cache index below 16.
+ */
+inline constexpr auto binary64_subnormal_scientific_scale = []() consteval {
+	::fast_io::freestanding::array<::std::uint_least16_t, 52u> entries{};
+	for (unsigned i{}; i != entries.size(); ++i)
+	{
+		auto const normalization{static_cast<::std::int_least32_t>(i) + 1};
+		auto const exponent{-1074 - normalization};
+		auto const decimal{compute_decimal_exponent_reduced(exponent)};
+		auto const aligned{static_cast<::std::uint_least8_t>(
+			compute_exponent_shift(exponent, decimal + 1) + exponent_shift_cache::extra_shift)};
+		auto const shift{normalization + aligned};
+		if (decimal != compute_decimal_exponent(exponent) ||
+			decimal < -339 || -324 < decimal || exponent_shift_cache::extra_shift < aligned || 64 <= shift)
+		{
+			::fast_io::fast_terminate();
+		}
+		entries[i] = static_cast<::std::uint_least16_t>((shift << 4u) | (-decimal - 324));
+	}
+	return entries;
+}();
+
+struct binary64_scaled_scientific_product
+{
+	uint64x2 product;
+	::std::int_least32_t decimal_exponent;
+};
+
+/** @brief Computes the DA scale for a nonzero binary64 subnormal significand.
+ *  @details The normalization shifts the significand and exponent in opposite
+ *           directions. The signed exponent selects a verified downward cache
+ *           endpoint with up to six guard bits. The single left shift includes
+ *           both the alignment and the normalization.
+ */
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scaled_scientific_product
+compute_binary64_subnormal_scientific_product(::std::uint_least64_t significand) noexcept
+{
+	auto const scale{binary64_subnormal_scientific_scale[
+		static_cast<::std::size_t>(::std::countl_zero(significand) - 12)]};
+	auto const power_index{scale & 15u};
+	auto const shift{scale >> 4u};
+	return {umul64x128_high(significand << shift, binary64_subnormal_scientific_powers[power_index]),
+		-324 - static_cast<::std::int_least32_t>(power_index)};
+}
+
+/**
+ * @brief Carries the rounded coefficient, exponent, and interval decision.
+ * @details A full-width decision occupies the remaining word next to the
+ *          exponent. This keeps the result fully initialized without a
+ *          padding-byte round trip when a caller materializes the aggregate.
+ */
 struct binary64_scientific_precision_result
 {
 	// On success, significand contains exactly the requested number of decimal
@@ -579,14 +662,14 @@ struct binary64_scientific_precision_result
 	// exact precision path remains authoritative.
 	::std::uint_least64_t significand;
 	::std::int_least32_t exponent;
-	bool success;
+	::std::uint_least32_t success;
 };
 
 // Compute the correctly rounded P16-P19 scientific coefficient for a positive
 // normal binary64 magnitude.  The caller supplies the implicit bit, so
 // binary_significand is in [2^52, 2^53), and raw_exponent is in [1, 2046].
-// This normal-only contract is essential: subnormals do not share the relative
-// error bound used below and are intentionally handled by the exact path.
+// A subnormal reaches the same lower-endpoint test after explicit
+// normalization has established a 53-bit significand and the extended scale.
 //
 // The DA cache converts the binary value to a fixed-point decimal interval.  A
 // provisional integer contributes either fifteen or sixteen leading digits;
@@ -603,30 +686,13 @@ struct binary64_scientific_precision_result
 // lengthens callers outside its target precision.  P14-P15 keep the exact
 // fallback; this split is measured code-generation policy, not a missing
 // mathematical rounding rule.
+/** @brief Quantizes a downward DA endpoint for a 16-to-19-digit nearest result. */
 template <::std::size_t digits>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_precision_result
-compute_binary64_scientific_precision(::std::uint_least64_t binary_significand,
-	::std::uint_least32_t raw_exponent) noexcept
+round_binary64_scientific_product(uint64x2 product, ::std::int_least32_t decimal_exponent) noexcept
 {
 	static_assert(16u <= digits && digits <= 19u);
-	auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
-	::std::int_least32_t decimal_exponent;
-	// Use the same proved Apple-AArch64 reciprocal identity and single-umulh
-	// Apple Clang 23/M4 code-generation policy as compute_binary64.  The native-u128
-	// conjunct delimits the audited compiler capability; precision changes neither
-	// the identity's domain nor its integer result.  Every other configuration uses
-	// the exhaustively equivalent reduced reciprocal below.
-#if defined(__APPLE__) && defined(__SIZEOF_INT128__) && \
-	(defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64))
-	decimal_exponent = compute_decimal_exponent_high_product(binary_exponent);
-#else
-	decimal_exponent = compute_decimal_exponent_reduced(binary_exponent);
-#endif
-	constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
-	auto const shift{cached_data.exponent_shifts.data[raw_exponent]};
-	auto const power{cached_data.powers[-decimal_exponent - 1]};
-	auto const product{::fast_io::details::da::umul64x128_high(
-		binary_significand << shift, power)};
+	constexpr auto extra_shift{exponent_shift_cache::extra_shift};
 	auto const integral{product.hi >> extra_shift};
 	auto const fractional{static_cast<::std::uint_least64_t>(
 		(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
@@ -700,6 +766,40 @@ compute_binary64_scientific_precision(::std::uint_least64_t binary_significand,
 	}
 	return {significand, real_exponent, true};
 }
+template <::std::size_t digits>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_precision_result
+compute_binary64_scientific_precision(::std::uint_least64_t binary_significand,
+	::std::uint_least32_t raw_exponent) noexcept
+{
+	static_assert(16u <= digits && digits <= 19u);
+	auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
+	::std::int_least32_t decimal_exponent;
+	// Use the same proved Apple-AArch64 reciprocal identity and single-umulh
+	// Apple Clang 23/M4 code-generation policy as compute_binary64.  The native-u128
+	// conjunct delimits the audited compiler capability; precision changes neither
+	// the identity's domain nor its integer result.  Every other configuration uses
+	// the exhaustively equivalent reduced reciprocal below.
+#if defined(__APPLE__) && defined(__SIZEOF_INT128__) && \
+	(defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64))
+	decimal_exponent = compute_decimal_exponent_high_product(binary_exponent);
+#else
+	decimal_exponent = compute_decimal_exponent_reduced(binary_exponent);
+#endif
+	auto const shift{cached_data.exponent_shifts.data[raw_exponent]};
+	auto const power{cached_data.powers[-decimal_exponent - 1]};
+	auto const product{::fast_io::details::da::umul64x128_high(
+		binary_significand << shift, power)};
+	return round_binary64_scientific_product<digits>(product, decimal_exponent);
+}
+
+/** @brief Rounds a binary64 subnormal in the same interval as the normal carrier. */
+template <::std::size_t digits>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_precision_result
+compute_binary64_subnormal_scientific_precision(::std::uint_least64_t mantissa) noexcept
+{
+	auto const scaled{compute_binary64_subnormal_scientific_product(mantissa)};
+	return round_binary64_scientific_product<digits>(scaled.product, scaled.decimal_exponent);
+}
 
 // This block owns every precision carrier whose production representation uses
 // a native unsigned 128-bit type.  Scientific P20-P38 coefficients can exceed
@@ -718,44 +818,14 @@ struct binary64_scientific_wide_precision_result
 	bool success;
 };
 
-// P20-P33 use the same cached lower endpoint and one-sided ambiguity proof as
-// the u64 precision window above.  Preconditions are also identical:
-// binary_significand is normalized, raw_exponent is in [1, 2046], and only a
-// nearest policy may consume a success.  For a digit count P, callers provide
-// extra_digit_multiplier = 10^(P-16), normalization_threshold = 10^P, and
-// normalized_significand = 10^(P-1) from one consistent P.
-//
-// Only the rounded coefficient is wider.  M <= 10^18 and B remain in u64,
-// while 10^33 < 2^110 fits in u128.  Keep M, B, and the half-boundary comparison
-// in u64: the intended emitted shape is one 64x64-to-128 product followed by
-// one u64 interval test.  Revalidate that shape, spills, and calls on AArch64
-// and x86-64 when changing this helper.
+/** @brief Rounds a proved lower endpoint on the requested scientific decimal grid. */
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
-	::std::uint_least64_t binary_significand,
-	::std::uint_least32_t raw_exponent,
+binary64_scientific_wide_precision_result round_binary64_scientific_wide_product(
+	uint64x2 product, ::std::int_least32_t decimal_exponent,
 	::std::uint_least64_t extra_digit_multiplier,
-	__uint128_t normalization_threshold,
-	__uint128_t normalized_significand) noexcept
+	__uint128_t normalization_threshold, __uint128_t normalized_significand) noexcept
 {
-	auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
-	::std::int_least32_t decimal_exponent;
-	// Same Apple-AArch64 reciprocal identity as the narrow precision carrier.
-	// The outer __int128 availability guard already proves this helper can hold
-	// the wide coefficient.  Apple Clang 23/M4 is the measured single-umulh case;
-	// other targets use the exhaustively equivalent reduced reciprocal, so this
-	// inner split controls exponent code generation only.
-#if defined(__APPLE__) && \
-	(defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64))
-	decimal_exponent = compute_decimal_exponent_high_product(binary_exponent);
-#else
-	decimal_exponent = compute_decimal_exponent_reduced(binary_exponent);
-#endif
-	constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
-	auto const shift{cached_data.exponent_shifts.data[raw_exponent]};
-	auto const power{cached_data.powers[-decimal_exponent - 1]};
-	auto const product{::fast_io::details::da::umul64x128_high(
-		binary_significand << shift, power)};
+	constexpr auto extra_shift{exponent_shift_cache::extra_shift};
 	auto const integral{product.hi >> extra_shift};
 	auto const fractional{static_cast<::std::uint_least64_t>(
 		(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
@@ -791,7 +861,48 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 	return {significand, real_exponent, true};
 }
 
-template <::std::size_t digits>
+// P20-P33 use the same cached lower endpoint and one-sided ambiguity proof as
+// the u64 precision window above.  Preconditions are also identical:
+// binary_significand is normalized, raw_exponent is in [1, 2046], and only a
+// nearest policy may consume a success.  For a digit count P, callers provide
+// extra_digit_multiplier = 10^(P-16), normalization_threshold = 10^P, and
+// normalized_significand = 10^(P-1) from one consistent P.
+//
+// Only the rounded coefficient is wider.  M <= 10^18 and B remain in u64,
+// while 10^33 < 2^110 fits in u128.  Keep M, B, and the half-boundary comparison
+// in u64: the intended emitted shape is one 64x64-to-128 product followed by
+// one u64 interval test.  Revalidate that shape, spills, and calls on AArch64
+// and x86-64 when changing this helper.
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
+binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
+	::std::uint_least64_t binary_significand,
+	::std::uint_least32_t raw_exponent,
+	::std::uint_least64_t extra_digit_multiplier,
+	__uint128_t normalization_threshold,
+	__uint128_t normalized_significand) noexcept
+{
+	auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
+	::std::int_least32_t decimal_exponent;
+	// Same Apple-AArch64 reciprocal identity as the narrow precision carrier.
+	// The outer __int128 availability guard already proves this helper can hold
+	// the wide coefficient.  Apple Clang 23/M4 is the measured single-umulh case;
+	// other targets use the exhaustively equivalent reduced reciprocal, so this
+	// inner split controls exponent code generation only.
+#if defined(__APPLE__) && \
+	(defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64))
+	decimal_exponent = compute_decimal_exponent_high_product(binary_exponent);
+#else
+	decimal_exponent = compute_decimal_exponent_reduced(binary_exponent);
+#endif
+	auto const shift{cached_data.exponent_shifts.data[raw_exponent]};
+	auto const power{cached_data.powers[-decimal_exponent - 1]};
+	auto const product{::fast_io::details::da::umul64x128_high(
+		binary_significand << shift, power)};
+	return round_binary64_scientific_wide_product(product, decimal_exponent,
+		extra_digit_multiplier, normalization_threshold, normalized_significand);
+}
+
+template <::std::size_t digits, bool subnormal_supported = false>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
 binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
 	::std::uint_least64_t binary_significand,
@@ -823,6 +934,15 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 		}
 		return value;
 	}()};
+	if constexpr (subnormal_supported)
+	{
+		if (raw_exponent == 0u)
+		{
+			auto const scaled{compute_binary64_subnormal_scientific_product(binary_significand)};
+			return round_binary64_scientific_wide_product(scaled.product, scaled.decimal_exponent,
+				extra_digit_multiplier, normalization_threshold, normalization_threshold / 10u);
+		}
+	}
 	return compute_binary64_scientific_wide_precision(binary_significand,
 		raw_exponent, extra_digit_multiplier, normalization_threshold,
 		normalization_threshold / 10u);

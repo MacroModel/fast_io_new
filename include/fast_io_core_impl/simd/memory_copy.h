@@ -141,10 +141,8 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_resident_vector_ends(
  * disjoint addresses. On the flat x86-64 address space, both unsigned
  * differences being at least the length proves disjointness.
  */
-#if __has_cpp_attribute(__gnu__::__noinline__)
-[[__gnu__::__noinline__]]
-#endif
-inline void move_resident_bytes_avx2(void *destination, void const *source, ::std::size_t bytes) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void move_resident_bytes_avx2_impl(
+	void *destination, void const *source, ::std::size_t bytes) noexcept
 {
 	auto *out{static_cast<unsigned char *>(destination)};
 	auto const *in{static_cast<unsigned char const *>(source)};
@@ -183,13 +181,60 @@ inline void move_resident_bytes_avx2(void *destination, void const *source, ::st
 	::fast_io::freestanding::my_memmove(destination, source, bytes);
 }
 
+/** @brief Retains the ordinary calling convention for partial and EOF moves. */
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+inline void move_resident_bytes_avx2(void *destination, void const *source, ::std::size_t bytes) noexcept
+{
+	move_resident_bytes_avx2_impl(destination, source, bytes);
+}
+
+#if defined(__ELF__) && __has_cpp_attribute(clang::preserve_most)
+/** @brief Keeps the full resident-copy fallbacks outside the short preserving leaf. */
+[[clang::preserve_most, __gnu__::__noinline__]]
+inline void move_exact_general_bytes_avx2(void *destination, void const *source, ::std::size_t bytes) noexcept
+{
+	move_resident_bytes_avx2_impl(destination, source, bytes);
+}
+
+/**
+ * @brief Copies the medium exact-count tiers with live cursor registers preserved.
+ * @details A separate preserving call handles the larger fallback, keeping its
+ * working registers out of the short copy. The vectors snapshot both ends before stores.
+ */
+[[clang::preserve_most, __gnu__::__noinline__]]
+inline void move_exact_resident_bytes_avx2(void *destination, void const *source, ::std::size_t bytes) noexcept
+{
+	auto *out{static_cast<unsigned char *>(destination)};
+	auto const *in{static_cast<unsigned char const *>(source)};
+	if (bytes < 4u)
+	{
+		if (bytes >= 2u)
+			return ::fast_io::details::copy_head_tail_bytes<2u>(out, out + bytes - 2u, in, in + bytes - 2u);
+		if (bytes != 0u)
+			*out = *in;
+		return;
+	}
+	if (static_cast<::std::size_t>(bytes - 65u) <= 191u)
+	{
+		if (bytes <= 128u)
+			return ::fast_io::details::move_resident_vector_ends<2u>(out, in, bytes);
+		return ::fast_io::details::move_resident_vector_ends<4u>(out, in, bytes);
+	}
+	return move_exact_general_bytes_avx2(destination, source, bytes);
+}
+#endif
+
 #endif
 
 /** @brief Moves one complete contiguous block with overlapping source and destination allowed.
  * @details Two machine words cover the short scalar tier and two vectors
  * cover the range from 16 to 32 bytes. The caller proves this block is
  * processed as one read followed by one write.
- * Each access stays inside the proved extent. A compiler-known extent is
+ * The preserving exact-copy ABI also covers 4 to 7 bytes inline, avoiding
+ * an extra call for that range. Each access stays inside the proved extent.
+ * A compiler-known extent is
  * given to memmove directly so the backend can select its fixed-size copy.
  * The exact-count Clang AVX2 path can cover 33 to 64 bytes with two
  * 32-byte snapshots. The range gap is proved before the wider accesses.
@@ -217,7 +262,11 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 	{
 		constexpr ::std::size_t word{sizeof(::std::uint_least64_t)};
 		constexpr bool supports_word{word * 2u == width && word % sizeof(InputChar) == 0u};
-		constexpr auto minimum{supports_word ? word : width};
+		constexpr auto minimum{
+#if defined(__ELF__) && defined(__x86_64__) && defined(__AVX2__) && __has_cpp_attribute(clang::preserve_most)
+			Exact && supports_word && (word / 2u) % sizeof(InputChar) == 0u ? word / 2u :
+#endif
+			supports_word ? word : width};
 #if defined(__x86_64__) && !defined(__ILP32__) && defined(__AVX2__) && defined(__clang__) && \
 	FAST_IO_HAS_BUILTIN(__builtin_ia32_vzeroupper)
 		constexpr auto maximum{Exact ? 4u * width : 2u * width};
@@ -231,6 +280,17 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 			{
 				if (bytes < width)
 				{
+					// The smaller word covers a short extent without touching adjacent pages.
+					if constexpr (minimum < word)
+					{
+						if (bytes < word)
+						{
+							auto const offset{count - minimum / sizeof(InputChar)};
+							::fast_io::details::copy_head_tail_bytes<minimum>(
+								destination, destination + offset, source, source + offset);
+							return;
+						}
+					}
 					auto const offset{count - word / sizeof(InputChar)};
 					::fast_io::details::copy_head_tail_bytes<word>(
 						destination, destination + offset, source, source + offset);
@@ -255,6 +315,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 		}
 	}
 #if defined(__x86_64__) && !defined(__ILP32__) && defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_assume_aligned)
+#if defined(__ELF__) && __has_cpp_attribute(clang::preserve_most)
+	if constexpr (Exact)
+		return ::fast_io::details::move_exact_resident_bytes_avx2(destination, source, bytes);
+#endif
 	::fast_io::details::move_resident_bytes_avx2(destination, source, bytes);
 #else
 	::fast_io::freestanding::my_memmove(destination, source, bytes);

@@ -1,0 +1,2 @@
+["semantic_composition_fuzz.cc"] # Build with the LibFuzzer driver.
+ignore = true

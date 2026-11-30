@@ -1,7 +1,20 @@
 ﻿#pragma once
 
-#if defined(__SSE2__) && (!defined(__SHA__) || !defined(__SSSE3__)) && __has_cpp_attribute(__gnu__::__target__) && \
-	!defined(__clang__) && defined(__ELF__) && defined(FAST_IO_RUNTIME_DISPATCH)
+// Align the four W[t-7] words using the cheapest shuffle the target permits.
+#if defined(FAST_IO_DETAIL_SHA256_DISPATCH) || (defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr128))
+#if defined(__clang__)
+#define FAST_IO_DETAIL_SHA256_ALIGN_COUNT 4
+#else
+#define FAST_IO_DETAIL_SHA256_ALIGN_COUNT 32
+#endif
+#define FAST_IO_DETAIL_SHA256_JOIN(left, right) \
+	__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(right), \
+		static_cast<simd_vector<long long, 2>>(left), FAST_IO_DETAIL_SHA256_ALIGN_COUNT)
+#else
+#define FAST_IO_DETAIL_SHA256_JOIN(left, right) __builtin_shufflevector((left).value, (right).value, 1, 2, 3, 4)
+#endif
+
+#ifdef FAST_IO_DETAIL_SHA256_DISPATCH
 [[__gnu__::__target__("ssse3,sha")]]
 #elif __has_cpp_attribute(__gnu__::__flatten__)
 [[__gnu__::__flatten__]]
@@ -9,6 +22,10 @@
 inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::std::byte const *__restrict block,
 								   ::std::byte const *__restrict blocks_last) noexcept
 {
+#if defined(__AVX__) && !defined(__clang__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_vzeroupper)
+	// SHA-NI has legacy encodings. Clear upper lanes dirtied by the caller's AVX copies.
+	__builtin_ia32_vzeroupper();
+#endif
 	constexpr ::std::size_t block_size{64};
 	using ::fast_io::intrinsics::simd_vector;
 	simd_vector<int, 4> state0st{static_cast<int>(state[5]), static_cast<int>(state[4]), static_cast<int>(state[1]),
@@ -18,13 +35,6 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 	simd_vector<int, 4> state0 = state0st;
 	simd_vector<int, 4> state1 = state1st;
 	simd_vector<int, 4> msg, msg0, msg1, msg2, msg3;
-	constexpr int compiler_magic{
-#if defined(__clang__)
-		4 // clang and gcc disagree with __builtin_ia32_palignr128
-#else
-		32
-#endif
-	};
 	for (; block != blocks_last; block += block_size)
 	{
 		/* Rounds 0-3 */
@@ -72,8 +82,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg3, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg0.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg3),
-													   static_cast<simd_vector<long long, 2>>(msg2), compiler_magic));
+		msg0.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg2, msg3));
 		msg0 = __builtin_ia32_sha256msg2(msg0, msg3);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -86,8 +95,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
 
-		msg1.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg0),
-													   static_cast<simd_vector<long long, 2>>(msg3), compiler_magic));
+		msg1.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg3, msg0));
 
 		msg1 = __builtin_ia32_sha256msg2(msg1, msg0);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
@@ -100,8 +108,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg1, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg2.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg1),
-													   static_cast<simd_vector<long long, 2>>(msg0), compiler_magic));
+		msg2.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg0, msg1));
 		msg2 = __builtin_ia32_sha256msg2(msg2, msg1);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -113,8 +120,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg2, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg3.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg2),
-													   static_cast<simd_vector<long long, 2>>(msg1), compiler_magic));
+		msg3.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg1, msg2));
 		msg3 = __builtin_ia32_sha256msg2(msg3, msg2);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -126,8 +132,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg3, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg0.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg3),
-													   static_cast<simd_vector<long long, 2>>(msg2), compiler_magic));
+		msg0.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg2, msg3));
 		msg0 = __builtin_ia32_sha256msg2(msg0, msg3);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -139,8 +144,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg0, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg1.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg0),
-													   static_cast<simd_vector<long long, 2>>(msg3), compiler_magic));
+		msg1.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg3, msg0));
 		msg1 = __builtin_ia32_sha256msg2(msg1, msg0);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -152,8 +156,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg1, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg2.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg1),
-													   static_cast<simd_vector<long long, 2>>(msg0), compiler_magic));
+		msg2.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg0, msg1));
 		msg2 = __builtin_ia32_sha256msg2(msg2, msg1);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -165,8 +168,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg2, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg3.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg2),
-													   static_cast<simd_vector<long long, 2>>(msg1), compiler_magic));
+		msg3.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg1, msg2));
 		msg3 = __builtin_ia32_sha256msg2(msg3, msg2);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -178,8 +180,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg3, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg0.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg3),
-													   static_cast<simd_vector<long long, 2>>(msg2), compiler_magic));
+		msg0.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg2, msg3));
 		msg0 = __builtin_ia32_sha256msg2(msg0, msg3);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -191,8 +192,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg0, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg1.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg0),
-													   static_cast<simd_vector<long long, 2>>(msg3), compiler_magic));
+		msg1.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg3, msg0));
 		msg1 = __builtin_ia32_sha256msg2(msg1, msg0);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -204,8 +204,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg1, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg2.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg1),
-													   static_cast<simd_vector<long long, 2>>(msg0), compiler_magic));
+		msg2.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg0, msg1));
 		msg2 = __builtin_ia32_sha256msg2(msg2, msg1);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -216,8 +215,7 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 			msg = wrap_add(msg2, constant);
 		}
 		state1 = __builtin_ia32_sha256rnds2(state1, state0, msg);
-		msg3.wrap_add_assign(__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(msg2),
-													   static_cast<simd_vector<long long, 2>>(msg1), compiler_magic));
+		msg3.wrap_add_assign(FAST_IO_DETAIL_SHA256_JOIN(msg1, msg2));
 		msg3 = __builtin_ia32_sha256msg2(msg3, msg2);
 		msg = __builtin_ia32_pshufd(msg, 0x0E);
 		state0 = __builtin_ia32_sha256rnds2(state0, state1, msg);
@@ -246,3 +244,6 @@ inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::st
 	state[6] = static_cast<::std::uint_least32_t>(state1[1]);
 	state[7] = static_cast<::std::uint_least32_t>(state1[0]);
 }
+
+#undef FAST_IO_DETAIL_SHA256_JOIN
+#undef FAST_IO_DETAIL_SHA256_ALIGN_COUNT

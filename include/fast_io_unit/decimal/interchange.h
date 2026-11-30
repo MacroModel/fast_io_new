@@ -264,6 +264,7 @@ struct decimal_components
 	decimal_class category{};
 };
 
+/** @brief Divides a BID coefficient by the radix of its nine-digit blocks. */
 inline constexpr unsigned decimal_divide_billion(decimal128_words &value) noexcept
 {
 	constexpr ::std::uint_least64_t base{1000000000u};
@@ -286,8 +287,9 @@ inline constexpr unsigned decimal_divide_billion(decimal128_words &value) noexce
 #endif
 #if defined(__SIZEOF_INT128__)
 	auto const full{decimal_join_words<__uint128_t>(value)};
-	value = decimal_split_words(full / base);
-	return static_cast<unsigned>(full % base);
+	auto const reduced{exact_precision_window_divide_128_by_decimal_limb_full<base>(full)};
+	value = decimal_split_words(reduced.quotient);
+	return static_cast<unsigned>(reduced.remainder);
 #else
 	// Long division in radix 2^32. Each dividend is under 10^9 * 2^32.
 	auto remainder{value.high % base};
@@ -513,7 +515,6 @@ inline constexpr auto decimal_decode(T value) noexcept
 								  layout::bias;
 				result.digits[0] = static_cast<unsigned char>(large ? 8u + (combination & 1u) : combination & 7u);
 			}
-			if constexpr (width == 128u)
 			{
 				// Coefficients of at most six digits fit in the two low declets.
 				// Decode these without expanding all the leading zero groups.
@@ -554,6 +555,89 @@ inline constexpr auto decimal_decode(T value) noexcept
 	return result;
 }
 
+/**
+ * @brief Packs an already validated BID coefficient and quantum.
+ * @details The coefficient is canonical for this width, the quantum fits
+ *          its finite exponent range, and the sign is independent of both.
+ *          The streaming digit encoder and the bounded scalar lexer share
+ *          the same steering and sign fields.
+ */
+template <decimal_interchange_value T>
+	requires(decimal_interchange_binding<T>::encoding == decimal_encoding::bid)
+[[nodiscard]] inline constexpr T decimal_encode_bid_finite(
+	decimal128_words words, int quantum, bool negative) noexcept
+{
+	using layout = decimal_interchange_binding<T>;
+	auto const steered{decimal_field(words, layout::bid_coefficient, 1u) != 0u};
+	auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+	if (steered)
+	{
+		words = decimal_low_bits(words, stored);
+		decimal_set_field(words, layout::bits - 3u, 2u, 3u);
+	}
+	decimal_set_field(words, stored, layout::continuation + 2u, static_cast<unsigned>(quantum + layout::bias));
+	if (negative)
+	{
+		decimal_set_field(words, layout::bits - 1u, 1u, 1u);
+	}
+	return decimal_from_bits<T>(words);
+}
+
+/**
+ * @brief Encodes a canonical finite decimal32 coefficient as two DPD declets.
+ * @details Decimal division partitions the coefficient into its leading digit
+ *          and two three-digit groups. The exponent and lead then use the
+ *          same combination field as the general DPD digit-array encoder.
+ */
+template <decimal_interchange_value T>
+	requires(decimal_interchange_binding<T>::bits == 32u &&
+			 decimal_interchange_binding<T>::encoding == decimal_encoding::dpd)
+[[nodiscard]] inline constexpr T decimal_encode_dpd32_finite(
+	::std::uint_least32_t coefficient, int quantum, bool negative) noexcept
+{
+	using layout = decimal_interchange_binding<T>;
+	auto const upper{coefficient / 1000u};
+	auto const lead{upper / 1000u};
+	auto const biased{static_cast<unsigned>(quantum + layout::bias)};
+	auto const high{biased >> layout::continuation};
+	auto const combination{lead < 8u ? (high << 3u) | lead : 24u | (high << 1u) | (lead & 1u)};
+	auto const packed{(static_cast<::std::uint_least64_t>(negative) << 31u) |
+		(static_cast<::std::uint_least64_t>(combination) << 26u) |
+		(static_cast<::std::uint_least64_t>(biased & 63u) << 20u) |
+		(static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[upper % 1000u]) << 10u) |
+		decimal_declets.to_dpd[coefficient % 1000u]};
+	return decimal_from_bits<T>({packed, 0u});
+}
+
+/**
+ * @brief Packs a validated decimal64 coefficient and quantum into DPD.
+ * @details Split the coefficient in base 1000 and append one DPD declet
+ *          for each group. Missing high groups are already zero. Any
+ *          remaining digit belongs to the exponent combination field.
+ */
+template <decimal_interchange_value T>
+	requires(decimal_interchange_binding<T>::bits == 64u &&
+			 decimal_interchange_binding<T>::encoding == decimal_encoding::dpd)
+[[nodiscard]] inline constexpr T decimal_encode_dpd64_finite(
+	::std::uint_least64_t coefficient, int quantum, bool negative) noexcept
+{
+	using layout = decimal_interchange_binding<T>;
+	::std::uint_least64_t packed{};
+	for (unsigned i{}; i != layout::declets && coefficient; ++i)
+	{
+		packed |= static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[coefficient % 1000u]) << (i * 10u);
+		coefficient /= 1000u;
+	}
+	auto const lead{static_cast<unsigned>(coefficient)};
+	auto const biased{static_cast<unsigned>(quantum + layout::bias)};
+	auto const high{biased >> layout::continuation};
+	auto const combination{lead < 8u ? (high << 3u) | lead : 24u | (high << 1u) | (lead & 1u)};
+	packed |= (static_cast<::std::uint_least64_t>(negative) << 63u) |
+		(static_cast<::std::uint_least64_t>(combination) << 58u) |
+		(static_cast<::std::uint_least64_t>(biased & 255u) << 50u);
+	return decimal_from_bits<T>({packed, 0u});
+}
+
 template <decimal_interchange_value T>
 inline constexpr T decimal_encode(decimal_components<decimal_interchange_binding<T>::bits> const &value) noexcept
 {
@@ -592,14 +676,7 @@ inline constexpr T decimal_encode(decimal_components<decimal_interchange_binding
 		}
 		if (finite)
 		{
-			auto const steered{decimal_field(words, layout::bid_coefficient, 1u) != 0u};
-			auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
-			if (steered)
-			{
-				words = decimal_low_bits(words, stored);
-				decimal_set_field(words, width - 3u, 2u, 3u);
-			}
-			decimal_set_field(words, stored, layout::continuation + 2u, static_cast<unsigned>(value.exponent + layout::bias));
+			return decimal_encode_bid_finite<T>(words, value.exponent, value.negative);
 		}
 	}
 	else
@@ -608,23 +685,33 @@ inline constexpr T decimal_encode(decimal_components<decimal_interchange_binding
 		if (!::std::is_constant_evaluated() && finite)
 			return decimal_power_encode_finite<T>(value);
 #endif
-		auto i{value.size};
-		for (unsigned offset{}; i && offset != trailing; offset += 10u)
+		// The combination field owns the leading digit. The continuation
+		// is a base-1024 stream of DPD declets, each formed from three
+		// decimal digits. Start with the possibly partial highest group,
+		// then shift in each complete group without a crossing-field test.
+		auto const capacity{layout::declets * 3u};
+		auto const stored{capacity < value.size ? capacity : value.size};
+		auto const first{value.digits + value.size - stored};
+		auto const last{first + stored};
+		auto const *cursor{first};
+		unsigned partial{};
+		for (auto const *boundary{first + stored % 3u}; cursor != boundary; ++cursor)
 		{
-			unsigned group{value.digits[--i]};
-			if (i)
+			partial = partial * 10u + *cursor;
+		}
+		words.low = decimal_declets.to_dpd[partial];
+		for (; cursor != last; cursor += 3u)
+		{
+			unsigned const group{100u * cursor[0] + 10u * cursor[1] + cursor[2]};
+			if constexpr (64u < width)
 			{
-				group += 10u * value.digits[--i];
+				words.high = (words.high << 10u) | (words.low >> 54u);
 			}
-			if (i)
-			{
-				group += 100u * value.digits[--i];
-			}
-			decimal_set_field(words, offset, 10u, decimal_declets.to_dpd[group]);
+			words.low = (words.low << 10u) | decimal_declets.to_dpd[group];
 		}
 		if (finite)
 		{
-			auto const lead{i ? value.digits[0] : 0u};
+			auto const lead{stored != value.size ? value.digits[0] : 0u};
 			auto const biased{static_cast<unsigned>(value.exponent + layout::bias)};
 			auto const high{biased >> layout::continuation};
 			auto const combination{lead < 8u ? (high << 3u) | lead : 24u | (high << 1u) | (lead & 1u)};

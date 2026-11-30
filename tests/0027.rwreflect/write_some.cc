@@ -13,11 +13,11 @@ int main()
 
 	::fast_io::array scat{::fast_io::io_scatter_t{view1.data(), view1.size()}, ::fast_io::io_scatter_t{view2.data(), view2.size()}};
 
-	::fast_io::operations::scatter_write_all_bytes_span(nf, scat);
+	::fast_io::span<::fast_io::io_scatter_t const> scatters(scat.data(), scat.size());
+	::fast_io::operations::scatter_write_all_bytes_span(nf, scatters);
 	constexpr ::fast_io::string_view view("Goodby, Cruel World\n");
-	::fast_io::operations::write_all_span(nf, ::fast_io::span(view));
+	::fast_io::operations::write_all_span(nf, ::fast_io::span<char const>(view.data(), view.size()));
 
-	constexpr ::fast_io::string_view view4("Yes, Offset World\n");
-	::fast_io::operations::pwrite_all_span(nf, ::fast_io::span(view1), 10);
-	::fast_io::operations::scatter_pwrite_all_bytes_span(nf, scat, 30);
+	::fast_io::operations::pwrite_all_span(nf, ::fast_io::span<char const>(view1.data(), view1.size()), 10);
+	::fast_io::operations::scatter_pwrite_all_bytes_span(nf, scatters, 30);
 }

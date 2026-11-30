@@ -274,7 +274,7 @@ to_chars_integral_decimal_unchecked(char_type *first, U value) noexcept
 	claim.  They retain the scalar JEAIII fallback whenever any feature, type,
 	encoding, or constant-evaluation condition is false.
 	*/
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 	if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type> &&
 				  sizeof(U) == sizeof(::std::uint_least64_t))
 	{
@@ -299,7 +299,7 @@ to_chars_integral_decimal_unchecked(char_type *first, U value) noexcept
 // isolated wrapper A/B result selects this attribute; it is a conservative
 // wrapper-collapse policy pending native compiler revalidation and adds no
 // throughput claim to the AVX-512 evidence recorded above.
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 template <::fast_io::details::my_unsigned_integral U, ::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
@@ -374,7 +374,7 @@ to_chars_integral_fixed_base(char_type *first, char_type *last, U value, bool ne
 		{
 			// Same ISA, encoding, type, and constant-evaluation proof as the primary
 			// AVX-512 dispatch above.
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 			if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type> &&
 						  sizeof(U) == sizeof(::std::uint_least64_t))
 			{
@@ -776,7 +776,7 @@ to_chars(char_type *first, char_type *last, T value, int base = 10) noexcept
 	{
 		// A literal decimal radix may use the capacity-fast AVX-512 wrapper;
 		// all other compile targets use the ordinary fixed-base specialization.
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 		if constexpr (::std::numeric_limits<::std::uint_least32_t>::digits == 32u)
 		{
 			return ::fast_io::details::to_chars_integral_decimal(first, last, magnitude, negative);
@@ -899,7 +899,7 @@ to_chars(char_type *first, char_type *last, T value, int base = 10) noexcept
 	{
 		// Dynamic decimal input uses the same AVX-512 contract; its capacity
 		// check and scalar fallback preserve identical API behavior.
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 		if constexpr (::std::numeric_limits<::std::uint_least32_t>::digits == 32u)
 		{
 			return ::fast_io::details::to_chars_integral_decimal(first, last, magnitude, negative);

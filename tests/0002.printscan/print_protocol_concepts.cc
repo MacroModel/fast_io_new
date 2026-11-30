@@ -301,7 +301,7 @@ inline constexpr ::fast_io::reserve_scatters_size_result print_reserve_scatters_
 		(::std::numeric_limits<::std::size_t>::max)() / sizeof(char32_t) + 1u};
 }
 
-inline constexpr ::fast_io::basic_reserve_scatters_define_result<char32_t>
+[[maybe_unused]] inline constexpr ::fast_io::basic_reserve_scatters_define_result<char32_t>
 print_reserve_scatters_define(
 	::fast_io::io_reserve_type_t<char32_t, oversized_wide_reserve_allocation>,
 	::fast_io::basic_io_scatter_t<char32_t> *scatters, char32_t *reserve,
@@ -310,34 +310,10 @@ print_reserve_scatters_define(
 	return {scatters, reserve};
 }
 
-struct synthetic_transcoder
-{
-	using from_char_type = char;
-	using to_char_type = char;
-	using from_value_type = char;
-	using to_value_type = char;
-};
-
-inline constexpr ::fast_io::transcode_result<char, char> transcode_decay_define(
-	synthetic_transcoder, char const *from_first, char const *, char *to_first, char *) noexcept
-{
-	return {from_first, to_first};
-}
-
-inline constexpr ::std::size_t transcode_min_tosize_decay_define(
-	::fast_io::transcode_reserve_t<synthetic_transcoder>) noexcept
-{
-	return 1u;
-}
-
-inline constexpr char const *transcode_imaginary_decay_define(
-	synthetic_transcoder, char const *from_first, char const *, ::std::size_t) noexcept
-{
-	return from_first;
-}
-
-using recognized_transcode_request =
-	::fast_io::manipulators::basic_transcoder_t<char, synthetic_transcoder>;
+// A concrete character transformer becomes an output endpoint when bound to a device.
+using recognized_transcode_engine = ::fast_io::transcoders::u8lf_to_crlf;
+using recognized_transcode_output = decltype(::fast_io::make_otranscoder(
+	::std::declval<::fast_io::u8obuffer_view &>(), recognized_transcode_engine{}));
 
 struct borrowed_text_source
 {
@@ -345,22 +321,22 @@ struct borrowed_text_source
 	::std::size_t size;
 };
 
-inline constexpr ::fast_io::basic_io_scatter_t<char>
+[[maybe_unused]] inline constexpr ::fast_io::basic_io_scatter_t<char>
 print_alias_define(::fast_io::io_alias_t, borrowed_text_source &source) noexcept
 {
 	return {source.data, source.size};
 }
 
-inline constexpr ::std::true_type print_borrowed_scatter_source(
+[[maybe_unused]] inline constexpr ::std::true_type print_borrowed_scatter_source(
 	::fast_io::io_reserve_type_t<char, borrowed_text_source>) noexcept
 {
 	return {};
 }
 
-template <typename source_type, typename transcoder_type>
-concept can_make_transcode_request = requires(source_type &&source, transcoder_type &&transcoder) {
-	::fast_io::manipulators::transcode(
-		::std::forward<source_type>(source), ::std::forward<transcoder_type>(transcoder));
+/** @brief Tests admission at the public device boundary for the exact caller category. */
+template <typename T>
+concept can_mark_device = requires(T &&value) {
+	::fast_io::async::async(::std::forward<T>(value));
 };
 
 static_assert(::fast_io::reserve_printable<char, text_token>);
@@ -376,12 +352,13 @@ static_assert(!::fast_io::reserve_scatters_printable<
 			  char32_t, oversized_wide_reserve_allocation>);
 static_assert(::fast_io::reserve_scatters_printable<char, valid_static_scatters>);
 
-static_assert(::fast_io::transcode_imaginary_protocol<char, recognized_transcode_request>);
+static_assert(::fast_io::transcoder<recognized_transcode_engine>);
 static_assert(!::fast_io::details::decay::print_freestanding_decay_param_okay_single<
-			  char, recognized_transcode_request>::value);
-static_assert(can_make_transcode_request<borrowed_text_source &, synthetic_transcoder &>);
-static_assert(!can_make_transcode_request<borrowed_text_source, synthetic_transcoder &>);
-static_assert(!can_make_transcode_request<borrowed_text_source &, synthetic_transcoder>);
+			  char8_t, recognized_transcode_output>::value);
+static_assert(can_mark_device<recognized_transcode_output &> && can_mark_device<recognized_transcode_output>);
+static_assert(!can_mark_device<recognized_transcode_engine &>);
+static_assert(::fast_io::borrowed_scatter_source<char, borrowed_text_source>);
+static_assert(!can_mark_device<borrowed_text_source &> && !can_mark_device<borrowed_text_source>);
 
 static_assert(::fast_io::operations::decay::defines::has_status_print_define<
 			  false, exact_status_sink, text_token>);

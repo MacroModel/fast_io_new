@@ -184,6 +184,61 @@ inline constexpr fp8_short_decimal fp8_shortest_for(basic_float8<F> value) noexc
 	}
 }
 
+struct fp8_exact_decimal_entry
+{
+	unsigned char digits[13u];
+	unsigned char size;
+	::std::int_least8_t exponent;
+};
+
+/**
+ * @brief Caches the terminating decimal value of each finite OFP8 magnitude.
+ * @details Cancelling powers of two leaves a significand of at most fifteen
+ *          and a power of five at most sixteen. The product fits thirteen
+ *          digits. Integral magnitudes fit five digits. The sign and rounding
+ *          choice are independent of this table.
+ */
+template <fp8_format F>
+inline constexpr auto fp8_exact_decimal_table = []() consteval {
+	::fast_io::freestanding::array<fp8_exact_decimal_entry, fp8_last_finite<F> + 1u> table{};
+	table[0].size = 1u;
+	for (unsigned code{1u}; code != table.size(); ++code)
+	{
+		auto coefficient{fp8_units<F>(code)};
+		int exponent{-17};
+		for (; exponent && (coefficient & 1u) == 0u; ++exponent)
+		{
+			coefficient >>= 1u;
+		}
+		coefficient *= exact_precision_small_power(5u, static_cast<unsigned>(-exponent));
+		for (; coefficient % 10u == 0u; ++exponent)
+		{
+			coefficient /= 10u;
+		}
+		auto const count{chars_len<10u, true>(coefficient)};
+		auto &entry{table[code]};
+		entry.size = static_cast<unsigned char>(count);
+		entry.exponent = static_cast<::std::int_least8_t>(exponent);
+		for (auto i{count}; i != 0u; coefficient /= 10u)
+		{
+			entry.digits[--i] = static_cast<unsigned char>(coefficient % 10u);
+		}
+	}
+	return table;
+}();
+
+/** @brief Loads a decimal carrier for the common exact precision writer. */
+template <fp8_format F>
+[[nodiscard]] inline constexpr exact_precision_decimal<float> fp8_exact_decimal(unsigned code) noexcept
+{
+	auto const &entry{fp8_exact_decimal_table<F>[code]};
+	exact_precision_decimal<float> decimal{};
+	::fast_io::details::non_overlapped_copy_n(entry.digits, sizeof(entry.digits), decimal.digits);
+	decimal.size = entry.size;
+	decimal.exponent = entry.exponent;
+	return decimal;
+}
+
 /// @brief Formats an OFP8 infinity or NaN from its binary32 fields.
 /// @details The caller has classified the magnitude as nonfinite. Keep the
 ///          expanded payload in integer storage because moving a signaling NaN
@@ -281,12 +336,36 @@ template <::std::integral C, manipulators::scalar_flags Flags, fp8_format F>
 inline constexpr C *print_reserve_define(io_reserve_type_t<C, manipulators::scalar_manip_precision_t<Flags, basic_float8<F>>>, C *out,
 										 manipulators::scalar_manip_precision_t<Flags, basic_float8<F>> value) noexcept
 {
-	using bridge = manipulators::scalar_manip_precision_t<Flags, float>;
-	if ((value.reference.bits & 127u) > details::fp8_last_finite<F>)
+	using format = manipulators::floating_format;
+	unsigned const code{static_cast<unsigned>(value.reference.bits) & 127u};
+	if (code > details::fp8_last_finite<F>)
 	{
 		return details::fp8_print_nonfinite<Flags>(out, value.reference);
 	}
-	return print_reserve_define(io_reserve_type<C, bridge>, out, bridge{details::fp8_expand(value.reference), value.precision});
+	// The measured Linux Clang placement keeps the rounding switch out of
+	// the concrete-policy emitters. Other frontends use the binary32 bridge.
+#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+	constexpr bool widen_environment{};
+#else
+	constexpr bool widen_environment{
+		Flags.rounding == manipulators::floating_rounding::current_environment};
+#endif
+	if constexpr (Flags.floating == format::hexfloat || widen_environment)
+	{
+		using bridge = manipulators::scalar_manip_precision_t<Flags, float>;
+		return print_reserve_define(io_reserve_type<C, bridge>, out, bridge{details::fp8_expand(value.reference), value.precision});
+	}
+	else
+	{
+		auto const negative{(value.reference.bits & 128u) != 0u};
+		auto decimal{details::fp8_exact_decimal<F>(code)};
+		auto const significant{details::exact_precision_round_for_presentation<
+			Flags.floating, Flags.precision, Flags.rounding>(decimal, value.precision, negative)};
+		out = details::print_rsv_fp_sign_impl<Flags.showpos>(out, negative);
+		return details::print_rsvflt_rounded_precision_define_impl<
+			float, Flags.comma, Flags.uppercase_e, Flags.floating, Flags.precision, Flags.json_float>(
+				out, decimal, value.precision, significant);
+	}
 }
 
 /// @brief Bounds a precision interval using the exact binary32 expansion as the largest presentation.
@@ -316,14 +395,17 @@ inline constexpr C *print_reserve_define(io_reserve_type_t<C, manipulators::floa
 	}
 	if (plan.preserve)
 	{
-		using bridge = manipulators::scalar_manip_precision_t<details::floating_precision_mani_flags_cache<Flags, precision::significant_preserve_trailing_zero>, float>;
-		return print_reserve_define(io_reserve_type<C, bridge>, out, bridge{details::fp8_expand(value.reference), plan.precision});
+		using field = manipulators::scalar_manip_precision_t<
+			details::floating_precision_mani_flags_cache<Flags, precision::significant_preserve_trailing_zero>,
+			basic_float8<F>>;
+		return print_reserve_define(io_reserve_type<C, field>, out, field{value.reference, plan.precision});
 	}
-	using bridge = manipulators::scalar_manip_precision_t<details::floating_precision_mani_flags_cache<Flags, precision::significant>, float>;
-	return print_reserve_define(io_reserve_type<C, bridge>, out, bridge{details::fp8_expand(value.reference), plan.precision});
+	using field = manipulators::scalar_manip_precision_t<
+		details::floating_precision_mani_flags_cache<Flags, precision::significant>, basic_float8<F>>;
+	return print_reserve_define(io_reserve_type<C, field>, out, field{value.reference, plan.precision});
 }
 
-/// @brief Supplies the exact-decimal formatter with a losslessly widened source.
+/// @brief Uses the binary32 bound for the smaller OFP8 exact decimal expansion.
 template <::std::integral C, manipulators::scalar_flags Flags, fp8_format F>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<C, manipulators::exact_decimal_manip_t<Flags, basic_float8<F>>>) noexcept
 {
@@ -335,12 +417,13 @@ template <::std::integral C, manipulators::scalar_flags Flags, fp8_format F>
 inline constexpr C *print_reserve_define(io_reserve_type_t<C, manipulators::exact_decimal_manip_t<Flags, basic_float8<F>>>, C *out,
 										 manipulators::exact_decimal_manip_t<Flags, basic_float8<F>> value) noexcept
 {
-	using bridge = manipulators::exact_decimal_manip_t<Flags, float>;
-	if ((value.reference.bits & 127u) > details::fp8_last_finite<F>)
+	unsigned const code{static_cast<unsigned>(value.reference.bits) & 127u};
+	if (code > details::fp8_last_finite<F>)
 	{
 		return details::fp8_print_nonfinite<Flags>(out, value.reference);
 	}
-	return print_reserve_define(io_reserve_type<C, bridge>, out, bridge{details::fp8_expand(value.reference)});
+	out = details::print_rsv_fp_sign_impl<Flags.showpos>(out, (value.reference.bits & 128u) != 0u);
+	return details::print_floating_exact_decimal_body<Flags>(out, details::fp8_exact_decimal<F>(code));
 }
 
 namespace details

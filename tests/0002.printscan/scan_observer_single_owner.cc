@@ -141,8 +141,8 @@ int main()
 	borrowed_source borrowed{move_only_input_observer{__builtin_addressof(borrowed_state)}};
 	target borrowed_first;
 	target borrowed_second;
-	assert(::fast_io::io::scan<true>(
-		borrowed, borrowed_first, borrowed_second));
+	::fast_io::io::scan(
+		borrowed, borrowed_first, borrowed_second);
 	assert(borrowed_first.value == 'A');
 	assert(borrowed_second.value == 'B');
 	assert(borrowed_state.current == borrowed_state.end);

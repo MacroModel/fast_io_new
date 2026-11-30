@@ -4,7 +4,66 @@
 #include <span>
 
 #if defined(__AES__)
+#if !defined(FAST_IO_DETAIL_CRYPTO_HARDWARE)
 #if defined(_MSC_VER) && !defined(__clang__)
+#include <wmmintrin.h>
+#endif
+
+namespace fast_io
+{
+
+/** @brief Preserves the legacy round-key format when the portable backend is selected. */
+template <::std::size_t keysize, bool decrypt = false>
+	requires(keysize == 16 || keysize == 24 || keysize == 32)
+struct aes
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+	using block_type = __m128i;
+#else
+	using block_type [[gnu::vector_size(16)]] = long long;
+#endif
+	static inline constexpr ::std::size_t block_size{16}, key_size{keysize}, key_schedule_size{keysize / 4u + 7u};
+	block_type key_schedule[key_schedule_size];
+
+	/** @brief Expands the key and retains the legacy decryption representation when requested. */
+	explicit aes(::std::span<::std::byte const, key_size> key) noexcept
+	{
+		auto *bytes{reinterpret_cast<::std::uint_least8_t *>(key_schedule)};
+		::fast_io::details::aes::key_expansion<keysize / 4u>(key.data(), bytes);
+		if constexpr (decrypt)
+		{
+			for (::std::size_t i{}, j{key_schedule_size - 1u}; i < j; ++i, --j)
+			{
+				::std::swap(key_schedule[i], key_schedule[j]);
+			}
+			for (::std::size_t i{1}; i + 1u < key_schedule_size; ++i)
+			{
+				::fast_io::details::aes::inv_mix_columns(bytes + 16u * i);
+			}
+		}
+	}
+
+	/** @brief Erases the addressable round keys. */
+	~aes() { ::fast_io::secure_clear(key_schedule, sizeof(key_schedule)); }
+
+	/** @brief Transforms whole 16-byte blocks using the selected key order. */
+	void operator()(::std::byte const *from, ::std::size_t blocks, ::std::byte *to) noexcept
+	{
+		auto const *bytes{reinterpret_cast<::std::uint_least8_t const *>(key_schedule)};
+		if constexpr (decrypt)
+		{
+			::fast_io::details::aes::decrypt<keysize / 4u, true>(bytes, from, blocks, to);
+		}
+		else
+		{
+			::fast_io::details::aes::encrypt<keysize / 4u>(bytes, from, blocks, to);
+		}
+	}
+};
+
+} // namespace fast_io
+
+#elif defined(_MSC_VER) && !defined(__clang__)
 #include <wmmintrin.h>
 
 namespace fast_io

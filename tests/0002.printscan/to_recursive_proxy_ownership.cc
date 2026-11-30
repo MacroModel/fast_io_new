@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <fast_io.h>
+#include "../scan_outcome.h"
 
 namespace to_recursive_proxy_ownership
 {
@@ -448,8 +449,8 @@ inline constexpr ::fast_io::parse_result<char const *> scan_contiguous_define(
 	return parse_decimal(first, last, proxy.target->value);
 }
 
-using inplace_decay_value_entry = void (*)(contiguous_proxy, fixed_proxy);
-using inplace_decay_borrowed_target_entry = void (*)(contiguous_proxy &, fixed_proxy);
+using inplace_decay_value_entry = void (*)(contiguous_proxy, fixed_proxy) FAST_IO_TEST_THROWS;
+using inplace_decay_borrowed_target_entry = void (*)(contiguous_proxy &, fixed_proxy) FAST_IO_TEST_THROWS;
 
 // `decay` is the owning ABI boundary, so an ordinary normalized target must remain a value parameter. The separately
 // named borrowed entry exists only for a customization-authored stable lvalue; making the common entry `T&&` would
@@ -651,7 +652,7 @@ inline constexpr source_type make_source(char value, protocol_counts &counts) no
 }
 
 template <typename target_type, typename source_type>
-inline void convert_four(target_type &target, protocol_counts &counts)
+inline void convert_four(target_type &target, protocol_counts &counts) FAST_IO_TEST_THROWS
 {
 	auto one{make_source<source_type>('1', counts)};
 	auto two{make_source<source_type>('2', counts)};
@@ -661,7 +662,7 @@ inline void convert_four(target_type &target, protocol_counts &counts)
 }
 
 template <typename source_type>
-[[nodiscard]] inline ::std::uint_least64_t convert_four_value_return(protocol_counts &counts)
+[[nodiscard]] inline ::std::uint_least64_t convert_four_value_return(protocol_counts &counts) FAST_IO_TEST_THROWS
 {
 	auto one{make_source<source_type>('1', counts)};
 	auto two{make_source<source_type>('2', counts)};
@@ -670,7 +671,7 @@ template <typename source_type>
 	return ::fast_io::to<::std::uint_least64_t>(one, two, three, four);
 }
 
-inline void check_context_static_reserve()
+inline void check_context_static_reserve() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	::std::uint_least64_t value{};
@@ -679,7 +680,7 @@ inline void check_context_static_reserve()
 	require(counts.aliases == 4u && counts.sizes == 0u && counts.defines == 4u);
 }
 
-inline void check_context_dynamic_reserve()
+inline void check_context_dynamic_reserve() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	::std::uint_least64_t value{};
@@ -703,16 +704,16 @@ inline void check_reusable_heap_owner_canonical_fast_path()
 	require(reused == first && owner.ptr == first && owner.size == first_capacity);
 }
 
-inline void check_lazy_reusable_heap_growth()
+inline void check_lazy_reusable_heap_growth() FAST_IO_TEST_THROWS
 {
 	reusable_protocol_observations observations{};
-	reusable_source one{8u, 'a', 0u, __builtin_addressof(observations)};
-	reusable_source two{8u, 'b', 1u, __builtin_addressof(observations)};
-	reusable_source three{300u, 'c', 2u, __builtin_addressof(observations)};
-	reusable_source four{16u, 'd', 3u, __builtin_addressof(observations)};
+	reusable_source one{300u, 'a', 0u, __builtin_addressof(observations)};
+	reusable_source two{300u, 'b', 1u, __builtin_addressof(observations)};
+	reusable_source three{700u, 'c', 2u, __builtin_addressof(observations)};
+	reusable_source four{400u, 'd', 3u, __builtin_addressof(observations)};
 	auto const target{::fast_io::to<reusable_target>(one, two, three, four)};
 
-	require(target.bytes == 332u && target.context_calls == 4u && target.eof_calls == 1u);
+	require(target.bytes == 1700u && target.context_calls == 4u && target.eof_calls == 1u);
 	require(target.canary_failures == 0u && target.digest != 0u);
 	require(observations.aliases == 4u && observations.sizes == 4u && observations.defines == 4u);
 	for (::std::size_t index{}; index != 4u; ++index)
@@ -720,8 +721,7 @@ inline void check_lazy_reusable_heap_growth()
 		require(observations.size_order[index] == index);
 		require(observations.define_order[index] == index);
 	}
-	// The two small fragments must share the initial heap block. The 300-byte fragment forces a replacement which is
-	// acquired while the old owner is still live, so its address differs; the final smaller fragment reuses that growth.
+	// All four fragments exceed the local scratch capacity. Growing for the third replaces the initial heap block.
 	require(observations.destinations[0u] == observations.destinations[1u]);
 	require(observations.destinations[1u] != observations.destinations[2u]);
 	require(observations.destinations[2u] == observations.destinations[3u]);
@@ -732,7 +732,7 @@ inline void check_lazy_reusable_heap_growth()
 #elif __has_cpp_attribute(msvc::noinline)
 [[msvc::noinline]]
 #endif
-inline void check_mixed_pack_without_usable_stack_scratch()
+inline void check_mixed_pack_measured_stack_scratch() FAST_IO_TEST_THROWS
 {
 	reusable_protocol_observations observations{};
 	oversized_fixed_source one{'a', 0u, __builtin_addressof(observations)};
@@ -745,12 +745,12 @@ inline void check_mixed_pack_without_usable_stack_scratch()
 	require(observations.aliases == 2u && observations.sizes == 1u && observations.defines == 2u);
 	require(observations.size_order[0u] == 1u);
 	require(observations.define_order[0u] == 0u && observations.define_order[1u] == 1u);
-	// The oversized static fragment necessarily creates heap staging. The unhinted dynamic suffix must reuse it; neither
-	// protocol can justify materializing the operation-cap array in this mixed conversion's automatic storage.
-	require(observations.destinations[0u] == observations.destinations[1u]);
+	// The eight-byte measured suffix uses local storage whenever the configured budget permits it.
+	require((observations.destinations[0u] != observations.destinations[1u]) ==
+		(::fast_io::details::to_small_stack_capacity<char>() >= two.extent));
 }
 
-inline void check_lazy_reusable_heap_early_stop()
+inline void check_lazy_reusable_heap_early_stop() FAST_IO_TEST_THROWS
 {
 	reusable_protocol_observations observations{};
 	reusable_source one{8u, 'a', 0u, __builtin_addressof(observations)};
@@ -773,7 +773,7 @@ inline void check_lazy_reusable_heap_early_stop()
 	}
 }
 
-inline void check_context_scatter()
+inline void check_context_scatter() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	::std::uint_least64_t value{};
@@ -782,7 +782,7 @@ inline void check_context_scatter()
 	require(counts.aliases == 4u && counts.scatters == 4u);
 }
 
-inline void check_contiguous_static_reserve()
+inline void check_contiguous_static_reserve() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	contiguous_target target{};
@@ -791,7 +791,7 @@ inline void check_contiguous_static_reserve()
 	require(counts.aliases == 4u && counts.sizes == 0u && counts.defines == 4u);
 }
 
-inline void check_contiguous_dynamic_reserve()
+inline void check_contiguous_dynamic_reserve() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	contiguous_target target{};
@@ -800,7 +800,7 @@ inline void check_contiguous_dynamic_reserve()
 	require(counts.aliases == 4u && counts.sizes == 4u && counts.defines == 4u);
 }
 
-inline void check_context_direct_print()
+inline void check_context_direct_print() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	::std::uint_least64_t value{};
@@ -809,7 +809,7 @@ inline void check_context_direct_print()
 	require(counts.aliases == 4u && counts.defines == 4u);
 }
 
-inline void check_contiguous_direct_print()
+inline void check_contiguous_direct_print() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	contiguous_target target{};
@@ -818,7 +818,7 @@ inline void check_contiguous_direct_print()
 	require(counts.aliases == 4u && counts.defines == 4u);
 }
 
-inline void check_single_scatter()
+inline void check_single_scatter() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	auto source{make_source<scatter_source>('7', counts)};
@@ -828,7 +828,7 @@ inline void check_single_scatter()
 	require(counts.aliases == 1u && counts.scatters == 1u);
 }
 
-inline void check_value_return_static_reserve()
+inline void check_value_return_static_reserve() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	auto const value{convert_four_value_return<fixed_source>(counts)};
@@ -836,7 +836,7 @@ inline void check_value_return_static_reserve()
 	require(counts.aliases == 4u && counts.defines == 4u);
 }
 
-inline void check_value_return_other_protocols()
+inline void check_value_return_other_protocols() FAST_IO_TEST_THROWS
 {
 	protocol_counts dynamic_counts{};
 	auto const dynamic_value{convert_four_value_return<dynamic_source>(dynamic_counts)};
@@ -855,7 +855,7 @@ inline void check_value_return_other_protocols()
 	require(direct_counts.aliases == 4u && direct_counts.defines == 4u);
 }
 
-inline void check_static_reserve_scatter_coupling()
+inline void check_static_reserve_scatter_coupling() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	dual_source one{'1', {'9', '9', '9', '9'}, __builtin_addressof(counts)};
@@ -868,7 +868,7 @@ inline void check_static_reserve_scatter_coupling()
 	require(counts.aliases == 2u && counts.defines == 2u && counts.scatters == 0u);
 }
 
-inline void check_move_only_scan_proxy()
+inline void check_move_only_scan_proxy() FAST_IO_TEST_THROWS
 {
 	protocol_counts counts{};
 	move_scan_target target{};
@@ -877,7 +877,7 @@ inline void check_move_only_scan_proxy()
 	require(counts.aliases == 4u && counts.defines == 4u);
 }
 
-inline void check_terminal_stack_move_only_sources()
+inline void check_terminal_stack_move_only_sources() FAST_IO_TEST_THROWS
 {
 	eager_source one{'1'};
 	eager_source two{'2'};
@@ -926,7 +926,7 @@ inline constexpr char *print_reserve_define(
 	return destination + 1u;
 }
 
-inline void check_copy_complexity()
+inline void check_copy_complexity() FAST_IO_TEST_THROWS
 {
 	::std::size_t copies{};
 	counted_source one{'1', copies};
@@ -949,13 +949,11 @@ static_assert(::fast_io::reserve_printable<char, fixed_proxy>);
 static_assert(::fast_io::dynamic_reserve_printable<char, dynamic_proxy>);
 static_assert(::fast_io::dynamic_reserve_printable<char, reusable_proxy>);
 static_assert(::fast_io::reserve_printable<char, oversized_fixed_proxy>);
-// Neither member of this mixed pack can write into the 256-byte operation scratch: the static bound exceeds it and the
-// dynamic source publishes no stack hint or bounded-size protocol. The storage-existence fold must therefore retain only
-// its one-element non-writable placeholder instead of enlarging every caller's frame.
+// The static bound exceeds the cap. The dynamic writer can use any nonzero cap when its measured extent fits.
 static_assert(!::fast_io::details::to_bounded_fragment_stack_scratch_candidate_v<
 	char, oversized_fixed_proxy>);
-static_assert(!::fast_io::details::to_bounded_fragment_stack_scratch_candidate_v<
-	char, dynamic_proxy>);
+static_assert(::fast_io::details::to_bounded_fragment_stack_scratch_candidate_v<char, dynamic_proxy> ==
+	(::fast_io::details::to_small_stack_capacity<char>() != 0u));
 static_assert(::fast_io::scatter_printable_for<char, scatter_proxy &>);
 static_assert(::fast_io::printable<char, direct_proxy>);
 static_assert(::fast_io::reserve_printable<char, dual_proxy>);
@@ -968,15 +966,13 @@ static_assert(::fast_io::terminal_contiguous_context_scannable<char, terminal_pr
 static_assert(::fast_io::eager_materialization_safe_printable<char, eager_proxy>);
 static_assert(!::std::is_copy_constructible_v<reusable_proxy>);
 
-} // namespace to_recursive_proxy_ownership
-
-int main()
+void run() FAST_IO_TEST_THROWS
 {
 	::to_recursive_proxy_ownership::check_context_static_reserve();
 	::to_recursive_proxy_ownership::check_context_dynamic_reserve();
 	::to_recursive_proxy_ownership::check_reusable_heap_owner_canonical_fast_path();
 	::to_recursive_proxy_ownership::check_lazy_reusable_heap_growth();
-	::to_recursive_proxy_ownership::check_mixed_pack_without_usable_stack_scratch();
+	::to_recursive_proxy_ownership::check_mixed_pack_measured_stack_scratch();
 	::to_recursive_proxy_ownership::check_lazy_reusable_heap_early_stop();
 	::to_recursive_proxy_ownership::check_context_scatter();
 	::to_recursive_proxy_ownership::check_contiguous_static_reserve();
@@ -990,4 +986,16 @@ int main()
 	::to_recursive_proxy_ownership::check_move_only_scan_proxy();
 	::to_recursive_proxy_ownership::check_terminal_stack_move_only_sources();
 	::to_recursive_proxy_ownership::check_copy_complexity();
+}
+
+} // namespace to_recursive_proxy_ownership
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try { ::to_recursive_proxy_ownership::run(); }
+	catch throws (::std::error) { return 1; }
+#else
+	::to_recursive_proxy_ownership::run();
+#endif
 }

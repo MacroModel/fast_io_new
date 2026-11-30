@@ -36,6 +36,72 @@ template <typename function>
 	return false;
 }
 
+/** @brief Models a finish that validates state without producing any physical output. */
+struct validation_engine
+{
+	using from_value_type = char;
+	using to_value_type = char;
+	unsigned *calls;
+	bool invalid_progress;
+};
+
+inline ::fast_io::basic_transcode_process_result<char, char> transcode_process_define(
+	validation_engine &, char const *, char const *last, char *out, char *) noexcept
+{
+	return {last, out, ::fast_io::transcode_step_status::need_input};
+}
+
+inline ::fast_io::basic_transcode_drain_result<char> transcode_finish_define(
+	validation_engine &engine, char *first, char *last) noexcept
+{
+	require(first == last);
+	++*engine.calls;
+	return {first, engine.invalid_progress ? ::fast_io::transcode_drain_status::need_output :
+		::fast_io::transcode_drain_status::complete};
+}
+
+inline constexpr ::std::size_t transcode_min_output_size_define(
+	::fast_io::transcode_reserve_t<validation_engine>, ::fast_io::transcode_phase phase) noexcept
+{
+	return phase == ::fast_io::transcode_phase::process ? 1u : 0u;
+}
+
+inline constexpr ::std::size_t transcode_max_output_size_define(
+	::fast_io::transcode_reserve_t<validation_engine>, ::std::size_t, ::fast_io::transcode_phase) noexcept
+{
+	return 0;
+}
+
+struct runtime_budget : validation_engine {};
+[[maybe_unused]] inline ::std::size_t transcode_min_output_size_define(
+	::fast_io::transcode_reserve_t<runtime_budget>, ::fast_io::transcode_phase) noexcept { return 0; }
+[[maybe_unused]] inline constexpr ::std::size_t transcode_max_output_size_define(
+	::fast_io::transcode_reserve_t<runtime_budget>, ::std::size_t, ::fast_io::transcode_phase) noexcept { return 0; }
+
+static_assert(::fast_io::outputless_transcode_drain<::fast_io::transcoder_ref<validation_engine>, ::fast_io::transcode_phase::finish>);
+static_assert(!::fast_io::outputless_transcode_drain<runtime_budget, ::fast_io::transcode_phase::finish>);
+static_assert(!::fast_io::outputless_transcode_drain<validation_engine, ::fast_io::transcode_phase::process>);
+
+/** @brief Validates an exhausted view without acquiring space, including a lying provider's failure. */
+void test_empty_drain()
+{
+	char storage[]{'x'};
+	for (bool invalid : {false, true})
+	{
+		unsigned calls{};
+		::fast_io::obuffer_view sink{storage, storage};
+		auto output{::fast_io::make_otranscoder(sink, validation_engine{&calls, invalid})};
+		require(rejects_protocol([&] { output.finish(); }) == invalid);
+		if (!invalid) output.finish();
+		require(calls == 1 && sink.size() == 0 && storage[0] == 'x');
+		require(output.transform_buffer.buffer_begin == nullptr);
+		::fast_io::ibuffer_view source{storage, storage};
+		auto input{::fast_io::make_itranscoder(source, validation_engine{&calls, invalid})};
+		require(rejects_protocol([&] { require(input.read_some(storage, storage + 1) == storage); }) == invalid);
+		require(calls == 2 && storage[0] == 'x');
+	}
+}
+
 struct normalization_failure
 {};
 
@@ -497,6 +563,7 @@ inline void test_adapter_ref_setters()
 int main()
 {
 	using namespace ::transcoder_protocol_boundary_test;
+	test_empty_drain();
 	test_runtime_validator();
 	test_throwing_normalizer();
 	test_engine_cursor_boundaries();

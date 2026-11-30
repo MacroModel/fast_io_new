@@ -2,11 +2,18 @@
 
 namespace fast_io::details
 {
+template <typename First, typename Second>
+concept observable_transcode_recipe = composable_transcode_stages<First, Second> && requires {
+	{ transcode_stage_step_equivalent_define(io_type<transcode_stage_composition_t<First, Second>>) } noexcept
+		-> ::std::same_as<::std::true_type>;
+};
+
+template <typename First,typename Second,bool Observable>
+concept eligible_transcode_recipe = composable_transcode_stages<First,Second> &&
+	(!Observable || observable_transcode_recipe<First,Second>);
+
 /** @brief Keeps an admitted recipe in place until completion, unwind, or destruction of a suspended operation. */
-template <typename A,typename B,bool Observable,bool = composable_transcode_stages<A,B> &&
-	(!Observable || requires {
-		{ transcode_stage_step_equivalent_define(io_type<transcode_stage_composition_t<A,B>>) } noexcept -> ::std::same_as<::std::true_type>;
-	})>
+template <typename A,typename B,bool Observable,bool = eligible_transcode_recipe<A,B,Observable>>
 struct transcode_recipe
 {
 	template <typename... Args> constexpr explicit transcode_recipe(Args &&...) noexcept {}
@@ -15,11 +22,12 @@ template <typename A,typename B,bool Observable>
 struct transcode_recipe<A,B,Observable,true>
 {
 	using tag = io_type_t<transcode_stage_composition_t<A,B>>;
-	using scope = decltype(transcode_stage_compose_define(tag{},::std::declval<A &>(),::std::declval<B &>(),transcode_stage_witness{}));
+	using scope = ::std::remove_cv_t<decltype(transcode_stage_compose_define(tag{},::std::declval<A &>(),
+		::std::declval<B &>(),::std::declval<transcode_stage_witness &>()))>;
 	union { char empty; scope active; };
 	bool engaged{};
 	transcode_recipe(transcode_recipe const &) = delete;
-	transcode_recipe(A &a,B &b,transcode_stage_witness witness,bool fresh) noexcept : empty{},engaged(fresh)
+	transcode_recipe(A &a,B &b,transcode_stage_witness &witness,bool fresh) noexcept : empty{},engaged(fresh)
 	{
 		if (engaged)
 			::new (static_cast<void *>(__builtin_addressof(active))) scope(transcode_stage_compose_define(tag{},a,b,witness));
@@ -31,10 +39,15 @@ struct no_transcode_stage {};
 template <bool Input,typename H,bool Observable,bool = projectable_transcode_stage<Input,H>>
 struct transcode_stage_chain;
 
-template <bool Input,typename Projection,bool Observable,bool = requires(Projection &p) {
+/** @brief A projected child borrows an existing subobject of the parent throughout the transfer. */
+template <bool Input,typename Projection>
+concept projectable_owned_transcode_child = requires(Projection &p) {
 	{ transcode_stage_child_define(::std::bool_constant<Input>{},p.endpoint) } noexcept;
+	requires ::std::is_rvalue_reference_v<decltype(transcode_stage_child_define(::std::bool_constant<Input>{},p.endpoint))>;
 	requires projectable_transcode_stage<Input,decltype(transcode_stage_child_define(::std::bool_constant<Input>{},p.endpoint))>;
-}>
+};
+
+template <bool Input,typename Projection,bool Observable,bool = projectable_owned_transcode_child<Input,Projection>>
 struct transcode_child_chain
 {
 	constexpr transcode_child_chain(Projection &,transcode_stage_witness const *,bool) noexcept {}
@@ -85,17 +98,19 @@ struct transcode_child_chain<Input,Projection,Observable,true>
 		  adjacent(first(p,child),second(p,child),child.witness,fresh && child.stage.fresh) {}
 };
 
-template <typename Left,typename Right,bool Observable,bool = Left::projected && Right::projected>
+template <typename Left,typename Right,bool Observable,bool = Left::projected && Right::projected &&
+	eligible_transcode_recipe<typename Left::engine_type,typename Right::engine_type,Observable>>
 struct transcode_across
 {
 	constexpr transcode_across(Left &,Right &) noexcept {}
 };
 template <typename Left,typename Right,bool Observable>
-struct transcode_across<Left,Right,Observable,true> : transcode_recipe<typename Left::engine_type,typename Right::engine_type,Observable>
+struct transcode_across<Left,Right,Observable,true>
 {
-	using base = transcode_recipe<typename Left::engine_type,typename Right::engine_type,Observable>;
-	transcode_across(Left &in,Right &out) noexcept : base(in.stage.engine,out.stage.engine,
-		transcode_stage_witness{in.stage.observed,out.stage.observed},in.stage.fresh && out.stage.fresh) {}
+	transcode_stage_witness witness;
+	transcode_recipe<typename Left::engine_type,typename Right::engine_type,Observable> recipe;
+	transcode_across(Left &in,Right &out) noexcept : witness{in.stage.observed,out.stage.observed},
+		recipe(in.stage.engine,out.stage.engine,witness,in.stage.fresh && out.stage.fresh) {}
 };
 
 /** @brief Builds both directional chains and their middle edge in data-flow order. A missing recipe preserves

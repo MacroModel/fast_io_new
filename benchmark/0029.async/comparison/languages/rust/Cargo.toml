@@ -1,0 +1,13 @@
+[package]
+name = "uring-copy-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+byte-records = []
+
+[dependencies]
+tokio-uring = "=0.5.0"
+tokio = { version = "=1.54.1", features = ["net", "rt"] }
+libc = "=0.2.191"

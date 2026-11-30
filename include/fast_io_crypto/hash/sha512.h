@@ -1,4 +1,7 @@
 ﻿#pragma once
+
+#include "sha_arm.h"
+#include "sha_riscv.h"
 /*
 https://github.com/noloader/SHA-Intrinsics/blob/master/sha256-x86.c
 */
@@ -31,6 +34,12 @@ inline constexpr ::std::uint_least64_t K512[]{
 #endif
 inline constexpr auto Sigma0(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha512_mix<::fast_io::details::sha2_operation::sum0>(x);
+	}
+#endif
 	return ::std::rotr(x, 28) ^ ::std::rotr(x, 34) ^ ::std::rotr(x, 39);
 }
 
@@ -41,16 +50,34 @@ inline constexpr auto Sigma0(auto x) noexcept
 #endif
 inline constexpr auto Sigma1(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha512_mix<::fast_io::details::sha2_operation::sum1>(x);
+	}
+#endif
 	return ::std::rotr(x, 14) ^ ::std::rotr(x, 18) ^ ::std::rotr(x, 41);
 }
 
 inline constexpr auto sigma0(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha512_mix<::fast_io::details::sha2_operation::schedule0>(x);
+	}
+#endif
 	return ::std::rotr(x, 1) ^ ::std::rotr(x, 8) ^ (x >> 7);
 }
 
 inline constexpr auto sigma1(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha512_mix<::fast_io::details::sha2_operation::schedule1>(x);
+	}
+#endif
 	return ::std::rotr(x, 19) ^ ::std::rotr(x, 61) ^ (x >> 6);
 }
 
@@ -170,30 +197,43 @@ inline constexpr void sha512_do_constexpr_function(::std::uint_least64_t *__rest
 	}
 }
 
-#if defined(__APX_F__)
+#if defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA512) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector)
+#include "sha512_arm.h"
+#elif defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 256 && \
+	defined(__AVX__) && defined(__SHA512__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512rnds2) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512msg1) && FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512msg2)
+#include "sha512_x86.h"
+#elif FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS == 0 || defined(__APX_F__)
 #include "sha512_scalar.h"
 #else
 #if !(defined(_MSC_VER) && !defined(__clang__))
-#if defined(__SSE2__) && !defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && \
+#if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 256 && defined(__SSE2__) && !defined(__AVX2__) && \
+	FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && \
 	__has_cpp_attribute(__gnu__::__target__) && defined(__ELF__) && defined(FAST_IO_RUNTIME_DISPATCH)
+#define FAST_IO_DETAIL_SHA512_DISPATCH
 #include "sha512_simd32_shuffle.h"
 #include "sha512_simd16.h"
-#elif defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector)
+#undef FAST_IO_DETAIL_SHA512_DISPATCH
+#elif defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)
+#if defined(__x86_64__) && defined(__BMI2__) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && \
+	FAST_IO_HAS_BUILTIN(__builtin_shufflevector)
+#define FAST_IO_DETAIL_SHA512_AVX2_TAIL
+#endif
 #include "sha512_simd32_shuffle.h"
+#ifdef FAST_IO_DETAIL_SHA512_AVX2_TAIL
+#include "sha512_avx2_schedule.h"
+#undef FAST_IO_DETAIL_SHA512_AVX2_TAIL
+#endif
 #elif defined(__SSE2__)
 #include "sha512_simd16.h"
 #else
 #include "sha512_scalar.h"
 #endif
 #else
-#if (defined(__SSE2__) || defined(__AVX2__)) || \
-	((defined(_MSC_VER) && !defined(__clang__)) && !defined(_KERNEL_MODE) && defined(_M_X64) && \
-	 !defined(__arm64ec__) && !defined(_M_ARM64EC))
+#if defined(__SSE2__) || defined(__AVX2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || \
+	(!defined(_KERNEL_MODE) && defined(_M_X64) && !defined(__arm64ec__) && !defined(_M_ARM64EC))
 #include "sha512_simd16.h"
-#elif defined(_M_IX86_FP)
-#if _M_IX86_FP == 2
-#include "sha512_simd16.h"
-#endif
 #else
 #include "sha512_scalar.h"
 #endif

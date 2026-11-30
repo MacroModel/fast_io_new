@@ -101,6 +101,12 @@ endif()
 
 endif()
 
+option(ENABLE_SECURE_TESTS "Test the optional OpenSSL 3 protocol and authenticated stream providers" OFF)
+if(ENABLE_SECURE_TESTS)
+	include(CTest)
+	add_subdirectory(tests/integration/secure)
+endif()
+
 option(ENABLE_TESTS "Enable tests" OFF)
 
 if(${ENABLE_TESTS})

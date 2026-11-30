@@ -587,8 +587,9 @@ consteval ::std::size_t frozen_conversion_reserve() noexcept
 	using V = ::std::remove_cv_t<source>;
 	using ref = output_ref_type<typename print_record<C>::base &>;
 	// A plain companion also needs the provider's promise of destination-independent spelling.
-	if constexpr (async_print_materializable<C,V> && ::fast_io::reserve_printable<C,V> &&
-		!::std::is_volatile_v<source> && requires { sizeof(V); } && ::std::is_trivially_copyable_v<V> &&
+	if constexpr (!requires { sizeof(V); } || ::std::is_volatile_v<source> || !async_print_materializable<C,V>)
+		return SIZE_MAX;
+	else if constexpr (::fast_io::reserve_printable<C,V> && ::std::is_trivially_copyable_v<V> &&
 		!::fast_io::alias_printable<source &> && !::fast_io::alias_printable<source &&> &&
 		!::fast_io::status_io_print_forwardable<C,source &> && !::fast_io::status_io_print_forwardable<C,source &&> &&
 		!::fast_io::details::decay::print_semantic_execution_node_v<V> &&

@@ -36,7 +36,7 @@ struct transcode_stage_witness
 /** @brief A provider's type function describes a pair in input-to-output order.
  * Its object CPO supplies a scoped implementation with the same per-call consumed and produced prefixes,
  * error order, nonterminal flush, terminal finish and logical input metric on the certified image language.
- * An absent recipe keeps both stages. A recipe observes this witness through every provider callback.
+ * An absent recipe keeps both stages. The planner keeps the witness alive until the returned scope is destroyed.
  */
 template <typename First, typename Second>
 using transcode_stage_composition_t = typename decltype(transcode_stage_composition_define(

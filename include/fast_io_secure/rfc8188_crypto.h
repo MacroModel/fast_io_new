@@ -1,9 +1,11 @@
 #pragma once
 
 #include "key_material.h"
+#include "../fast_io_crypto/details/target.h"
 #include <cstring>
 
-#if defined(__PCLMUL__) && (defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC)
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__PCLMUL__) && \
+	(defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC)
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <immintrin.h>
 #define FAST_IO_GHASH_CLMUL
@@ -12,6 +14,19 @@
 #define FAST_IO_GHASH_CLMUL
 #endif
 #endif
+#endif
+
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__aarch64__) && !defined(__AARCH64EB__) && \
+	defined(__ARM_FEATURE_AES) && defined(__has_builtin)
+#if __has_builtin(__builtin_shufflevector)
+#define FAST_IO_GHASH_ARM_PMULL
+#define FAST_IO_GHASH_CLMUL
+#endif
+#endif
+
+#ifdef FAST_IO_DETAIL_CRYPTO_POWER
+#define FAST_IO_GHASH_POWER
+#define FAST_IO_GHASH_CLMUL
 #endif
 
 namespace fast_io::secure::details
@@ -30,7 +45,11 @@ class aes128gcm_key
 	::fast_io::aes128 cipher;
 
 #ifdef FAST_IO_GHASH_CLMUL
+#if defined(FAST_IO_GHASH_ARM_PMULL) || defined(FAST_IO_GHASH_POWER)
+	using field [[gnu::vector_size(16)]] = word;
+#else
 	using field = ::fast_io::intrinsics::x86_64_m128i;
+#endif
 	static constexpr unsigned group_size{8};
 	field powers[group_size];
 
@@ -64,13 +83,68 @@ class aes128gcm_key
 	static field to_high(field a) noexcept { return __builtin_shufflevector(field{}, a, 0, 2); }
 	static field to_low(field a) noexcept { return __builtin_shufflevector(a, field{}, 1, 2); }
 
-	template <int Select>
-	static field carryless_product(field a, field b) noexcept { return __builtin_ia32_pclmulqdq128(a, b, Select); }
+#ifdef FAST_IO_GHASH_POWER
+	/**
+	 * @brief XORs the carryless products of both pairs of doublewords.
+	 * @details VPMSUMD returns the most significant half in the first physical
+	 * doubleword. The common field representation stores the low half at index 0.
+	 */
+	static field polynomial_sum(field a, field b) noexcept
+	{
+		field result;
+		__asm__("vpmsumd %0, %1, %2" : "=v"(result) : "v"(a), "v"(b));
+		if constexpr (::std::endian::native == ::std::endian::big) { return swap_halves(result); }
+		return result;
+	}
+#endif
 
-	/** @brief Reflects bits within each octet into polynomial order. The same permutation restores wire order. */
+	/** @brief Multiplies one selected pair of 64-bit polynomial coefficients. */
+	template <int Select>
+	static field carryless_product(field a, field b) noexcept
+	{
+#ifdef FAST_IO_GHASH_ARM_PMULL
+		field result;
+		if constexpr (Select == 17)
+		{
+			__asm__("pmull2 %0.1q, %1.2d, %2.2d" : "=w"(result) : "w"(a), "w"(b));
+		}
+		else
+		{
+			if constexpr ((Select & 1) != 0) { a = to_low(a); }
+			if constexpr ((Select & 16) != 0) { b = to_low(b); }
+			__asm__("pmull %0.1q, %1.1d, %2.1d" : "=w"(result) : "w"(a), "w"(b));
+		}
+		return result;
+#elif defined(FAST_IO_GHASH_POWER)
+		if constexpr ((Select & 1) != 0) { a = to_low(a); }
+		else { a = __builtin_shufflevector(a, field{}, 0, 2); }
+		if constexpr ((Select & 16) != 0) { b = to_low(b); }
+		return polynomial_sum(a, b);
+#else
+		return __builtin_ia32_pclmulqdq128(a, b, Select);
+#endif
+	}
+
+	/** @brief Reflects octets into native polynomial order. Reapplying the transform restores wire order. */
 	static field reflect(field x) noexcept
 	{
-#if defined(__GFNI__) && __has_builtin(__builtin_ia32_vgf2p8affineqb_v16qi)
+#if defined(FAST_IO_GHASH_ARM_PMULL)
+		field value;
+		__asm__("rbit %0.16b, %1.16b" : "=w"(value) : "w"(x));
+		return value;
+#elif defined(FAST_IO_GHASH_POWER)
+		using bytes [[gnu::vector_size(16)]] = unsigned char;
+		auto v{::std::bit_cast<bytes>(x)};
+		if constexpr (::std::endian::native == ::std::endian::big)
+		{
+			// Interpret each word's coefficient zero at its least significant bit.
+			v = __builtin_shufflevector(v, v, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
+		}
+		v = ((v & 0x55u) << 1u) | ((v >> 1u) & 0x55u);
+		v = ((v & 0x33u) << 2u) | ((v >> 2u) & 0x33u);
+		v = (v << 4u) | (v >> 4u);
+		return ::std::bit_cast<field>(v);
+#elif defined(__GFNI__) && __has_builtin(__builtin_ia32_vgf2p8affineqb_v16qi)
 		using bytes = ::fast_io::intrinsics::x86_64_v16qi;
 		// The fixed affine matrix reverses bits; it performs no inversion or secret-indexed lookup.
 		constexpr auto reverse_word{::std::bit_cast<long long>(0x8040201008040201ULL)};
@@ -111,14 +185,23 @@ class aes128gcm_key
 		{
 			lo = field_xor(lo, carryless_product<0>(a, b));
 			hi = field_xor(hi, carryless_product<17>(a, b));
+#ifdef FAST_IO_GHASH_POWER
+			// Both cross terms fit one polynomial multiply-sum.
+			cross = field_xor(cross, polynomial_sum(a, swap_halves(b)));
+#else
 			auto ax{field_xor(a, swap_halves(a))};
 			auto bx{field_xor(b, swap_halves(b))};
 			cross = field_xor(cross, carryless_product<0>(ax, bx));
+#endif
 		}
 
 		field reduce() const noexcept
 		{
+#ifdef FAST_IO_GHASH_POWER
+			auto middle{cross};
+#else
 			auto middle{field_xor(cross, field_xor(lo,hi))};
+#endif
 			auto low{field_xor(lo,to_high(middle))};
 			auto high{field_xor(hi,to_low(middle))};
 			// x^128 = x^7 + x^2 + x + 1. Fold the seven possible overflow bits a second time.
@@ -359,3 +442,5 @@ public:
 } // namespace fast_io::secure::details
 
 #undef FAST_IO_GHASH_CLMUL
+#undef FAST_IO_GHASH_ARM_PMULL
+#undef FAST_IO_GHASH_POWER

@@ -60,12 +60,12 @@ FAST_IO_PADDING_BENCH_NOINLINE
 	::std::uint_least64_t value{};
 	::fast_io::basic_ibuffer_view<char> input{
 		first, first + semantic_size};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	return value ^
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 48u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 63u);
+		   (::std::uint_least64_t{1} << 63u);
 }
 
 FAST_IO_PADDING_BENCH_NOINLINE
@@ -75,12 +75,12 @@ FAST_IO_PADDING_BENCH_NOINLINE
 	::std::uint_least64_t value{};
 	::fast_io::basic_padded_ibuffer_view<char> input{
 		first, first + semantic_size, 64u - semantic_size};
-	auto const success{::fast_io::io::scan<true>(input, value)};
+	::fast_io::io::scan(input, value);
 	return value ^
 		   (static_cast<::std::uint_least64_t>(
 				input.curr_ptr - first)
 			<< 48u) ^
-		   (static_cast<::std::uint_least64_t>(success) << 63u);
+		   (::std::uint_least64_t{1} << 63u);
 }
 
 template <::std::size_t simd_size>

@@ -289,6 +289,16 @@ inline void require_contents(::fast_io::basic_obuffer_view<char> const &view, ch
 inline void test_print_exact_fit()
 {
 	{
+		// The logical integer record fits exactly although its reserve bound
+		// exceeds the view. The following byte must remain outside the commit.
+		::std::array<char, 16u> storage{};
+		storage.back() = '#';
+		::fast_io::obuffer_view output{storage.data(), storage.data() + 15u};
+		::fast_io::println(output, 123u, " ", 123456u, " ", 456u);
+		require_contents(output, "123 123456 456\n");
+		assert(output.curr_ptr == output.end_ptr && storage.back() == '#');
+	}
+	{
 		::std::array<char, 2u> storage{};
 		::fast_io::basic_obuffer_view<char> output(storage);
 		using output_ref = ::std::remove_cvref_t<decltype(

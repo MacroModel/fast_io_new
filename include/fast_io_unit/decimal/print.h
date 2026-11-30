@@ -65,6 +65,34 @@ inline constexpr decimal_notation decimal_notation_for(Decimal &value, ::std::si
 		return {fixed ? static_cast<::std::size_t>(-value.exponent) : value.size - 1u, !fixed, true};
 	}
 
+	if constexpr (mode == decimal_print_mode::precision &&
+		flags.precision == policy::fractional_preserve_trailing_zero)
+	{
+		// These fields lie on the requested grid already. The writer can
+		// append its padding directly, including coefficient trailing zeroes.
+		if constexpr (flags.floating == format::scientific)
+		{
+			if (value.size - 1u <= precision)
+			{
+				if (!value.digits[0])
+				{
+					value.exponent = 0;
+				}
+				return {precision, true, false};
+			}
+		}
+		else if constexpr (flags.floating == format::fixed)
+		{
+			if (0 <= value.exponent || static_cast<::std::size_t>(-value.exponent) <= precision)
+			{
+				if (!value.digits[0])
+				{
+					value.exponent = 0;
+				}
+				return {precision ? precision : static_cast<::std::size_t>(flags.json_float), false, false};
+			}
+		}
+	}
 	exact_precision_trim(value);
 	bool fractional{mode == decimal_print_mode::precision && floating_precision_is_fractional<flags.precision>};
 	bool preserve{mode == decimal_print_mode::precision && floating_precision_preserves_trailing_zero<flags.precision>};
@@ -240,6 +268,95 @@ struct decimal_print_traits<::fast_io::manipulators::floating_scalar_precision_r
 template <typename M>
 concept decimal_printable = requires { decimal_print_traits<M>::mode; } && !::std::is_reference_v<decltype(::std::declval<M>().reference)>;
 
+/** @brief Identifies layouts with a cheap, quantum-derived formatting bound. */
+template <decimal_printable M>
+inline constexpr bool decimal_fractional_bound_supported{
+	decimal_print_traits<M>::mode == decimal_print_mode::precision &&
+	decimal_print_traits<M>::flags.precision ==
+		::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero &&
+	(decimal_print_traits<M>::flags.floating == ::fast_io::manipulators::floating_format::fixed ||
+	 decimal_print_traits<M>::flags.floating == ::fast_io::manipulators::floating_format::scientific)};
+
+/**
+ * @brief Writes small exact decimal fields already on the requested fixed grid.
+ * @details Such a field needs neither digit rounding nor trailing-zero
+ *          adjustment. A canonical finite coefficient has at most sixteen
+ *          decimal digits and fits the existing integer coefficient writer.
+ *          The caller retains the general planner for other precisions.
+ */
+template <::std::integral Char, decimal_printable M>
+	requires(decimal_fractional_bound_supported<M> &&
+			 decimal_print_traits<M>::flags.floating == manipulators::floating_format::fixed &&
+			 decimal_interchange_binding<decltype(::std::declval<M>().reference)>::bits <= 64u)
+[[nodiscard]] inline constexpr Char *decimal_try_write_fixed_small(Char *out, M object) noexcept
+{
+	using layout = decimal_interchange_binding<decltype(object.reference)>;
+	constexpr auto flags{decimal_print_traits<M>::flags};
+	auto const words{decimal_bits(object.reference)};
+	auto const combination{decimal_field(words, layout::bits - 6u, 5u)};
+	if (30u <= combination)
+	{
+		return nullptr;
+	}
+	auto const steered{24u <= combination};
+	unsigned biased{};
+	if constexpr (layout::encoding == decimal_encoding::bid)
+	{
+		auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+		biased = decimal_field(words, stored, layout::continuation + 2u);
+	}
+	else
+	{
+		auto const high{steered ? (combination >> 1u) & 3u : combination >> 3u};
+		biased = (high << layout::continuation) | decimal_field(words, layout::declets * 10u, layout::continuation);
+	}
+	auto const quantum{static_cast<int>(biased) - layout::bias};
+	if (object.precision != static_cast<::std::size_t>(quantum < 0 ? -quantum : 0))
+	{
+		return nullptr;
+	}
+	::std::uint_least64_t coefficient{};
+	if constexpr (layout::encoding == decimal_encoding::bid)
+	{
+		auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+		coefficient = (words.low & ((UINT64_C(1) << stored) - 1u)) |
+			(static_cast<::std::uint_least64_t>(steered) << layout::bid_coefficient);
+		constexpr auto limit{layout::bits == 32u ? UINT64_C(10000000) : UINT64_C(10000000000000000)};
+		if (limit <= coefficient)
+		{
+			return nullptr;
+		}
+	}
+	else
+	{
+		auto const lead{steered ? 8u + (combination & 1u) : combination & 7u};
+		auto decode = [](unsigned packed) constexpr {
+			return 100u * (packed >> 8u) + 10u * ((packed >> 4u) & 15u) + (packed & 15u);
+		};
+		if constexpr (layout::bits == 32u)
+		{
+			auto const middle{decode(decimal_declets.from_dpd[(words.low >> 10u) & 1023u])};
+			auto const low{decode(decimal_declets.from_dpd[words.low & 1023u])};
+			coefficient = (lead * 1000u + middle) * 1000u + low;
+		}
+		else
+		{
+			coefficient = lead;
+			for (auto i{layout::declets}; i; --i)
+			{
+				auto const packed{static_cast<unsigned>(words.low >> ((i - 1u) * 10u)) & 1023u};
+				coefficient = coefficient * 1000u + decode(decimal_declets.from_dpd[packed]);
+			}
+		}
+	}
+	auto const negative{decimal_field(words, layout::bits - 1u, 1u) != 0u};
+	out = print_rsv_fp_sign_impl<flags.showpos>(out, negative);
+	using carrier = ::std::conditional_t<layout::bits == 32u, float, double>;
+	using mantissa = dragonbox_decimal_mantissa_type<carrier>;
+	return print_rsv_fp_fixed_decision_impl<carrier, flags.comma, flags.json_float>(
+		out, static_cast<mantissa>(coefficient), coefficient ? quantum : (quantum < 0 ? quantum : 0));
+}
+
 template <unsigned width>
 struct decimal_print_plan
 {
@@ -274,6 +391,82 @@ inline constexpr auto decimal_plan(M object) noexcept
 namespace fast_io
 {
 
+/**
+ * @brief Supplies a cheap upper bound for one-pass fractional decimal formatting.
+ * @details Scientific notation uses one leading digit and a signed exponent of
+ * at most four digits. Fixed notation uses at most p + q integer places for a
+ * p-digit significand and encoded exponent q, with one extra place for a carry.
+ * Rounding and trimming cannot increase the magnitude across another decade.
+ * The sign, radix and requested fraction are bounded independently. Special
+ * values need at most ten characters, including a sign and the signaling marker.
+ */
+template <::std::integral Char, details::decimal_printable M>
+	requires(details::decimal_fractional_bound_supported<M>)
+inline constexpr ::std::size_t single_pass_bounded_materialization_size(
+	io_reserve_type_t<Char, M>, M object, ::std::size_t capacity) noexcept
+{
+	using binding = details::decimal_interchange_binding<decltype(object.reference)>;
+	constexpr auto flags{details::decimal_print_traits<M>::flags};
+	auto const words{details::decimal_bits(object.reference)};
+	auto const combination{details::decimal_field(words, binding::bits - 6u, 5u)};
+	if (30u <= combination)
+	{
+		return 10u <= capacity ? 10u : SIZE_MAX;
+	}
+	::std::size_t overhead{9u};
+	auto fractional{object.precision};
+	if constexpr (flags.floating == manipulators::floating_format::fixed)
+	{
+		auto const biased{[&]() constexpr noexcept {
+			if constexpr (binding::encoding == decimal_encoding::bid)
+			{
+				auto const stored{binding::bid_coefficient - (24u <= combination ? 2u : 0u)};
+				return details::decimal_field(words, stored, binding::continuation + 2u);
+			}
+			else
+			{
+				constexpr auto trailing{binding::declets * 10u};
+				auto const high{24u <= combination ? (combination >> 1u) & 3u : combination >> 3u};
+				return (high << binding::continuation) |
+					details::decimal_field(words, trailing, binding::continuation);
+			}
+		}()};
+		if constexpr (flags.json_float)
+		{
+			if (!fractional)
+			{
+				fractional = 1u;
+			}
+		}
+		auto const integer{static_cast<int>(biased) - binding::bias + static_cast<int>(binding::precision) + 1};
+		overhead = (integer <= 1 ? 1u : static_cast<::std::size_t>(integer)) +
+			1u + static_cast<unsigned>(fractional != 0u);
+	}
+	if (overhead <= capacity && fractional <= capacity - overhead)
+	{
+		return overhead + fractional;
+	}
+	return SIZE_MAX;
+}
+
+/** @brief Enables bounded one-pass materialization for fractional decimal scalars. */
+template <::std::integral Char, details::decimal_printable M>
+	requires(details::decimal_fractional_bound_supported<M>)
+inline constexpr ::std::true_type single_pass_bounded_materialization_preferred(
+	io_reserve_type_t<Char, M>) noexcept
+{
+	return {};
+}
+
+/** @brief Allows bounded direct output because the decimal writer touches only its returned span. */
+template <::std::integral Char, details::decimal_printable M>
+	requires(details::decimal_fractional_bound_supported<M>)
+inline constexpr ::std::true_type print_single_pass_bounded_direct_put_area_safe(
+	io_reserve_type_t<Char, M>) noexcept
+{
+	return {};
+}
+
 template <::std::integral Char, details::decimal_printable M>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M>, M object) noexcept
 {
@@ -295,6 +488,13 @@ inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M>, M 
 template <::std::integral Char, details::decimal_printable M>
 inline constexpr Char *print_reserve_define(io_reserve_type_t<Char, M>, Char *out, M object) noexcept
 {
+	if constexpr (requires { details::decimal_try_write_fixed_small(out, object); })
+	{
+		if (auto const end{details::decimal_try_write_fixed_small(out, object)})
+		{
+			return end;
+		}
+	}
 	auto const plan{details::decimal_plan(object)};
 	return details::decimal_write<details::decimal_print_traits<M>::flags>(out, plan.value, plan.layout);
 }

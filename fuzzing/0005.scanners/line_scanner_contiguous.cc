@@ -2,6 +2,7 @@
 #include <cstdint>
 
 #include <fast_io.h>
+#include "../../tests/scan_outcome.h"
 
 namespace
 {
@@ -71,7 +72,7 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 	if (size == 0u)
 	{
 		line_target target;
-		require(!::fast_io::io::scan<true>(input, target));
+		require(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, target); }));
 		return 0;
 	}
 	auto expected_begin{first};
@@ -85,7 +86,7 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 		}
 
 		line_target target;
-		bool const completed{::fast_io::io::scan<true>(input, target)};
+		bool const completed{::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, target); })};
 		if (delimiter == last)
 		{
 			require(!completed);

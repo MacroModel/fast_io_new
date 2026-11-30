@@ -1,0 +1,2 @@
+["transmit.cc"] # Takes the source and destination paths from argv.
+interactive = true

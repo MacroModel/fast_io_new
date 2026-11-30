@@ -268,7 +268,7 @@ inline bool scan_unmarked_fixed_pack_impl(
 	mutable_terminal_input &input, ::std::array<unmarked_fixed_record_target<1u>, count> &targets,
 	::std::index_sequence<indices...>)
 {
-	return ::fast_io::io::scan<true>(input, targets[indices]...);
+	return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, targets[indices]...); });
 }
 
 template <::std::size_t count>
@@ -410,7 +410,8 @@ inline ::std::size_t benchmark_precise_semantic_pack()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		input.current = input.begin;
-		checksum += ::fast_io::io::scan<true>(input, pack);
+		::fast_io::io::scan(input, pack);
+		++checksum;
 		checksum += static_cast<unsigned char>(targets[count - 1u].value[0]);
 		fake_observe(targets.data(), sizeof(targets));
 	}
@@ -423,7 +424,7 @@ inline void preflight_precise_semantic_pack()
 	preflight_fixed_target_pack<count>(
 		[](auto &input, auto &targets) {
 			fixed_record_pack_target<count> pack{__builtin_addressof(targets)};
-			return ::fast_io::io::scan<true>(input, pack);
+			return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, pack); });
 		},
 		1u);
 }
@@ -437,7 +438,8 @@ inline void preflight_precise_semantic_pack()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		input.current = input.begin;
-		checksum += ::fast_io::io::scan<true>(input, target);
+		::fast_io::io::scan(input, target);
+		++checksum;
 		checksum += static_cast<unsigned char>(target.value[3u]);
 		fake_observe(__builtin_addressof(target), sizeof(target));
 	}
@@ -453,7 +455,8 @@ inline void preflight_precise_semantic_pack()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		source.reset(text, 3u);
-		checksum += ::fast_io::io::scan<true>(source, target);
+		::fast_io::io::scan(source, target);
+		++checksum;
 		checksum += static_cast<unsigned char>(target.value[3u]);
 		fake_observe(__builtin_addressof(target), sizeof(target));
 	}
@@ -499,7 +502,7 @@ inline bool scan_mixed_prefix_terminal_impl(
 	::std::array<fixed_record_target<1u>, mixed_prefix_count> &prefix_targets,
 	literal_target<false> &suffix_target, ::std::index_sequence<indices...>)
 {
-	return ::fast_io::io::scan<true>(input, prefix_targets[indices]..., suffix_target);
+	return ::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, prefix_targets[indices]..., suffix_target); });
 }
 
 inline bool scan_mixed_prefix_terminal(
@@ -582,7 +585,8 @@ inline constexpr ::std::size_t mixed_prefix_expected_checksum() noexcept
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		input.current = input.begin;
-		checksum += ::fast_io::io::scan<true>(input, target);
+		::fast_io::io::scan(input, target);
+		++checksum;
 		checksum += target.size;
 		fake_observe(__builtin_addressof(target), sizeof(target));
 	}
@@ -594,8 +598,8 @@ inline void preflight_terminal_hybrid_dispatch()
 	::std::array<char, 5u> text{'t', 'e', 's', 't', '|'};
 	mutable_terminal_input input{text.data(), text.data(), text.data() + text.size()};
 	literal_target<true> target;
-	bool const completed{::fast_io::io::scan<true>(input, target)};
-	if (!completed || target.contiguous_calls != 1u || target.context_calls != 0u || target.commits != 1u)
+	::fast_io::io::scan(input, target);
+	if (target.contiguous_calls != 1u || target.context_calls != 0u || target.commits != 1u)
 	{
 		// Strategy names are part of this benchmark's evidence. Fail before any timer starts if concept admission drifts
 		// and the nominal terminal/contiguous case silently becomes the refill/context state machine again.
@@ -613,7 +617,8 @@ inline ::std::size_t benchmark_refill_context()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		source.reset(text, 3u);
-		checksum += ::fast_io::io::scan<true>(source, target);
+		::fast_io::io::scan(source, target);
+		++checksum;
 		checksum += target.size;
 		fake_observe(__builtin_addressof(target), sizeof(target));
 	}
@@ -630,7 +635,8 @@ inline ::std::size_t benchmark_refill_context()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		input.current = input.begin;
-		checksum += ::fast_io::io::scan<true>(input, target);
+		::fast_io::io::scan(input, target);
+		++checksum;
 		checksum += static_cast<unsigned char>(target.value);
 		fake_observe(__builtin_addressof(target), sizeof(target));
 	}
@@ -649,7 +655,8 @@ inline ::std::size_t benchmark_refill_context()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		state.target.value = false;
-		checksum += ::fast_io::io::scan<true>(state.source, state.target);
+		::fast_io::io::scan(state.source, state.target);
+		++checksum;
 		checksum += state.target.value;
 		fake_observe(__builtin_addressof(state), sizeof(state));
 	}
@@ -668,7 +675,8 @@ inline ::std::size_t benchmark_refill_context()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		state.target.value = false;
-		checksum += ::fast_io::io::scan<true>(state.source, state.target);
+		::fast_io::io::scan(state.source, state.target);
+		++checksum;
 		checksum += state.target.value;
 		fake_observe(__builtin_addressof(state), sizeof(state));
 	}
@@ -715,7 +723,8 @@ inline ::std::size_t benchmark_status_pack()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		source.reset(text, 3u);
-		checksum += ::fast_io::io::scan<true>(source, header, body);
+		::fast_io::io::scan(source, header, body);
+		++checksum;
 		checksum += static_cast<unsigned char>(header.value[3u]) + body.size;
 		fake_observe(__builtin_addressof(body), sizeof(body));
 	}
@@ -732,7 +741,8 @@ inline ::std::size_t benchmark_status_pack()
 	for (::std::size_t iteration{}; iteration != FAST_IO_SCAN_CONCEPT_BENCH_ITERATIONS; ++iteration)
 	{
 		source.reset(text, 3u);
-		checksum += ::fast_io::io::scan<true>(source, left, right);
+		::fast_io::io::scan(source, left, right);
+		++checksum;
 		checksum += left.size + right.size;
 		fake_observe(__builtin_addressof(right), sizeof(right));
 	}

@@ -22,10 +22,12 @@ inline constexpr auto base64_inverse = [] {
 	return table;
 }();
 
+#include "base64_x86.h"
+
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_shufflevector) && __has_builtin(__builtin_bit_cast) && __CHAR_BIT__ == 8 && \
 	defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__) && \
-	defined(__SIZEOF_INT__) && __SIZEOF_INT__ == 4 && (defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__) || \
+	defined(__SIZEOF_INT__) && __SIZEOF_INT__ == 4 && (defined(__ARM_NEON) || defined(__wasm_simd128__) || \
 	defined(__ALTIVEC__) || defined(__riscv_vector) || defined(__loongarch_sx) || (defined(__s390x__) && defined(__VEC__)))
 #define FAST_IO_BASE64_GROUP_SIMD
 #if defined(__clang__) && defined(__ALTIVEC__)
@@ -65,8 +67,11 @@ inline bool base64_decode_four(char const *src, unsigned char *dest) noexcept
 {
 	b64_octets c;
 	__builtin_memcpy(__builtin_addressof(c), src, 16);
-	auto upper{(c >= 65) & (c <= 90)}, lower{(c >= 97) & (c <= 122)}, digit{(c >= 48) & (c <= 57)};
-	auto plus{c == 43}, slash{c == 47};
+	auto upper{__builtin_bit_cast(b64_octets, (c >= 65) & (c <= 90))};
+	auto lower{__builtin_bit_cast(b64_octets, (c >= 97) & (c <= 122))};
+	auto digit{__builtin_bit_cast(b64_octets, (c >= 48) & (c <= 57))};
+	auto plus{__builtin_bit_cast(b64_octets, c == 43)};
+	auto slash{__builtin_bit_cast(b64_octets, c == 47)};
 	auto valid{__builtin_bit_cast(b64_words, upper | lower | digit | plus | slash)};
 	if ((valid[0] & valid[1] & valid[2] & valid[3]) != ~0u) { return false; }
 	auto sextets{(upper & (c - 65)) | (lower & (c - 71)) | (digit & (c + 4)) | (plus & 62) | (slash & 63)};
@@ -79,6 +84,19 @@ inline bool base64_decode_four(char const *src, unsigned char *dest) noexcept
 }
 #endif
 #endif
+/**
+ * @brief Checks the wire range on targets where a char can represent more than one octet.
+ * @details Specialization on the character width makes this check free on eight-bit targets.
+ */
+template <typename Octet>
+inline constexpr bool base64_is_wire_quartet(Octet a, Octet b, Octet c, Octet d) noexcept
+{
+	if constexpr (::std::numeric_limits<Octet>::digits > 8)
+	{
+		return (a | b | c | d) <= 255u;
+	}
+	return true;
+}
 } // namespace details
 
 /**
@@ -88,7 +106,39 @@ inline bool base64_decode_four(char const *src, unsigned char *dest) noexcept
  */
 inline constexpr void base64_encode_blocks(unsigned char const *src, ::std::size_t groups, char *dest) noexcept
 {
-#ifdef FAST_IO_BASE64_GROUP_SIMD
+#if defined(FAST_IO_BASE64_X86_SIMD)
+	if (groups >= 4 && !::std::is_constant_evaluated())
+	{
+#ifdef FAST_IO_BASE64_X86_VBMI
+		for (; groups >= 16; groups -= 16, src += 48, dest += 64)
+		{
+			details::base64_vbmi_encode(src, dest);
+		}
+#endif
+#ifdef FAST_IO_BASE64_X86_AVX2
+		if (groups >= 18)
+		{
+			details::base64_x86_encode_eight(src, dest);
+			groups -= 8;
+			src += 24;
+			dest += 32;
+			for (; groups >= 18; groups -= 16, src += 48, dest += 64)
+			{
+				details::base64_x86_encode_middle(src, dest);
+				details::base64_x86_encode_middle(src + 24, dest + 32);
+			}
+		}
+		for (; groups >= 8; groups -= 8, src += 24, dest += 32)
+		{
+			details::base64_x86_encode_eight(src, dest);
+		}
+#endif
+		for (; groups >= 4; groups -= 4, src += 12, dest += 16)
+		{
+			details::base64_x86_encode_four(src, dest);
+		}
+	}
+#elif defined(FAST_IO_BASE64_GROUP_SIMD)
 	if (!::std::is_constant_evaluated())
 	{
 		while (groups >= 4) { details::base64_encode_four(src, dest); src += 12; dest += 16; groups -= 4; }
@@ -114,7 +164,33 @@ inline constexpr void base64_encode_blocks(unsigned char const *src, ::std::size
 inline constexpr ::std::size_t base64_decode_blocks(char const *src, ::std::size_t groups, unsigned char *dest) noexcept
 {
 	::std::size_t done{};
-#ifdef FAST_IO_BASE64_GROUP_SIMD
+#if defined(FAST_IO_BASE64_X86_SIMD)
+	if (!::std::is_constant_evaluated())
+	{
+#ifdef FAST_IO_BASE64_X86_VBMI
+		while (groups - done >= 16 && details::base64_vbmi_decode(src, dest))
+		{
+			src += 64;
+			dest += 48;
+			done += 16;
+		}
+#endif
+#ifdef FAST_IO_BASE64_X86_AVX2
+		while (groups - done >= 8 && details::base64_x86_decode_eight(src, dest))
+		{
+			src += 32;
+			dest += 24;
+			done += 8;
+		}
+#endif
+		while (groups - done >= 4 && details::base64_x86_decode_four(src, dest))
+		{
+			src += 16;
+			dest += 12;
+			done += 4;
+		}
+	}
+#elif defined(FAST_IO_BASE64_GROUP_SIMD)
 	if (!::std::is_constant_evaluated())
 	{
 		while (groups - done >= 4 && details::base64_decode_four(src, dest))
@@ -123,10 +199,11 @@ inline constexpr ::std::size_t base64_decode_blocks(char const *src, ::std::size
 #endif
 	for (; done < groups; ++done, src += 4, dest += 3)
 	{
-		if constexpr (::std::numeric_limits<unsigned char>::digits > 8)
+		if (!details::base64_is_wire_quartet(static_cast<unsigned char>(src[0]),
+			static_cast<unsigned char>(src[1]), static_cast<unsigned char>(src[2]),
+			static_cast<unsigned char>(src[3])))
 		{
-			if ((static_cast<unsigned char>(src[0]) | static_cast<unsigned char>(src[1]) |
-				 static_cast<unsigned char>(src[2]) | static_cast<unsigned char>(src[3])) > 255u) { break; }
+			break;
 		}
 		auto const &lut{details::base64_inverse};
 		unsigned a{lut[static_cast<unsigned char>(src[0])]}, b{lut[static_cast<unsigned char>(src[1])]};
@@ -141,3 +218,6 @@ inline constexpr ::std::size_t base64_decode_blocks(char const *src, ::std::size
 } // namespace fast_io::transcoders
 
 #undef FAST_IO_BASE64_GROUP_SIMD
+#undef FAST_IO_BASE64_X86_SIMD
+#undef FAST_IO_BASE64_X86_VBMI
+#undef FAST_IO_BASE64_X86_AVX2

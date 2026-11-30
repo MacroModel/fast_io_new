@@ -5,6 +5,7 @@
  * supported properties: refer to `file_entry_t`
  */
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <map>
@@ -35,6 +36,7 @@ struct file_entry_t
 	bool ignore{};
 	bool interactive{};
 	bool asan{};
+	bool freestanding{};
 	will_fail_t will_fail{};
 	platform_t platform{};
 };
@@ -74,6 +76,7 @@ inline constexpr file_entry_t operator|(file_entry_t const &lhs, file_entry_t co
 		.ignore = lhs.ignore || rhs.ignore,
 		.interactive = lhs.interactive || rhs.interactive,
 		.asan = lhs.asan || rhs.asan,
+		.freestanding = lhs.freestanding || rhs.freestanding,
 		.will_fail = lhs.will_fail | rhs.will_fail,
 		.platform = lhs.platform | rhs.platform};
 }
@@ -88,8 +91,9 @@ inline void parse_prop_files(fast_io::native_file_loader &&file, file_property_t
 
 	fast_io::u8ibuffer_view u8fv{reinterpret_cast<char8_t *>(file.begin()), reinterpret_cast<char8_t *>(file.end())};
 	std::map<std::u8string, std::u8string> *curr_entry{};
-	for (std::u8string line; scan<true>(u8fv, fast_io::mnp::line_get<char8_t>(line));)
+	for (std::u8string line; u8fv.curr_ptr != u8fv.end_ptr;)
 	{
+		scan(u8fv, fast_io::mnp::line_get(line));
 		std::u8string_view linevw{line};
 		linevw = linevw.substr(std::ranges::find_if_not(linevw, fast_io::char_category::is_c_space<char8_t>) - linevw.begin());
 		linevw = linevw.substr(0, linevw.find_first_of(u8'#'));
@@ -236,6 +240,14 @@ inline void parse_prop_files(fast_io::native_file_loader &&file, file_property_t
 				panic("invalid property file. `asan` should be of boolean type\n");
 			}
 		}
+		if (auto itr{entry.find(u8"freestanding")}; itr != entry.end())
+		{
+			if (itr->second != u8"true" && itr->second != u8"false")
+			{
+				panic("invalid property file. `freestanding` should be of boolean type\n");
+			}
+			file.freestanding = itr->second == u8"true";
+		}
 		if (auto itr{entry.find(u8"will_fail")}; itr != entry.end())
 		{
 			if (itr->second == u8"\"never\"")
@@ -300,7 +312,7 @@ inline void cmake_gen_rec_dir_def(fast_io::u8obuf_file &cmake_file, fast_io::nat
 
 inline void cmake_gen_file_def(fast_io::u8obuf_file &cmake_file, std::u8string_view targetname, auto &&filename, file_entry_t const &prop, bool test)
 {
-	if (prop.ignore || prop.will_fail == will_fail_t::compiletime)
+	if (prop.ignore || prop.will_fail == will_fail_t::compiletime || (prop.freestanding && msvc))
 	{
 		return;
 	}
@@ -309,6 +321,11 @@ inline void cmake_gen_file_def(fast_io::u8obuf_file &cmake_file, std::u8string_v
 		return;
 	}
 	print(cmake_file, u8"add_executable(", targetname, u8" ${CMAKE_CURRENT_LIST_DIR}/", filename, u8")\n");
+	if (prop.freestanding)
+	{
+		// Preserve the hosted launcher while verifying the real freestanding frontend.
+		print(cmake_file, u8"target_compile_options(", targetname, u8" PRIVATE -ffreestanding)\n");
+	}
 	if (prop.interactive)
 	{
 		return;

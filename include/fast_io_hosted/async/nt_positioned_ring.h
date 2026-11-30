@@ -81,7 +81,7 @@ public:
 		parameters request{positioned_ring_version, capacity, completion, 0u, 0u};
 		mapping queues{};
 		nt_positioned_handle candidate;
-		if (api.create(&candidate.value, sizeof(request), &request, sizeof(queues), &queues) != 0u ||
+		if (api.create(&candidate.handle, sizeof(request), &request, sizeof(queues), &queues) != 0u ||
 			queues.version != positioned_ring_version || queues.submission != capacity || queues.completion != completion ||
 			queues.submission_mask != capacity - 1u || queues.completion_mask != completion - 1u ||
 			queues.send == nullptr || queues.receive == nullptr ||
@@ -102,7 +102,7 @@ public:
 		sq->entries[0].token = 1u;
 		::std::atomic_ref<u32>(sq->tail).store(1u, ::std::memory_order_release);
 		constexpr ::std::int_least64_t probe_timeout{-1'000'000}; // 100 ms in 100 ns units
-		if (api.submit(candidate.value, 0u, 1u, &probe_timeout) != 0u ||
+		if (api.submit(candidate.handle, 0u, 1u, &probe_timeout) != 0u ||
 			::std::atomic_ref<u32>(sq->head).load(::std::memory_order_acquire) != 1u ||
 			::std::atomic_ref<u32>(cq->tail).load(::std::memory_order_acquire) != 1u ||
 			cq->entries[0].token != 1u || cq->entries[0].status != 0u)
@@ -110,7 +110,7 @@ public:
 			return false;
 		}
 		::std::atomic_ref<u32>(cq->head).store(1u, ::std::memory_order_release);
-		ring.value = ::std::exchange(candidate.value, nullptr);
+		ring.handle = ::std::exchange(candidate.handle, nullptr);
 		send = sq;
 		receive = cq;
 		submit = api.submit;
@@ -131,7 +131,7 @@ public:
 	template <typename Request>
 	bool read(nt_positioned_io_batch<Request> &batch) noexcept
 	{
-		if (ring.value == nullptr)
+		if (ring.handle == nullptr)
 		{
 			return false;
 		}
@@ -147,7 +147,7 @@ public:
 			entry.size = request.size;
 		}
 		::std::atomic_ref<u32>(send->tail).store(next, ::std::memory_order_release);
-		auto const status{submit(ring.value, 0u, batch.count, nullptr)};
+		auto const status{submit(ring.handle, 0u, batch.count, nullptr)};
 		auto const completed{::std::atomic_ref<u32>(receive->tail).load(::std::memory_order_acquire)};
 		if (completed - head != batch.count) [[unlikely]]
 		{
@@ -176,7 +176,7 @@ public:
 	template <typename Request>
 	bool submit_file(void *file, nt_positioned_io_batch<Request> &batch) noexcept
 	{
-		if (ring.value == nullptr && !tried)
+		if (ring.handle == nullptr && !tried)
 		{
 			tried = true;
 			constexpr bool writing{nt_positioned_io_batch<Request>::writing};

@@ -6,6 +6,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "../scan_outcome.h"
 #include "scan_concept_support.h"
 
 // This matrix audits scanner protocol composition, not conversion algorithms. Every successful scanner copies a
@@ -874,13 +875,13 @@ inline bool bytes_equal(char const *first, ::std::string_view expected) noexcept
 	return true;
 }
 
-inline void test_parameter_protocols()
+inline void test_parameter_protocols() FAST_IO_TEST_THROWS
 {
 	{
 		::std::string_view input_text{"HEAD"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		parameter_fixed_target<4u> target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.calls == 1u && target.received_object_pointer);
 		assert(bytes_equal(target.value.data(), "HEAD"));
 	}
@@ -888,14 +889,14 @@ inline void test_parameter_protocols()
 		::std::string_view empty;
 		::fast_io::basic_ibuffer_view<char> input(empty);
 		parameter_fixed_target<0u> target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.calls == 1u && target.received_object_pointer);
 	}
 	{
 		::std::string_view input_text{"text|tail"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		parameter_contiguous_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.size == 4u && bytes_equal(target.value.data(), "text"));
 		assert(::std::string_view(
 				   input.curr_ptr, static_cast<::std::size_t>(input.end_ptr - input.curr_ptr)) == "tail");
@@ -904,40 +905,40 @@ inline void test_parameter_protocols()
 		::scan_concept_harness::bounded_refill_source input;
 		input.reset("cross-boundary|tail", 3u);
 		parameter_context_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.size == 14u && bytes_equal(target.value.data(), "cross-boundary"));
 		assert(target.commits == 1u);
 	}
 }
 
-inline void test_alias_and_forward_categories()
+inline void test_alias_and_forward_categories() FAST_IO_TEST_THROWS
 {
 	{
 		::std::string_view input_text{"V"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		status_value_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.value == 'V');
 	}
 	{
 		::std::string_view input_text{"R"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		status_reference_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.value == 'R');
 	}
 	{
 		::std::string_view input_text{"A"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		::scan_concept_harness::reference_alias_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.value == 'A');
 	}
 	{
 		::std::string_view input_text{"C"};
 		::fast_io::basic_ibuffer_view<char> input(input_text);
 		const_category_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(target.value == 'C');
 	}
 	{
@@ -964,13 +965,13 @@ inline void test_alias_and_forward_categories()
 	#if __has_include(<stdio.h>)
 	{
 		default_stdin_zero_proxy proxy;
-		assert(::fast_io::details::scan_after_io_scan_forward<true>(proxy));
+		::fast_io::details::scan_after_io_scan_forward(proxy);
 		assert(proxy.calls == 1u);
 	}
 	#endif
 }
 
-inline void test_result_and_runtime_contracts()
+inline void test_result_and_runtime_contracts() FAST_IO_TEST_THROWS
 {
 	{
 		char separator{'|'};
@@ -1020,32 +1021,39 @@ inline void test_result_and_runtime_contracts()
 	{
 		::scan_concept_harness::status_source input;
 		::scan_concept_harness::status_target target;
-		assert(::fast_io::io::scan<true>(input, target));
+		::fast_io::io::scan(input, target);
 		assert(input.calls == 1u && target.value);
 	}
 }
 
 inline void test_eof_rewind()
 {
-#if defined(__cpp_exceptions)
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	char storage[2]{'a', 'b'};
 	::fast_io::basic_ibuffer_view<char> input(storage, storage + 2u);
 	rewind_target target;
 	bool rejected{};
 	try
 	{
-		(void)::fast_io::io::scan<true>(input, target);
+		(void)::fast_io::io::scan(input, target);
 	}
+#if defined(__HERBCEPTIONS__)
+	catch throws (::std::error error)
+	{
+		rejected = error == ::std::parse_errc::invalid;
+	}
+#else
 	catch (::fast_io::error const &error)
 	{
 		rejected = error == ::fast_io::parse_code::invalid;
 	}
+#endif
 	assert(rejected);
 	assert(input.curr_ptr == storage);
 #endif
 }
 
-inline void test_empty_scatter_conversion_bridge()
+inline void test_empty_scatter_conversion_bridge() FAST_IO_TEST_THROWS
 {
 	empty_contiguous_target contiguous;
 	::fast_io::inplace_to(contiguous, empty_scatter_producer{});
@@ -1062,9 +1070,17 @@ inline void test_empty_scatter_conversion_bridge()
 int main()
 {
 	using namespace ::scan_protocol_composition_matrix;
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
 	test_parameter_protocols();
 	test_alias_and_forward_categories();
 	test_result_and_runtime_contracts();
 	test_eof_rewind();
 	test_empty_scatter_conversion_bridge();
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

@@ -28,6 +28,60 @@ consteval bool exact_tail_classification_is_correct() noexcept
 
 static_assert(exact_tail_classification_is_correct());
 
+consteval bool higher_decade_preserves_prefix_and_sticky() noexcept
+{
+	// 41 * 2^-2 is 10.25. The binary exponent supplies a decimal
+	// exponent guess of zero. The first scale gives the integer 1025
+	// for three requested digits, so the discarded 5 is the only tail.
+	auto const three{::fast_io::details::exact_precision_wide_window_from_significand(
+		41u, 5u, -2, 3u)};
+	auto const four{::fast_io::details::exact_precision_wide_window_from_significand(
+		41u, 5u, -2, 4u)};
+	return three.success && three.real_exponent == 1 &&
+		three.decimal.size == 3u && three.decimal.digits[0] == 1u &&
+		three.decimal.digits[1] == 0u && three.decimal.digits[2] == 2u &&
+		three.tail_nonzero && four.success && four.real_exponent == 1 &&
+		four.decimal.size == 4u && four.decimal.digits[3] == 5u &&
+		!four.tail_nonzero;
+}
+
+static_assert(higher_decade_preserves_prefix_and_sticky());
+
+/// @brief Checks both interval endpoints against an independently scaled exact power.
+/// @details Every positive five-bit seed fits in 72 bits. The remaining six low
+/// limbs must be zero. Exponents 32 and 33 exercise the handoff to the next factor.
+consteval bool exact_positive_seeds_are_normalized() noexcept
+{
+	__uint128_t power{1u};
+	for (unsigned exponent{}; exponent != 34u; ++exponent, power *= 5u)
+	{
+		auto value{power};
+		int scale{-384};
+		while (!(value >> 127u))
+		{
+			value <<= 1u;
+			--scale;
+		}
+		auto const interval{::fast_io::details::exact_precision_wide_window_power5(exponent)};
+		if (interval.exponent != scale)
+		{
+			return false;
+		}
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			auto const expected{i == 7u ? static_cast<::std::uint64_t>(value >> 64u)
+				: i == 6u ? static_cast<::std::uint64_t>(value) : ::std::uint64_t{}};
+			if (interval.lower[i] != expected || interval.upper[i] != expected)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static_assert(exact_positive_seeds_are_normalized());
+
 template <typename floating_type, rounding rounding_mode,
 	precision_mode precision_rule, format presentation>
 [[nodiscard]] bool check_against_full_exact(

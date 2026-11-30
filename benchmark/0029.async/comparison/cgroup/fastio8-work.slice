@@ -1,0 +1,8 @@
+[Unit]
+Description=Aggregate memory limit for fast_io workers
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=12G
+MemoryMax=14G
+MemorySwapMax=0

@@ -1,4 +1,5 @@
 #include <array>
+#include "../../tests/scan_outcome.h"
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -57,14 +58,14 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 
 	::fast_io::basic_ibuffer_view<char> terminal_input(record_with_delimiter);
 	literal_target<true> terminal;
-	require(::fast_io::io::scan<true>(terminal_input, terminal));
+	::fast_io::io::scan(terminal_input, terminal);
 	require(literal_equals(terminal, record));
 	require(terminal.contiguous_calls == 1u && terminal.context_calls == 0u && terminal.commits == 1u);
 
 	bounded_refill_source context_source;
 	context_source.reset(record_with_delimiter, chunk_size);
 	literal_target<false> context;
-	require(::fast_io::io::scan<true>(context_source, context));
+	::fast_io::io::scan(context_source, context);
 	require(literal_equals(context, record));
 	require(context.contiguous_calls == 0u && context.context_calls != 0u && context.commits == 1u);
 
@@ -83,7 +84,7 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 		::std::string_view(context_pair_text.data(), 2u * (payload_size + 1u)), chunk_size);
 	literal_target<false> context_first;
 	literal_target<false> context_second;
-	require(::fast_io::io::scan<true>(context_pair_source, context_first, context_second));
+	::fast_io::io::scan(context_pair_source, context_first, context_second);
 	require(literal_equals(context_first, record));
 	require(literal_equals(context_second, record));
 	require(context_first.commits == 1u && context_second.commits == 1u);
@@ -93,12 +94,12 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 	literal_target<false> eof_context;
 	if (record.empty())
 	{
-		require(!::fast_io::io::scan<true>(eof_source, eof_context));
+		require(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(eof_source, eof_context); }));
 		require(eof_context.commits == 0u);
 	}
 	else
 	{
-		require(::fast_io::io::scan<true>(eof_source, eof_context));
+		::fast_io::io::scan(eof_source, eof_context);
 		require(literal_equals(eof_context, record));
 		require(eof_context.commits == 1u);
 	}
@@ -106,7 +107,7 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 	bounded_refill_source hybrid_source;
 	hybrid_source.reset(record_with_delimiter, chunk_size);
 	literal_target<true> refill_hybrid;
-	require(::fast_io::io::scan<true>(hybrid_source, refill_hybrid));
+	::fast_io::io::scan(hybrid_source, refill_hybrid);
 	require(literal_equals(refill_hybrid, record));
 	require(refill_hybrid.contiguous_calls == 0u && refill_hybrid.context_calls != 0u &&
 			refill_hybrid.commits == 1u);
@@ -126,7 +127,7 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 	mixed_source.reset(::std::string_view(framed.data(), payload_size + 5u), chunk_size);
 	fixed_record_target<4u> header;
 	literal_target<false> body;
-	require(::fast_io::io::scan<true>(mixed_source, header, body));
+	::fast_io::io::scan(mixed_source, header, body);
 	require((header.value == ::std::array<char, 4u>{'H', 'E', 'A', 'D'}));
 	require(literal_equals(body, record));
 
@@ -150,19 +151,19 @@ extern "C" int LLVMFuzzerTestOneInput(::std::uint8_t const *data, ::std::size_t 
 
 	::fast_io::basic_ibuffer_view<char> alias_input(pack_bytes.begin(), pack_bytes.begin() + 1u);
 	reference_alias_target alias_target;
-	require(::fast_io::io::scan<true>(alias_input, alias_target));
+	::fast_io::io::scan(alias_input, alias_target);
 	require(alias_target.value == pack_bytes[0]);
 
 	status_source direct_status_source;
 	status_target direct_status_target;
-	require(::fast_io::io::scan<true>(direct_status_source, direct_status_target));
+	::fast_io::io::scan(direct_status_source, direct_status_target);
 	require(direct_status_source.calls == 1u && direct_status_target.value);
 
 	locked_status_source locked_source;
 	locked_source.source.lock_observation = __builtin_addressof(locked_source.lock.locked);
 	status_target locked_first;
 	status_target locked_second;
-	require(::fast_io::io::scan<true>(locked_source, locked_first, locked_second));
+	::fast_io::io::scan(locked_source, locked_first, locked_second);
 	require(locked_first.value && locked_second.value);
 	require(locked_source.lock.lock_calls == 1u && locked_source.lock.unlock_calls == 1u &&
 			!locked_source.lock.locked);

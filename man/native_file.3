@@ -94,7 +94,11 @@ Open an existing local file "text.txt" and read one line at a time, until the en
 int main()
 {
 	fast_io::native_file file("text.txt", fast_io::open_mode::in);
-	for(std::string str;scan<true>(file, fast_io::line(str)); println(str));
+	try {
+		for (std::string str;;) { scan(file, fast_io::mnp::line_get(str)); println(str); }
+	} catch (fast_io::error e) {
+		if (e != fast_io::parse_code::end_of_file) throw;
+	}
 }
 .EE
 .in -8n

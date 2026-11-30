@@ -68,6 +68,11 @@ class basic_eol_output_stage
 	}
 
 public:
+	/** @brief Retains the underlying engine's stream equivalence across public buffer sizes. */
+	friend constexpr ::std::true_type transcode_input_batch_define(transcode_reserve_t<basic_eol_output_stage>) noexcept
+	{
+		return {};
+	}
 	using from_value_type = Char;
 	using to_value_type = Char;
 	constexpr basic_eol_output_stage() noexcept = default;

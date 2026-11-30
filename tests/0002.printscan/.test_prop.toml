@@ -1,0 +1,2 @@
+["contiguous_padding_differential_fuzz.cc"] # Build with the LibFuzzer driver.
+ignore = true

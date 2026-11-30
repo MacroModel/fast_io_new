@@ -361,6 +361,27 @@ struct scan_decfloat_significand_state
 	char8_t exact_digits[scan_decfloat_exact_digit_capacity<T>];
 };
 
+/// @brief Summarizes discarded digits for projection onto a finer decimal grid.
+struct scan_decfloat_precision_tail
+{
+	::std::uint_least64_t first_nonzero{};
+	::std::uint_least64_t last_nonzero{};
+	::std::uint_least64_t first_not_nine{};
+	char8_t first_nonzero_digit{};
+	char8_t first_not_nine_digit{};
+};
+
+/// @brief Carries extra rounding information only for an explicit precision request.
+template <typename T>
+struct scan_decfloat_precision_state : scan_decfloat_significand_state<T>
+{
+	scan_decfloat_precision_tail tail{};
+};
+
+template <typename T, bool use_precision>
+using scan_decfloat_input_state = ::std::conditional_t<use_precision, scan_decfloat_precision_state<T>,
+	scan_decfloat_significand_state<T>>;
+
 template <::std::integral char_type>
 struct scan_decfloat_fast_result
 {
@@ -3502,6 +3523,47 @@ scan_decfloat_skip_after_exact_limit_simd(char_type const *first, char_type cons
 	return first;
 }
 
+#if defined(__clang__) && defined(__x86_64__) && defined(__AVX2__) && !defined(__OPTIMIZE_SIZE__)
+/**
+ * @brief Skips complete vector pairs after a binary32 exact prefix has filled.
+ * @details The first vector establishes the sticky bit if necessary. Once
+ * sticky, later digits affect only the cursor and digit counts. A pair is
+ * consumed only if all its lanes are digits. The original bounded loop then
+ * resolves the first rejected pair, including any delimiter in either vector.
+ */
+template <::std::size_t N, ::std::integral Char>
+[[gnu::noinline]] inline Char const *scan_decfloat_skip_digit_pairs(
+	Char const *first, Char const *last, bool &tail_nonzero) noexcept
+{
+	if (!tail_nonzero)
+	{
+		auto const *const block_end{first + N};
+		first = scan_decfloat_skip_after_exact_limit_simd<N>(first, block_end, tail_nonzero);
+		if (first != block_end || !tail_nonzero)
+		{
+			return first;
+		}
+	}
+	using simd = ::fast_io::intrinsics::simd_vector<signed char, N>;
+	simd zeroes, nines;
+	zeroes.load(::fast_io::details::characters_array_impl<u8'0', Char, N>.data());
+	nines.load(::fast_io::details::characters_array_impl<u8'9', Char, N>.data());
+	for (; static_cast<::std::size_t>(last - first) >= 2u * N; first += 2u * N)
+	{
+		simd left, right;
+		left.load(first);
+		right.load(first + N);
+		auto const valid{(zeroes <= left) & (left <= nines) &
+			(zeroes <= right) & (right <= nines)};
+		if (!::fast_io::intrinsics::is_all_zeros(~valid))
+		{
+			break;
+		}
+	}
+	return first;
+}
+#endif
+
 template <::std::size_t vec_size, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
@@ -3599,7 +3661,7 @@ scan_decfloat_skip_after_exact_limit_padding_simd(
 	return first;
 }
 
-template <typename T, ::std::integral char_type>
+template <typename T, ::std::integral char_type, bool prefer_digit_pairs = false>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -3620,6 +3682,15 @@ inline constexpr char_type const *scan_decfloat_skip_after_exact_limit_run(
 				::fast_io::intrinsics::optimal_simd_vector_run_with_cpu_instruction_size_with_mask_countr};
 			if constexpr (simd_size != 0)
 			{
+#if defined(__clang__) && defined(__x86_64__) && defined(__AVX2__) && !defined(__OPTIMIZE_SIZE__)
+				if constexpr (prefer_digit_pairs && ::std::same_as<T, float> && 32u <= simd_size)
+				{
+					if (static_cast<::std::size_t>(last - first) >= 5u * simd_size)
+					{
+						first = scan_decfloat_skip_digit_pairs<simd_size>(first, last, tail_nonzero);
+					}
+				}
+#endif
 				first = ::fast_io::details::scan_decfloat_skip_after_exact_limit_simd<simd_size>(
 					first, last, tail_nonzero);
 			}
@@ -3749,6 +3820,22 @@ scan_decfloat_skip_after_exact_limit_padding_run(
 		}
 	}
 	return first;
+}
+
+/**
+ * @brief Returns the high bit in each non-decimal byte lane.
+ * @details In the first subtraction each lane starts at no less than 128.
+ * In the second it subtracts at most 127 from 185. Neither can borrow
+ * from another byte. An original high bit independently rejects non-ASCII.
+ */
+[[nodiscard]] inline constexpr ::std::uint_least64_t scan_decfloat_ascii8_non_digit_mask(
+	::std::uint_least64_t bytes) noexcept
+{
+	constexpr ::std::uint_least64_t high{UINT64_C(0x8080808080808080)};
+	constexpr ::std::uint_least64_t zero{UINT64_C(0x3030303030303030)};
+	auto const digits{((bytes | high) - zero) &
+		(UINT64_C(0xb9b9b9b9b9b9b9b9) - (bytes & ~high)) & ~bytes};
+	return ~digits & high;
 }
 
 [[nodiscard]] inline constexpr ::std::uint_least32_t
@@ -3893,7 +3980,7 @@ inline constexpr void scan_decfloat_append_eight_ascii_digits(scan_decfloat_sign
 	}
 }
 
-template <typename T, ::std::integral char_type>
+template <typename T, ::std::integral char_type, bool prefer_digit_pairs = false>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -3925,7 +4012,7 @@ scan_decfloat_digits(char_type const *first, char_type const *last, bool after_d
 					if (state.has_nonzero_digit && state.stored_digits == digit_limit &&
 						state.exact_stored_digits == ::fast_io::details::scan_decfloat_exact_digit_capacity<T>)
 					{
-						first = ::fast_io::details::scan_decfloat_skip_after_exact_limit_run(
+						first = ::fast_io::details::scan_decfloat_skip_after_exact_limit_run<T, char_type, prefer_digit_pairs>(
 							first, last, after_decimal, state);
 						break;
 					}
@@ -4091,6 +4178,91 @@ scan_decfloat_digits_padding(
 			state, digit, after_decimal);
 	}
 	return first;
+}
+
+/**
+ * @brief Extends the explicit precision summary with the tail of a completed digit run.
+ * @details The base lexer accounts for significant digits in order and ignores
+ *          leading zeroes. Newly observed digits beyond capacity are therefore
+ *          a suffix of this run. The indices are one-based within the entire
+ *          significand, so their meaning is invariant under buffer refills.
+ */
+template <typename T, ::std::integral Char>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+inline constexpr void scan_decfloat_capture_precision_tail(scan_decfloat_precision_state<T> &state,
+	Char const *last, ::std::uint_least64_t before) noexcept
+{
+	constexpr auto capacity{scan_decfloat_exact_digit_capacity<T>};
+	auto const previous{before < capacity ? capacity : before};
+	auto const count{state.significant_digits - previous};
+	auto const *first{last - static_cast<::std::ptrdiff_t>(count)};
+	auto &tail{state.tail};
+	constexpr auto zero{::fast_io::char_literal_v<u8'0', Char>};
+	constexpr auto nine{::fast_io::char_literal_v<u8'9', Char>};
+	if (!tail.first_nonzero)
+	{
+		auto it{first};
+		for (; it != last && *it == zero; ++it)
+		{
+		}
+		if (it != last)
+		{
+			tail.first_nonzero = previous + static_cast<::std::uint_least64_t>(it - first) + 1u;
+			static_cast<void>(scan_decfloat_decimal_digit(*it, tail.first_nonzero_digit));
+		}
+	}
+	if (!tail.first_not_nine)
+	{
+		auto it{first};
+		for (; it != last && *it == nine; ++it)
+		{
+		}
+		if (it != last)
+		{
+			tail.first_not_nine = previous + static_cast<::std::uint_least64_t>(it - first) + 1u;
+			static_cast<void>(scan_decfloat_decimal_digit(*it, tail.first_not_nine_digit));
+		}
+	}
+	auto it{last};
+	for (; it != first && it[-1] == zero; --it)
+	{
+	}
+	if (it != first)
+	{
+		tail.last_nonzero = previous + static_cast<::std::uint_least64_t>(it - first);
+	}
+}
+
+/// @brief Shares the ordinary bounded lexer and records only newly discarded digits.
+template <typename T, ::std::integral Char, bool prefer_digit_pairs = false>
+inline constexpr Char const *scan_decfloat_digits(Char const *first, Char const *last, bool after_decimal,
+	scan_decfloat_precision_state<T> &state) noexcept
+{
+	auto const before{state.significant_digits};
+	auto next{scan_decfloat_digits<T, Char, prefer_digit_pairs>(first, last, after_decimal,
+		static_cast<scan_decfloat_significand_state<T> &>(state))};
+	if (scan_decfloat_exact_digit_capacity<T> < state.significant_digits && before < state.significant_digits)
+	{
+		scan_decfloat_capture_precision_tail(state, next, before);
+	}
+	return next;
+}
+
+/// @brief Records the same tail using the cursor of the padding-aware lexer.
+template <typename T, ::std::integral Char>
+inline constexpr Char const *scan_decfloat_digits_padding(Char const *first, Char const *last,
+	bool after_decimal, scan_decfloat_precision_state<T> &state, ::std::size_t padding) noexcept
+{
+	auto const before{state.significant_digits};
+	auto next{scan_decfloat_digits_padding<T, Char>(first, last, after_decimal,
+		static_cast<scan_decfloat_significand_state<T> &>(state), padding)};
+	if (scan_decfloat_exact_digit_capacity<T> < state.significant_digits && before < state.significant_digits)
+	{
+		scan_decfloat_capture_precision_tail(state, next, before);
+	}
+	return next;
 }
 
 template <::std::integral char_type>
@@ -4347,6 +4519,114 @@ scan_decfloat_assign_significand(T &value, bool negative, ::std::uint_least64_t 
 	return ::fast_io::details::scan_decfloat_assign_big<T, rounding>(value, negative, state, adjusted_exponent);
 }
 
+/**
+ * @brief Projects a retained significand onto a decimal grid beyond the scalar prefix.
+ * @details When keep falls inside the digit array, the guard and sticky digits
+ *          give the exact integer rounding. Beyond the array, a rounded value
+ *          can only stay between the two adjacent prefix endpoints, equal the
+ *          lower endpoint, or carry to the upper endpoint. Equality below
+ *          requires an all-zero retained tail with no increment. A carry
+ *          above requires an all-nine retained tail with an increment.
+ *          The first exceptional positions and the last nonzero position
+ *          prove both cases without storing an input-sized digit array.
+ *          No binary rounding boundary lies inside an open prefix interval
+ *          by the exact-digit-capacity bound. Its nonempty tail can therefore
+ *          be represented by the exact converter's sticky bit.
+ */
+template <typename T, ::fast_io::manipulators::floating_rounding rounding,
+		  ::fast_io::manipulators::floating_rounding binary_rounding>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr ::fast_io::parse_code scan_decfloat_assign_large_precision(
+	T &value, bool negative, scan_decfloat_precision_state<T> const &state,
+	::std::int_least64_t exponent, ::std::uint_least64_t keep) noexcept
+{
+	auto const known{state.exact_stored_digits};
+	auto const retained{static_cast<::std::size_t>(keep < known ? keep : known)};
+	auto decimal_exponent{scan_decfloat_saturating_add(exponent,
+		-static_cast<::std::int_least64_t>(state.fractional_digits))};
+	decimal_exponent = scan_decfloat_saturating_add(decimal_exponent,
+		static_cast<::std::int_least64_t>(state.significant_digits - retained));
+	bool increment{};
+	bool interior{};
+	if (keep < known)
+	{
+		auto const guard{state.exact_digits[retained]};
+		bool sticky{state.exact_truncated_nonzero};
+		for (auto i{retained + 1u}; !sticky && i != known; ++i)
+		{
+			sticky = state.exact_digits[i] != 0u;
+		}
+		increment = scan_decfloat_decimal_round_up<rounding>(
+			negative, state.exact_digits[retained - 1u], guard, 10u, sticky);
+	}
+	else
+	{
+		auto const &tail{state.tail};
+		auto const guard_position{keep + 1u};
+		auto const sticky{guard_position < tail.last_nonzero};
+		if (keep == known || !tail.first_nonzero || keep < tail.first_nonzero)
+		{
+			auto const guard{tail.first_nonzero == guard_position ? tail.first_nonzero_digit : char8_t{}};
+			auto const parity{keep == known ? state.exact_digits[retained - 1u] : char8_t{}};
+			auto const up{scan_decfloat_decimal_round_up<rounding>(negative, parity, guard, 10u, sticky)};
+			increment = keep == known && up;
+			interior = known < keep && up;
+		}
+		else if (!tail.first_not_nine || keep < tail.first_not_nine)
+		{
+			auto const guard{tail.first_not_nine == guard_position ? tail.first_not_nine_digit : char8_t{9u}};
+			increment = scan_decfloat_decimal_round_up<rounding>(negative, 9u, guard, 10u, sticky);
+			interior = !increment;
+		}
+		else
+		{
+			interior = true;
+		}
+	}
+
+	scan_decfloat_significand_state<T> rounded;
+	for (::std::size_t i{}; i != retained; ++i)
+	{
+		rounded.exact_digits[i] = state.exact_digits[i];
+	}
+	if (increment)
+	{
+		auto pos{retained};
+		while (pos && rounded.exact_digits[pos - 1u] == 9u)
+		{
+			rounded.exact_digits[--pos] = 0u;
+		}
+		if (!pos)
+		{
+			auto const next_exponent{scan_decfloat_saturating_add(decimal_exponent,
+				static_cast<::std::int_least64_t>(retained))};
+			return scan_decfloat_assign_significand<T, binary_rounding>(
+				value, negative, 1u, next_exponent);
+		}
+		++rounded.exact_digits[pos - 1u];
+	}
+
+	constexpr auto scalar_limit{scan_decfloat_uint64_significand_digit_limit};
+	rounded.stored_digits = retained < scalar_limit ? retained : scalar_limit;
+	for (::std::size_t i{}; i != rounded.stored_digits; ++i)
+	{
+		rounded.significand = rounded.significand * 10u + rounded.exact_digits[i];
+	}
+	rounded.truncated_nonzero = interior;
+	for (auto i{static_cast<::std::size_t>(rounded.stored_digits)}; !rounded.truncated_nonzero && i != retained; ++i)
+	{
+		rounded.truncated_nonzero = rounded.exact_digits[i] != 0u;
+	}
+	rounded.exact_stored_digits = static_cast<::std::uint_least16_t>(retained);
+	rounded.significant_digits = retained;
+	rounded.exact_truncated_nonzero = interior;
+	rounded.has_digit = true;
+	rounded.has_nonzero_digit = true;
+	return scan_decfloat_assign_big<T, binary_rounding>(value, negative, rounded, decimal_exponent);
+}
+
 /// @brief Rounds the decimal coefficient to the requested decimal grid, then converts to a binary value.
 /// @details Ordinary scans use the same rounding for both steps. A narrower interchange destination
 /// can request directed binary bounds on the same quantized decimal to resolve an exact halfway case.
@@ -4355,7 +4635,7 @@ template <typename T, ::fast_io::manipulators::floating_precision precision_mode
 			  ::fast_io::manipulators::floating_rounding::nearest_to_even,
 		  ::fast_io::manipulators::floating_rounding binary_rounding = rounding>
 [[nodiscard]] inline constexpr ::fast_io::parse_code
-scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_significand_state<T> const &state,
+scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_precision_state<T> const &state,
 							   ::std::int_least64_t exponent, ::std::size_t precision) noexcept
 {
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
@@ -4394,9 +4674,14 @@ scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_significan
 			{
 				precision = 1u;
 			}
-			if (state.significant_digits <= precision || state.stored_digits <= precision)
+			if (state.significant_digits <= precision)
 			{
 				return ::fast_io::details::scan_decfloat_assign<T, binary_rounding>(value, negative, state, exponent);
+			}
+			if (state.stored_digits <= precision)
+			{
+				return scan_decfloat_assign_large_precision<T, rounding, binary_rounding>(
+					value, negative, state, exponent, static_cast<::std::uint_least64_t>(precision));
 			}
 			auto const cut{static_cast<::std::uint_least32_t>(state.stored_digits - precision)};
 			auto const divisor{::fast_io::details::print_rsv_fp_pow10_0_to_19_table[cut]};
@@ -4428,7 +4713,14 @@ scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_significan
 			auto const target_exponent{-static_cast<::std::int_least64_t>(precision)};
 			if (target_exponent <= adjusted_exponent)
 			{
-				return ::fast_io::details::scan_decfloat_assign<T, binary_rounding>(value, negative, state, exponent);
+				auto const extra{static_cast<::std::uint_least64_t>(adjusted_exponent) -
+					static_cast<::std::uint_least64_t>(target_exponent)};
+				if (state.significant_digits - state.stored_digits <= extra)
+				{
+					return ::fast_io::details::scan_decfloat_assign<T, binary_rounding>(value, negative, state, exponent);
+				}
+				return scan_decfloat_assign_large_precision<T, rounding, binary_rounding>(
+					value, negative, state, exponent, state.stored_digits + extra);
 			}
 			auto const cut64{static_cast<::std::uint_least64_t>(target_exponent) -
 							 static_cast<::std::uint_least64_t>(adjusted_exponent)};
@@ -4463,6 +4755,79 @@ scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_significan
 			value, negative, significand, adjusted_exponent);
 	}
 }
+
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+/**
+ * @brief Assigns a bounded decimal coefficient directly to binary32 or binary64.
+ * @details A positive fractional count k implies that the coefficient M has
+ * at most seven digits. Let D=5^k, t=floor(log2(D)), and A=M*2^L be
+ * the normalized coefficient. The cached integer is 2^(64+t)/D rounded
+ * to the nearest integer. The product scaled by 2^-64 differs from
+ * H=A*2^t/D by strictly less than one half. Each binary64 midpoint is
+ * an integer multiple of at least 2^9 in that scale. Each binary32
+ * midpoint is a multiple of at least 2^38. Since A is divisible by
+ * at least 2^40 and D is odd, a nonzero difference between H and a
+ * midpoint is at least 2^9/D, which exceeds one half for D<=625.
+ * Equality would make M/D an integer and the result an exactly
+ * representable dyadic, so no midpoint can be equal. Dropping the low
+ * product preserves comparison with each integral midpoint. A carry at
+ * a power-of-two boundary gives the same encoding from either exponent.
+ * The integer-only path allows eight digits and handles ties explicitly.
+ */
+template <typename T>
+FAST_IO_GNU_ALWAYS_INLINE inline void scan_decfloat_assign_short_fraction(
+	T &value, ::std::uint_least32_t magnitude, bool negative, unsigned fractional) noexcept
+{
+	using trait = ::fast_io::details::iec559_traits<T>;
+	using word = ::std::uint_least64_t;
+	using output_word = typename trait::mantissa_type;
+	constexpr unsigned mantissa{trait::mbits};
+	constexpr unsigned bias{(1u << (trait::ebits - 1u)) - 1u};
+	constexpr output_word sign_bit{output_word{1u} << (trait::mbits + trait::ebits)};
+	auto const sign{negative ? sign_bit : output_word{}};
+	if (!fractional && magnitude <= (word{1u} << (mantissa + 1u)))
+	{
+		auto const exact{static_cast<T>(static_cast<::std::int_least32_t>(magnitude))};
+		value = negative ? -exact : exact;
+		return;
+	}
+	if (!magnitude)
+	{
+		value = ::fast_io::bit_cast<T>(sign);
+		return;
+	}
+	struct reciprocal
+	{
+		word significand;
+		unsigned exponent;
+	};
+	constexpr reciprocal powers[]{
+		{0, 0},
+		{0xcccccccccccccccdULL, 3},
+		{0xa3d70a3d70a3d70aULL, 6},
+		{0x83126e978d4fdf3bULL, 9},
+		{0xd1b71758e219652cULL, 13}};
+	auto const leading{static_cast<unsigned>(::std::countl_zero(static_cast<word>(magnitude)))};
+	auto const entry{powers[fractional]};
+	auto const normalized{static_cast<word>(magnitude) << leading};
+	auto const high{fractional ? ::fast_io::intrinsics::umulh(normalized, entry.significand) : normalized};
+	auto const top{62u + static_cast<unsigned>(high >> 63u)};
+	auto const shift{top - mantissa - 1u};
+	auto const guards{high >> shift};
+	word rounded{(guards + 1u) >> 1u};
+	if (!fractional)
+	{
+		// This branch is reachable only for an inexact binary32 integer.
+		bool const sticky{(high & ((word{1u} << shift) - 1u)) != 0u};
+		rounded = (guards + (static_cast<word>(sticky) | ((guards >> 1u) & 1u))) >> 1u;
+	}
+	auto const exponent{bias + top - leading - entry.exponent - 1u};
+	auto const encoded{static_cast<output_word>((static_cast<word>(exponent) << mantissa) + rounded)};
+	value = ::fast_io::bit_cast<T>(static_cast<output_word>(encoded | sign));
+}
+
+
+#endif
 
 template <typename T, ::fast_io::manipulators::floating_rounding rounding =
 						  ::fast_io::manipulators::floating_rounding::nearest_to_even>
@@ -5013,6 +5378,124 @@ scan_decfloat_contiguous_short_define_impl(char_type const *first,
 	}
 }
 
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+/** @brief Completes a small decimal spelling with bounded, independent byte classification.
+ * @details Input contains one through eight bytes after the optional sign. Both word loads lie
+ * inside it and their overlapping bytes are identical. A high-bit guard in
+ * every lane makes both subtractions borrow-free between lanes. The first
+ * unset digit lane is the lexical boundary or the one admitted radix point.
+ * Removing a radix point preserves the coefficient and the distance from
+ * that point determines the exponent. The exponent parser handles a resident exponent. Special words and
+ * incomplete exponents remain owned by the general lexer.
+ */
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
+FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline scan_decfloat_fast_result<Char>
+scan_decfloat_try_short_ascii(Char const *first, Char const *end, bool negative, T &value) noexcept
+{
+	using word = ::std::uint_least64_t;
+	auto const n{static_cast<unsigned>(end - first)};
+	word bytes;
+	if (n >= 4u)
+	{
+		::std::uint_least32_t head, tail;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(head), first, 4u);
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), end - 4u, 4u);
+		bytes = head | (static_cast<word>(tail) << ((n - 4u) * 8u));
+	}
+	else
+	{
+		bytes = static_cast<unsigned char>(*first);
+		if (n >= 2u)
+		{
+			::std::uint_least16_t tail;
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), end - 2u, 2u);
+			bytes |= static_cast<word>(tail) << ((n - 2u) * 8u);
+		}
+	}
+	constexpr word zeroes{UINT64_C(0x3030303030303030)};
+	auto invalid{::fast_io::details::scan_decfloat_ascii8_non_digit_mask(bytes)};
+	auto stop{static_cast<unsigned>(::std::countr_zero(invalid)) / 8u};
+	unsigned places{};
+	unsigned digits{stop};
+	constexpr auto dot{::fast_io::char_literal_v<flags.comma ? u8',' : u8'.', Char>};
+	if (stop != n && first[stop] == dot)
+	{
+		auto const pivot{stop * 8u};
+		invalid &= ~(word{0x80u} << pivot);
+		auto const prefix{(word{1u} << pivot) - 1u};
+		bytes = (bytes & prefix) | ((bytes >> 8u) & ~prefix);
+		auto const next{static_cast<unsigned>(::std::countr_zero(invalid)) / 8u};
+		places = next - stop - 1u;
+		stop = next;
+		digits = next - 1u;
+	}
+	if (!digits)
+	{
+		return {};
+	}
+	::std::int_least64_t exponent{};
+	auto const *cursor{first + stop};
+	if constexpr (flags.floating != ::fast_io::manipulators::floating_format::fixed)
+	{
+		if (cursor != end && ::fast_io::details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*cursor))
+		{
+			auto const result{::fast_io::details::scan_decfloat_exponent(cursor + 1u, end, exponent)};
+			if (result.code != ::fast_io::parse_code::ok)
+			{
+				return {};
+			}
+			cursor = result.iter;
+		}
+	}
+	auto const shift{(8u - digits) * 8u};
+	auto const decimal{((bytes << shift) & UINT64_C(0x0f0f0f0f0f0f0f0f)) + zeroes};
+	auto const coefficient{::fast_io::details::scan_decfloat_ascii8_parse(decimal)};
+	if (coefficient && (exponent || 4u < places))
+	{
+		auto const code{::fast_io::details::scan_decfloat_assign_short(
+			value, negative, coefficient, places, exponent)};
+		return {cursor, code, true};
+	}
+	::fast_io::details::scan_decfloat_assign_short_fraction(value, coefficient, negative, places <= 4u ? places : 0u);
+	return {cursor, ::fast_io::parse_code::ok, true};
+}
+
+#endif
+
+/** @brief Resolves a contiguous short decimal with the ordinary lexical fallback. */
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
+FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr scan_decfloat_fast_result<Char>
+scan_decfloat_contiguous_short_dispatch(Char const *first, Char const *end, bool negative, T &value) noexcept
+{
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+	if constexpr (sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char> &&
+		(::std::same_as<T, float> || ::std::same_as<T, double>) &&
+		flags.rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
+		flags.floating != ::fast_io::manipulators::floating_format::scientific)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			auto const size{static_cast<::std::size_t>(end - first)};
+			if (size - 1u <= 7u &&
+				(flags.floating != ::fast_io::manipulators::floating_format::fixed ||
+				 static_cast<unsigned>(static_cast<unsigned char>(end[-1])) - u8'0' <= 9u))
+			{
+				auto const result{::fast_io::details::scan_decfloat_try_short_ascii<Char, flags>(
+					first, end, negative, value)};
+				if (result.handled)
+				{
+					return result;
+				}
+			}
+			return ::fast_io::details::scan_decfloat_contiguous_short_define_impl<Char, flags>(
+				first, end, negative, value);
+		}
+	}
+#endif
+	return ::fast_io::details::scan_decfloat_contiguous_short_define_impl<Char, flags>(
+		first, end, negative, value);
+}
+
 template <::std::integral char_type,
 		  ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T,
@@ -5060,8 +5543,7 @@ scan_decfloat_contiguous_padding_define_impl(
 		}
 	}
 
-	::fast_io::details::scan_decfloat_significand_state<T>
-		significand_state;
+	::fast_io::details::scan_decfloat_input_state<T, use_precision> significand_state;
 	first = ::fast_io::details::scan_decfloat_digits_padding<T, char_type>(
 		first, end, false, significand_state, padding);
 
@@ -5200,8 +5682,7 @@ scan_decfloat_contiguous_define_impl(char_type const *begin, char_type const *en
 		`begin`.
 		*/
 		auto const short_result{
-			::fast_io::details::scan_decfloat_contiguous_short_define_impl<
-				char_type, flags>(
+			::fast_io::details::scan_decfloat_contiguous_short_dispatch<char_type, flags>(
 				first, end, negative, value)};
 		if (short_result.handled)
 		{
@@ -5223,13 +5704,13 @@ scan_decfloat_contiguous_define_impl(char_type const *begin, char_type const *en
 		}
 	}
 
-	::fast_io::details::scan_decfloat_significand_state<T> significand_state;
-	first = ::fast_io::details::scan_decfloat_digits<T, char_type>(first, end, false, significand_state);
+	::fast_io::details::scan_decfloat_input_state<T, use_precision> significand_state;
+	first = ::fast_io::details::scan_decfloat_digits<T, char_type, try_short>(first, end, false, significand_state);
 
 	if (first != end && *first == dot)
 	{
 		++first;
-		first = ::fast_io::details::scan_decfloat_digits<T, char_type>(first, end, true, significand_state);
+		first = ::fast_io::details::scan_decfloat_digits<T, char_type, try_short>(first, end, true, significand_state);
 	}
 
 	if (!significand_state.has_digit)
@@ -5496,10 +5977,10 @@ enum class scan_decfloat_context_phase : ::std::uint_least8_t
 	special
 };
 
-template <::std::integral char_type, typename T = double>
+template <::std::integral char_type, typename T = double, bool use_precision = false>
 struct scan_decfloat_context
 {
-	::fast_io::details::scan_decfloat_significand_state<T> significand_state;
+	::fast_io::details::scan_decfloat_input_state<T, use_precision> significand_state;
 	::fast_io::details::scan_floating_context<char_type> special_buffer;
 	::std::uint_least64_t exponent{};
 	::fast_io::details::scan_decfloat_context_phase phase{};
@@ -5534,9 +6015,9 @@ struct scan_decfloat_context
 	constexpr scan_decfloat_context() noexcept requires (!fp_floating_point_is_float80<T>) = default;
 };
 
-template <::std::integral char_type, typename T>
+template <::std::integral char_type, typename T, bool use_precision>
 inline constexpr void scan_decfloat_context_append_exponent_digit(
-	::fast_io::details::scan_decfloat_context<char_type, T> &state, char8_t digit) noexcept
+	::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state, char8_t digit) noexcept
 {
 	state.exponent_has_digit = true;
 	constexpr auto exponent_limit{
@@ -5553,9 +6034,9 @@ inline constexpr void scan_decfloat_context_append_exponent_digit(
 	}
 }
 
-template <::std::integral char_type, typename T>
+template <::std::integral char_type, typename T, bool use_precision>
 [[nodiscard]] inline constexpr ::std::int_least64_t
-scan_decfloat_context_exponent(::fast_io::details::scan_decfloat_context<char_type, T> const &state) noexcept
+scan_decfloat_context_exponent(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> const &state) noexcept
 {
 	return state.exponent_negative ? -static_cast<::std::int_least64_t>(state.exponent)
 								   : static_cast<::std::int_least64_t>(state.exponent);
@@ -5564,7 +6045,7 @@ scan_decfloat_context_exponent(::fast_io::details::scan_decfloat_context<char_ty
 template <typename T, ::fast_io::manipulators::scalar_flags flags, bool use_precision,
 		  ::std::integral char_type>
 [[nodiscard]] inline constexpr ::fast_io::parse_code
-scan_decfloat_context_assign(::fast_io::details::scan_decfloat_context<char_type, T> const &state, T &value,
+scan_decfloat_context_assign(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> const &state, T &value,
 							 ::std::size_t precision = 0) noexcept
 {
 	if (!state.significand_state.has_digit)
@@ -5606,9 +6087,9 @@ scan_decfloat_context_assign(::fast_io::details::scan_decfloat_context<char_type
 	}
 }
 
-template <::std::integral char_type, typename T>
+template <::std::integral char_type, typename T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
-scan_decfloat_context_append_special_prefix(::fast_io::details::scan_decfloat_context<char_type, T> &state,
+scan_decfloat_context_append_special_prefix(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state,
 											char_type const *chunk_begin) noexcept
 {
 	if (state.has_sign && !state.special_sign_prefixed)
@@ -5627,7 +6108,7 @@ scan_decfloat_context_append_special_prefix(::fast_io::details::scan_decfloat_co
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
-scan_decfloat_context_special_define(::fast_io::details::scan_decfloat_context<char_type, T> &state,
+scan_decfloat_context_special_define(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state,
 									 char_type const *begin, char_type const *end, T &value,
 									 ::std::size_t precision = 0) noexcept
 {
@@ -5722,14 +6203,14 @@ scan_decfloat_context_special_define(::fast_io::details::scan_decfloat_context<c
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
-scan_decfloat_context_numeric_define(::fast_io::details::scan_decfloat_context<char_type, T> &state,
+scan_decfloat_context_numeric_define(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state,
 									 char_type const *first, char_type const *end, T &value,
 									 ::std::size_t precision) noexcept;
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
-scan_decfloat_context_finish_or_exponent(::fast_io::details::scan_decfloat_context<char_type, T> &state,
+scan_decfloat_context_finish_or_exponent(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state,
 										 char_type const *first, char_type const *end, T &value,
 										 ::std::size_t precision = 0) noexcept
 {
@@ -5757,7 +6238,7 @@ scan_decfloat_context_finish_or_exponent(::fast_io::details::scan_decfloat_conte
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
-scan_decfloat_context_numeric_define(::fast_io::details::scan_decfloat_context<char_type, T> &state,
+scan_decfloat_context_numeric_define(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state,
 									 char_type const *first, char_type const *end, T &value,
 									 ::std::size_t precision) noexcept
 {
@@ -5941,7 +6422,7 @@ scan_decfloat_context_numeric_define(::fast_io::details::scan_decfloat_context<c
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision>
 [[nodiscard]] inline constexpr ::fast_io::parse_code
-scan_decfloat_context_eof(::fast_io::details::scan_decfloat_context<char_type, T> &state, T &value,
+scan_decfloat_context_eof(::fast_io::details::scan_decfloat_context<char_type, T, use_precision> &state, T &value,
 						  ::std::size_t precision = 0) noexcept
 {
 	if (state.phase == ::fast_io::details::scan_decfloat_context_phase::special)
@@ -6404,7 +6885,7 @@ template <manipulators::scalar_flags flags, ::std::integral Char, typename T>
  * a long coefficient. Every miss leaves the original cursor and target for the state machine.
  */
 template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
-FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix(
+FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix_generic(
 	Char const *begin, Char const *end, T &target) noexcept
 {
 	auto *first{begin};
@@ -6460,6 +6941,53 @@ FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decflo
 	return result.iter;
 }
 
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
+[[gnu::noinline]] [[nodiscard]] inline Char const *scan_decfloat_resident_prefix_fallback(
+	Char const *begin, Char const *end, T &target) noexcept
+{
+	return scan_decfloat_resident_prefix_generic<terminal_span, Char, flags>(begin, end, target);
+}
+#endif
+
+/** @brief Resolves a short terminal ASCII decimal without constructing a scan state. */
+template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
+FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix(
+	Char const *begin, Char const *end, T &target) noexcept
+{
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+	if constexpr (terminal_span && sizeof(Char) == 1u && is_ascii<Char> &&
+		(::std::same_as<T, float> || ::std::same_as<T, double>) &&
+		flags.rounding == manipulators::floating_rounding::nearest_to_even &&
+		flags.floating == manipulators::floating_format::decimal)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			auto const size{static_cast<::std::size_t>(end - begin)};
+			if (size - 1u <= 8u)
+			{
+				auto const negative{*begin == char_literal_v<u8'-', Char>};
+				auto const skip_sign{negative || (flags.allow_leading_plus && *begin == char_literal_v<u8'+', Char>)};
+				auto const *first{begin + static_cast<unsigned>(skip_sign)};
+				if (static_cast<::std::size_t>(end - first) - 1u <= 7u)
+				{
+					// Space, incomplete exponents and special words miss before publication.
+					T value{};
+					auto const result{scan_decfloat_try_short_ascii<Char, flags>(first, end, negative, value)};
+					if (result.handled && result.code == parse_code::ok)
+					{
+						target = value;
+						return result.iter;
+					}
+				}
+			}
+			return scan_decfloat_resident_prefix_fallback<terminal_span, Char, flags>(begin, end, target);
+		}
+	}
+#endif
+	return scan_decfloat_resident_prefix_generic<terminal_span, Char, flags>(begin, end, target);
+}
+
 }
 
 /** @brief Completes a refillable decimal field only when its delimiter is resident. */
@@ -6497,6 +7025,39 @@ inline constexpr Char const *scan_context_try_terminal_define(
 	manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
 	return details::scan_decfloat_resident_prefix<true, Char, flags>(begin, end, target.reference);
+}
+
+/**
+ * @brief Uses the contiguous lexer for a borrowed binary80 or binary128 field.
+ * @details It needs no persistent refill buffer. Only a definitive cursor is
+ *          published. An incomplete exponent in a general grammar can be
+ *          tentative in the contiguous parser, so that case is delegated.
+ *          The local value also makes every range-error exit transactional.
+ */
+template <::std::integral Char, manipulators::scalar_flags flags, details::scan_decfloat_supported_floating_point T>
+	requires(flags.floating != manipulators::floating_format::hexfloat && sizeof(Char) == 1 &&
+			 details::is_ascii<Char> &&
+			 (details::iec559_traits<T>::mbits == 63u || details::iec559_traits<T>::mbits == 112u))
+[[nodiscard]] inline constexpr Char const *scan_context_try_terminal_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *first, Char const *last,
+	manipulators::scalar_manip_t<flags, T &> target) noexcept
+{
+	T parsed{};
+	auto const result{details::scan_decfloat_contiguous_define<Char, flags>(
+		first, last, parsed)};
+	if (result.code != parse_code::ok)
+	{
+		return nullptr;
+	}
+	if constexpr (flags.floating != manipulators::floating_format::fixed)
+	{
+		if (result.iter != last && details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*result.iter))
+		{
+			return nullptr;
+		}
+	}
+	details::scan_floating_commit_special(target.reference, parsed);
+	return result.iter;
 }
 
 /// @brief Scans a decimal floating value with a provider-proved readable tail.
@@ -6629,7 +7190,7 @@ inline constexpr auto
 scan_context_type(io_reserve_type_t<char_type,
 									::fast_io::manipulators::scalar_manip_precision_t<flags, T &>>) noexcept
 {
-	return io_type_t<::fast_io::details::scan_decfloat_context<char_type, T>>{};
+	return io_type_t<::fast_io::details::scan_decfloat_context<char_type, T, true>>{};
 }
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
@@ -6638,7 +7199,7 @@ template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_context_define(io_reserve_type_t<char_type,
 									  ::fast_io::manipulators::scalar_manip_precision_t<flags, T &>>,
-					::fast_io::details::scan_decfloat_context<char_type, T> &state, char_type const *begin,
+					::fast_io::details::scan_decfloat_context<char_type, T, true> &state, char_type const *begin,
 					char_type const *end,
 					::fast_io::manipulators::scalar_manip_precision_t<flags, T &> value) noexcept
 {
@@ -6652,7 +7213,7 @@ template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags
 inline constexpr ::fast_io::parse_code
 scan_context_eof_define(io_reserve_type_t<char_type,
 										  ::fast_io::manipulators::scalar_manip_precision_t<flags, T &>>,
-						::fast_io::details::scan_decfloat_context<char_type, T> &state,
+						::fast_io::details::scan_decfloat_context<char_type, T, true> &state,
 						::fast_io::manipulators::scalar_manip_precision_t<flags, T &> value) noexcept
 {
 	return ::fast_io::details::scan_decfloat_context_eof<char_type, flags, T, true>(
@@ -6665,7 +7226,7 @@ template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags
 inline constexpr ::std::size_t
 scan_context_eof_rewind_size(io_reserve_type_t<char_type,
 											   ::fast_io::manipulators::scalar_manip_precision_t<flags, T &>>,
-							 ::fast_io::details::scan_decfloat_context<char_type, T> &state,
+							 ::fast_io::details::scan_decfloat_context<char_type, T, true> &state,
 							 ::fast_io::manipulators::scalar_manip_precision_t<flags, T &>) noexcept
 {
 	if (state.phase == ::fast_io::details::scan_decfloat_context_phase::special)

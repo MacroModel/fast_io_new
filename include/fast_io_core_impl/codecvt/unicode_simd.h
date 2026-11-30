@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../simd/x86_vector_width.h"
+
 // The validating block/mask and shuffle organisation follows Muła and Lemire (simdutf).
 // Layouts are generated from Unicode sequence widths. Scalar recovery owns the error cursor.
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__) && \
@@ -670,7 +672,7 @@ inline unsigned utf_encode_four(utf_w4 cp, Output out, ::std::size_t room) noexc
 	}
 }
 
-#if defined(__AVX512BW__)
+#if defined(FAST_IO_DETAIL_X86_VECTOR512) && defined(__AVX512BW__)
 inline constexpr unsigned utf_register_bytes{64};
 #elif defined(__AVX2__) || defined(__loongarch_asx)
 inline constexpr unsigned utf_register_bytes{32};
@@ -1078,7 +1080,8 @@ inline bool utf_bmp_output(Input &p, Input last, Output &out, ::std::size_t &roo
 	{
 		constexpr auto limit{static_cast<::std::remove_reference_t<decltype(cp[0])>>(0xffffu - 0x800u)};
 		auto invalid{((cp - 0x800u) > limit) | ((cp & 0xf800u) == 0xd800u)};
-#if defined(__AVX512VBMI__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_ucmpw512_mask) && FAST_IO_HAS_BUILTIN(__builtin_ia32_cmpw512_mask)
+#if defined(FAST_IO_DETAIL_X86_VECTOR512) && defined(__AVX512VBMI__) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_ucmpw512_mask) && FAST_IO_HAS_BUILTIN(__builtin_ia32_cmpw512_mask)
 		if constexpr (sizeof(F) == 2 && n == 32)
 		{
 			using words FAST_IO_UTF_LANES(64, short) = short;
@@ -1098,7 +1101,7 @@ inline bool utf_bmp_output(Input &p, Input last, Output &out, ::std::size_t &roo
 			return false;
 		}
 #if defined(FAST_IO_UTF_WIDE_LOOKUP) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#if defined(__AVX512VBMI__)
+#if defined(FAST_IO_DETAIL_X86_VECTOR512) && defined(__AVX512VBMI__)
 #if FAST_IO_HAS_BUILTIN(__builtin_ia32_vpermi2varqi512) || FAST_IO_HAS_BUILTIN(__builtin_ia32_vpermi2varqi512_mask)
 		if constexpr (sizeof(F) == 2 && n == 32)
 		{

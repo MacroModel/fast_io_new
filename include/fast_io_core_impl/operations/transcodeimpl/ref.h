@@ -489,6 +489,16 @@ inline constexpr bool ibuffer_underflow_never(
 	return false;
 }
 
+
+/** @brief Reads through the owner's bounded public area without revalidating an internal cursor. */
+template <typename Owner>
+inline typename Owner::input_char_type *read_some_buffered_define(
+	basic_itranscoder_ref<Owner> ref, typename Owner::input_char_type *first,
+	typename Owner::input_char_type *last)
+{
+	return ref.ptr->read_some(first, last);
+}
+
 /** @brief Routes typed read_some underflow through the input adapter. */
 template <typename owner>
 inline typename owner::input_char_type *read_some_underflow_define(

@@ -1,13 +1,14 @@
-#include <fast_io.h>
-#include <fast_io_i18n.h>
-
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+
+#include <fast_io.h>
+#include <fast_io_i18n.h>
 
 namespace locale_strategy_test
 {

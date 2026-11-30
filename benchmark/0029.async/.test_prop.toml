@@ -1,0 +1,7 @@
+["copy.cc"]
+# The benchmark requires a writable filesystem and explicit workload arguments.
+ignore = true
+
+["comparison"]
+# These optional comparison drivers use external reference implementations or compiler-specific ABIs.
+ignore = true

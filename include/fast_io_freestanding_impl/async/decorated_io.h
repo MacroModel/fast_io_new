@@ -113,7 +113,7 @@ struct layer_transport_awaiter
 	bool await_ready() const noexcept { return request.await_ready(); }
 	bool await_suspend(::std::coroutine_handle<> continuation) noexcept
 	{
-		return request.await_suspend(continuation, publication, depth);
+		return async_layer_submit_define(request, continuation, publication, depth);
 	}
 	auto await_resume() noexcept { return request.await_resume(); }
 };
@@ -121,7 +121,10 @@ struct layer_transport_awaiter
 template <typename Request>
 inline decltype(auto) observe_layer_transport(Request &&request, file_activity &activity, ::std::size_t depth) noexcept
 {
-	if constexpr (requires { request.await_suspend(::std::coroutine_handle<>{}, activity.publication, depth); })
+	if constexpr (requires {
+		{ async_layer_submit_define(request, ::std::coroutine_handle<>{}, activity.publication, depth) } noexcept
+			-> ::std::same_as<bool>;
+	})
 		return layer_transport_awaiter<::std::remove_reference_t<Request>>{request, activity.publication, depth};
 	else
 		return static_cast<Request &&>(request);
@@ -387,14 +390,16 @@ inline task<void> write_layer(R &out, ::std::byte const *data, ::std::size_t siz
 		};
 		if constexpr (Action == layer_action::write)
 		{
-			// Only a typed engine needs complete public objects. A byte engine accepts every prefix,
-			// even when a prior short request ended inside a wide public character.
-			if constexpr (::std::same_as<source, ::std::byte>)
+			// A byte-like source can read the captured storage directly. Multi-byte source
+			// objects still go through the aligned buffer and its partial-object state.
+			if constexpr (::std::same_as<source, ::std::byte> || ::std::same_as<source, char> ||
+				::std::same_as<source, unsigned char>)
 			{
 				if (size && (sizeof(C) > 1u || size >= owner_type::traits_type::public_buffer_size * sizeof(C)))
 				{
 					if (put.buffer_begin != put.buffer_curr) { co_await drain_public(); put.buffer_curr = put.buffer_begin; }
-					co_await encode_layer<transcode_phase::process, Path, Depth>(owner, child, data, data + size, activity);
+					auto const *first{reinterpret_cast<source const *>(data)};
+					co_await encode_layer<transcode_phase::process, Path, Depth>(owner, child, first, first + size, activity);
 					transaction.committed = true;
 					co_return;
 				}
@@ -591,12 +596,20 @@ inline task<bool> refill_layer(R &in, file_activity &activity, ::std::size_t out
 				// Size the initial empty window from bytes already available. A short physical read
 				// publishes its first decoded prefix without waiting to fill the requested window.
 				constexpr ::std::size_t batch{4096u};
-				if (output_bytes >= batch && source.buffer_curr != source.buffer_end &&
-					source.buffer_end - source.buffer_curr >= static_cast<::std::ptrdiff_t>(batch) &&
+				if (source.buffer_curr != source.buffer_end &&
 					owner.public_buffer.buffer_begin == owner.public_buffer.buffer_end)
 				{
-					::fast_io::details::ensure_transcode_input_buffer<typename owner_type::allocator_type,
-						owner_type::traits_type::secure_clear>(owner.public_buffer, batch, batch);
+					auto const resident{static_cast<::std::size_t>(source.buffer_end - source.buffer_curr)};
+					auto request{resident < output_bytes ? resident : output_bytes};
+					if (request > batch) request = batch;
+					// An input tie may publish output at the next logical refill. Preserve its route.
+					constexpr bool tied{requires { owner.handle.before_input_refill(); }};
+					if (request == batch || (!tied && request >= 64u &&
+						request > owner_type::traits_type::public_buffer_size))
+					{
+						::fast_io::details::ensure_transcode_input_buffer<typename owner_type::allocator_type,
+							owner_type::traits_type::secure_clear>(owner.public_buffer, request, request);
+					}
 				}
 			}
 			bool ready;

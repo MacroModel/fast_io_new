@@ -65,14 +65,15 @@
 #endif
 #endif
 
-#if defined(FAST_IO_ASYNC_WORKERS) && defined(FAST_IO_ASYNC_SPLICE) && defined(__NR_copy_file_range) && defined(__NR_sched_getaffinity) && defined(__NR_sched_setaffinity)
-#define FAST_IO_ASYNC_FILE_PLACEMENT
+#if defined(FAST_IO_ASYNC_WORKERS) && defined(FAST_IO_ASYNC_SPLICE) && defined(__NR_copy_file_range)
 #if defined(__x86_64__) && !defined(__ILP32__) && defined(__NR_fstat) && defined(__NR_sendfile) && defined(__NR_fstatfs) && __has_include(<sys/statfs.h>)
 #include <sys/statfs.h>
 // A regular-file job can retain both file positions until EOF. Ordinary descriptors
 // continue to submit through the ring without carrying a linked-splice request group.
 #define FAST_IO_ASYNC_FILE_WORKER
 #undef FAST_IO_ASYNC_SPLICE
+#elif defined(__NR_sched_getaffinity) && defined(__NR_sched_setaffinity)
+#define FAST_IO_ASYNC_FILE_PLACEMENT
 #endif
 #endif
 

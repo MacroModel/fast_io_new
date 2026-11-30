@@ -1,5 +1,5 @@
 #include <cassert>
-#include <string_view>
+#include <string>
 #include <type_traits>
 
 #include <fast_io.h>

@@ -377,8 +377,13 @@ inline constexpr void encrypt(::std::uint_least8_t const *round_keys,
 	::fast_io::secure_clear_array(state);
 }
 
-/* ECB decrypt: same round keys, used in reverse order */
-template <::std::size_t nk>
+/**
+ * @brief Decrypts complete AES blocks from either canonical or equivalent inverse round keys.
+ * @details An equivalent inverse schedule reverses the keys and applies InvMixColumns
+ * to the interior keys. The linearity of InvMixColumns permits it to run before adding
+ * that transformed key. All loads and stores have public offsets.
+ */
+template <::std::size_t nk, bool InverseSchedule = false>
 inline constexpr void decrypt(::std::uint_least8_t const *round_keys,
 							  ::std::byte const *from, ::std::size_t nblocks, ::std::byte *to) noexcept
 {
@@ -388,17 +393,25 @@ inline constexpr void decrypt(::std::uint_least8_t const *round_keys,
 	for (; nblocks; --nblocks, from += 16, to += 16)
 	{
 		load_block(state, from);
-		add_round_key(state, round_keys + rounds * 16);
+		add_round_key(state, round_keys + (InverseSchedule ? 0u : rounds * 16u));
 		for (::std::size_t r{rounds - 1}; r != 0; --r)
 		{
 			inv_shift_rows(state);
 			inv_sub_bytes(state);
-			add_round_key(state, round_keys + r * 16);
-			inv_mix_columns(state);
+			if constexpr (InverseSchedule)
+			{
+				inv_mix_columns(state);
+				add_round_key(state, round_keys + (rounds - r) * 16u);
+			}
+			else
+			{
+				add_round_key(state, round_keys + r * 16u);
+				inv_mix_columns(state);
+			}
 		}
 		inv_shift_rows(state);
 		inv_sub_bytes(state);
-		add_round_key(state, round_keys);
+		add_round_key(state, round_keys + (InverseSchedule ? rounds * 16u : 0u));
 		store_block(to, state);
 	}
 	::fast_io::secure_clear_array(state);

@@ -535,6 +535,6 @@ int main()
 
 	empty_success_refill_source source;
 	consume_then_partial_target partial;
-	assert(throws_invalid([&] { (void)::fast_io::io::scan<true>(source, partial); }));
+	assert(throws_invalid([&] { (void)::fast_io::io::scan(source, partial); }));
 	assert(source.underflows == 1u);
 }

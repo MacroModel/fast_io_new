@@ -14,8 +14,14 @@ int main()
 		try
 		{
 			soc.reopen(fast_io::tcp_accept(socket));
-			for (std::size_t sz; scan<true>(soc, ::fast_io::mnp::le_get<64>(sz));)
-				;
+			try
+			{
+				for (std::size_t sz;;) scan(soc, ::fast_io::mnp::le_get<64>(sz));
+			}
+			catch (fast_io::error error)
+			{
+				if (error != fast_io::parse_code::end_of_file) throw;
+			}
 			soc.close();
 		}
 		catch (...)

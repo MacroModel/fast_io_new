@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "../details/target.h"
+
 namespace fast_io
 {
 
@@ -108,83 +110,99 @@ inline constexpr ::std::uint_least32_t crc32c_tb[256]{
     0xbe2da0a5, 0x4c4623a6, 0x5f16d052, 0xad7d5351};
 // clang-format on
 
-inline constexpr bool support_hardware_crc32{
-#if defined(__ARM_FEATURE_CRC32) && FAST_IO_HAS_BUILTIN(__builtin_arm_crc32b)
-	true
-#endif
-};
+#include "crc32_x86_fold.h"
+#include "crc32_arm.h"
 
-inline constexpr ::std::uint_least32_t calculate_crc32_hardware(::std::uint_least32_t crc, ::std::byte const *i,
-																::std::byte const *ed) noexcept
-{
-	for (; i != ed; ++i)
-	{
-#if defined(__ARM_FEATURE_CRC32) && FAST_IO_HAS_BUILTIN(__builtin_arm_crc32b)
-		crc = __builtin_arm_crc32b(crc, static_cast<::std::uint_least8_t>(*i));
-#else
-		crc = crc32_tb[(static_cast<::std::uint_least32_t>(*i) ^ crc) & 0xff] ^ (crc >> 8);
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE)
+#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32qi)
+#define FAST_IO_DETAIL_CRC32C_X86
+#elif defined(_MSC_VER) && !defined(__clang__) && !defined(_M_ARM64EC) && \
+	(defined(_M_X64) || defined(_M_IX86)) && (defined(__SSE4_2__) || defined(__SSE_4_2__))
+#define FAST_IO_DETAIL_CRC32C_MSVC
 #endif
-	}
-	return crc;
-}
-
-inline constexpr bool support_hardware_crc32c{
-#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32qi) ||          \
-		defined(__ARM_FEATURE_CRC32) && FAST_IO_HAS_BUILTIN(__builtin_arm_crc32cb) || \
-		((defined(_MSC_VER) && !defined(__clang__)) &&                                                                                       \
-		 (defined(_M_IX86) ||                                                                                                               \
-		  ((defined(_M_X64) || defined(_M_AMD64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)) ||                                    \
-		  ((defined(_M_ARM64) || defined(_M_ARM64EC)) && defined(USE_SOFT_INTRINSICS))))
-		true
 #endif
-};
 
+#if defined(FAST_IO_DETAIL_CRC32C_X86) || defined(FAST_IO_DETAIL_CRC32C_MSVC)
+/** @brief Accumulates Castagnoli CRC using target CRC32 instructions and bounded tails. */
 inline constexpr ::std::uint_least32_t calculate_crc32c_hardware(::std::uint_least32_t crc, ::std::byte const *i,
 																 ::std::byte const *ed) noexcept
 {
+	// Consume whole native words before the ordinary byte tail.
+#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32di) && defined(__x86_64__)
+	for (; ed - i >= 8; i += 8)
+	{
+		unsigned long long word;
+		__builtin_memcpy(__builtin_addressof(word), i, 8);
+		crc = static_cast<::std::uint_least32_t>(__builtin_ia32_crc32di(crc, word));
+	}
+#endif
+#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32si)
+#ifndef __x86_64__
+	while (ed - i >= 4)
+#else
+	if (ed - i >= 4)
+#endif
+	{
+		unsigned word;
+		__builtin_memcpy(__builtin_addressof(word), i, 4);
+		crc = __builtin_ia32_crc32si(crc, word);
+		i += 4;
+	}
+#endif
+#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32hi)
+	if (ed - i >= 2)
+	{
+		unsigned short word;
+		__builtin_memcpy(__builtin_addressof(word), i, 2);
+		crc = __builtin_ia32_crc32hi(crc, word);
+		i += 2;
+	}
+#endif
 	for (; i != ed; ++i)
 	{
-#if defined(__CRC32__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_crc32qi)
+#if defined(FAST_IO_DETAIL_CRC32C_X86)
 		crc = __builtin_ia32_crc32qi(crc, static_cast<::std::uint_least8_t>(*i));
-#elif defined(__ARM_FEATURE_CRC32) && FAST_IO_HAS_BUILTIN(__builtin_arm_crc32cb)
-		crc = __builtin_arm_crc32cb(crc, static_cast<::std::uint_least8_t>(*i));
-#elif (defined(_MSC_VER) && !defined(__clang__)) &&                                                                                       \
-    (defined(_M_IX86) ||                                                                                                                   \
-	     ((defined(_M_X64) || defined(_M_AMD64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)) ||                                        \
-     ((defined(_M_ARM64) || defined(_M_ARM64EC)) && defined(USE_SOFT_INTRINSICS)))
-			crc = ::_mm_crc32_u8(crc, static_cast<::std::uint_least8_t>(*i));
 #else
-			crc = crc32c_tb[(static_cast<::std::uint_least32_t>(*i) ^ crc) & 0xff] ^ (crc >> 8);
+		crc = ::_mm_crc32_u8(crc, static_cast<::std::uint_least8_t>(*i));
 #endif
 	}
 	return crc;
 }
-
+#endif
 
 template <crc32_option opt>
 inline constexpr ::std::uint_least32_t calculate_crc32(::std::uint_least32_t crc, ::std::byte const *i,
 													   ::std::byte const *ed) noexcept
 {
+#if defined(FAST_IO_CRC32_ARM)
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		return crc32_update_arm<opt>(crc, i, ed);
+	}
+#elif defined(FAST_IO_DETAIL_CRC32_FOLD_X86)
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		constexpr ::std::ptrdiff_t min_size{opt == crc32_option::crc32 ? 16 : 96};
+		if (auto const remaining{ed - i}; remaining >= min_size)
+		{
+			auto const full{static_cast<::std::size_t>(remaining) & ~::std::size_t{15}};
+			crc = crc32_fold_blocks_x86<opt>(crc, i, full);
+			i += full;
+		}
+	}
+#endif
 	if constexpr (opt == crc32_option::crc32)
 	{
-		FAST_IO_IF_NOT_CONSTEVAL
-		{
-			if constexpr (support_hardware_crc32)
-			{
-				return calculate_crc32_hardware(crc, i, ed);
-			}
-		}
 		return calculate_crc32_common(crc, i, ed, crc32_tb);
 	}
 	else
 	{
+#if defined(FAST_IO_DETAIL_CRC32C_X86) || defined(FAST_IO_DETAIL_CRC32C_MSVC)
 		FAST_IO_IF_NOT_CONSTEVAL
 		{
-			if constexpr (support_hardware_crc32c)
-			{
-				return calculate_crc32c_hardware(crc, i, ed);
-			}
+			return calculate_crc32c_hardware(crc, i, ed);
 		}
+#endif
 		return calculate_crc32_common(crc, i, ed, crc32c_tb);
 	}
 }
@@ -221,3 +239,8 @@ using crc32_context = ::fast_io::details::basic_crc32_scalar_context<::fast_io::
 using crc32c_context = ::fast_io::details::basic_crc32_scalar_context<::fast_io::details::crc32_option::crc32c>;
 
 } // namespace fast_io
+
+#undef FAST_IO_CRC32_ARM
+#undef FAST_IO_DETAIL_CRC32_FOLD_X86
+#undef FAST_IO_DETAIL_CRC32C_X86
+#undef FAST_IO_DETAIL_CRC32C_MSVC

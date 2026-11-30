@@ -177,42 +177,42 @@ template <bool validate, typename input_type>
 	if constexpr (selected_scan_receiver == 0u)
 	{
 		::std::int_least64_t value{};
-		auto const success{::fast_io::io::scan<true>(input, value)};
-		return {success,
-				!validate || (success && value == record.decimal_value),
+		::fast_io::io::scan(input, value);
+		return {true,
+				!validate || value == record.decimal_value,
 				static_cast<::std::uint_least64_t>(value)};
 	}
 	else if constexpr (selected_scan_receiver == 1u)
 	{
 		::std::uint_least64_t value{};
-		auto const success{::fast_io::io::scan<true>(
-			input, ::fast_io::mnp::base_get<16>(value))};
-		return {success,
-				!validate || (success && value == record.hexadecimal_value), value};
+		::fast_io::io::scan(
+			input, ::fast_io::mnp::base_get<16>(value));
+		return {true,
+				!validate || value == record.hexadecimal_value, value};
 	}
 	else if constexpr (selected_scan_receiver == 2u)
 	{
 		double value{};
-		auto const success{::fast_io::io::scan<true>(input, value)};
-		return {success,
+		::fast_io::io::scan(input, value);
+		return {true,
 				!validate ||
-					(success && oracle::same_double(value, record.floating_value)),
+					oracle::same_double(value, record.floating_value),
 				oracle::double_bits(value)};
 	}
 	else
 	{
 		::std::string value;
-		auto const success{::fast_io::io::scan<true>(input, value)};
+		::fast_io::io::scan(input, value);
 		compiler_observe_bytes(value.data(), value.size());
 		if constexpr (validate)
 		{
-			auto const correct{success && oracle::equal_bytes(
+			auto const correct{oracle::equal_bytes(
 											  value.data(), value.size(), record.word)};
-			return {success, correct, oracle::digest_bytes(UINT64_C(14695981039346656037), value.data(), value.size())};
+			return {true, correct, oracle::digest_bytes(UINT64_C(14695981039346656037), value.data(), value.size())};
 		}
 		else
 		{
-			return {success, true,
+			return {true, true,
 					static_cast<::std::uint_least64_t>(value.size())};
 		}
 	}

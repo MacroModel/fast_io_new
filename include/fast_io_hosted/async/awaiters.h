@@ -179,6 +179,12 @@ struct nt_awaiter : nt_request
 		}
 		return {0u, {raise_nt_status, result}};
 	}
+
+	friend bool async_layer_submit_define(nt_awaiter &request, ::std::coroutine_handle<> handle,
+		publication_frame *publication, ::std::size_t depth) noexcept
+	{
+		return request.await_suspend(handle, publication, depth);
+	}
 };
 
 [[noreturn]] inline void raise_winsock_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
@@ -205,6 +211,12 @@ struct nt_socket_awaiter : nt_socket_request
 	byte_completion await_resume() const noexcept
 	{
 		return error == 0u ? byte_completion{bytes, {}} : byte_completion{0u, {raise_winsock_status, error}};
+	}
+
+	friend bool async_layer_submit_define(nt_socket_awaiter &request, ::std::coroutine_handle<> handle,
+		publication_frame *publication, ::std::size_t depth) noexcept
+	{
+		return request.await_suspend(handle, publication, depth);
 	}
 };
 

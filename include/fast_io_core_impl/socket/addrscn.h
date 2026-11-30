@@ -302,7 +302,7 @@ inline constexpr parse_result<char_type const *> scn_ctx_define_port_impl(ip_por
 {
 	switch (state.ip_phase)
 	{
-	case state.port_mark:
+	case ip_port_scan_state_t<char_type>::port_mark:
 		if (begin == end)
 		{
 			return {begin, parse_code::partial};
@@ -314,7 +314,7 @@ inline constexpr parse_result<char_type const *> scn_ctx_define_port_impl(ip_por
 		++begin;
 		state.ip_phase = state.port;
 		[[fallthrough]];
-	case state.port:
+	case ip_port_scan_state_t<char_type>::port:
 		if (begin == end)
 		{
 			return {begin, parse_code::partial};
@@ -395,11 +395,15 @@ scn_cnt_define_in6addr_4_digits_impl(char_type const *begin, char_type const *en
 	return {it, parse_code::ok};
 }
 
-template <bool allowv6uppercase, bool allowv4mapped_ipv4, ::std::integral char_type>
+template <bool allowv6uppercase, bool allowv4mapped_ipv4, bool allowv6shorten, bool requirev6full, ::std::integral char_type>
 inline constexpr parse_result<char_type const *>
-scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end, posix_in6_addr &t) noexcept
+scn_cnt_define_in6addr_words_impl(char_type const *begin, char_type const *end, posix_in6_addr &t) noexcept
 {
 	constexpr auto colon{char_literal_v<u8':', char_type>};
+	auto field_separator = [](char_type ch) noexcept {
+		return ::fast_io::char_category::is_c_space(ch) || ch == char_literal_v<u8',', char_type> ||
+			ch == char_literal_v<u8';', char_type>;
+	};
 
 	::std::uint_least16_t words[8]{};
 	::std::uint_least16_t *cur{words};
@@ -417,6 +421,10 @@ scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end
 	// Handling cases starting with “::”
 	if (*it == colon)
 	{
+		if constexpr (!allowv6shorten)
+		{
+			return {it, parse_code::invalid};
+		}
 		++it;
 		if (it == end || *it != colon) [[unlikely]]
 		{
@@ -438,15 +446,27 @@ scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end
 		// Find this segment [token_begin, token_end)
 		auto token_begin{it};
 		auto token_end{it};
-		while (token_end != end && *token_end != colon)
+		while (token_end != end && *token_end != colon && !field_separator(*token_end))
 		{
 			++token_end;
 		}
 
 		if (token_begin == token_end) [[unlikely]]
 		{
-			// Empty token, should not occur ("::" has already been handled above)
+			// A field may end immediately after its compression marker.
+			if (colonp == cur && field_separator(*it))
+			{
+				break;
+			}
 			return {it, parse_code::invalid};
+		}
+
+		if constexpr (!allowv6shorten && requirev6full)
+		{
+			if (token_end - token_begin != 4)
+			{
+				return {token_end, parse_code::invalid};
+			}
 		}
 
 		if constexpr (allowv4mapped_ipv4)
@@ -474,7 +494,7 @@ scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end
 					return {next4, ec4 == parse_code::ok ? parse_code::invalid : ec4};
 				}
 				it = token_end;
-				if (it != end) [[unlikely]]
+				if (it != end && *it == colon) [[unlikely]]
 				{
 					return {it, parse_code::invalid};
 				}
@@ -509,7 +529,7 @@ scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end
 		++cur;
 		it = token_end;
 
-		if (it == end)
+		if (it == end || *it != colon)
 		{
 			break;
 		}
@@ -522,6 +542,10 @@ scn_cnt_define_in6addr_shorten_impl(char_type const *begin, char_type const *end
 		}
 		if (*it == colon)
 		{
+			if constexpr (!allowv6shorten)
+			{
+				return {it, parse_code::invalid};
+			}
 			// Encountered "::"
 			if (colonp != nullptr) [[unlikely]]
 			{
@@ -671,26 +695,7 @@ scn_cnt_define_in6addr_impl(char_type const *begin, char_type const *end, posix_
 		}
 		return {inner_end + 1, parse_code::ok};
 	}
-	if constexpr (!allowv6shorten)
-	{
-		auto group{begin};
-		for (auto p{begin};; ++p)
-		{
-			if (p == end || *p == char_literal_v<u8':', char_type>)
-			{
-				if (p == group || (requirev6full && p - group != 4))
-				{
-					return {p, parse_code::invalid};
-				}
-				if (p == end)
-				{
-					break;
-				}
-				group = p + 1;
-			}
-		}
-	}
-	return scn_cnt_define_in6addr_shorten_impl<allowv6uppercase, allowv4mapped_ipv4>(begin, end, t);
+	return scn_cnt_define_in6addr_words_impl<allowv6uppercase, allowv4mapped_ipv4, allowv6shorten, requirev6full>(begin, end, t);
 }
 
 } // namespace details
@@ -970,6 +975,37 @@ scan_context_type(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T
 	return {};
 }
 
+/**
+ * @brief Parses a borrowed complete address without staging or replaying its spelling.
+ * @details Only a successful parse of the entire bounded range is committed here.
+ *          Other results retain the context scanner's cursor and error semantics.
+ */
+template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
+inline constexpr Char const *
+scan_context_try_terminal_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>> tag,
+	Char const *first, Char const *last, manipulators::ip_scan_manip_t<flags, T *> target) noexcept
+{
+	if (first == last || last - first >= static_cast<::std::ptrdiff_t>(ipv6_scan_state_t<Char>::capacity))
+	{
+		return nullptr;
+	}
+	T value{};
+	auto const result{scan_contiguous_define(tag, first, last,
+		manipulators::ip_scan_manip_t<flags, T *>{__builtin_addressof(value)})};
+	if (result.code != parse_code::ok || result.iter != last)
+	{
+		return nullptr;
+	}
+	*target.reference = value;
+	return last;
+}
+
+/**
+ * @brief Retains an incomplete address spelling across refills.
+ * @details A short unbracketed IPv6 fragment containing only address units cannot publish
+ *          a destination or terminate the field below the capacity limit. A delimiter,
+ *          bracket, capacity boundary or EOF still invokes the ordinary grammar.
+ */
 template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
 inline constexpr parse_result<Char const *>
 scan_context_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>> tag,
@@ -1010,6 +1046,37 @@ scan_context_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags,
 		text = state.spelling;
 	}
 	auto const end{text + old_size + n};
+	auto retain_partial = [&] {
+		if (!old_size)
+		{
+			::fast_io::freestanding::non_overlapped_copy_n(first, n, state.spelling);
+		}
+		state.size = old_size + n;
+		return parse_result<Char const *>{last, parse_code::partial};
+	};
+	if constexpr (::std::same_as<T, posix_in6_addr> && flags.allowv6shorten && !flags.requireport)
+	{
+		// Unbracketed address units cannot seal a field. Below the capacity limit,
+		// the ordinary parser would retain this spelling even if it is invalid.
+		if (n <= 8u && old_size + n < state.capacity)
+		{
+			auto p{text};
+			while (p != end)
+			{
+				auto digit{static_cast<::std::make_unsigned_t<Char>>(*p)};
+				if (details::char_digit_to_literal<16, Char>(digit) &&
+					*p != char_literal_v<u8':', Char> && *p != char_literal_v<u8'.', Char>)
+				{
+					break;
+				}
+				++p;
+			}
+			if (p == end)
+			{
+				return retain_partial();
+			}
+		}
+	}
 	// A valid prefix may become invalid in a later chunk. Publish only a terminal parse.
 	T value{};
 	auto result{scan_contiguous_define(tag, text, end, manipulators::ip_scan_manip_t<flags, T *>{__builtin_addressof(value)})};
@@ -1047,12 +1114,7 @@ scan_context_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags,
 		scan_contiguous_define(tag, text, end, target);
 		return {cursor, result.code == parse_code::ok ? parse_code::overflow : result.code};
 	}
-	if (!old_size)
-	{
-		::fast_io::freestanding::non_overlapped_copy_n(first, n, state.spelling);
-	}
-	state.size = old_size + n;
-	return {last, parse_code::partial};
+	return retain_partial();
 }
 
 template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>

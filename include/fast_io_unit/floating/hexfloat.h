@@ -2875,6 +2875,24 @@ scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::sca
 	return ::fast_io::details::scan_hexfloat_contiguous_define_impl<char_type, flags>(begin, end, value.reference);
 }
 
+/**
+ * @brief Scans hexadecimal input with a proven terminal boundary.
+ * @details Contiguous hexadecimal parsing commits only successful results.
+ *          Its cursor and value agree with finishing the streaming grammar
+ *          at this end. Declining delegates errors to the context scanner.
+ */
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags,
+		  ::fast_io::details::my_floating_point T>
+	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat &&
+			 sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char>)
+[[nodiscard]] inline constexpr Char const *scan_context_try_terminal_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>> tag,
+	Char const *first, Char const *last, manipulators::scalar_manip_t<flags, T &> target) noexcept
+{
+	auto const result{::fast_io::scan_contiguous_define(tag, first, last, target)};
+	return result.code == ::fast_io::parse_code::ok ? result.iter : nullptr;
+}
+
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  ::fast_io::details::my_floating_point T>
 	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat)

@@ -1,4 +1,7 @@
 ﻿#pragma once
+
+#include "sha_arm.h"
+#include "sha_riscv.h"
 /*
 https://github.com/noloader/SHA-Intrinsics/blob/master/sha256-x86.c
 */
@@ -18,18 +21,42 @@ inline constexpr ::std::uint_least32_t K256[]{
 
 inline constexpr auto Sigma0(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha256_mix<::fast_io::details::sha2_operation::sum0>(x);
+	}
+#endif
 	return ::std::rotr(x, 2) ^ ::std::rotr(x, 13) ^ ::std::rotr(x, 22);
 }
 inline constexpr auto Sigma1(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha256_mix<::fast_io::details::sha2_operation::sum1>(x);
+	}
+#endif
 	return ::std::rotr(x, 6) ^ ::std::rotr(x, 11) ^ ::std::rotr(x, 25);
 }
 inline constexpr auto sigma0(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha256_mix<::fast_io::details::sha2_operation::schedule0>(x);
+	}
+#endif
 	return ::std::rotr(x, 7) ^ ::std::rotr(x, 18) ^ (x >> 3);
 }
 inline constexpr auto sigma1(auto x) noexcept
 {
+#ifdef FAST_IO_DETAIL_CRYPTO_RISCV_SHA2
+	if (!::std::is_constant_evaluated())
+	{
+		return ::fast_io::details::riscv_sha256_mix<::fast_io::details::sha2_operation::schedule1>(x);
+	}
+#endif
 	return ::std::rotr(x, 17) ^ ::std::rotr(x, 19) ^ (x >> 10);
 }
 inline constexpr auto Ch(auto x, auto y, auto z) noexcept
@@ -147,22 +174,25 @@ inline
 	}
 }
 
-#if (!defined(_MSC_VER) || defined(__clang__))
-#if defined(__SSE2__) && (!defined(__SHA__) || !defined(__SSSE3__)) && __has_cpp_attribute(__gnu__::__target__) && \
-	!defined(__clang__) && defined(__ELF__) && defined(FAST_IO_RUNTIME_DISPATCH)
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__SSE2__) && !defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && \
+	__has_cpp_attribute(__gnu__::__target__) && defined(__GNUC__) && !defined(__clang__) && defined(__ELF__) && \
+	defined(FAST_IO_RUNTIME_DISPATCH)
+#define FAST_IO_DETAIL_SHA256_DISPATCH
 #include "sha256_x86_sha_extensions.h"
 #include "sha256_simd16.h"
-#elif FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256rnds2) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufd) &&  \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr128) && FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg1) && \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg2) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) &&  \
-	(!defined(__clang__) || (defined(__SSE4_2__) && defined(__SHA__)))
+#undef FAST_IO_DETAIL_SHA256_DISPATCH
+#elif defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256rnds2) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufd) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg1) && FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg2) && \
+	(FAST_IO_HAS_BUILTIN(__builtin_shufflevector) || \
+	 (defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr128) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128)))
 #include "sha256_x86_sha_extensions.h"
-#elif defined(__SSE2__) || defined(__wasm_simd128__)
+#elif defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA2)
+#include "sha256_arm.h"
+#elif FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && (!defined(_MSC_VER) || defined(__clang__)) && \
+	(defined(__SSE2__) || defined(__wasm_simd128__))
 #include "sha256_simd16.h"
-#else
-#include "sha256_scalar.h"
-#endif
-#elif (defined(_MSC_VER) && !defined(__clang__)) && (defined(__AVX__) || (defined(__SSE_4_2__) && defined(__SHA__)))
+#elif defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && defined(_MSC_VER) && !defined(__clang__)
 #include "sha256_x86_sha_extensions_msvc.h"
 #else
 #include "sha256_scalar.h"

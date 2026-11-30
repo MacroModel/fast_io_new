@@ -772,45 +772,45 @@ public:
 		});
 	}
 
-	/** @brief Copies the next typed prefix using the caller's selected engine error channel. */
+	/**
+	 * @brief Copies the next typed prefix using the caller's selected engine error channel.
+	 * @details Resident input is already published by the owner. Its stored
+	 * cursors form one valid range, so advancing by at most the available
+	 * units preserves the same bound without a second cursor validation.
+	 * Only a refill invokes the engine or obtains a child stream reference.
+	 */
 	template <typename... Errors>
 	inline input_char_type *read_some_impl(input_char_type *first,
 										   input_char_type *last, Errors &...errors)
 	{
-		// Match ordinary read_some semantics: publish at most the currently
-		// available transformed block and let read_all own any retry loop.
 		require_typed_read_boundary();
 		if (first == last || state == itranscoder_state::finished)
-		{
-			// Empty requests and stable EOF complete without touching the engine.
 			return first;
+
+		if (public_buffer.buffer_curr == public_buffer.buffer_end) [[unlikely]]
+		{
+			auto const available{guarded([this, &errors...] {
+				decltype(auto) engine_ref{::fast_io::transcode_ref(transcode_engine)};
+				decltype(auto) inref{::fast_io::operations::input_stream_ref(handle.get())};
+				return underflow_impl(engine_ref, inref, errors...);
+			})};
+			if (!available) return first;
 		}
-		return guarded([this, first, last, &errors...] {
-			decltype(auto) engine_ref{
-				::fast_io::transcode_ref(transcode_engine)};
-			decltype(auto) inref{
-				::fast_io::operations::input_stream_ref(handle.get())};
-			if (public_buffer.buffer_curr == public_buffer.buffer_end &&
-				!underflow_impl(engine_ref, inref, errors...))
-			{
-				// A failed refill is validated logical EOF for this read_some call.
-				return first;
-			}
-			::std::size_t available{static_cast<::std::size_t>(
-				public_buffer.buffer_end - public_buffer.buffer_curr)};
-			::std::size_t requested{
-				static_cast<::std::size_t>(last - first)};
-			if (available > requested)
-			{
-				// Respect read_some's caller-provided destination bound.
-				available = requested;
-			}
-			::fast_io::freestanding::my_memcpy(
-				first, public_buffer.buffer_curr,
-				available * sizeof(input_char_type));
-			public_buffer.buffer_curr += available;
-			return first + available;
-		});
+		auto *const current{public_buffer.buffer_curr};
+		if (last == first + 1)
+		{
+			// A one-unit request needs one load and a cursor advance.
+			*first = *current;
+			public_buffer.buffer_curr = current + 1;
+			return last;
+		}
+		auto const available{public_buffer.buffer_end - current};
+		auto const requested{last - first};
+		auto const copied{available < requested ? available : requested};
+		::fast_io::freestanding::my_memcpy(first, current,
+			static_cast<::std::size_t>(copied) * sizeof(input_char_type));
+		public_buffer.buffer_curr = current + copied;
+		return first + copied;
 	}
 
 	/** @brief Copies at most one currently available block to a typed destination. */

@@ -3,3 +3,12 @@ ignore = true
 
 ["general_l10n.cc"] # TODO: locale unfinished
 ignore = true
+
+["decimal_interchange"] # Optional harness with Boost.Decimal and libdfp dependencies
+ignore = true
+
+["binary_narrowing"] # Optional harness with LLVM and Linux perf dependencies
+ignore = true
+
+["deep_format"] # Standalone comparison requiring the article's Deep Format checkout
+ignore = true

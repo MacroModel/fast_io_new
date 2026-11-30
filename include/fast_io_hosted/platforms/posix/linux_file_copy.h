@@ -271,10 +271,15 @@ inline ::fast_io::transmit_result linux_copy_regular_files_checked(int input, in
 						::fast_io::system_call<__NR_close, int>(descriptors[1]);
 					}
 				} guard{ends};
-				constexpr unsigned request{256u * 1024u};
-				auto const capacity{linux_descriptor_control(ends[0], F_SETPIPE_SZ, request)};
-				if (capacity >= static_cast<int>(request))
+				constexpr unsigned minimum{256u * 1024u};
+				constexpr unsigned preferred{512u * 1024u};
+				// Reuse the previous relay size when kernel quotas refuse the larger pipe.
+				auto capacity{linux_descriptor_control(ends[0], F_SETPIPE_SZ, preferred)};
+				if (capacity < static_cast<int>(minimum))
+					capacity = linux_descriptor_control(ends[0], F_SETPIPE_SZ, minimum);
+				if (capacity >= static_cast<int>(minimum))
 				{
+					auto const request{static_cast<unsigned>(capacity)};
 					auto const exchanged{linux_copy_file_through_pipe(input, output, ends, request, true, count)};
 					if (exchanged.error != 0)
 					{

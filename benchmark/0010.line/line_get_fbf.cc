@@ -13,9 +13,17 @@ int main()
 		fast_io::timer t(u8"input");
 		// use std::filebuf_file to provide a fair comparison to C++ stream facilities
 		fast_io::filebuf_file fbf(u8"ibuf_white_hole_engine.txt", fast_io::open_mode::in);
-		for (std::string str; scan<true>(fbf, fast_io::mnp::line_get(str));)
+		try
 		{
-			++lines;
+			for (std::string str;;)
+			{
+				scan(fbf, fast_io::mnp::line_get(str));
+				++lines;
+			}
+		}
+		catch (fast_io::error error)
+		{
+			if (error != fast_io::parse_code::end_of_file) throw;
 		}
 	}
 	println(lines);

@@ -77,6 +77,24 @@ inline constexpr void uutmp(auto &tmp, auto &a, auto b, auto d, auto x, int s, a
 	a = ::std::rotl(x, s) + b;
 }
 
+/**
+ * @brief Loads native message words from storage with byte alignment.
+ * @details All 16 words belong to the current 64-byte block. The runtime
+ * endian conversion, where needed, remains at the round's point of use.
+ */
+struct message_words
+{
+	::std::byte const *first;
+
+	/** @brief Loads one complete word without imposing alignment on the input buffer. */
+	inline ::std::uint_least32_t operator[](::std::size_t index) const noexcept
+	{
+		::std::uint_least32_t word;
+		::fast_io::freestanding::type_punning_from_bytes(first + index * 4u, word);
+		return word;
+	}
+};
+
 inline
 #if __cpp_lib_is_constant_evaluated >= 201811L
 	constexpr
@@ -86,12 +104,6 @@ inline
 			 ::std::byte const *__restrict ed) noexcept
 {
 	::std::uint_least32_t a{*state}, b{state[1]}, c{state[2]}, d{state[3]};
-
-	using ul32_may_alias
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-		[[__gnu__::__may_alias__]]
-#endif
-		= ::std::uint_least32_t;
 
 	constexpr ::std::size_t block_size{64};
 	::std::uint_least32_t x[16];
@@ -127,7 +139,7 @@ inline
 		}
 		else
 		{
-			ul32_may_alias const *w{reinterpret_cast<ul32_may_alias const *>(block)};
+			message_words const w{block};
 			uu<operation::F>(a, b, c, d, x[0] = little_endian(w[0]), 7, 0xd76aa478u);
 			uu<operation::F>(d, a, b, c, x[1] = little_endian(w[1]), 12, 0xe8c7b756u);
 			uu<operation::F>(c, d, a, b, x[2] = little_endian(w[2]), 17, 0x242070dbu);
@@ -240,17 +252,11 @@ inline
 {
 	::std::uint_least32_t a{*state}, b{state[1]}, c{state[2]}, d{state[3]};
 
-	using ul32_may_alias
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-		[[__gnu__::__may_alias__]]
-#endif
-		= ::std::uint_least32_t;
-
 	constexpr ::std::size_t block_size{64};
 	::std::uint_least32_t tmp;
 	for (; block != ed; block += block_size)
 	{
-		ul32_may_alias const *x{reinterpret_cast<ul32_may_alias const *>(block)};
+		message_words const x{block};
 
 		/* Round 1 */
 		uu<operation::F>(a, b, c, d, x[0], 7, 0xd76aa478u);

@@ -86,7 +86,7 @@ constexpr bool integer_charconv_contract() noexcept
 
 static_assert(integer_charconv_contract());
 
-int main()
+extern "C" int main()
 {
 	return integer_charconv_contract() ? 0 : 1;
 }

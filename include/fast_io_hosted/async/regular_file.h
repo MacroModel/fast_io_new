@@ -34,6 +34,7 @@ class file_transfer_work : public work_request
 
 	io_context *issuer{};
 	transfer_completion result{};
+	::std::int_least64_t concurrent_extent{};
 	bool inspect{}, use_pipe{}, empty_output{};
 
 public:
@@ -43,10 +44,8 @@ public:
 	{
 		execute = [](work_request &item) noexcept {
 			auto &work{static_cast<file_transfer_work &>(item)};
-			// Let Linux place the first write to an empty file. A full overwrite batch can reuse
-			// stable worker placement. The issuer never changes its own CPU mask.
-			workers::place_file(work.empty_output ? 0u : work.roots);
-			work.copy();
+			// Leave worker scheduling to the kernel within the inherited CPU mask.
+			work.copy(work.concurrent_extent);
 		};
 	}
 	file_transfer_work(file_transfer_work const &) = delete;
@@ -61,8 +60,15 @@ public:
 		}
 	}
 
-	/** @brief Copies a verified regular pair until EOF, native failure, or an optional method's refusal. */
-	void copy() noexcept
+	/**
+	 * @brief Copies a verified regular pair until EOF, native failure, or an optional method's refusal.
+	 * @details An inline issuer and concurrent jobs on the same ext filesystem can
+	 * queue bounded readahead for a cold source before copying the range. The current
+	 * source offset and observed extent bound the hints. Transfer completion still
+	 * depends on a live EOF and each optional syscall can decline independently.
+	 */
+	template <bool Standalone = false>
+	void copy([[maybe_unused]] ::std::int_least64_t source_size = 0) noexcept
 	{
 		if (inspect)
 		{
@@ -70,10 +76,52 @@ public:
 			struct ::statfs fs;
 			use_pipe = ::fast_io::system_call<__NR_fstatfs, int>(input, &fs) == 0 && fs.f_type == 0xef53;
 		}
+#if defined(__NR_cachestat) && defined(__NR_lseek)
+		if (Standalone || (roots > 1 && source_size > 0))
+		{
+			if (use_pipe && empty_output)
+			{
+				auto const position{::fast_io::system_call<__NR_lseek, ::std::int_least64_t>(input, 0, SEEK_CUR)};
+				if (position >= 0 && position < source_size)
+				{
+					// Query the first source page without faulting it in or moving the file position.
+					::std::uint_least64_t range[]{static_cast<::std::uint_least64_t>(position), 1u};
+					::std::uint_least64_t pages[5u];
+					if (::fast_io::system_call<__NR_cachestat, int>(input, range, pages, 0u) == 0 && pages[0] == 0u)
+					{
+#if defined(__NR_readahead)
+						// The kernel caps the pages submitted by one request. Queue adjacent
+						// bounded ranges while retaining the caller's open-file offset.
+						constexpr ::std::int_least64_t step{128u * 1024u}, maximum{8u * 1024u * 1024u};
+						auto const remaining{source_size - position};
+						auto const preview{remaining < maximum ? remaining : maximum};
+						for (::std::int_least64_t offset{}; offset < preview; offset += step)
+						{
+							auto const tail{preview - offset};
+							auto const bytes{tail < step ? tail : step};
+							if (::fast_io::system_call<__NR_readahead, ::std::ptrdiff_t>(
+								input, position + offset, static_cast<::std::size_t>(bytes)) != 0)
+								break;
+						}
+#endif
+						::fast_io::uintfpos_transmit_reference_wrapper count{__builtin_addressof(result.progress.transmitted)};
+						copy_range(count);
+						return;
+					}
+				}
+			}
+		}
+#endif
+		constexpr unsigned standalone_chunk{512u * 1024u};
 		if (use_pipe && capacity == 0)
 		{
 			// An empty issuer cache needs no synchronization in the worker. Publish the new pipe at completion.
-			capacity = io_context::open_pipe(ends, io_context::splice_chunk);
+			unsigned requested{io_context::splice_chunk};
+			if constexpr (Standalone)
+			{
+				if (empty_output) requested = standalone_chunk;
+			}
+			capacity = io_context::open_pipe(ends, requested);
 		}
 		auto total{result.progress.transmitted};
 		::fast_io::uintfpos_transmit_reference_wrapper count{__builtin_addressof(total)};
@@ -83,7 +131,7 @@ public:
 			unsigned chunk{capacity};
 			if (send)
 			{
-				auto const limit{roots == 1 ? 256u * 1024u : 512u * 1024u};
+				auto const limit{Standalone ? standalone_chunk : roots == 1 ? 256u * 1024u : 512u * 1024u};
 				chunk = chunk > limit ? limit : chunk;
 			}
 			auto const exchanged{::fast_io::details::linux_copy_file_through_pipe(input, output, ends, chunk, send, count)};
@@ -119,6 +167,7 @@ public:
 		}
 		roots = current_loop->root_count;
 		device = from.device;
+		concurrent_extent = from.device == to.device ? from.st_size : 0;
 		if (from.st_size >= io_context::splice_chunk)
 		{
 			empty_output = to.st_size == 0;
@@ -132,7 +181,7 @@ public:
 		if (current_loop->standalone_root && current_loop->ready.empty())
 		{
 			// This default, outermost wait has a single root and no runnable sibling or external pump.
-			copy();
+			copy<true>(from.st_size);
 			return true;
 		}
 		return false;

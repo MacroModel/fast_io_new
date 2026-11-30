@@ -4,6 +4,9 @@
 #include "../ryu/float64fixed_full_table.h"
 #include "../ryu/float64fixed_full_table2.h"
 #include "short_precision.h"
+#if !defined(__OPTIMIZE_SIZE__)
+#include "precision_pow5_prefix.h"
+#endif
 /*
 Algorithm: Dragonbox
 Author: Jk Jeon
@@ -4043,7 +4046,7 @@ binary64_scientific_precision_msvc_runtime(
 // the enclosing floating implementation keeps the older exact expansion; this
 // availability split changes representation only, never rounding policy.
 #if defined(__SIZEOF_INT128__)
-template <::std::size_t digits, bool comma, bool uppercase_e,
+template <::std::size_t digits, bool comma, bool uppercase_e, bool subnormal = false,
 	::std::integral char_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_rsvflt_binary64_scientific_precision_impl(
@@ -4052,13 +4055,16 @@ print_rsvflt_binary64_scientific_precision_impl(
 {
 	static_assert(16u <= digits && digits <= 19u);
 	constexpr ::std::uint_least64_t implicit_bit{static_cast<::std::uint_least64_t>(1ULL) << 52u};
-	// The fixed-width proof uses the normalized 53-bit significand.
-	// Subnormal values retain the exact-window fallback until their wider
-	// coefficient range has a separate compile-time normalization proof; the
-	// caller checks that domain before entering this normal-only helper.
-	auto const binary_significand{mantissa | implicit_bit};
-	auto const converted{::fast_io::details::da::
-		compute_binary64_scientific_precision<digits>(binary_significand, exponent)};
+	auto const converted{[&] {
+		if constexpr (subnormal)
+		{
+			return ::fast_io::details::da::compute_binary64_subnormal_scientific_precision<digits>(mantissa);
+		}
+		else
+		{
+			return ::fast_io::details::da::compute_binary64_scientific_precision<digits>(mantissa | implicit_bit, exponent);
+		}
+	}()};
 	if (!converted.success)
 	{
 		return nullptr;
@@ -4536,9 +4542,9 @@ generated numeric source table.  A first request for a very high exponent now
 constructs only its 8-anchor block, not all preceding blocks.  The ragged
 blocks and seeds are shared by binary80, binary128 and IBM double-double.
 
-This table is intentionally separate from exact_precision_from_binary.  That
-function remains the rounding-precision fallback used by existing modes; only
-the new exact-decimal proxy opts into this time/memory tradeoff.
+The exact-decimal proxy uses these anchors for long denominators. The explicit
+precision fallback also uses the compact binary64 table once the request
+and the exponent justify the full expansion.
 */
 inline constexpr unsigned exact_decimal_pow5_anchor_chunk_count{2u};
 inline constexpr unsigned exact_decimal_pow5_anchor_stride{
@@ -4676,6 +4682,39 @@ struct exact_decimal_pow5_compact_anchor_storage
 		maximum_denominator_power / exact_decimal_pow5_anchor_stride -
 		exact_decimal_pow5_anchor_first_index + 1u};
 	inline static constexpr exact_decimal_pow5_hot_anchor_table<extent> hot{};
+
+	/** @brief Caches the largest normalized denominators for this compact format. */
+	inline static constexpr auto terminal = []() consteval {
+		struct entry
+		{
+			exact_precision_limb_type limbs[exact_precision_limb_capacity<flt>]{};
+			::std::size_t size{};
+		};
+		::fast_io::freestanding::array<entry, 2u> result{};
+		for (::std::size_t index{}; index != result.size(); ++index)
+		{
+			auto const exponent{maximum_denominator_power - index};
+			auto const slot{exponent / exact_decimal_pow5_anchor_stride - exact_decimal_pow5_anchor_first_index};
+			auto &selected{result[index]};
+			selected.size = hot.sizes[slot];
+			for (::std::size_t limb{}; limb != selected.size; ++limb)
+			{
+				selected.limbs[limb] = hot.limbs[hot.offsets[slot] + limb];
+			}
+			auto remaining{static_cast<unsigned>(exponent % exact_decimal_pow5_anchor_stride)};
+			for (; exact_precision_pow5_chunk <= remaining; remaining -= exact_precision_pow5_chunk)
+			{
+				::fast_io::details::exact_precision_multiply_small(
+					selected.limbs, selected.size, exact_precision_pow5_multiplier);
+			}
+			if (remaining)
+			{
+				::fast_io::details::exact_precision_multiply_small(
+					selected.limbs, selected.size, ::fast_io::details::exact_precision_small_power(5u, remaining));
+			}
+		}
+		return result;
+	}();
 };
 
 template <::std::size_t anchor_index>
@@ -4982,6 +5021,43 @@ inline constexpr void exact_precision_multiply_anchor_by_mantissa(
 	}
 }
 
+/**
+ * @brief Multiplies a base-1e9 anchor by a significand of at most 53 bits.
+ * @details A 53-bit significand has at most two limbs, a and b. Output limb i
+ *          starts with a*A[i] + b*A[i-1]. This sum and its quotient fit in
+ *          uint64_t. Dividing the sum before adding carry removes that
+ *          division from the inter-limb dependency. Carry is at most a+b,
+ *          so at most two base corrections are needed after adding it.
+ */
+inline constexpr void exact_decimal_multiply_anchor_by_binary64(
+	exact_precision_limb_type *limbs, ::std::size_t &size,
+	exact_precision_limb_type const *anchor, ::std::size_t anchor_size,
+	::std::uint_least64_t significand) noexcept
+{
+	constexpr auto base{exact_precision_limb_base};
+	auto const high{significand / base};
+	auto const low{significand - high * base};
+	::std::uint_least64_t carry{}, previous_high{};
+	for (::std::size_t i{}; i != anchor_size; ++i)
+	{
+		auto const limb{anchor[i]};
+		auto const product{limb * low + previous_high};
+		auto const quotient{product / base};
+		auto const residue{product - quotient * base + carry};
+		auto const correction{static_cast<unsigned>(base <= residue) +
+			static_cast<unsigned>(2u * base <= residue)};
+		limbs[i] = static_cast<exact_precision_limb_type>(residue - correction * base);
+		carry = quotient + correction;
+		previous_high = limb * high;
+	}
+	size = anchor_size;
+	carry += previous_high;
+	for (; carry; carry /= base)
+	{
+		limbs[size++] = static_cast<exact_precision_limb_type>(carry % base);
+	}
+}
+
 /*
 Exact-decimal's sparse power-of-five anchor is very long while an IEEE
 significand occupies at most four base-1e9 limbs.  Treating the significand as
@@ -4990,9 +5066,13 @@ each word (multiply, form an addend, add).  A rectangular base-1e9 multiply
 needs one pass per short-operand limb and keeps every partial product below
 1e18, so uint64_t is sufficient without a native 128-bit divide.
 
-Keep this helper exact-decimal-only.  The established precision/rounding
-fallback above deliberately retains its original multiplication path.
+For a long anchor and a three- or four-limb significand, sum each output
+column before propagating its carry. Four products and the incoming carry
+fit in one word, so each column needs one radix division. The rectangular
+loop handles shorter anchors and other widths. The binary64 two-limb case
+has a separate scalar carry stream in the same radix.
 */
+/** @brief Multiplies an exact or bounded power-of-five anchor by a significand. */
 template <::std::size_t capacity, typename mantissa_type>
 inline constexpr void exact_decimal_multiply_anchor_by_mantissa(
 	exact_precision_limb_type (&limbs)[capacity], ::std::size_t &size,
@@ -5032,6 +5112,51 @@ inline constexpr void exact_decimal_multiply_anchor_by_mantissa(
 		limbs[0u] = 0u;
 		size = 1u;
 		return;
+	}
+
+	if constexpr (4u <= mantissa_limb_capacity)
+	{
+		if (3u <= mantissa_size && mantissa_size <= 4u && 16u <= anchor_size)
+		{
+			// In one convolution column there are at most four products
+			// and an incoming carry below 4 * B. Their sum is below 4 * B^2.
+			// A column needs one divide regardless of the significand width.
+			constexpr auto base{exact_precision_limb_base};
+			static_assert(4u * base * base < (::std::numeric_limits<exact_precision_multiplier_type>::max)());
+			auto const c0{static_cast<exact_precision_multiplier_type>(mantissa_limbs[0])};
+			auto const c1{static_cast<exact_precision_multiplier_type>(mantissa_limbs[1])};
+			auto const c2{static_cast<exact_precision_multiplier_type>(mantissa_limbs[2])};
+			auto const c3{static_cast<exact_precision_multiplier_type>(mantissa_limbs[3])};
+			exact_precision_limb_type previous1{}, previous2{}, previous3{};
+			exact_precision_multiplier_type carry{};
+			size = 0u;
+			auto append = [&](exact_precision_limb_type source) constexpr {
+				auto const total{source * c0 + previous1 * c1 + previous2 * c2 +
+					previous3 * c3 + carry};
+				carry = total / base;
+				limbs[size++] = static_cast<exact_precision_limb_type>(total - carry * base);
+				previous3 = previous2;
+				previous2 = previous1;
+				previous1 = source;
+			};
+			for (::std::size_t index{}; index != anchor_size; ++index)
+			{
+				append(anchor[index]);
+			}
+			for (::std::size_t index{1u}; index != mantissa_size; ++index)
+			{
+				append(0u);
+			}
+			if (carry)
+			{
+				limbs[size++] = static_cast<exact_precision_limb_type>(carry);
+			}
+			while (1u < size && !limbs[size - 1u])
+			{
+				--size;
+			}
+			return;
+		}
 	}
 
 	auto const result_bound{anchor_size + mantissa_size};
@@ -5093,10 +5218,8 @@ inline constexpr void exact_decimal_write_four_digits(
 		exact_decimal_two_digit_table_instance.digits + high * 2u};
 	auto const *const low_digits{
 		exact_decimal_two_digit_table_instance.digits + low * 2u};
-	destination[0u] = high_digits[0u];
-	destination[1u] = high_digits[1u];
-	destination[2u] = low_digits[0u];
-	destination[3u] = low_digits[1u];
+	::fast_io::details::non_overlapped_copy_n(high_digits, 2u, destination);
+	::fast_io::details::non_overlapped_copy_n(low_digits, 2u, destination + 2u);
 }
 
 inline constexpr void exact_decimal_write_nine_digits(
@@ -5113,10 +5236,16 @@ inline constexpr void exact_decimal_write_nine_digits(
 														last);
 }
 
+/** @brief Decodes exact decimal limbs, optionally retaining a rounding prefix.
+ *  @details A finite limit requires a canonical nonzero coefficient. The first
+ *           discarded digit is exact and a nonzero final digit carries the
+ *           sticky information. Advancing the exponent preserves the scale.
+ */
 template <typename flt>
 [[nodiscard]] inline constexpr exact_precision_decimal<flt>
 exact_decimal_from_limbs(exact_precision_limb_type const *limbs,
-						 ::std::size_t limb_size, ::std::int_least32_t exponent) noexcept
+						 ::std::size_t limb_size, ::std::int_least32_t exponent,
+						 ::std::size_t keep = SIZE_MAX) noexcept
 {
 	exact_precision_decimal<flt> decimal{};
 	decimal.exponent = exponent;
@@ -5132,11 +5261,29 @@ exact_decimal_from_limbs(exact_precision_limb_type const *limbs,
 	{
 		decimal.digits[decimal.size++] = top_digits[first];
 	}
-	for (auto index{limb_size - 1u}; index; --index)
+	auto const full_size{decimal.size + (limb_size - 1u) * exact_precision_limb_digits};
+	auto limit{full_size};
+	if constexpr (iec559_traits<flt>::mbits == 52u && iec559_traits<flt>::ebits == 11u)
+	{
+		if (keep < full_size && full_size - keep > 2u)
+		{
+			limit = keep + 2u;
+		}
+	}
+	for (auto index{limb_size - 1u}; decimal.size < limit; --index)
 	{
 		::fast_io::details::exact_decimal_write_nine_digits(
 			decimal.digits + decimal.size, limbs[index - 1u]);
 		decimal.size += exact_precision_limb_digits;
+	}
+	if constexpr (iec559_traits<flt>::mbits == 52u && iec559_traits<flt>::ebits == 11u)
+	{
+		if (limit != full_size)
+		{
+			decimal.size = limit;
+			decimal.digits[limit - 1u] = 1u;
+			decimal.exponent += static_cast<::std::int_least32_t>(full_size - limit);
+		}
 	}
 	return decimal;
 }
@@ -5172,6 +5319,26 @@ exact_decimal_layout_from_limbs(exact_precision_limb_type const *limbs,
 			exponent + static_cast<::std::int_least32_t>(trailing_zeroes)};
 }
 
+/**
+ * @brief Cancels the common binary factors before a finite decimal expansion.
+ * @details For nonzero S and e < 0, removing t = min(v2(S), -e) factors
+ *          gives S * 2^e = (S >> t) * 2^(e + t). The reduced numerator
+ *          uses one fewer factor of five per cancelled bit.
+ */
+template <typename Mantissa>
+inline constexpr void exact_precision_cancel_binary_factors(
+	Mantissa &significand, ::std::int_least32_t &exponent) noexcept
+{
+	if (exponent < 0)
+	{
+		auto const trailing{::fast_io::details::my_countr_zero_unchecked(significand)};
+		auto const limit{-exponent};
+		auto const cancelled{trailing < limit ? trailing : limit};
+		significand = static_cast<Mantissa>(significand >> cancelled);
+		exponent += cancelled;
+	}
+}
+
 template <typename flt>
 inline constexpr exact_precision_decimal<flt> exact_precision_from_binary(
 	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
@@ -5192,6 +5359,8 @@ inline constexpr exact_precision_decimal<flt> exact_precision_from_binary(
 	{
 		binary_exponent = 1 - bias - static_cast<::std::int_least32_t>(trait::mbits);
 	}
+
+	::fast_io::details::exact_precision_cancel_binary_factors(mantissa, binary_exponent);
 
 	exact_precision_limb_type limbs[exact_precision_limb_capacity<flt>]{};
 	::std::size_t limb_size{};
@@ -5279,30 +5448,10 @@ inline constexpr exact_precision_decimal<flt> exact_precision_from_binary(
 		}
 	}
 
-	exact_precision_decimal<flt> decimal{};
-	decimal.exponent = decimal_exponent;
-	auto top{limbs[limb_size - 1u]};
-	unsigned char reversed[exact_precision_limb_digits + 1u];
-	::std::size_t reversed_size{};
-	for (; top; top /= 10u)
-	{
-		reversed[reversed_size++] = static_cast<unsigned char>(top % 10u);
-	}
-	while (reversed_size)
-	{
-		decimal.digits[decimal.size++] = reversed[--reversed_size];
-	}
-	for (auto i{limb_size - 1u}; i; --i)
-	{
-		auto value{limbs[i - 1u]};
-		auto position{decimal.size + exact_precision_limb_digits};
-		decimal.size = position;
-		for (unsigned digit{}; digit != exact_precision_limb_digits; ++digit)
-		{
-			decimal.digits[--position] = static_cast<unsigned char>(value % 10u);
-			value /= 10u;
-		}
-	}
+	// The anchor and complete-expansion paths decode the same radix-10^9
+	// limbs. Emit each full limb using the shared digit pairs.
+	auto decimal{::fast_io::details::exact_decimal_from_limbs<flt>(
+		limbs, limb_size, decimal_exponent)};
 	while (decimal.size != 1u && decimal.digits[decimal.size - 1u] == 0u)
 	{
 		--decimal.size;
@@ -5339,6 +5488,8 @@ exact_precision_layout_from_binary(
 		binary_exponent = 1 - bias -
 						  static_cast<::std::int_least32_t>(trait::mbits);
 	}
+
+	::fast_io::details::exact_precision_cancel_binary_factors(mantissa, binary_exponent);
 
 	exact_precision_limb_type limbs[exact_precision_limb_capacity<flt>]{};
 	::std::size_t limb_size{};
@@ -5436,7 +5587,7 @@ inline constexpr ::std::conditional_t<layout_only, exact_decimal_layout,
 									  exact_precision_decimal<flt>>
 exact_decimal_from_binary_impl(
 	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
-	::std::uint_least32_t exponent) noexcept
+	::std::uint_least32_t exponent, [[maybe_unused]] ::std::size_t keep = SIZE_MAX) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<flt>;
 	using mantissa_type = typename trait::mantissa_type;
@@ -5481,12 +5632,7 @@ exact_decimal_from_binary_impl(
 		/* Canonicalize S*2^e before selecting the power of five.  Every
 		removed binary factor saves one decimal factor and cannot introduce a
 		base-ten trailing zero because the remaining significand is odd. */
-		for (; binary_exponent < 0 &&
-			   (mantissa & static_cast<mantissa_type>(1u)) == 0u;
-			 ++binary_exponent)
-		{
-			mantissa >>= 1u;
-		}
+		::fast_io::details::exact_precision_cancel_binary_factors(mantissa, binary_exponent);
 		if (binary_exponent >= 0 ||
 			static_cast<::std::uint_least32_t>(-binary_exponent) <
 				exact_decimal_pow5_anchor_minimum_exponent)
@@ -5541,10 +5687,30 @@ exact_decimal_from_binary_impl(
 				typename ::fast_io::details::exact_decimal_pow5_storage_for<flt>::type>(
 				anchor_index);
 		}
-		::fast_io::details::exact_decimal_multiply_anchor_by_mantissa(
-			limbs, limb_size, anchor.limbs, anchor.size, mantissa);
-		count -= static_cast<::std::uint_least32_t>(
-			selected_anchor_index * exact_decimal_pow5_anchor_stride);
+		auto covered{static_cast<::std::uint_least32_t>(
+			selected_anchor_index * exact_decimal_pow5_anchor_stride)};
+		if constexpr (trait::mbits == 52u && trait::ebits == 11u)
+		{
+			using storage = ::fast_io::details::exact_decimal_pow5_compact_anchor_storage<flt>;
+			auto const terminal_index{maximum_denominator_power - count};
+			if (terminal_index < storage::terminal.size())
+			{
+				auto const &entry{storage::terminal[terminal_index]};
+				anchor = {entry.limbs, entry.size};
+				covered = count;
+			}
+		}
+		if constexpr (trait::mbits == 52u && trait::ebits == 11u)
+		{
+			::fast_io::details::exact_decimal_multiply_anchor_by_binary64(
+				limbs, limb_size, anchor.limbs, anchor.size, mantissa);
+		}
+		else
+		{
+			::fast_io::details::exact_decimal_multiply_anchor_by_mantissa(
+				limbs, limb_size, anchor.limbs, anchor.size, mantissa);
+		}
+		count -= covered;
 		for (; exact_precision_pow5_chunk <= count;
 			 count -= exact_precision_pow5_chunk)
 		{
@@ -5567,7 +5733,7 @@ exact_decimal_from_binary_impl(
 		{
 			auto const decimal{
 				::fast_io::details::exact_decimal_from_limbs<flt>(
-					limbs, limb_size, binary_exponent)};
+					limbs, limb_size, binary_exponent, keep)};
 			/* The normalized significand is odd, so S*5^k cannot end in zero. */
 			return decimal;
 		}
@@ -5582,6 +5748,163 @@ exact_decimal_from_binary(
 {
 	return ::fast_io::details::exact_decimal_from_binary_impl<false, flt>(
 		mantissa, exponent);
+}
+
+#if !defined(__OPTIMIZE_SIZE__)
+/** @brief Returns the count of base-10^9 limbs in a nonzero binary significand. */
+template <typename Mantissa>
+[[nodiscard]] inline constexpr unsigned
+exact_precision_pow5_prefix_mantissa_limbs(Mantissa value) noexcept
+{
+	constexpr auto base{exact_precision_limb_base};
+	if constexpr (sizeof(Mantissa) > sizeof(exact_precision_multiplier_type))
+	{
+		if (static_cast<Mantissa>(base) * base * base <= value)
+		{
+			return 4u;
+		}
+	}
+	return 1u + static_cast<unsigned>(base <= value) +
+		static_cast<unsigned>(base * base <= value);
+}
+
+/**
+ * @brief Materializes exact leading and guard digits for a bounded wide request.
+ * @details For a normalized nonzero S * 2^-k, set k = a + r with a cached
+ *          exponent. Write 5^a = (C + delta) * B^s, B = 10^9 and 0 <= delta < 1.
+ *          Multiplying C by S * 5^r yields an integer lower endpoint L. The
+ *          error before restoring the scale is strictly below S * 5^r.
+ *          At least one nonsaturated limb above the error's highest affected
+ *          position prevents a carry from reaching the returned prefix.
+ *          With k > 0 and S odd the omitted exact suffix is nonzero, so one
+ *          sticky digit suffices for every rounding direction and tie rule.
+ */
+template <typename flt>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr bool
+exact_precision_try_wide_pow5_prefix(
+	exact_precision_decimal<flt> &result,
+	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
+	::std::uint_least32_t exponent, ::std::size_t keep) noexcept
+{
+	using trait = ::fast_io::details::iec559_traits<flt>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr auto bias{(1u << (trait::ebits - 1u)) - 1u};
+	if (exponent)
+	{
+		mantissa |= static_cast<mantissa_type>(1u) << trait::mbits;
+	}
+	auto binary_exponent{static_cast<::std::int_least32_t>(exponent ? exponent : 1u) -
+		static_cast<::std::int_least32_t>(bias + trait::mbits)};
+	::fast_io::details::exact_precision_cancel_binary_factors(mantissa, binary_exponent);
+	if (-static_cast<::std::int_least32_t>(exact_precision_pow5_prefix_stride) < binary_exponent)
+	{
+		return false;
+	}
+	auto const count{static_cast<unsigned>(-binary_exponent)};
+	constexpr auto terminal{exact_precision_pow5_prefix_terminal};
+	constexpr auto stride{exact_precision_pow5_prefix_stride};
+	auto const slot{count < terminal ? count / stride - 1u : terminal / stride};
+	auto const covered{count < terminal ? (slot + 1u) * stride : terminal};
+	auto remainder{count - covered};
+	auto const multiplier_limbs{::fast_io::details::exact_precision_pow5_prefix_mantissa_limbs(mantissa) +
+		(remainder * 7u + 89u) / 90u};
+
+	// One top limb may contain only its leading digit. The extra limbs isolate
+	// the exact requested prefix from the discarded factors and their carry.
+	auto const wanted{1u + (keep + exact_precision_limb_digits - 1u) / exact_precision_limb_digits};
+	auto const &cached{exact_precision_pow5_prefix_cache[slot]};
+	auto const retained{wanted + 4u < cached.size ? wanted + 4u : cached.size};
+	auto const unused{cached.size - retained};
+	auto omitted{static_cast<::std::size_t>(cached.omitted) + unused};
+	constexpr auto capacity{exact_precision_pow5_prefix_limbs + 5u + (stride * 7u + 89u) / 90u};
+	exact_precision_limb_type limbs[capacity];
+	::std::size_t size{};
+	::fast_io::details::exact_decimal_multiply_anchor_by_mantissa(
+		limbs, size, cached.limbs + unused, retained, mantissa);
+	for (; exact_precision_pow5_chunk <= remainder; remainder -= exact_precision_pow5_chunk)
+	{
+		::fast_io::details::exact_precision_multiply_small(limbs, size, exact_precision_pow5_multiplier);
+	}
+	if (remainder)
+	{
+		::fast_io::details::exact_precision_multiply_small(limbs, size,
+			::fast_io::details::exact_precision_small_power(5u, remainder));
+	}
+
+	auto const discarded{wanted < size ? size - wanted : 0u};
+	if (omitted)
+	{
+		// The error can affect positions strictly below multiplier_limbs.
+		// A carry past one additional position needs a run of saturated limbs.
+		auto stop{static_cast<::std::size_t>(multiplier_limbs)};
+		while (stop < discarded && limbs[stop] == exact_precision_limb_base - 1u)
+		{
+			++stop;
+		}
+		if (discarded <= stop)
+		{
+			return false;
+		}
+	}
+	omitted += discarded;
+	result = ::fast_io::details::exact_decimal_from_limbs<flt>(
+		limbs + discarded, size - discarded, binary_exponent +
+			static_cast<::std::int_least32_t>(omitted * exact_precision_limb_digits));
+	if (omitted)
+	{
+		result.digits[result.size++] = 1u;
+		--result.exponent;
+	}
+	return true;
+}
+#endif
+
+/**
+ * @brief Expands a binary value for an explicit decimal precision request.
+ * @details For a large binary64 denominator the compact exact-decimal table
+ *          already contains a nearby power of five. The exponent field bounds
+ *          the denominator before cancellation. The canonical expansion
+ *          validates the remaining denominator before using the table.
+ */
+template <typename flt>
+[[nodiscard]] inline constexpr exact_precision_decimal<flt>
+exact_precision_decimal_for_rounding(
+	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
+	::std::uint_least32_t exponent, ::std::size_t precision, ::std::size_t keep = SIZE_MAX) noexcept
+{
+	using traits = ::fast_io::details::iec559_traits<flt>;
+	if constexpr (traits::mbits == 52u && traits::ebits == 11u)
+	{
+		constexpr auto bias{(1u << (traits::ebits - 1u)) - 1u};
+		constexpr auto largest_anchored_field{
+			bias + traits::mbits - exact_decimal_pow5_anchor_minimum_exponent};
+		if (128u <= precision && exponent <= largest_anchored_field)
+		{
+			return ::fast_io::details::exact_decimal_from_binary_impl<false, flt>(mantissa, exponent, keep);
+		}
+	}
+#if !defined(__OPTIMIZE_SIZE__)
+	if constexpr (traits::ebits == 15u && (traits::mbits == 63u || traits::mbits == 112u))
+	{
+		constexpr auto maximum_field{(1u << (traits::ebits - 1u)) - 1u +
+			traits::mbits - exact_precision_pow5_prefix_stride};
+		// Every candidate is below one, so a fractional-grid request retains
+		// at most precision coefficient digits even before finding its scale.
+		auto const limit{keep == SIZE_MAX ? precision : keep};
+		if (limit <= 513u && exponent <= maximum_field)
+		{
+			exact_precision_decimal<flt> prefix;
+			if (::fast_io::details::exact_precision_try_wide_pow5_prefix(prefix, mantissa, exponent, limit))
+			{
+				return prefix;
+			}
+		}
+	}
+#endif
+	return ::fast_io::details::exact_precision_from_binary<flt>(mantissa, exponent);
 }
 
 template <typename flt>
@@ -5670,6 +5993,32 @@ inline constexpr void exact_precision_round(
 	decimal.digits[0] = 1u;
 	decimal.size = 1u;
 	decimal.exponent = target_exponent + keep;
+}
+
+/** @brief Applies the selected environment direction to an exact decimal coefficient. */
+template <typename flt>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+inline constexpr void exact_precision_round_environment(
+	exact_precision_decimal<flt> &decimal, ::std::int_least32_t keep, bool negative) noexcept
+{
+	using rounding_mode = ::fast_io::manipulators::floating_rounding;
+	switch (::fast_io::details::current_floating_rounding())
+	{
+	case rounding_mode::toward_plus_infinity:
+		::fast_io::details::exact_precision_round<rounding_mode::toward_plus_infinity>(decimal, keep, negative);
+		break;
+	case rounding_mode::toward_minus_infinity:
+		::fast_io::details::exact_precision_round<rounding_mode::toward_minus_infinity>(decimal, keep, negative);
+		break;
+	case rounding_mode::toward_zero:
+		::fast_io::details::exact_precision_round<rounding_mode::toward_zero>(decimal, keep, negative);
+		break;
+	default:
+		::fast_io::details::exact_precision_round<rounding_mode::nearest_to_even>(decimal, keep, negative);
+		break;
+	}
 }
 
 template <typename decimal_type>
@@ -6286,10 +6635,16 @@ struct exact_precision_window_division_128
 	::std::uint_least64_t remainder;
 };
 
+/**
+ * @brief Divides a full binary carrier by a compile-time decimal limb base.
+ * @details The high reciprocal product underestimates the quotient by at most
+ *          one. The residue therefore lies in [0, 2 * divisor). For a small
+ *          divisor the low word alone represents this residue exactly.
+ */
+template <::std::uint_least64_t divisor = exact_precision_window_decimal_limb_base>
 [[nodiscard]] inline constexpr exact_precision_window_division_128
 exact_precision_window_divide_128_by_decimal_limb_full(__uint128_t current) noexcept
 {
-	constexpr auto divisor{exact_precision_window_decimal_limb_base};
 	if (!::std::is_constant_evaluated())
 	{
 		constexpr auto uint128_max{(::std::numeric_limits<__uint128_t>::max)()};
@@ -6297,7 +6652,11 @@ exact_precision_window_divide_128_by_decimal_limb_full(__uint128_t current) noex
 		auto quotient{::fast_io::details::exact_precision_window_umul256_high(
 			current, static_cast<::std::uint_least64_t>(reciprocal >> 64u),
 			static_cast<::std::uint_least64_t>(reciprocal))};
-		auto remainder{current - quotient * divisor};
+		using residue_type = ::std::conditional_t<
+			divisor <= (::std::numeric_limits<::std::uint_least64_t>::max)() / 2u,
+			::std::uint_least64_t, __uint128_t>;
+		auto remainder{static_cast<residue_type>(current) -
+			static_cast<residue_type>(quotient) * divisor};
 		// Multiplication by floor((2^128-1)/d) is low by at most one for
 		// every 128-bit dividend, so a single correction is sufficient.
 		if (divisor <= remainder)
@@ -6316,23 +6675,18 @@ exact_precision_window_divide_128_by_decimal_limb_full(__uint128_t current) noex
 // Keeping rendering outside the DA conversion also lets fixed and decimal
 // layouts reuse the mathematical carrier without forcing their different
 // punctuation and zero-padding rules through this scientific-only writer.
-template <::std::size_t digits, bool comma, bool uppercase_e,
-	::std::integral char_type>
+/** @brief Emits the high coefficient and the fixed nineteen-digit tail. */
+template <bool comma, bool uppercase_e, ::std::integral char_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
-print_rsvflt_binary64_scientific_wide_precision_impl(
-	char_type *iter, ::std::uint_least64_t mantissa,
-	::std::uint_least32_t exponent) noexcept
+print_binary64_scientific_wide_coefficient(
+	char_type *iter, ::fast_io::details::da::binary64_scientific_wide_precision_result converted,
+	::std::size_t digits) noexcept
 {
-	static_assert(20u <= digits && digits <= 33u);
-	constexpr ::std::uint_least64_t implicit_bit{static_cast<::std::uint_least64_t>(1ULL) << 52u};
-	auto const converted{::fast_io::details::da::
-		compute_binary64_scientific_wide_precision<digits>(
-			mantissa | implicit_bit, exponent)};
 	if (!converted.success)
 	{
 		return nullptr;
 	}
-	constexpr ::std::size_t high_digits{digits - 19u};
+	auto const high_digits{digits - 19u};
 	auto const division{
 		::fast_io::details::exact_precision_window_divide_128_by_decimal_limb_full(
 			converted.significand)};
@@ -6345,6 +6699,75 @@ print_rsvflt_binary64_scientific_wide_precision_impl(
 	iter[1] = char_literal_v<(comma ? u8',' : u8'.'), char_type>;
 	return ::fast_io::details::print_rsv_fp_e_impl<double, uppercase_e>(
 		iter + digits + 1u, converted.exponent);
+}
+
+template <::std::size_t digits, bool comma, bool uppercase_e, bool subnormal_supported = false,
+	::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+print_rsvflt_binary64_scientific_wide_precision_impl(
+	char_type *iter, ::std::uint_least64_t mantissa,
+	::std::uint_least32_t exponent) noexcept
+{
+	static_assert(20u <= digits && digits <= 33u);
+	constexpr ::std::uint_least64_t implicit_bit{static_cast<::std::uint_least64_t>(1ULL) << 52u};
+	auto const converted{::fast_io::details::da::
+		compute_binary64_scientific_wide_precision<digits, subnormal_supported>(
+			mantissa | (subnormal_supported && !exponent ? 0u : implicit_bit), exponent)};
+	return print_binary64_scientific_wide_coefficient<comma, uppercase_e>(iter, converted, digits);
+}
+
+/** @brief Applies the wide DA grid to a normalized subnormal product.
+ *  @details The caller supplies 20 through 33 significant digits. Every
+ *           scale fits uint64_t and the rounded coefficient fits uint128_t.
+ */
+template <bool comma, bool uppercase_e, ::std::integral Char>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr Char *try_print_binary64_subnormal_scientific_wide(
+	Char *out, ::std::uint_least64_t mantissa, ::std::size_t significant) noexcept
+{
+	auto const scaled{::fast_io::details::da::compute_binary64_subnormal_scientific_product(mantissa)};
+	auto const extra_multiplier{print_rsv_fp_pow10_0_to_19_table[significant - 16u]};
+	constexpr __uint128_t limb{exact_precision_window_decimal_limb_base};
+	auto const converted{::fast_io::details::da::round_binary64_scientific_wide_product(
+		scaled.product, scaled.decimal_exponent, extra_multiplier,
+		limb * print_rsv_fp_pow10_0_to_19_table[significant - 19u],
+		limb * print_rsv_fp_pow10_0_to_19_table[significant - 20u])};
+	return print_binary64_scientific_wide_coefficient<comma, uppercase_e>(out, converted, significant);
+}
+
+/** @brief Emits a proved subnormal result for the selected scientific width. */
+template <bool comma, bool uppercase_e, ::std::integral Char>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr Char *try_print_binary64_subnormal_scientific_narrow(
+	Char *out, ::std::uint_least64_t mantissa, ::std::size_t digits) noexcept
+{
+	switch (digits)
+	{
+	case 16u: return print_rsvflt_binary64_scientific_precision_impl<16u, comma, uppercase_e, true>(out, mantissa, 0u);
+	case 17u: return print_rsvflt_binary64_scientific_precision_impl<17u, comma, uppercase_e, true>(out, mantissa, 0u);
+	case 18u: return print_rsvflt_binary64_scientific_precision_impl<18u, comma, uppercase_e, true>(out, mantissa, 0u);
+	default: return print_rsvflt_binary64_scientific_precision_impl<19u, comma, uppercase_e, true>(out, mantissa, 0u);
+	}
+}
+
+/**
+ * @brief Tries 25 significant digits for a nonzero binary64 subnormal.
+ * @details Keeping normalization and its cache in a separate body leaves
+ * the normal format's register lifetimes and fallback contract unchanged.
+ */
+template <bool comma, bool uppercase_e, ::std::integral Char>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr Char *try_print_binary64_subnormal_scientific_25(
+	Char *out, ::std::uint_least64_t mantissa) noexcept
+{
+	return print_rsvflt_binary64_scientific_wide_precision_impl<25u, comma, uppercase_e, true>(
+		out, mantissa, 0u);
 }
 
 // P34's complete two-word fraction is materially larger than the P20-P33
@@ -11630,6 +12053,147 @@ inline constexpr void exact_precision_window_round(
 	decimal.exponent = target_exponent + keep;
 }
 
+#if defined(__SIZEOF_INT128__)
+/** @brief Emits nonnegative integer digits in the decimal window representation. */
+inline constexpr ::std::size_t exact_precision_wide_write_small_coefficient(
+	unsigned char *digits, ::std::uint_least64_t value) noexcept
+{
+	unsigned char reversed[20u];
+	::std::size_t count{};
+	do
+	{
+		auto const quotient{value / 10u};
+		reversed[count++] = static_cast<unsigned char>(value - quotient * 10u);
+		value = quotient;
+	}
+	while (value);
+	for (::std::size_t index{}; index != count; ++index)
+	{
+		digits[index] = reversed[count - index - 1u];
+	}
+	return count;
+}
+
+/** @brief Finds an exactly integral value representable by the small coefficient path. */
+[[nodiscard]] inline constexpr ::std::uint_least64_t exact_precision_wide_small_integer(
+	__uint128_t significand, ::std::int_least32_t binary_exponent) noexcept
+{
+	constexpr auto maximum{(::std::numeric_limits<::std::uint_least64_t>::max)()};
+	if (binary_exponent < 0)
+	{
+		auto const shift{static_cast<unsigned>(-binary_exponent)};
+		if (shift < 128u)
+		{
+			auto const value{significand >> shift};
+			if (value <= maximum && (value << shift) == significand)
+			{
+				return static_cast<::std::uint_least64_t>(value);
+			}
+		}
+	}
+	else if (binary_exponent < 64 && significand <= (maximum >> binary_exponent))
+	{
+		return static_cast<::std::uint_least64_t>(significand) << binary_exponent;
+	}
+	return 0u;
+}
+
+struct exact_precision_wide_fixed_coefficient
+{
+	::std::uint_least64_t value;
+	::std::int_least32_t exponent;
+	bool success;
+};
+
+/** @brief Selects a bounded fractional fixed request before constructing decimal digits. */
+[[nodiscard]] inline constexpr bool exact_precision_uses_small_wide_fixed(
+	::fast_io::manipulators::floating_format format, ::fast_io::manipulators::floating_precision policy,
+	::std::size_t precision) noexcept
+{
+	return format == ::fast_io::manipulators::floating_format::fixed &&
+		(policy == ::fast_io::manipulators::floating_precision::fractional ||
+		 policy == ::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero) &&
+		precision < exact_precision_binary32_pow5_table.size();
+}
+
+/**
+ * @brief Rounds a bounded wide dyadic directly to a fixed decimal grid.
+ * @details The exact scaled value is (S * 5^p) * 2^(e+p). A right shift
+ *          gives the quotient, and its discarded binary bits distinguish
+ *          an exact result, either side of half, and the exact tie.
+ */
+[[nodiscard]] inline constexpr exact_precision_wide_fixed_coefficient
+exact_precision_compute_wide_small_fixed(
+	__uint128_t significand, ::std::int_least32_t binary_exponent, ::std::size_t precision,
+	::fast_io::manipulators::floating_rounding rounding, bool negative, bool preserve) noexcept
+{
+	constexpr auto maximum{(::std::numeric_limits<::std::uint_least64_t>::max)()};
+	auto const power{exact_precision_binary32_pow5_table[precision]};
+	if (128u < ::fast_io::details::exact_precision_wide_window_mantissa_bit_width(significand) +
+			static_cast<unsigned>(::std::bit_width(power)))
+	{
+		::fast_io::details::exact_precision_cancel_binary_factors(significand, binary_exponent);
+		if (128u < ::fast_io::details::exact_precision_wide_window_mantissa_bit_width(significand) +
+				static_cast<unsigned>(::std::bit_width(power)))
+		{
+			return {};
+		}
+	}
+	auto const scale{binary_exponent + static_cast<::std::int_least32_t>(precision)};
+	if (scale <= -128 || 64 <= scale)
+	{
+		return {};
+	}
+	auto const product{significand * power};
+	auto coefficient{product};
+	if (scale < 0)
+	{
+		auto const shift{static_cast<unsigned>(-scale)};
+		coefficient = product >> shift;
+		auto const remainder{product - (coefficient << shift)};
+		if (remainder)
+		{
+			auto const half{static_cast<__uint128_t>(1u) << (shift - 1u)};
+			auto const guard{4u + static_cast<unsigned>(half <= remainder) +
+				static_cast<unsigned>(half < remainder)};
+			coefficient += ::fast_io::details::exact_precision_window_runtime_round_up(
+				rounding, negative, guard, false, static_cast<::std::uint_least64_t>(coefficient));
+		}
+	}
+	else
+	{
+		if ((maximum >> scale) < coefficient)
+		{
+			return {};
+		}
+		coefficient <<= scale;
+	}
+	if (maximum < coefficient)
+	{
+		return {};
+	}
+	auto value{static_cast<::std::uint_least64_t>(coefficient)};
+	auto exponent{-static_cast<::std::int_least32_t>(precision)};
+	if (!preserve)
+	{
+		if (!value)
+		{
+			exponent = 0;
+		}
+		else
+		{
+			while (value % 10u == 0u)
+			{
+				value /= 10u;
+				++exponent;
+			}
+		}
+	}
+	return {value, exponent, true};
+}
+
+#endif
+
 // Numeric window construction, precision interpretation and decimal rounding
 // are independent of the destination character and punctuation.  Keeping them
 // in one runtime-policy function prevents the full format x rounding x
@@ -11664,7 +12228,26 @@ inline constexpr bool exact_precision_wide_prepare(
 	}
 	exact_precision_window_result generated{};
 	::std::int_least32_t keep{};
-	if (fractional)
+	if (auto const integer{::fast_io::details::exact_precision_wide_small_integer(significand, binary_exponent)})
+	{
+		auto &decimal{generated.decimal};
+		decimal.size = ::fast_io::details::exact_precision_wide_write_small_coefficient(decimal.digits, integer);
+		significant = fractional
+			? (format == format_enum::scientific ? precision + 1u : precision + decimal.size)
+			: (precision ? precision : 1u);
+		keep = static_cast<::std::int_least32_t>(significant);
+		if (significant + 1u < decimal.size)
+		{
+			for (auto index{significant + 1u}; index != decimal.size; ++index)
+			{
+				generated.tail_nonzero |= decimal.digits[index] != 0u;
+			}
+			decimal.exponent = static_cast<::std::int_least32_t>(decimal.size - significant - 1u);
+			decimal.size = significant + 1u;
+		}
+		generated.success = true;
+	}
+	else if (fractional)
 	{
 		if (format == format_enum::scientific)
 		{
@@ -11990,6 +12573,30 @@ inline constexpr char_type *exact_precision_wide_try_print(
 	{
 		binary_exponent =
 			1 - bias - static_cast<::std::int_least32_t>(trait::mbits);
+	}
+	if (::fast_io::details::exact_precision_uses_small_wide_fixed(format, precision_mode, precision))
+	{
+		auto const coefficient{::fast_io::details::exact_precision_compute_wide_small_fixed(
+			significand, binary_exponent, precision, rounding, negative,
+			precision_mode == ::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero)};
+		if (coefficient.success)
+		{
+			// The floating digit writer uses a seven-digit high block. Its
+			// nine-digit low block brings the proven width to sixteen.
+			if (coefficient.value < UINT64_C(10000000000000000))
+			{
+				return ::fast_io::details::print_rsv_fp_fixed_decision_impl<double, comma, json_float>(
+					iter, coefficient.value, coefficient.exponent);
+			}
+			exact_precision_compact_window_decimal fixed{};
+			fixed.size = ::fast_io::details::exact_precision_wide_write_small_coefficient(
+				fixed.digits, coefficient.value);
+			fixed.exponent = coefficient.exponent;
+			return ::fast_io::details::exact_precision_fixed<comma, json_float>(
+				iter, fixed, fixed.size,
+				precision_mode == ::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero,
+				precision);
+		}
 	}
 	exact_precision_compact_window_decimal decimal{};
 	::std::size_t significant{};
@@ -12587,7 +13194,14 @@ inline constexpr ::std::size_t exact_precision_round_for_presentation(
 		keep = significant > static_cast<::std::size_t>(int32_max) ? int32_max : static_cast<::std::int_least32_t>(significant);
 	}
 	auto const rounded{static_cast<::std::int_least32_t>(decimal.size) > keep};
-	::fast_io::details::exact_precision_round<rounding>(decimal, keep, negative);
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		::fast_io::details::exact_precision_round_environment(decimal, keep, negative);
+	}
+	else
+	{
+		::fast_io::details::exact_precision_round<rounding>(decimal, keep, negative);
+	}
 	if constexpr (!preserve)
 	{
 		::fast_io::details::exact_precision_trim(decimal);
@@ -12614,7 +13228,18 @@ print_rsvflt_exact_precision_body_impl(
 	char_type *iter, typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
 	::std::uint_least32_t exponent, ::std::size_t precision, bool negative) noexcept
 {
-	auto decimal{::fast_io::details::exact_precision_from_binary<flt>(mantissa, exponent)};
+	auto const keep{[](::std::size_t digits) constexpr {
+		if constexpr (!::fast_io::details::floating_precision_is_fractional<precision_mode>)
+		{
+			return digits ? digits : 1u;
+		}
+		if constexpr (format == ::fast_io::manipulators::floating_format::scientific)
+		{
+			return ::fast_io::details::exact_precision_saturating_add(digits, 1u);
+		}
+		return static_cast<::std::size_t>(SIZE_MAX);
+	}(precision)};
+	auto decimal{::fast_io::details::exact_precision_decimal_for_rounding<flt>(mantissa, exponent, precision, keep)};
 	auto const significant{::fast_io::details::exact_precision_round_for_presentation<
 		format, precision_mode, rounding>(decimal, precision, negative)};
 	return ::fast_io::details::print_rsvflt_rounded_precision_define_impl<
@@ -13680,6 +14305,9 @@ inline char_type *print_rsvflt_da_ascii_finalize_fixed(
 }
 #endif
 
+/** @brief Writes the shortest spelling from the unpacked floating fields.
+ *  @details Environment-selected rounding dispatches to a concrete policy before instantiating the conversion.
+ */
 template <bool showpos, bool uppercase, bool uppercase_e, bool comma, ::fast_io::manipulators::floating_format mt,
 		  ::fast_io::manipulators::floating_rounding rounding =
 			  ::fast_io::manipulators::floating_rounding::nearest_to_even,
@@ -13711,7 +14339,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_fields_define
 											nan_show_sign, nan_show_type, json_float, flt, exact_bounds>(iter, mantissa, exponent, sign);
 		}
 	}
-	if constexpr (::fast_io::manipulators::floating_format::fixed == mt && uppercase_e)
+	else if constexpr (::fast_io::manipulators::floating_format::fixed == mt && uppercase_e)
 	{
 		return print_rsvflt_fields_define_impl<showpos, uppercase, false, comma, mt, rounding, nan_show_sign,
 										nan_show_type, json_float, flt, exact_bounds>(iter, mantissa, exponent, sign);
@@ -15726,6 +16354,37 @@ inline constexpr char_type *print_rsvflt_precision_fallback_impl(
 				return iter;
 			}
 		}
+#if !defined(__OPTIMIZE_SIZE__)
+		if constexpr (::std::same_as<flt, double> && trait::mbits == 52u && trait::ebits == 11u &&
+			mt == ::fast_io::manipulators::floating_format::fixed &&
+			precision_mode == ::fast_io::manipulators::floating_precision::fractional_preserve_trailing_zero &&
+			rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
+		{
+			// Round the binary64 magnitude to hundredths in one word.
+			// The 53-bit significand times 100 fits in 60 bits. Below the
+			// integer exponent, the fractional power of two is a right
+			// shift. Adding half - 1 + parity makes a tie carry only if the
+			// retained integer is odd. A shift of 61 or more rounds to zero.
+			if (precision == 2u && exponent < 1075u)
+			{
+				auto const shift{1075u - exponent};
+				::std::uint_least64_t rounded{};
+				if (shift <= 60u)
+				{
+					auto const significand{mantissa | (UINT64_C(1) << 52u)};
+					auto const scaled{significand * 100u};
+					auto const half{UINT64_C(1) << (shift - 1u)};
+					auto const parity{(scaled >> shift) & 1u};
+					rounded = (scaled + half - 1u + parity) >> shift;
+				}
+				auto const integer{rounded / 100u};
+				auto const fraction{static_cast<::std::uint_least32_t>(rounded - 100u * integer)};
+				iter = ::fast_io::details::print_reserve_integral_define<10u>(iter, integer);
+				*iter++ = char_literal_v<(comma ? u8',' : u8'.'), char_type>;
+				return ::fast_io::details::prt_rsv_hundred_flt_impl(iter, fraction);
+			}
+		}
+#endif
 		if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding> &&
 			::fast_io::details::floating_precision_is_fractional<precision_mode> &&
 			(mt == ::fast_io::manipulators::floating_format::fixed ||
@@ -16450,6 +17109,38 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_def
 						return result;
 					}
 				}
+#if !defined(__OPTIMIZE_SIZE__)
+				else if (!exponent && mantissa)
+				{
+					constexpr auto fractional{::fast_io::details::floating_precision_is_fractional<precision_mode>};
+					auto const significant{precision + static_cast<::std::size_t>(fractional)};
+					auto *out{iter + (showpos || sign)};
+					char_type *result{};
+					if (significant - 16u < 4u)
+					{
+						result = ::fast_io::details::try_print_binary64_subnormal_scientific_narrow<
+							comma, uppercase_e>(out, mantissa, significant);
+					}
+					else if (precision == selected_precision)
+					{
+						result = ::fast_io::details::try_print_binary64_subnormal_scientific_25<
+							comma, uppercase_e>(out, mantissa);
+					}
+					else if (significant - 20u < 14u)
+					{
+						result = ::fast_io::details::try_print_binary64_subnormal_scientific_wide<
+							comma, uppercase_e>(out, mantissa, significant);
+					}
+					if (result)
+					{
+						if (showpos || sign)
+						{
+							*iter = sign ? char_literal_v<u8'-', char_type> : char_literal_v<u8'+', char_type>;
+						}
+						return result;
+					}
+				}
+#endif
 			}
 #endif
 		}

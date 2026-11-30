@@ -40,20 +40,16 @@ using nt_positioned_slots = ::std::uint_least64_t;
 inline constexpr ::std::size_t nt_positioned_batch_capacity{64u};
 inline constexpr nt_read_status nt_read_pending{0x103u}, nt_read_eof{0xc0000011u};
 
-struct nt_positioned_handle
+/** @brief Owns a native handle and permits early release of an unused ring. */
+struct nt_positioned_handle : ::fast_io::nt_file_factory
 {
-	void *value{};
-	nt_positioned_handle() noexcept = default;
-	nt_positioned_handle(nt_positioned_handle const &) = delete;
-	nt_positioned_handle &operator=(nt_positioned_handle const &) = delete;
+	constexpr nt_positioned_handle() noexcept : nt_file_factory{nullptr} {}
 
 	void reset() noexcept
 	{
-		if (value != nullptr)
-			::fast_io::win32::nt::NtClose(::std::exchange(value, nullptr));
+		if (handle != nullptr)
+			::fast_io::win32::nt::NtClose(::std::exchange(handle, nullptr));
 	}
-
-	~nt_positioned_handle() { reset(); }
 };
 
 inline constexpr nt_read_status nt_positioned_win32_status(nt_read_status error) noexcept
@@ -143,14 +139,14 @@ public:
 		{
 			auto const slot{static_cast<::std::size_t>(::std::countr_zero(slots))};
 			auto &event{events[index++]};
-			auto const created{event.value == nullptr
-				? NtCreateEvent(&event.value, 0x100002u, nullptr, event_type::SynchronizationEvent, 0) : 0u};
+			auto const created{event.handle == nullptr
+				? NtCreateEvent(&event.handle, 0x100002u, nullptr, event_type::SynchronizationEvent, 0) : 0u};
 			auto &result{results[slot]};
-			auto const status{created == 0u ? nt_issue_positioned(file, event.value, nullptr, result, batch.requests[slot]) : created};
+			auto const status{created == 0u ? nt_issue_positioned(file, event.handle, nullptr, result, batch.requests[slot]) : created};
 			if (status == nt_read_pending)
 			{
 				pending |= nt_positioned_slots{1u} << slot;
-				waiting[count++] = event.value;
+				waiting[count++] = event.handle;
 			}
 			else
 				batch.complete(slot, status, status == 0u ? result.Information : 0u);
@@ -212,7 +208,7 @@ public:
 	 * @details An unavailable ring or thread pool falls back to the completion port or events.
 	 * Opting into APC delivery permits alertable waits on the issuing thread.
 	 */
-	template <typename Path>
+	template <::fast_io::constructible_to_os_c_str Path>
 	explicit basic_nt_positioned_file(Path const &path, nt_positioned_backend backend = nt_positioned_backend::automatic)
 		: file(path, (Write ? open_mode::out : open_mode::in) | open_mode::no_block | open_mode::random_access | open_mode::shared_delete),
 		  preferred(backend)
@@ -388,7 +384,8 @@ template <typename Source>
 		requires(Source &&source, ::std::span<positioned_read_request> requests) {
 			{ async_pread_batch_define(::fast_io::async::details::value_operand(static_cast<Source &&>(source)), requests) }
 				-> ::std::same_as<::fast_io::async::task<void>>;
-		}
+		} && (::fast_io::async::details::in_levels<Source>::count == 1u &&
+			  ::fast_io::async::details::in_levels<Source>::kind(0u) == ::fast_io::async::point_kind::transport)
 [[nodiscard]] inline auto pread_batch(Source &&source, ::std::span<positioned_read_request> requests)
 {
 	// A standalone join can retire the batch on its issuer without entering the scheduler.
@@ -408,7 +405,8 @@ template <typename Sink>
 		requires(Sink &&sink, ::std::span<positioned_write_request> requests) {
 			{ async_pwrite_batch_define(::fast_io::async::details::value_operand(static_cast<Sink &&>(sink)), requests) }
 				-> ::std::same_as<::fast_io::async::task<void>>;
-		}
+		} && (::fast_io::async::details::out_levels<Sink>::count == 1u &&
+			  ::fast_io::async::details::out_levels<Sink>::kind(0u) == ::fast_io::async::point_kind::transport)
 [[nodiscard]] inline auto pwrite_batch(Sink &&sink, ::std::span<positioned_write_request> requests)
 {
 	return ::fast_io::async::details::make_io_operation<false, true>([&] {

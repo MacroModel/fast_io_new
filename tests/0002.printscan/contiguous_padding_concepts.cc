@@ -1,4 +1,5 @@
 #include <fast_io.h>
+#include "../scan_outcome.h"
 
 #include <cstdlib>
 
@@ -183,7 +184,8 @@ static_assert(::fast_io::contiguous_scannable_with_padding<char, int_scan_type>)
 static_assert(::fast_io::contiguous_scannable_with_padding<char, double_scan_type>);
 static_assert(::fast_io::terminal_padding_context_scannable<
 			  char, int_scan_type>);
-static_assert(!::fast_io::terminal_contiguous_context_scannable<
+// Decimal integers expose the same terminal grammar with and without padding.
+static_assert(::fast_io::terminal_contiguous_context_scannable<
 			  char, int_scan_type>);
 static_assert(!::fast_io::terminal_contiguous_context_scannable<
 			  char, double_scan_type>);
@@ -223,7 +225,7 @@ int main()
 		*/
 		::fast_io::basic_padded_ibuffer_view<char> empty_input;
 		padded_context_target empty_target;
-		if (::fast_io::io::scan<true>(empty_input, empty_target) ||
+		if (::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(empty_input, empty_target); }) ||
 			empty_target.padded_called || empty_target.context_called ||
 			empty_target.context_eof_called ||
 			empty_target.observed_padding != 0u)
@@ -255,16 +257,16 @@ int main()
 			return 5;
 		}
 		padded_only_target target;
-		if (!::fast_io::io::scan<true>(input, target) ||
-			target.observed_padding != 2u ||
+		::fast_io::io::scan(input, target);
+		if (target.observed_padding != 2u ||
 			::fast_io::ibuffer_curr(input_ref) != padded.end())
 		{
 			return 6;
 		}
 		::fast_io::basic_padded_ibuffer_view<char> hybrid_input{padded};
 		padded_context_target hybrid;
-		if (!::fast_io::io::scan<true>(hybrid_input, hybrid) ||
-			!hybrid.padded_called || hybrid.context_called ||
+		::fast_io::io::scan(hybrid_input, hybrid);
+		if (!hybrid.padded_called || hybrid.context_called ||
 			hybrid.observed_padding != 2u ||
 			hybrid_input.curr_ptr != hybrid_input.end_ptr)
 		{
@@ -287,7 +289,8 @@ int main()
 				integer_memory, integer_memory + 3u, integer_memory + 16u, -1}};
 		::fast_io::basic_padded_ibuffer_view<char> input{padded_integer};
 		int value{};
-		if (!::fast_io::io::scan<true>(input, value) || value != 123 ||
+		::fast_io::io::scan(input, value);
+		if (value != 123 ||
 			input.curr_ptr != input.end_ptr)
 		{
 			return 9;
@@ -356,7 +359,8 @@ int main()
 				floating_memory + 32u, -1}};
 		::fast_io::basic_padded_ibuffer_view<char> input{padded_floating};
 		double value{};
-		if (!::fast_io::io::scan<true>(input, value) || value != 1.25 ||
+		::fast_io::io::scan(input, value);
+		if (value != 1.25 ||
 			input.curr_ptr != input.end_ptr)
 		{
 			return 11;

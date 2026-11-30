@@ -41,6 +41,6 @@ int main()
 	::std::int64_t second{};
 	::std::uint16_t third{};
 	::std::uint32_t fourth{};
-	assert(::fast_io::io::scan<true>(input, first, second, third, fourth));
+	::fast_io::io::scan(input, first, second, third, fourth);
 	assert(first == -7 && second == 0 && third == 42 && fourth == 4294967295u);
 }

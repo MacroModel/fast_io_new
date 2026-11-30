@@ -16,8 +16,14 @@ int main(int argc, char **argv)
 	fast_io::vector<char8_t> vec;
 	{
 		char8_t c;
-		for (std::size_t f; scan<true>(ibuf, fast_io::mnp::ch_get(c), f);)
+		for (std::size_t f;;)
 		{
+			try { scan(ibuf, fast_io::mnp::ch_get(c), f); }
+			catch (fast_io::error error)
+			{
+				if (error == fast_io::parse_code::end_of_file) break;
+				throw;
+			}
 			for (std::size_t i{}; i != f; ++i)
 			{
 				vec.emplace_back(fast_io::char_category::to_c_lower(c));

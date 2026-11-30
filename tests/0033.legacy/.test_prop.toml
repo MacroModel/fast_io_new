@@ -3,3 +3,6 @@ ignore = true
 
 ["getfd.cc"] # deprecated
 ignore = true
+
+["include_true_freestanding_contract.cc"]
+freestanding = true

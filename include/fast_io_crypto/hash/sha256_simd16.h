@@ -75,8 +75,7 @@ sha256_simd16_compute_message_4rounds(::fast_io::intrinsics::simd_vector<::std::
 	s0.store(wt + round);
 }
 
-#if defined(__SSE2__) && (!defined(__SHA__) || !defined(__SSSE3__)) && __has_cpp_attribute(__gnu__::__target__) && \
-	!defined(__clang__) && defined(__ELF__) && defined(FAST_IO_RUNTIME_DISPATCH)
+#ifdef FAST_IO_DETAIL_SHA256_DISPATCH
 [[__gnu__::__target__("default")]]
 #elif __has_cpp_attribute(__gnu__::__flatten__)
 [[__gnu__::__flatten__]]

@@ -273,7 +273,7 @@ inline constexpr byte_scatter_sink output_stream_ref_define(
 	return sink;
 }
 
-inline constexpr ::std::true_type print_synchronous_direct_scatter_output(
+inline constexpr ::std::true_type print_synchronous_direct_scalar_output(
 	::fast_io::io_reserve_type_t<char, write_sink>) noexcept
 {
 	return {};
@@ -474,7 +474,7 @@ inline constexpr unlocked_sink output_stream_unlocked_ref_define(locked_sink sin
 	return {sink.state};
 }
 
-inline constexpr ::std::true_type print_synchronous_direct_scatter_output(
+inline constexpr ::std::true_type print_synchronous_direct_scalar_output(
 	::fast_io::io_reserve_type_t<char, unlocked_sink>) noexcept
 {
 	return {};
@@ -561,6 +561,19 @@ struct short_precision_sink
 	using output_char_type = char;
 	short_precision_state *state{};
 };
+
+/** @brief The finite put area permits direct writes and one cursor publication for a complete record. */
+inline constexpr ::std::true_type print_direct_obuffer_copy_safe(
+	::fast_io::io_reserve_type_t<char, short_precision_sink>) noexcept
+{
+	return {};
+}
+/** @brief Publishes the short put area only when every component has been written. */
+inline constexpr ::std::true_type print_deferred_obuffer_commit_safe(
+	::fast_io::io_reserve_type_t<char, short_precision_sink>) noexcept
+{
+	return {};
+}
 
 inline constexpr short_precision_sink output_stream_ref_define(
 	short_precision_sink sink) noexcept

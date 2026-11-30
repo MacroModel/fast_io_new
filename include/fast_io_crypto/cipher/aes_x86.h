@@ -75,30 +75,77 @@ inline void x86_aes_group(::std::uint_least8_t const *keys, ::std::byte const *f
 	}
 }
 
-#if defined(__VAES__) && defined(__AVX2__) && __has_builtin(__builtin_shufflevector) && __has_builtin(__builtin_bit_cast)
+#if defined(__VAES__) && defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256) && __has_builtin(__builtin_bit_cast)
 #if __has_builtin(__builtin_ia32_aesenc256) && __has_builtin(__builtin_ia32_aesenclast256) && \
 	__has_builtin(__builtin_ia32_aesdec256) && __has_builtin(__builtin_ia32_aesdeclast256)
-#define FAST_IO_AES_WIDE_CLANG
+#define FAST_IO_DETAIL_AES_VAES256
 #elif __has_builtin(__builtin_ia32_vaesenc_v32qi) && __has_builtin(__builtin_ia32_vaesenclast_v32qi) && \
 	__has_builtin(__builtin_ia32_vaesdec_v32qi) && __has_builtin(__builtin_ia32_vaesdeclast_v32qi)
-#define FAST_IO_AES_WIDE_GNU
+#define FAST_IO_DETAIL_AES_VAES256
 #endif
 #endif
 
-#if defined(FAST_IO_AES_WIDE_CLANG) || defined(FAST_IO_AES_WIDE_GNU)
-using x86_aes_pair [[gnu::vector_size(32)]] = long long;
+#ifdef FAST_IO_DETAIL_AES_VAES256
+#if defined(FAST_IO_DETAIL_CRYPTO_VECTOR512) && defined(__AVX512BW__) && \
+	((__has_builtin(__builtin_ia32_aesenc512) && __has_builtin(__builtin_ia32_aesenclast512) && \
+	  __has_builtin(__builtin_ia32_aesdec512) && __has_builtin(__builtin_ia32_aesdeclast512)) || \
+	 (__has_builtin(__builtin_ia32_vaesenc_v64qi) && __has_builtin(__builtin_ia32_vaesenclast_v64qi) && \
+	  __has_builtin(__builtin_ia32_vaesdec_v64qi) && __has_builtin(__builtin_ia32_vaesdeclast_v64qi)))
+#define FAST_IO_DETAIL_AES_VAES512
+#endif
 
-/** @brief Duplicates one round key for the two independent lanes of a VAES register. */
-inline x86_aes_pair expand_x86_aes_key(x86_aes_block key) noexcept
+#ifdef FAST_IO_DETAIL_AES_VAES512
+using x86_aes_wide [[gnu::vector_size(64)]] = long long;
+#else
+using x86_aes_wide [[gnu::vector_size(32)]] = long long;
+#endif
+
+inline constexpr ::std::size_t x86_aes_group_bytes{256u};
+inline constexpr ::std::size_t x86_aes_wide_count{x86_aes_group_bytes / sizeof(x86_aes_wide)};
+using x86_aes_counters [[gnu::vector_size(sizeof(x86_aes_wide))]] = unsigned long long;
+
+/** @brief Loads and broadcasts one round key, optionally applying InvMixColumns first. */
+template <bool Mix = false>
+[[gnu::always_inline]] inline x86_aes_wide load_x86_aes_wide_key(void const *key) noexcept
 {
-	return __builtin_shufflevector(key, key, 0, 1, 0, 1);
+#ifdef FAST_IO_DETAIL_AES_VAES512
+	x86_aes_wide out;
+	if constexpr (Mix)
+	{
+		auto const block{__builtin_ia32_aesimc128(load_x86_aes_block(key))};
+		// Every destination quarter selects the valid low quarter of the register.
+		__asm__("vshufi64x2 {$0, %g1, %g1, %0|%0, %g1, %g1, 0}" : "=v"(out) : "v"(block));
+	}
+	else
+	{
+		// GCC can otherwise widen the source through a stack temporary.
+		__asm__("vbroadcasti32x4 {%1, %0|%0, %1}" : "=v"(out) : "m"(*static_cast<::std::byte const (*)[16]>(key)));
+	}
+	return out;
+#else
+	auto block{load_x86_aes_block(key)};
+	if constexpr (Mix) { block = __builtin_ia32_aesimc128(block); }
+	return __builtin_shufflevector(block, block, 0, 1, 0, 1);
+#endif
 }
 
-/** @brief Applies the selected AES round to each 128-bit half of a 256-bit register. */
+/** @brief Applies the selected AES round to all independent 128-bit lanes in one register. */
 template <bool inverse, bool last>
-inline x86_aes_pair x86_aes_pair_round(x86_aes_pair state, x86_aes_pair key) noexcept
+inline x86_aes_wide x86_aes_wide_round(x86_aes_wide state, x86_aes_wide key) noexcept
 {
-#if defined(FAST_IO_AES_WIDE_CLANG)
+#if defined(FAST_IO_DETAIL_AES_VAES512) && __has_builtin(__builtin_ia32_aesenc512)
+	if constexpr (inverse && last) { return __builtin_ia32_aesdeclast512(state, key); }
+	else if constexpr (inverse) { return __builtin_ia32_aesdec512(state, key); }
+	else if constexpr (last) { return __builtin_ia32_aesenclast512(state, key); }
+	else { return __builtin_ia32_aesenc512(state, key); }
+#elif defined(FAST_IO_DETAIL_AES_VAES512)
+	using bytes [[gnu::vector_size(64)]] = char;
+	auto s{__builtin_bit_cast(bytes, state)}, k{__builtin_bit_cast(bytes, key)};
+	if constexpr (inverse && last) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesdeclast_v64qi(s, k)); }
+	else if constexpr (inverse) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesdec_v64qi(s, k)); }
+	else if constexpr (last) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesenclast_v64qi(s, k)); }
+	else { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesenc_v64qi(s, k)); }
+#elif __has_builtin(__builtin_ia32_aesenc256)
 	if constexpr (inverse && last) { return __builtin_ia32_aesdeclast256(state, key); }
 	else if constexpr (inverse) { return __builtin_ia32_aesdec256(state, key); }
 	else if constexpr (last) { return __builtin_ia32_aesenclast256(state, key); }
@@ -106,37 +153,71 @@ inline x86_aes_pair x86_aes_pair_round(x86_aes_pair state, x86_aes_pair key) noe
 #else
 	using bytes [[gnu::vector_size(32)]] = char;
 	auto s{__builtin_bit_cast(bytes, state)}, k{__builtin_bit_cast(bytes, key)};
-	if constexpr (inverse && last) { return __builtin_bit_cast(x86_aes_pair, __builtin_ia32_vaesdeclast_v32qi(s, k)); }
-	else if constexpr (inverse) { return __builtin_bit_cast(x86_aes_pair, __builtin_ia32_vaesdec_v32qi(s, k)); }
-	else if constexpr (last) { return __builtin_bit_cast(x86_aes_pair, __builtin_ia32_vaesenclast_v32qi(s, k)); }
-	else { return __builtin_bit_cast(x86_aes_pair, __builtin_ia32_vaesenc_v32qi(s, k)); }
+	if constexpr (inverse && last) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesdeclast_v32qi(s, k)); }
+	else if constexpr (inverse) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesdec_v32qi(s, k)); }
+	else if constexpr (last) { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesenclast_v32qi(s, k)); }
+	else { return __builtin_bit_cast(x86_aes_wide, __builtin_ia32_vaesenc_v32qi(s, k)); }
 #endif
 }
 
-/** @brief Interleaves eight independent vector dependencies, broadcasting each round key once per sixteen blocks. */
+/** @brief Interleaves the independent vector dependencies for one 16-block group. */
 template <::std::size_t rounds, bool inverse>
-inline void x86_aes_wide_group(::std::uint_least8_t const *keys, ::std::byte const *from, ::std::byte *to) noexcept
+[[gnu::always_inline]] inline void x86_aes_wide_rounds(::std::uint_least8_t const *keys,
+	x86_aes_wide (&states)[x86_aes_wide_count]) noexcept
 {
-	x86_aes_pair states[8];
-	auto initial{expand_x86_aes_key(load_x86_aes_block(keys + (inverse ? rounds : 0u) * 16u))};
-	for (::std::size_t i{}; i != 8; ++i)
-	{
-		__builtin_memcpy(__builtin_addressof(states[i]), from + 32u * i, 32);
-		states[i] ^= initial;
-	}
 	for (::std::size_t r{1}; r != rounds; ++r)
 	{
-		auto k{load_x86_aes_block(keys + (inverse ? rounds - r : r) * 16u)};
-		if constexpr (inverse) { k = __builtin_ia32_aesimc128(k); }
-		auto key{expand_x86_aes_key(k)};
-		for (auto &state : states) { state = x86_aes_pair_round<inverse, false>(state, key); }
+		auto key{load_x86_aes_wide_key<inverse>(keys + (inverse ? rounds - r : r) * 16u)};
+		for (auto &state : states) { state = x86_aes_wide_round<inverse, false>(state, key); }
 	}
-	auto last{expand_x86_aes_key(load_x86_aes_block(keys + (inverse ? 0u : rounds) * 16u))};
-	for (::std::size_t i{}; i != 8; ++i)
+}
+
+/** @brief Loads one unaligned group of AES lanes from caller storage. */
+[[gnu::always_inline]] inline x86_aes_wide load_x86_aes_wide_block(::std::byte const *from) noexcept
+{
+	x86_aes_wide value;
+	__builtin_memcpy(__builtin_addressof(value), from, sizeof(value));
+	return value;
+}
+
+/** @brief Transforms a complete 16-block group using only complete registers. */
+template <::std::size_t rounds, bool inverse, ::std::size_t... I>
+inline void x86_aes_wide_group(::std::uint_least8_t const *keys, ::std::byte const *from,
+	::std::byte *to, ::std::index_sequence<I...>) noexcept
+{
+	auto const initial{load_x86_aes_wide_key(keys + (inverse ? rounds : 0u) * 16u)};
+	x86_aes_wide states[]{(load_x86_aes_wide_block(from + sizeof(x86_aes_wide) * I) ^ initial)...};
+	x86_aes_wide_rounds<rounds, inverse>(keys, states);
+	auto const last{load_x86_aes_wide_key(keys + (inverse ? 0u : rounds) * 16u)};
+	for (::std::size_t i{}; i != x86_aes_wide_count; ++i)
 	{
-		auto value{x86_aes_pair_round<inverse, true>(states[i], last)};
-		__builtin_memcpy(to + 32u * i, __builtin_addressof(value), 32);
+		auto value{x86_aes_wide_round<inverse, true>(states[i], last)};
+		__builtin_memcpy(to + sizeof(value) * i, __builtin_addressof(value), sizeof(value));
 	}
+}
+
+/** @brief Broadcasts the unchanged wire prefix and the first host-order low counter. */
+template <::std::size_t... I>
+[[gnu::always_inline]] inline x86_aes_counters x86_aes_ctr_origin(::std::uint_least64_t high, ::std::uint_least64_t low,
+	::std::index_sequence<I...>) noexcept
+{
+	return x86_aes_counters{((I % 2u == 0u) ? high : low)...};
+}
+
+/** @brief Adds public offsets to the low halves and writes them in counter byte order. */
+template <::std::size_t... I>
+[[gnu::always_inline]] inline x86_aes_wide x86_aes_ctr_lanes(x86_aes_counters origin, unsigned index,
+	::std::index_sequence<I...>) noexcept
+{
+	using bytes [[gnu::vector_size(sizeof(x86_aes_wide))]] = unsigned char;
+	constexpr ::std::size_t blocks_per_vector{sizeof(x86_aes_wide) / 16u};
+	auto const offsets{x86_aes_counters{((I % 2u == 0u) ? 0u : blocks_per_vector * index + I / 2u)...}};
+	auto raw{__builtin_bit_cast(bytes, origin + offsets)};
+	return []<::std::size_t... J>(bytes value, ::std::index_sequence<J...>) noexcept
+	{
+		return __builtin_bit_cast(x86_aes_wide, __builtin_shufflevector(value, value,
+			((J % 16u < 8u) ? J : J / 16u * 16u + 23u - J % 16u)...));
+	}(raw, ::std::make_index_sequence<sizeof(bytes)>{});
 }
 #endif
 
@@ -150,43 +231,30 @@ template <::std::size_t rounds>
 inline ::std::size_t x86_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::byte *counter,
 	::std::byte const *source, ::std::byte *destination, ::std::size_t size) noexcept
 {
-#if defined(FAST_IO_AES_WIDE_CLANG) || defined(FAST_IO_AES_WIDE_GNU)
-	using lanes [[gnu::vector_size(32)]] = unsigned long long;
-	using bytes [[gnu::vector_size(32)]] = unsigned char;
+#ifdef FAST_IO_DETAIL_AES_VAES256
 	::std::uint_least64_t words[2];
 	__builtin_memcpy(words, counter, 16);
 	auto low{::fast_io::big_endian(words[1])};
-	auto blocks{(size / 256u) * 16u};
-	if (blocks > ::std::numeric_limits<::std::uint_least64_t>::max() - low)
+	auto const blocks{(size / x86_aes_group_bytes) * 16u};
+	if (blocks == 0 || blocks > ::std::numeric_limits<::std::uint_least64_t>::max() - low) { return 0; }
+	auto const initial{load_x86_aes_wide_key(keys)};
+	auto const last{load_x86_aes_wide_key(keys + rounds * 16u)};
+	constexpr auto width{sizeof(x86_aes_wide)};
+	constexpr auto lanes{::std::make_index_sequence<width / sizeof(long long)>{}};
+	for (auto end{low + blocks}; low != end; low += 16u, source += x86_aes_group_bytes, destination += x86_aes_group_bytes)
 	{
-		return 0;
-	}
-	auto initial{expand_x86_aes_key(load_x86_aes_block(keys))};
-	auto last{expand_x86_aes_key(load_x86_aes_block(keys + rounds * 16u))};
-	for (auto end{low + blocks}; low != end; low += 16u, source += 256u, destination += 256u)
-	{
-		x86_aes_pair states[8];
-		lanes origin{words[0], low, words[0], low};
-		for (unsigned i{}; i != 8u; ++i)
+		x86_aes_wide states[x86_aes_wide_count];
+		auto const origin{x86_aes_ctr_origin(words[0], low, lanes)};
+		for (unsigned i{}; i != x86_aes_wide_count; ++i)
 		{
-			// Form consecutive counters and serialize their low words in network order.
-			auto raw{__builtin_bit_cast(bytes, origin + lanes{0u, 2u * i, 0u, 2u * i + 1u})};
-			auto wire{__builtin_shufflevector(raw, raw, 0, 1, 2, 3, 4, 5, 6, 7,
-				15, 14, 13, 12, 11, 10, 9, 8, 16, 17, 18, 19, 20, 21, 22, 23,
-				31, 30, 29, 28, 27, 26, 25, 24)};
-			states[i] = __builtin_bit_cast(x86_aes_pair, wire) ^ initial;
+			states[i] = x86_aes_ctr_lanes(origin, i, lanes) ^ initial;
 		}
-		for (::std::size_t r{1}; r != rounds; ++r)
+		x86_aes_wide_rounds<rounds, false>(keys, states);
+		for (::std::size_t i{}; i != x86_aes_wide_count; ++i)
 		{
-			auto key{expand_x86_aes_key(load_x86_aes_block(keys + r * 16u))};
-			for (auto &state : states) { state = x86_aes_pair_round<false, false>(state, key); }
-		}
-		for (unsigned i{}; i != 8u; ++i)
-		{
-			x86_aes_pair input;
-			__builtin_memcpy(__builtin_addressof(input), source + 32u * i, 32);
-			auto value{x86_aes_pair_round<false, true>(states[i], last) ^ input};
-			__builtin_memcpy(destination + 32u * i, __builtin_addressof(value), 32);
+			auto const input{load_x86_aes_wide_block(source + width * i)};
+			auto value{x86_aes_wide_round<false, true>(states[i], last) ^ input};
+			__builtin_memcpy(destination + width * i, __builtin_addressof(value), width);
 		}
 	}
 	auto next{::fast_io::big_endian(low)};
@@ -206,12 +274,12 @@ inline ::std::size_t x86_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::b
 template <::std::size_t rounds, bool inverse>
 inline void x86_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *from, ::std::size_t blocks, ::std::byte *to) noexcept
 {
-#if defined(FAST_IO_AES_WIDE_CLANG) || defined(FAST_IO_AES_WIDE_GNU)
+#ifdef FAST_IO_DETAIL_AES_VAES256
 	while (blocks >= 16u)
 	{
-		x86_aes_wide_group<rounds, inverse>(keys, from, to);
-		from += 256u;
-		to += 256u;
+		x86_aes_wide_group<rounds, inverse>(keys, from, to, ::std::make_index_sequence<x86_aes_wide_count>{});
+		from += x86_aes_group_bytes;
+		to += x86_aes_group_bytes;
 		blocks -= 16u;
 	}
 #endif
@@ -233,5 +301,5 @@ inline void x86_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *
 
 } // namespace fast_io::details::aes
 
-#undef FAST_IO_AES_WIDE_CLANG
-#undef FAST_IO_AES_WIDE_GNU
+#undef FAST_IO_DETAIL_AES_VAES512
+#undef FAST_IO_DETAIL_AES_VAES256

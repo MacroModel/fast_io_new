@@ -147,3 +147,18 @@ will_fail = "compiletime"
 
 ["format_runtime_printf_concat_array_fail.cc"]
 will_fail = "compiletime"
+
+["format_argument_printf_large_dispatch_hole_fail.cc"]
+will_fail = "compiletime"
+
+["format_argument_brace_large_dispatch_hole_fail.cc"]
+will_fail = "compiletime"
+
+["format_static_nonconstant_output_fail.cc"]
+will_fail = "compiletime"
+
+["format_argument_brace_adl_poison_fail.cc"]
+will_fail = "compiletime"
+
+["format_argument_brace_large_static_hole_fail.cc"]
+will_fail = "compiletime"

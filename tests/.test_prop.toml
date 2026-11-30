@@ -30,3 +30,6 @@ ignore = true
 
 ["0037.alpc"]
 platform = "windows"
+
+["integration"] # Optional providers have their own CMake dependency discovery.
+ignore = true

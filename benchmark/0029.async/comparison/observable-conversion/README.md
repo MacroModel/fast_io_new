@@ -1,0 +1,76 @@
+# Observable in-memory conversion on Linux
+
+## Current returning conversion
+
+Each of 13 interleaved rounds processed 2,500,000 decimal conversions and checked their accumulated value. The early subscriber observed a start, verified that the result was still pending, and joined it. In this window fast_io used **118.07 hardware cycles** per conversion with **22.86 ns** elapsed. The preceding build used **119.64 cycles** and the starting build **150.05**. The pinned Rust producer used **120.81 cycles and 22.20 ns**, and the owned Rust producer used **124.28 cycles and 23.35 ns**. A separate 13-round comparison measured **22.48 ns** for fast_io and **22.95 ns** for pinned Rust. Elapsed ordering varied across the two measurement windows. [C++ start subscriber](mechanism.cc) · [Pinned Rust producer](rust/src/main.rs) · [Owned Rust producer](rust/src/bin/owned.rs)
+
+The current driver uses the child's publication word to read a short receipt. A complete conversion with a statically bounded scalar can reserve its spelling in caller-owned storage. The measured executable retired **661.51 instructions** per actual start, down from **811.89** in the starting build. The pinned Rust future retired **393.98**. Samples used logical CPU 12 on an Intel Core i9-14900HX, Linux 6.17.0-29, Clang 21.1.8 with `-O3 -g -march=native -fno-omit-frame-pointer`, rustc 1.98.0 and Tokio 1.54.1. The process counters include amortized startup. Elapsed time covers the application loop. Reproduce the returning comparison with `measure.py --cpu 12 --rounds 13` and the `started` mode of each producer. [Counter driver and checksum](measure.py)
+
+## Earlier indexed-receipt build
+
+A complete join through `fast_io::to<unsigned>(async(digit), suffix).get()` takes **43.87 core cycles per record** with indexed receipts. The bounded-join build takes **43.61**, the earlier implementation takes **106.33**, and a first-poll-ready Tokio future takes **49.14**. Waiting at a real start and then joining takes **147.74** cycles with indexed receipts, **166.92** with the bounded join, **228.58** in the earlier fast_io build, and **117.73** with the pinned Rust producer. All figures come from one interleaved returning-conversion measurement. [C++ conversion](convert.cc) · [C++ start subscribers](mechanism.cc) · [Rust fixture](rust/src/main.rs)
+
+## Returning a value
+
+The fast_io operation captures ordinary operands at issue, validates publications against its bound graph, and retains a queryable receipt. A complete join without a subscriber can run in caller-owned bounded storage. When a start subscriber materializes a resumable coroutine, that coroutine has independent storage and keeps its address as the public handle moves. A producer with no declared spelling bound still uses the ordinary contiguous scanner. A provable complete bound allows the existing bounded scanner to consume the same spelling. [Conversion driver](../../../../include/fast_io_freestanding_impl/async/conversion.h) · [Frame storage](../../../../include/fast_io_freestanding_impl/async/conversion_storage.h)
+
+The ready Tokio fixture enters `block_on` once per batch. Its first poll returns the formatted and scanned value. The optimized loop calls `convert`, adds the result, and repeats. In the other Rust fixture a previously formatted suffix is owned by the caller, the pinned producer can publish a start, and the caller can drive the producer to a pending poll and check that completion has yet to occur. With no start subscriber inside a single parent, fast_io with indexed receipts takes **47.45** cycles and the pinned Rust producer takes **62.04**. An earlier seven-round measurement of the bounded-join build recorded **44.05** cycles for a complete join and **167.45** for a genuine start and join. Its own paired Tokio and Rust controls measured **49.28** and **120.79**. The Rust fixture uses one statically known producer while the fast_io fixture uses the public movable operation and graph receipt. [Rust producer](rust/src/main.rs)
+
+The compiler and allocator evidence tracks the same distinction. The optimized Clang 21 IR retains a scoped driver for a complete join and a separately resumable frame for a genuine start. GNU linker wrappers count zero allocation requests per ordinary joined record in the tested Clang and GCC builds. The preceding build requests and releases one 272-byte block per record. The current genuine start requests and releases one 264-byte block per record. The Rust pinned producer reports zero requests per record and the distinct Tokio spawn-and-join control requests one 128-byte block. The over-aligned fixture also confirms that a small or 1 KiB cursor can avoid allocations on an exclusive join, and that an 8 KiB cursor and an actual early subscriber use separately owned storage. The byte counts are allocator request sizes before rounding. [Allocator counter](allocations.c) · [Aligned cursor fixture](frame-storage.cc)
+
+User-mode hardware samples attribute **33.5%** of current complete-join cycles to the ordinary decimal scanner, **31.0%** to the batch loop, **21.9%** to the scoped conversion driver, and **13.5%** to decimal emission. The scanner's sampled instructions include byte classification and an end-pointer comparison. In the real start path, sampled instructions include the observation snapshot store, the observer/continuation checks, and setup for the frame allocation. The Rust producer's genuine-start samples concentrate in Tokio waker clone, wake, and drop, at branches that follow the atomic reference-count operations. The two runtimes retain distinct ownership and scheduling policies. [Publication and receipt](../../../../include/fast_io_freestanding_impl/async/basic_async.h) · [Task observation](../../../../include/fast_io_freestanding_impl/async/task.h)
+
+VTune hardware hotspots, uArch Exploration, OS hardware events, Memory Access, and I/O collectors completed on the current complete-join executable. The P-core uArch collection reports 86.6% retiring, 4.4% front-end bound, 7.7% bad speculation, and 1.3% back-end bound. Memory Access reports 1.0% memory bound. The I/O collection observes a process that formats and scans in memory. Syscall totals held constant from 100 to 1,000,000 records. The OS-event export resolved 71 sampled kernel instruction locations against the matching image. These retired-instruction samples include timer interrupts and scheduler activity. The kernel cycle channel has zero weight in this collection. AArch64 and RISC-V QEMU checks verified actual start observations and aligned cursor joins. LLVM-MCA predicts **3.0**, **2.6**, and **4.0** cycles per repeat of individual digit-scanner blocks on Raptor Lake, Neoverse N2, and SiFive U74. These models cover 7, 12, and 8 instructions respectively. [Cross-ISA workloads](frame-storage.cc)
+
+## Indexed start receipts
+
+A selected start on a conversion graph of up to four points can build its live receipt with compile-time indices. Each index still goes through the same point, slot and parent classification. During notification the selected-start predicate can read the notifying root’s history directly. Final completion wakes the observer, and a capture failure settles every selected start. The timed path continues to own a resumable frame when an early subscriber parks the operation. [Receipt implementation](../../../../include/fast_io_freestanding_impl/async/basic_async.h)
+
+VTune sampled the actual dual subscription in the inline indexed-receipt build, before introducing the shared in-place helper. The conversion driver accounts for **50.1%** of hotspot CPU-time attribution and the batch resume routine for **17.3%**. P-core uArch Exploration reports **80.0% retiring**, **13.6% front-end bound**, **4.4% bad speculation**, and **2.0% back-end bound**. OS-event, Memory Access, and I/O collections also completed for this mode. These measurements describe the subscriber path. The complete-join profile above uses the earlier bounded build.
+
+## Writing a caller-owned value
+
+The separate `inplace_to` fixtures use a caller-owned unsigned destination and the same generated input. The four modes use ordinary operands, a marked source, a marked target, or both. The source publishes before writing its digit. The marked target publishes before parsing and commits only after successful validation. The Rust fixture borrows a `Cell<u32>` to make that same commit observable. In the subscribed modes, both fixtures check that the target still contains its sentinel at each observed start. A dual subscription also retains proof of the source start when the target starts. The plain mode has no provider start. [C++ workload](inplace.cc) · [Rust workload](rust/src/bin/inplace.rs)
+
+With compact receipts and the scalar reserve in place, fast_io and Rust take **39.57 / 51.12** cycles for plain operands, **49.10 / 62.48** for a marked source, **66.64 / 58.10** for a marked target, and **66.90 / 64.14** with both sides marked and no early subscriber. Actual source, target, and dual subscriptions followed by join take **147.59 / 151.56**, **149.29 / 150.48**, and **238.72 / 262.73** cycles. The bounded-join build before indexed receipts takes **175.18**, **177.64**, and **359.95** for those subscriptions in the same run.
+
+When every captured source is a built-in scalar and their maximum combined spelling fits the initial buffer, the driver can emit directly into that reservation. In the marked-target row, this drops Clang’s retired instructions from **393.60 to 387.60** per record without a subscriber and from **904.91 to 888.80** with a genuine start subscriber. The corresponding earlier compact medians are **69.73** and **156.29** cycles. Plain, marked source and dual rows retire the same instructions within measurement precision across those two builds. [Scalar reservation](../../../../include/fast_io_freestanding_impl/async/conversion.h)
+
+## Exception delivery, issue time and build cost
+
+The normal marked join ran with C++ unwinding, HC deterministic errors, both enabled, and both off using the same Clang 24 fork. The four modes process the same valid input and all avoid per-record allocation. For a workload with a bad leading character on every record, C++ unwinding takes **6,257.42** cycles, HC **55.37**, and dual mode **60.89**. Each delivered error is checked in its configured domain. The sparse case has one invalid input per 1,024 records. The off configuration is measured on the valid workload. [Error verification code](errors.cc)
+
+Issuing in batches of 128 independent jobs takes **3.05 ns** wall time and **1.90 ns** issuer CPU time per operation in the current build, against **15.55 / 14.35 ns** previously. Joining takes **10.50 / 10.50 ns** against **25.78 / 25.71 ns**. The batch measurements include three pairs of timestamps per batch and the lifetimes of all captures. [Timing boundaries](phases.cc)
+
+GCC 11 through 17 and Clang 17 through 24 each built the synchronous print/scan probe, the marked print probe and the conversion executable three times per tree. Paired builds use `-std=c++20 -O3 -g0 -march=x86-64` and the same E-core within each compiler. The bounded-join tree in that build comparison also includes independent synchronous work. Across compilers the median user-time changes are **0.00%**, **+0.66%** and **+5.43%**, respectively. Peak RSS changes by **+0.25%**, **+0.25%** and **+0.63%**. The stripped ELFs for both print probes have the same length in every compiler pair. The conversion ELF grows by a median **21.55%**. Thirteen of the fifteen synchronous probes have identical `.text` hashes. The interactive host ran other work during the build matrix, with elapsed time varying more than compiler user time.
+
+A focused GCC 15 and Clang 21 build comparison isolates indexed receipts. The immediate conversion executable has byte-identical `.text` and the same stripped size with both compilers. In the earlier inline indexed-receipt build, Clang’s in-place executable grew by **4 KiB** after stripping. With the shared helper, both compilers restore the bounded-join ELF size. Clang emits **48,550** bytes of `.text`, down from **48,597** in the bounded-join build. GCC emits **73,358**, down from **75,806**. The 16-source deep probe keeps its ordinary receipt route and identical `.text` across both indexed builds. The subsequent scalar reservation leaves both Clang returning executables byte-identical in `.text` and reduces the in-place `.text` to **48,102** bytes with a **68,224**-byte stripped ELF.
+
+## Measurement conditions and reproduction
+
+The hardware is an Intel Core i9-14900HX running Linux 6.17.0-29-generic under a 16 GiB cgroup with zero swap. Cycle and retired-instruction counts come from the process-scoped `cpu_core/cycles/` and `cpu_core/instructions/` PMU events on logical CPU 14. Timings cover the application loop, while PMU counts include amortized process startup. The indexed returning comparison used nine interleaved rounds and the CPU 15 SMT sibling spent about 98% of that window idle. The compact in-place comparison used eleven interleaved rounds on the same P-core with an 82% idle sibling. Earlier bounded-join results keep their own measurement windows. The separately interleaved in-place comparison used nine rounds and a similarly idle sibling. The broader eleven-round run includes a competing workload on that sibling. Keep its absolute timings together when comparing the original executable, upstream master and next synchronous conversions, Go, MoonBit, and the exception ABI matrix. Go's asynchronous case uses a persistent goroutine with a request-and-reply channel exchange. MoonBit uses the native backend and an immediately awaited computation.
+
+Set `CPU` to an available P-core and use a quiet SMT sibling. Each run below verifies the deterministic checksum for 2,500,000 records independently. Compile the previous headers with the same command and add their executables as extra `--case` entries to reproduce the paired comparison. The `async` mode of the larger Rust executable also runs a ready future. Its compiled loop differs from the standalone first-poll fixture in the chart, which was built from the two-mode Rust source archived with the evidence.
+
+```sh
+r=benchmark/0029.async/comparison/observable-conversion
+build=$(mktemp -d)
+for probe in convert mechanism inplace; do
+  clang++-21 -std=c++20 -O3 -g -march=native -fno-omit-frame-pointer \
+    -Iinclude "$r/$probe.cc" -pthread -o "$build/$probe"
+done
+CARGO_TARGET_DIR="$build/rust" CARGO_PROFILE_RELEASE_DEBUG=2 cargo build \
+  --locked --release --manifest-path "$r/rust/Cargo.toml"
+rust="$build/rust/release/compare-values"
+python3 "$r/measure.py" --cpu "$CPU" --rounds 7 --output "$build/returning.csv" \
+  --case fast_io "$build/convert" async \
+  --case fast_io "$build/mechanism" observed --case fast_io "$build/mechanism" started \
+  --case Rust "$rust" observable --case Rust "$rust" started
+
+set --
+for mode in plain source target both source-started target-started both-started; do
+  set -- "$@" --case C++ "$build/inplace" "$mode" \
+    --case Rust "$build/rust/release/inplace" "$mode"
+done
+python3 "$r/measure.py" --cpu "$CPU" --rounds 9 --output "$build/inplace.csv" "$@"
+```

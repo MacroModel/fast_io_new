@@ -9,3 +9,12 @@ ignore = true
 
 ["compiler_constant_precision_regressions.cc"]
 asan = true
+
+["exact_decimal_differential_fuzz.cc"] # Build with the LibFuzzer driver.
+ignore = true
+
+["exact_decimal_precise_size_differential_fuzz.cc"] # Build with the LibFuzzer driver.
+ignore = true
+
+["floating_precise_size_policy_matrix_fuzz.cc"] # Build with the LibFuzzer driver.
+ignore = true

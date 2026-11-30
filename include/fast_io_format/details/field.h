@@ -1659,7 +1659,7 @@ template <typename char_type, replacement_field field,
 					  "fast_io format: invalid printf floating length modifier");
 
 		auto emit = [&]<typename floating_type>(floating_type converted) constexpr {
-			if constexpr (specification.precision.kind == format_parameter_kind::argument)
+			if constexpr (field.specification.precision.kind == format_parameter_kind::argument)
 			{
 				constexpr auto omitted_specification{
 					printf_without_precision<specification>()};

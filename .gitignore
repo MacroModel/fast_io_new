@@ -4,6 +4,10 @@ benchmarks/*/*.txt
 !.cc
 *.app
 .tmp
+__pycache__/
+*.o
+/fast_io_build/
+/fast_io_prebuild/
 .vscode
 build
 .vs
@@ -13,9 +17,33 @@ build
 *.txt
 CMakeLists.txt
 !/CMakeLists.txt
+!tests/integration/secure/CMakeLists.txt
+!documents/secure-protocols-zh.txt
+!documents/async-design-zh.txt
 compile_commands.json
 .DS_Store
 *.lnk
+
+# Generated benchmark and fuzzing output
+/-
+/benchmark/0002.file_io_tsc/time/iobuf_file
+/benchmark/**/*.csv
+/benchmark/**/*.tsv
+/benchmark/**/*.log
+/benchmark/0004.file_io_floating/**/generic-baseline.patch
+/benchmark/0029.async/comparison/linux-native-*/
+/benchmark/0029.async/comparison/transform-matrix/results/
+/documents/benchmarks/**/*.csv
+/documents/benchmarks/**/*.json
+/documents/benchmarks/**/*.svg
+/fuzz/corpus/
+/fuzz/fuzz_runs/
+/fuzz/issues/
+/fuzz/crash-*
+/fuzz/leak-*
+/fuzz/timeout-*
+/fuzz/oom-*
+/fuzz/*.log
 
 # --- Exceptions ---
 # Allow documentation HTMLs

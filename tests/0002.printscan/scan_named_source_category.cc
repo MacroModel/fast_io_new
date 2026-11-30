@@ -4,6 +4,7 @@
 
 #define FAST_IO_DISABLE_FLOATING_POINT
 #include <fast_io.h>
+#include "../scan_outcome.h"
 
 namespace scan_named_source_category
 {
@@ -122,29 +123,19 @@ static_assert(!::fast_io::operations::defines::
  * bodies without executing them. main deliberately never calls them: default
  * input must not make a correctness test wait for user input or consume data.
  */
-[[gnu::used]] bool compile_only_stdin_report(unsigned &value)
+[[gnu::used]] void compile_only_stdin(unsigned &value) FAST_IO_TEST_THROWS
 {
-	return ::fast_io::io::scan<true>(value);
+	::fast_io::io::scan(value);
 }
 
-[[gnu::used]] void compile_only_stdin_throw(unsigned &value)
-{
-	::fast_io::io::scan<false>(value);
-}
-
-[[gnu::used]] bool compile_only_dual_role_report(dual_role_target &target)
+[[gnu::used]] void compile_only_dual_role_target(dual_role_target &target) FAST_IO_TEST_THROWS
 {
 	// The xvalue has an input CPO, but the named facade parameter does not.
 	// Its valid scan alias must therefore remain a default-input scan target.
-	return ::fast_io::io::scan<true>(::std::move(target));
+	::fast_io::io::scan(::std::move(target));
 }
 
-[[gnu::used]] void compile_only_dual_role_throw(dual_role_target &target)
-{
-	::fast_io::io::scan<false>(::std::move(target));
-}
-
-inline void verify_const_source()
+inline void verify_const_source() FAST_IO_TEST_THROWS
 {
 	constexpr char input[]{'2', '3'};
 	::fast_io::basic_ibuffer_view<char> view{input, input + 2u};
@@ -152,25 +143,25 @@ inline void verify_const_source()
 	unsigned value{};
 	const_source const source{
 		__builtin_addressof(view), __builtin_addressof(normalizations)};
-	require(::fast_io::io::scan<true>(source, value));
+	::fast_io::io::scan(source, value);
 	require(value == 23u && normalizations == 1u);
 	require(view.curr_ptr == view.end_ptr);
 	view.curr_ptr = view.begin_ptr;
 	value = 0u;
-	::fast_io::io::scan<false>(::std::move(source), value);
+	::fast_io::io::scan(::std::move(source), value);
 	require(value == 23u && normalizations == 2u);
 	require(view.curr_ptr == view.end_ptr);
 }
 
 template <bool shared_projection>
-inline void verify_named_source_category()
+inline void verify_named_source_category() FAST_IO_TEST_THROWS
 {
 	constexpr char input[]{'1', '7'};
 	unsigned normalizations{};
 	unsigned value{};
 	named_source<shared_projection> source{
 		input, input + 2u, __builtin_addressof(normalizations)};
-	require(::fast_io::io::scan<true>(source, value));
+	::fast_io::io::scan(source, value);
 	require(value == 17u && normalizations == 1u);
 	require(source.view.curr_ptr == source.view.end_ptr);
 
@@ -178,29 +169,32 @@ inline void verify_named_source_category()
 	// mutation must remain visible in the original source after the call.
 	source.view.curr_ptr = source.view.begin_ptr;
 	value = 0u;
-	require(::fast_io::io::scan<true>(::std::move(source), value));
+	::fast_io::io::scan(::std::move(source), value);
 	require(value == 17u && normalizations == 2u);
 	require(source.view.curr_ptr == source.view.end_ptr);
 
 	// Full-expression lifetime keeps this immovable temporary source alive
 	// through normalization and scanning; no rvalue-specific CPO is required.
 	value = 0u;
-	require(::fast_io::io::scan<true>(
-		named_source<shared_projection>{
-			input, input + 2u, __builtin_addressof(normalizations)}, value));
-	require(value == 17u && normalizations == 3u);
-	value = 0u;
-	::fast_io::io::scan<false>(
+	::fast_io::io::scan(
 		named_source<shared_projection>{
 			input, input + 2u, __builtin_addressof(normalizations)}, value);
-	require(value == 17u && normalizations == 4u);
+	require(value == 17u && normalizations == 3u);
 }
 
 } // namespace scan_named_source_category
 
 int main()
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
 	::scan_named_source_category::verify_named_source_category<false>();
 	::scan_named_source_category::verify_named_source_category<true>();
 	::scan_named_source_category::verify_const_source();
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

@@ -1182,6 +1182,125 @@ template <bool comma, bool uppercase_e, bool exact_bounds = false>
 }
 #endif
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
+	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
+
+/** @brief Maps each supported decimal point to its packed output byte positions. */
+struct ascii_binary32_fixed_cache
+{
+	unsigned char shuffle[8][16]{};
+
+	consteval ascii_binary32_fixed_cache() noexcept
+	{
+		for (int point{-2}; point <= 5; ++point)
+		{
+			auto &row{shuffle[point + 2]};
+			for (int position{}; position != 16; ++position)
+			{
+				int source;
+				if (0 < point)
+					source = position < point ? position : position == point ? 9 : position - 1;
+				else
+					source = position == 1 ? 9 : position < 2 - point ? 10 : position - (2 - point);
+				row[position] = static_cast<unsigned char>(source <= 10 ? source : 128);
+			}
+		}
+	}
+};
+
+inline constexpr ascii_binary32_fixed_cache ascii_binary32_fixed_layouts{};
+
+/**
+ * @brief Writes the shortest binary32 spelling for small, finite normal magnitudes.
+ * @details Exponents 118 through 142 place the entire rounding interval in
+ * [10^-3, 10^5). With one through nine significand digits, fixed notation in
+ * this interval is at most as long as scientific notation, including its
+ * mandatory sign and two exponent digits. Below 2^16 the binary rounding
+ * interval is narrower than one integer, so a competing exact integer in
+ * charconv cannot change the fixed spelling. The caller handles exact powers
+ * of two through the ordinary asymmetric-interval conversion.
+ * The optional terminal digit completes the coefficient at byte 7 or 8. A
+ * single shuffle inserts the radix and any leading zeroes. The overlapping
+ * stores cover precisely the logical width and are independent of alignment.
+ */
+template <bool showpos, bool comma, bool exact_bounds>
+[[nodiscard]] [[gnu::noinline]] inline char *print_ascii_binary32_shortest_fixed(
+	char *destination, ::std::uint_least32_t mantissa, ::std::uint_least32_t exponent, bool negative) noexcept
+{
+	using word = ::std::uint_least64_t;
+	auto converted{::fast_io::details::da::compute_binary32<true>(mantissa | (1u << 23u), exponent)};
+	if (converted.significand < 1000000u) [[unlikely]]
+	{
+		converted.significand = converted.significand * 10u +
+			(converted.has_last_digit ? converted.last_digit : 0u);
+		converted.has_last_digit = false;
+		--converted.exponent;
+	}
+	auto const extra{static_cast<unsigned>(converted.significand >= 10000000u)};
+	auto const digits{::fast_io::details::da::make_ascii_digit_block<float>(converted.significand)};
+	auto const size{extra + (converted.has_last_digit ? 8u : digits.span - 1u)};
+	auto const point{converted.exponent + 8 + static_cast<int>(extra)};
+	auto const terminal{static_cast<word>(u8'0' + (converted.has_last_digit ? converted.last_digit : 0u))};
+	auto const low{extra ? digits.low : (digits.low >> 8u) | (terminal << 56u)};
+	constexpr word punctuation{(static_cast<word>(comma ? u8',' : u8'.') << 8u) | (word{u8'0'} << 16u)};
+	auto const source{ascii_x86_u64x2{low, terminal | punctuation}};
+	auto placed{source};
+	unsigned length;
+	if (static_cast<int>(size) <= point)
+	{
+		length = static_cast<unsigned>(point);
+	}
+	else
+	{
+		ascii_x86_c8x16 shuffle;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(shuffle),
+			ascii_binary32_fixed_layouts.shuffle[point + 2], 16u);
+		placed = __builtin_bit_cast(ascii_x86_u64x2,
+			__builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, source),
+				shuffle));
+		length = size + static_cast<unsigned>(0 < point ? 1 : 2 - point);
+	}
+	*destination = negative || !showpos ? '-' : '+';
+	destination += static_cast<unsigned>(showpos || negative);
+	if constexpr (!exact_bounds)
+	{
+		::fast_io::freestanding::my_memcpy(destination, __builtin_addressof(placed), 16u);
+	}
+	else
+	{
+		auto const first{placed[0]};
+		if (8u <= length)
+		{
+			::fast_io::freestanding::my_memcpy(destination, __builtin_addressof(first), 8u);
+			if (8u < length)
+			{
+				auto const shift{(length - 8u) * 8u};
+				auto const last{(first >> shift) | (placed[1] << (64u - shift))};
+				::fast_io::freestanding::my_memcpy(destination + length - 8u, __builtin_addressof(last), 8u);
+			}
+		}
+		else if (4u <= length)
+		{
+			auto const left{static_cast<::std::uint_least32_t>(first)};
+			auto const right{static_cast<::std::uint_least32_t>(first >> ((length - 4u) * 8u))};
+			::fast_io::freestanding::my_memcpy(destination, __builtin_addressof(left), 4u);
+			::fast_io::freestanding::my_memcpy(destination + length - 4u, __builtin_addressof(right), 4u);
+		}
+		else
+		{
+			*destination = static_cast<char>(first);
+			if (1u < length)
+			{
+				auto const last{static_cast<::std::uint_least16_t>(first >> ((length - 2u) * 8u))};
+				::fast_io::freestanding::my_memcpy(destination + length - 2u, __builtin_addressof(last), 2u);
+			}
+		}
+	}
+	return destination + length;
+}
+#endif
+
 // Generic scientific assembly for a finite binary32/binary64 carrier.  exponent
 // must lie in [-324, 308], and the coefficient arguments describe at least one
 // significant digit.  store_ascii_digits and print_ascii_exponent perform their

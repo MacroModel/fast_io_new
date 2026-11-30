@@ -278,7 +278,7 @@ void check_eight_digit_validator_exhaustively()
 			text[position] = static_cast<char>(static_cast<unsigned char>(code_unit));
 			::std::uint_least64_t value{};
 			auto const valid{
-				::fast_io::details::scan_int_contiguous_x86_parse_eight_decimal_digits(
+				::fast_io::details::scan_int_contiguous_swar_parse_eight_decimal_digits(
 					text, value)};
 			auto const expected_valid{
 				static_cast<unsigned>('0') <= code_unit &&

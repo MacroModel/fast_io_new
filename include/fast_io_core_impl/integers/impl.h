@@ -4566,7 +4566,7 @@ inline constexpr char_type *print_reserve_integral_withfull_main_impl(char_type 
 				constant evaluation remains on JEAIII.  SDE correctness and assembly
 				were checked; no native AVX-512 throughput is claimed here.
 				*/
-#if defined(__AVX512IFMA__) && defined(__AVX512VBMI__) && defined(__AVX512BW__) && defined(__AVX512VL__)
+#ifdef FAST_IO_DETAIL_CHAMPAGNE_LEMIRE
 				if constexpr ((::std::same_as<char_type, char8_t> ||
 							   (::std::same_as<char_type, char> && ::fast_io::details::is_ascii<char_type>)) &&
 							  sizeof(T) == sizeof(::std::uint_least64_t))

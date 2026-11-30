@@ -1,13 +1,16 @@
 ﻿#include <string>
 #include <fast_io.h>
 #include <climits>
+#include <cstdint>
 
 using namespace fast_io::io;
 
 int main()
 {
-	print(fast_io::concat(stdout), "\n",
-		  fast_io::concatln(stdout),
+	// A FILE pointer is an output device. Format its numeric address explicitly as data.
+	auto const address{fast_io::mnp::addrvw(reinterpret_cast<std::uintptr_t>(stdout))};
+	print(fast_io::concat(address), "\n",
+		  fast_io::concatln(address),
 		  fast_io::concatln(nullptr),
 		  fast_io::concatln(true),
 		  fast_io::concatln(fast_io::mnp::boolalpha(true)),

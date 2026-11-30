@@ -1,4 +1,5 @@
 #include <cassert>
+#include "../scan_outcome.h"
 #include <cstddef>
 #include <string_view>
 
@@ -343,9 +344,13 @@ static_assert(
 namespace
 {
 
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 inline bool throws_parse_error(auto &&operation, ::fast_io::parse_code expected)
 {
-#if defined(__cpp_exceptions)
+#if defined(__HERBCEPTIONS__)
+	try { operation(); }
+	catch throws (::std::error error) { return error == static_cast<::std::parse_errc>(expected); }
+#else
 	try
 	{
 		operation();
@@ -355,58 +360,56 @@ inline bool throws_parse_error(auto &&operation, ::fast_io::parse_code expected)
 		return error.domain == ::fast_io::parse_domain_value &&
 			   error.code == static_cast<::std::size_t>(static_cast<char8_t>(expected));
 	}
-	return false;
-#else
-	(void)operation;
-	(void)expected;
-	return true;
 #endif
+	return false;
 }
 
-inline void test_checked_iterators_and_progress()
+inline void test_checked_iterators_and_progress() FAST_IO_TEST_THROWS
 {
 	char storage[]{'L', 'x', 'R'};
 	::fast_io::basic_ibuffer_view<char> escaped_input(storage + 1u, storage + 2u);
 	::scan_strategy_edges::contiguous_target escaped{storage + 3u};
 	assert(throws_parse_error(
-		[&] { (void)::fast_io::io::scan<true>(escaped_input, escaped); }, ::fast_io::parse_code::invalid));
+		[&]() FAST_IO_TEST_THROWS { (void)::fast_io::io::scan(escaped_input, escaped); }, ::fast_io::parse_code::invalid));
 	assert(escaped_input.curr_ptr == storage + 1u);
 
 	::fast_io::basic_ibuffer_view<char> partial_input(storage + 1u, storage + 2u);
 	::scan_strategy_edges::contiguous_target partial{storage + 1u, ::fast_io::parse_code::partial};
-	assert(!::fast_io::io::scan<true>(partial_input, partial));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(partial_input, partial); }));
 	assert(partial_input.curr_ptr == storage + 1u);
 
 	::fast_io::basic_ibuffer_view<char> context_input(storage + 1u, storage + 2u);
 	::scan_concept_harness::escaped_context_target escaped_context;
 	escaped_context.reported_iterator = storage + 3u;
 	assert(throws_parse_error(
-		[&] { (void)::fast_io::io::scan<true>(context_input, escaped_context); },
+		[&]() FAST_IO_TEST_THROWS { (void)::fast_io::io::scan(context_input, escaped_context); },
 		::fast_io::parse_code::invalid));
 	assert(context_input.curr_ptr == storage + 1u);
 
 	::fast_io::basic_ibuffer_view<char> stalled_input(storage + 1u, storage + 2u);
 	::scan_concept_harness::stalled_context_target stalled;
 	assert(throws_parse_error(
-		[&] { (void)::fast_io::io::scan<true>(stalled_input, stalled); }, ::fast_io::parse_code::invalid));
+		[&]() FAST_IO_TEST_THROWS { (void)::fast_io::io::scan(stalled_input, stalled); }, ::fast_io::parse_code::invalid));
 	assert(stalled_input.curr_ptr == storage + 1u);
 }
 
-inline void test_lock_and_reference_routing()
+#endif
+
+inline void test_lock_and_reference_routing() FAST_IO_TEST_THROWS
 {
 	::scan_strategy_edges::dual_source source;
 	::scan_concept_harness::status_target target;
-	assert(::fast_io::io::scan<true>(source, target));
+	::fast_io::io::scan(source, target);
 	assert(target.value && source.unlocked_status_called && !source.outer_status_called);
 	assert(source.lock_calls == 1u && source.unlock_calls == 1u && !source.locked);
 
 	::scan_strategy_edges::io_only_source io_source;
 	::scan_concept_harness::status_target io_target;
-	assert(::fast_io::io::scan<true>(io_source, io_target));
+	::fast_io::io::scan(io_source, io_target);
 	assert(io_source.called && io_target.value);
 }
 
-inline void test_throwing_precise_batch_cursor()
+inline void test_throwing_precise_batch_cursor() FAST_IO_TEST_THROWS
 {
 #if defined(__cpp_exceptions)
 	char storage[]{'A', 'B', 'C'};
@@ -417,7 +420,13 @@ inline void test_throwing_precise_batch_cursor()
 	bool threw{};
 	try
 	{
-		(void)::fast_io::io::scan<true>(input, first, second, third);
+#if defined(__HERBCEPTIONS__)
+		// The dual-ABI scan may transport the legacy formatter exception through its HC result.
+		try { ::fast_io::io::scan(input, first, second, third); }
+		catch throws (::std::error error) { error.throw_legacy_exception(); }
+#else
+		::fast_io::io::scan(input, first, second, third);
+#endif
 	}
 	catch (int)
 	{
@@ -429,7 +438,7 @@ inline void test_throwing_precise_batch_cursor()
 #endif
 }
 
-inline void test_precise_batch_cursor_schedule()
+inline void test_precise_batch_cursor_schedule() FAST_IO_TEST_THROWS
 {
 	char storage[]{'A', 'B', 'C'};
 	::scan_strategy_edges::runtime_terminal_input input{
@@ -440,7 +449,7 @@ inline void test_precise_batch_cursor_schedule()
 		__builtin_addressof(input.current), storage + 2u};
 	::scan_strategy_edges::cursor_observing_target third{
 		__builtin_addressof(input.current), storage + 3u};
-	assert(::fast_io::io::scan<true>(input, first, second, third));
+	::fast_io::io::scan(input, first, second, third);
 	assert(first.observed_scalar_schedule && second.observed_scalar_schedule &&
 		   third.observed_scalar_schedule);
 	assert(input.current == input.end && input.set_calls == 3u);
@@ -450,25 +459,25 @@ inline void test_precise_batch_cursor_schedule()
 	::scan_concept_harness::fixed_record_target<1u> marked_first;
 	::scan_concept_harness::fixed_record_target<1u> marked_second;
 	::scan_concept_harness::fixed_record_target<1u> marked_third;
-	assert(::fast_io::io::scan<true>(input, marked_first, marked_second, marked_third));
+	::fast_io::io::scan(input, marked_first, marked_second, marked_third);
 	// All three scanner types opt into delayed commit, so the same availability proof publishes one aggregate cursor.
 	assert(input.current == input.end && input.set_calls == 1u);
 }
 
-inline void test_terminal_query_and_empty_contiguous_semantics()
+inline void test_terminal_query_and_empty_contiguous_semantics() FAST_IO_TEST_THROWS
 {
 	char text[]{'x', '|'};
 	::scan_strategy_edges::runtime_terminal_input dynamic_input{
 		text, text, text + 2u, false};
 	::scan_concept_harness::literal_target<true> hybrid;
-	assert(::fast_io::io::scan<true>(dynamic_input, hybrid));
+	::fast_io::io::scan(dynamic_input, hybrid);
 	assert(hybrid.contiguous_calls == 0u && hybrid.context_calls != 0u);
 
-#if defined(__cpp_exceptions)
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	dynamic_input.current = dynamic_input.begin;
 	::scan_strategy_edges::contiguous_target contiguous;
 	assert(throws_parse_error(
-		[&] { (void)::fast_io::io::scan<true>(dynamic_input, contiguous); },
+		[&]() FAST_IO_TEST_THROWS { (void)::fast_io::io::scan(dynamic_input, contiguous); },
 		::fast_io::parse_code::invalid));
 	assert(dynamic_input.current == dynamic_input.begin);
 #endif
@@ -477,7 +486,7 @@ inline void test_terminal_query_and_empty_contiguous_semantics()
 	::fast_io::basic_ibuffer_view<char> empty_input(
 		__builtin_addressof(sentinel), __builtin_addressof(sentinel));
 	::scan_strategy_edges::empty_contiguous_target empty;
-	assert(::fast_io::io::scan<true>(empty_input, empty));
+	::fast_io::io::scan(empty_input, empty);
 	assert(empty.called && empty_input.curr_ptr == empty_input.end_ptr);
 
 	// The null pair is the canonical default empty-view representation. Its successful zero-width commit must retain
@@ -485,18 +494,18 @@ inline void test_terminal_query_and_empty_contiguous_semantics()
 	::scan_strategy_edges::runtime_terminal_input null_input{
 		nullptr, nullptr, nullptr, true};
 	::scan_strategy_edges::empty_contiguous_target null_empty;
-	assert(::fast_io::io::scan<true>(null_input, null_empty));
+	::fast_io::io::scan(null_input, null_empty);
 	assert(null_empty.called && null_input.current == nullptr && null_input.set_calls == 1u);
 }
 
-inline void test_nonreporting_eof()
+inline void test_nonreporting_eof() FAST_IO_TEST_THROWS
 {
-#if defined(__cpp_exceptions)
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	::std::string_view empty;
 	::fast_io::basic_ibuffer_view<char> input(empty);
 	::scan_concept_harness::fixed_record_target<1u> target;
 	assert(throws_parse_error(
-		[&] { ::fast_io::io::scan<false>(input, target); }, ::fast_io::parse_code::end_of_file));
+		[&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(input, target); }, ::fast_io::parse_code::end_of_file));
 	assert(target.calls == 0u);
 #endif
 }
@@ -505,10 +514,20 @@ inline void test_nonreporting_eof()
 
 int main()
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	test_checked_iterators_and_progress();
+#endif
 	test_lock_and_reference_routing();
 	test_throwing_precise_batch_cursor();
 	test_precise_batch_cursor_schedule();
 	test_terminal_query_and_empty_contiguous_semantics();
 	test_nonreporting_eof();
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws (::std::error) { return 1; }
+#endif
 }

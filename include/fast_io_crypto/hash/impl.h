@@ -5,3 +5,6 @@
 #include "sha256.h"
 #include "sha512.h"
 #include "crc32.h"
+#include "blake2.h"
+#include "sha3.h"
+#include "blake3.h"

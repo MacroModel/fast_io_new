@@ -2199,6 +2199,39 @@ inline constexpr char_type *print_reserve_define(
 		iter, exponent != 0u, static_cast<typename trait::mantissa_type>(mantissa << padding), e2, precision);
 }
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
+	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
+namespace details
+{
+
+/**
+ * @brief Emits a nonzero binary32 subnormal in its shortest scientific form.
+ * @details Fixed notation always has at least 37 zeroes before the first
+ * nonzero fractional digit. The scientific form is strictly shorter and
+ * uses the ordinary nearest-even carrier, including the asymmetric case
+ * handled by its field conversion. The destination receives exact stores.
+ */
+template <::fast_io::manipulators::scalar_flags flags, typename flt>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline char *print_rsvflt_binary32_subnormal_shortest(
+	char *iter, ::std::uint_least32_t mantissa, bool sign) noexcept
+{
+	// Fixed notation would have at least 37 leading fractional zeroes.
+	auto const converted{::fast_io::details::da::to_conversion_result<flt>(mantissa, 0)};
+	auto const carrier{::fast_io::details::da::trim_trailing_zeros(
+		::fast_io::details::da::finalize<flt>(converted))};
+	iter = ::fast_io::details::print_rsv_fp_sign_impl<flags.showpos>(iter, sign);
+	return ::fast_io::details::print_rsvflt_decimal_define_impl<
+		flt, flags.comma, flags.uppercase_e, manipulators::floating_format::scientific, false>(
+			iter, carrier.m10, carrier.e10);
+}
+
+} // namespace details
+#endif
+
 namespace details::decay
 {
 
@@ -2253,6 +2286,20 @@ struct print_fixed_external_overstore_traits<
 			constexpr auto max_exponent{(1u << trait::ebits) - 1u};
 			auto const mantissa{raw & ((mantissa_type{1u} << trait::mbits) - 1u)};
 			auto const exponent{static_cast<::std::uint_least32_t>(raw >> trait::mbits) & max_exponent};
+			if constexpr (trait::mbits == 23u && !flags.json_float)
+			{
+				if (exponent - 118u <= 24u && mantissa)
+				{
+					return ::fast_io::details::da::print_ascii_binary32_shortest_fixed<
+						flags.showpos, flags.comma, true>(
+							iter, mantissa, exponent, (raw >> 31u) != 0u);
+				}
+				if (!exponent && mantissa)
+				{
+					return ::fast_io::details::print_rsvflt_binary32_subnormal_shortest<flags, flt>(
+						iter, mantissa, (raw >> 31u) != 0u);
+				}
+			}
 			if (exponent < max_exponent && mantissa &&
 				::fast_io::details::print_rsvflt_da_scientific_is_strictly_shorter<flt>(exponent))
 			{
@@ -3097,6 +3144,33 @@ inline constexpr char_type *print_reserve_define(
 		auto const widened{
 			::fast_io::details::dragonbox_binary32_finite_fields_to_binary64(
 				static_cast<::std::uint_least32_t>(mantissa), exponent, sign)};
+#if defined(__SIZEOF_INT128__) && !defined(__OPTIMIZE_SIZE__)
+		if constexpr (flags.floating == manipulators::floating_format::scientific &&
+			::fast_io::details::floating_precision_preserves_trailing_zero<flags.precision> &&
+			flags.rounding == manipulators::floating_rounding::nearest_to_even)
+		{
+			// Preserve the binary32 value exactly in the binary64 fields. The
+			// 25-digit interval then rounds the same real value on the same
+			// scientific decimal grid, independently of the source precision.
+			constexpr ::std::size_t selected_precision{
+				::fast_io::details::floating_precision_is_fractional<flags.precision> ? 24u : 25u};
+			if (f.precision == selected_precision && (mantissa || exponent))
+			{
+				auto const fields{::fast_io::details::get_punned_result(widened)};
+				auto const result{::fast_io::details::print_rsvflt_binary64_scientific_wide_precision_impl<
+					25u, flags.comma, flags.uppercase_e>(
+						iter + (flags.showpos || sign), fields.mantissa, fields.exponent)};
+				if (result) [[likely]]
+				{
+					if (flags.showpos || sign)
+					{
+						*iter = sign ? char_literal_v<u8'-', char_type> : char_literal_v<u8'+', char_type>;
+					}
+					return result;
+				}
+			}
+		}
+#endif
 		return details::print_rsvflt_precision_fallback_impl<
 			flags.showpos, flags.uppercase, flags.uppercase_e, flags.comma,
 			flags.floating, flags.precision, flags.rounding, flags.nan_show_sign,

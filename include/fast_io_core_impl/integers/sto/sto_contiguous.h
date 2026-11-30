@@ -2199,10 +2199,7 @@ scan_int_contiguous_x86_sse_hex8_space_part_define_impl(
 						(alpha_values & ~(x86_64_v16qu)digit_mask)};
 	x86_64_v16qs const prefix_mask{
 		x86_64_v16qs{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15} <
-		x86_64_v16qs{static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits)}};
+		(x86_64_v16qs{} + static_cast<signed char>(digits))};
 	values &= (x86_64_v16qu)prefix_mask;
 	values = (x86_64_v16qu)__builtin_ia32_pmaddubsw128(
 		(x86_64_v16qi)values, x86_64_v16qi{16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1});
@@ -2318,10 +2315,7 @@ scan_int_contiguous_x86_sse_hex16_space_part_define_impl(
 						(alpha_values & ~(x86_64_v16qu)digit_mask)};
 	x86_64_v16qs const prefix_mask{
 		x86_64_v16qs{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15} <
-		x86_64_v16qs{static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits)}};
+		(x86_64_v16qs{} + static_cast<signed char>(digits))};
 	values &= (x86_64_v16qu)prefix_mask;
 	values = (x86_64_v16qu)__builtin_ia32_pmaddubsw128(
 		(x86_64_v16qi)values, x86_64_v16qi{16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1});
@@ -2429,10 +2423,7 @@ scan_int_contiguous_x86_sse_oct16_space_part_define_impl(
 							 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30}};
 	x86_64_v16qs const prefix_mask{
 		x86_64_v16qs{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15} <
-		x86_64_v16qs{static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits),
-					 static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits), static_cast<char>(digits)}};
+		(x86_64_v16qs{} + static_cast<signed char>(digits))};
 	values &= (x86_64_v16qu)prefix_mask;
 	auto pairs{(x86_64_v16qu)__builtin_ia32_pmaddubsw128(
 		(x86_64_v16qi)values, x86_64_v16qi{8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1})};

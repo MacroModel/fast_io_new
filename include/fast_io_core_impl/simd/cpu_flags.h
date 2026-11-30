@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "x86_vector_width.h"
+
 namespace fast_io::details::cpu_flags
 {
 
@@ -59,7 +61,7 @@ inline constexpr bool avx512dq_supported{
 };
 
 inline constexpr bool avx512f_supported{
-#if defined(__AVX512F__)
+#ifdef FAST_IO_DETAIL_X86_VECTOR512
 	true
 #endif
 };

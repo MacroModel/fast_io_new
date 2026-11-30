@@ -283,6 +283,14 @@ static_assert(!::fast_io::sized_range_view_nothrow_reserve_define_v<
 			  char, throwing_copy_iterator>);
 static_assert(::fast_io::precise_reserve_printable<char, noexcept_void_precise_leaf>);
 static_assert(!::fast_io::nothrow_precise_reserve_printable<char, noexcept_void_precise_leaf>);
+// A precise element can throw during its second sizing pass inside range emission.
+using throwing_size_range = ::fast_io::sized_range_view_t<char, throwing_precise_size_source *>;
+static_assert(::fast_io::precise_reserve_printable<char, throwing_size_range>);
+static_assert(!::fast_io::nothrow_precise_reserve_printable<char, throwing_size_range>);
+static_assert(!noexcept(print_reserve_precise_size(
+	::fast_io::io_reserve_type<char, throwing_size_range>, ::std::declval<throwing_size_range &>())));
+static_assert(noexcept(print_reserve_precise_size(
+	::fast_io::io_reserve_type<char, range_type>, ::std::declval<range_type &>())));
 static_assert(!::fast_io::scatter_printable_for<char, named_normalized_type &>);
 
 #if __cpp_lib_string_resize_and_overwrite >= 202110L

@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include <fast_io.h>
+#include "../scan_outcome.h"
 
 namespace
 {
@@ -604,39 +605,39 @@ inline void test_precise_protocols()
 	::std::string_view empty;
 	::fast_io::ibuffer_view empty_view(empty);
 	fixed_target<0u> zero;
-	assert(scan<true>(empty_view, zero));
+	scan(empty_view, zero);
 	assert(zero.calls == 1u);
 
 	::std::string_view record{"abcdZ"};
 	::fast_io::ibuffer_view record_view(record);
 	fixed_target<4u> fixed;
-	assert(scan<true>(record_view, fixed));
+	scan(record_view, fixed);
 	assert((fixed.value == ::std::array<char, 4u>{'a', 'b', 'c', 'd'}));
 	assert(*record_view.curr_ptr == 'Z');
 
 	::std::string_view batch_record{"abcdefghi"};
 	::fast_io::ibuffer_view batch_view(batch_record);
 	fixed_target<1u> a, b, c, d, e, f, g, h, i;
-	assert(scan<true>(batch_view, a, b, c, d, e, f, g, h, i));
+	scan(batch_view, a, b, c, d, e, f, g, h, i);
 	assert(a.value[0] == 'a' && i.value[0] == 'i');
 	assert(batch_view.curr_ptr == batch_view.end_ptr);
 
 	::std::string short_record(large_extent - 1u, 'x');
 	::fast_io::ibuffer_view short_view(short_record);
 	large_probe_target short_probe;
-	assert(!scan<true>(short_view, short_probe));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { scan(short_view, short_probe); }));
 	assert(short_probe.calls == 0u);
 
 	::std::string exact_record(large_extent, 'x');
 	::fast_io::ibuffer_view exact_view(exact_record);
 	large_probe_target exact_probe;
-	assert(scan<true>(exact_view, exact_probe));
+	scan(exact_view, exact_probe);
 	assert(exact_probe.calls == 1u && exact_probe.matched);
 
 	::std::string_view rejected{"#"};
 	::fast_io::ibuffer_view rejected_view(rejected);
 	fallible_target fallible;
-	assert(!scan<true>(rejected_view, fallible));
+	assert(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { scan(rejected_view, fallible); }));
 	assert(rejected_view.curr_ptr == rejected_view.end_ptr);
 
 	::std::string_view one{"Q"};
@@ -644,7 +645,7 @@ inline void test_precise_protocols()
 	reference_alias_target reference_target;
 	reference_proxy proxy{__builtin_addressof(reference_target)};
 	reference_target.proxy_ptr = __builtin_addressof(proxy);
-	assert(scan<true>(one_view, reference_target));
+	scan(one_view, reference_target);
 	assert(reference_target.value == 'Q');
 
 	char parse_record[]{'R'};
@@ -659,7 +660,7 @@ inline void test_context_and_hybrid_protocols()
 
 	chunked_source context_source{"abcdef|tail"};
 	text_target<false> context_target;
-	assert(scan<true>(context_source, context_target));
+	scan(context_source, context_target);
 	assert(context_target.value == "abcdef");
 	assert(context_target.commits == 1u);
 	assert(context_target.context_calls >= 7u);
@@ -668,7 +669,7 @@ inline void test_context_and_hybrid_protocols()
 	::std::string_view terminal_text{"terminal"};
 	::fast_io::ibuffer_view terminal_view(terminal_text);
 	text_target<true> terminal_target;
-	assert(scan<true>(terminal_view, terminal_target));
+	scan(terminal_view, terminal_target);
 	assert(terminal_target.value == "terminal");
 	assert(terminal_target.contiguous_calls == 1u);
 	assert(terminal_target.context_calls == 0u);
@@ -676,7 +677,7 @@ inline void test_context_and_hybrid_protocols()
 
 	chunked_source refillable_source{"cross-boundary"};
 	text_target<true> refillable_target;
-	assert(scan<true>(refillable_source, refillable_target));
+	scan(refillable_source, refillable_target);
 	assert(refillable_target.value == "cross-boundary");
 	assert(refillable_target.contiguous_calls == 0u);
 	assert(refillable_target.context_calls != 0u);
@@ -685,7 +686,7 @@ inline void test_context_and_hybrid_protocols()
 	auto const destruction_base{large_state_destructions};
 	chunked_source large_source{"large|tail"};
 	large_state_target streamed;
-	assert(scan<true>(large_source, streamed));
+	scan(large_source, streamed);
 	assert(streamed.value == "large" && streamed.aligned && streamed.zero_initialized);
 	assert(large_state_destructions == destruction_base + 1u);
 
@@ -716,13 +717,13 @@ inline void test_status_mutex_and_exact_detection()
 
 	status_source direct_source;
 	status_target direct_target;
-	assert(scan<true>(direct_source, direct_target));
+	scan(direct_source, direct_target);
 	assert(direct_source.called && direct_target.value);
 
 	locked_status_source locked_source;
 	locked_source.source.lock_observation = __builtin_addressof(locked_source.lock.locked);
 	status_target locked_target;
-	assert(scan<true>(locked_source, locked_target));
+	scan(locked_source, locked_target);
 	assert(locked_source.source.called && locked_target.value);
 	assert(locked_source.lock.lock_calls == 1u);
 	assert(locked_source.lock.unlock_calls == 1u);
@@ -738,10 +739,10 @@ inline void test_memory_map_reference_semantics()
 	input_map.begin_ptr = input_map.curr_ptr = input;
 	input_map.end_ptr = input + 3u;
 	fixed_target<1u> first, second, third;
-	assert(scan<true>(input_map, first, second));
+	scan(input_map, first, second);
 	assert(first.value[0] == 'a' && second.value[0] == 'b');
 	assert(input_map.curr_ptr == input + 2u);
-	assert(scan<true>(input_map, third));
+	scan(input_map, third);
 	assert(third.value[0] == 'c');
 	assert(input_map.curr_ptr == input_map.end_ptr);
 

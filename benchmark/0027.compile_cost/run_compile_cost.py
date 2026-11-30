@@ -246,10 +246,10 @@ fast_io_compile_cost_case(char const *first, char const *last)
 {{
 \t::std::uint_least64_t value{{}};
 \t::fast_io::basic_ibuffer_view<char> input{{first, last}};
-\tauto const success{{::fast_io::io::scan<true>(input, value)}};
+\t::fast_io::io::scan(input, value);
 \treturn value ^
 \t\t   (static_cast<::std::uint_least64_t>(input.curr_ptr - first) << 48u) ^
-\t\t   (static_cast<::std::uint_least64_t>(success) << 63u);
+\t\t   (::std::uint_least64_t{{1}} << 63u);
 }}
 """
 
