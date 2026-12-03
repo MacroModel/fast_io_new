@@ -23,15 +23,46 @@ struct wide_ryu_x87_scaled
 };
 
 /*
-Multiply the 64-bit significand by the cached power once. After shifting the
-product left by two, add two powers for the upper bound and subtract one or
-two powers for the lower bound. Retain the carry and borrow from the low 128
-bits before extracting the shifted quotients. The cached power has at most
-250 bits, so even twice that value fits in the low and middle limbs.
+Theorem Wide-DA-Scale (Single-Product 384-bit Interval Scaling for binary80 & binary128):
+Let C = sum_{j=0}^3 power[j] * 2^(64*j) < 2^250 be the 249-bit cached power-of-five
+multiplier, and let target_numerator = 4 * m2 < 2^115. Across all ten explicit rounding
+modes, the lower and upper endpoint numerators satisfy
+	lower_numerator = 4 * m2 - delta_low,   delta_low in {0, 1, 2, 4},
+	upper_numerator = 4 * m2 + delta_high,  delta_high in {0, 2, 4},
+with 4 * m2 >= delta_low. Because 4 * C < 2^252 < 2^256, both delta_low * C and
+delta_high * C fit without overflow in two 128-bit limbs. Computing the 384-bit
+center product P = (4 * m2) * C once (4 64x64 multiplies for binary80, 8 64x64
+multiplies for binary128) and subtracting/adding delta_low * C and delta_high * C
+before extracting the shifted window produces bit-for-bit identical floor quotients
+to three independent mulShift calls while reducing 64x64 multiplications by 3x--6x.
+
+Theorem Wide-DA-Chunk8 (Odd-Factor 10^8 Chunk Reduction & Single-Division Delta Loop):
+1. Factoring 10^8 = 2^8 * 5^8 (2^18 < 5^8 = 390625 < 2^19) with M_8 = floor(2^146 / 5^8) + 1 < 2^128
+   gives M_8 * 5^8 = 2^146 + r with 1 <= r < 2^19; for every 0 <= x < 2^128,
+   (x >> 8) * r < 2^120 * 2^19 = 2^139 < 2^146, proving floor(x / 10^8) ==
+   umul128_high(x >> 8, M_8) >> 18 over all [0, 2^128 - 1].
+2. Once the scaled endpoint span satisfies upper - base < 10^8, expressing all three
+   endpoints as (base, base + d_1, base + d_2) with 64-bit offsets reduces three
+   128-bit divisions per digit to a single 128-bit (or 64-bit when high == 0)
+   division of `base` by 10 plus 32/64-bit offset updates.
 */
-[[nodiscard]] inline wide_ryu_x87_scaled wide_ryu_x87_scale(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr __uint128_t
+wide_ryu_extract_384(__uint128_t low, __uint128_t middle, __uint128_t high, unsigned shift) noexcept
+{
+	if (128u < shift) [[likely]]
+	{
+		return (middle >> (shift - 128u)) | (high << (256u - shift));
+	}
+	if (shift == 128u)
+	{
+		return middle;
+	}
+	return (low >> shift) | (middle << (128u - shift));
+}
+
+[[nodiscard]] inline wide_ryu_x87_scaled wide_ryu_x87_scale_deltas(
 	::std::uint_least64_t mantissa, ::std::uint_least64_t const *power,
-	unsigned shift, bool symmetric) noexcept
+	unsigned shift, unsigned lower_delta, unsigned upper_delta) noexcept
 {
 	auto const product0{static_cast<__uint128_t>(mantissa) * power[0]};
 	auto const product1{static_cast<__uint128_t>(mantissa) * power[1] + (product0 >> 64u)};
@@ -45,30 +76,197 @@ bits before extracting the shifted quotients. The cached power has at most
 
 	auto const step_low{(static_cast<__uint128_t>(power[1]) << 64u) | power[0]};
 	auto const step_middle{(static_cast<__uint128_t>(power[3]) << 64u) | power[2]};
-	auto const two_low{step_low << 1u};
-	auto const two_middle{(step_middle << 1u) | (step_low >> 127u)};
-	auto const lower_step_low{symmetric ? two_low : step_low};
-	auto const lower_step_middle{symmetric ? two_middle : step_middle};
 
-	bool const borrow{center_low < lower_step_low};
-	auto const lower_middle_without_borrow{center_middle - lower_step_middle};
-	auto const lower_middle{lower_middle_without_borrow - static_cast<__uint128_t>(borrow)};
-	auto const lower_high{center_high - (lower_middle_without_borrow > center_middle) -
-		(lower_middle > lower_middle_without_borrow)};
+	__uint128_t lower_low{center_low};
+	__uint128_t lower_middle{center_middle};
+	__uint128_t lower_high{center_high};
+	if (lower_delta != 0u)
+	{
+		unsigned const lsh{lower_delta == 1u ? 0u : (lower_delta == 2u ? 1u : 2u)};
+		auto const lstep_low{lsh ? (step_low << lsh) : step_low};
+		auto const lstep_middle{lsh ? ((step_middle << lsh) | (step_low >> (128u - lsh))) : step_middle};
+		bool const borrow{center_low < lstep_low};
+		lower_low = center_low - lstep_low;
+		auto const lmid_nb{center_middle - lstep_middle};
+		lower_middle = lmid_nb - static_cast<__uint128_t>(borrow);
+		lower_high = center_high - (lmid_nb > center_middle) - (lower_middle > lmid_nb);
+	}
 
-	bool const carry{center_low + two_low < center_low};
-	auto const upper_middle_without_carry{center_middle + two_middle};
-	auto const upper_middle{upper_middle_without_carry + static_cast<__uint128_t>(carry)};
-	auto const upper_high{center_high + (upper_middle_without_carry < center_middle) +
-		(upper_middle < upper_middle_without_carry)};
+	__uint128_t upper_low{center_low};
+	__uint128_t upper_middle{center_middle};
+	__uint128_t upper_high{center_high};
+	if (upper_delta != 0u)
+	{
+		unsigned const ush{upper_delta == 2u ? 1u : 2u};
+		auto const ustep_low{step_low << ush};
+		auto const ustep_middle{(step_middle << ush) | (step_low >> (128u - ush))};
+		upper_low = center_low + ustep_low;
+		bool const carry{upper_low < center_low};
+		auto const umid_nc{center_middle + ustep_middle};
+		upper_middle = umid_nc + static_cast<__uint128_t>(carry);
+		upper_high = center_high + (umid_nc < center_middle) + (upper_middle < umid_nc);
+	}
 
-	// The x87 cached-power scale puts shift in [242, 249].
-	auto const extract{[shift](__uint128_t middle, __uint128_t high) {
-		return (middle >> (shift - 128u)) | (high << (256u - shift));
-	}};
-	return {extract(lower_middle, lower_high), extract(center_middle, center_high),
-		extract(upper_middle, upper_high)};
+	return {
+		::fast_io::details::wide_ryu_extract_384(lower_low, lower_middle, lower_high, shift),
+		::fast_io::details::wide_ryu_extract_384(center_low, center_middle, center_high, shift),
+		::fast_io::details::wide_ryu_extract_384(upper_low, upper_middle, upper_high, shift)};
 }
+
+[[nodiscard]] inline wide_ryu_x87_scaled wide_ryu_x87_scale(
+	::std::uint_least64_t mantissa, ::std::uint_least64_t const *power,
+	unsigned shift, bool symmetric) noexcept
+{
+	return ::fast_io::details::wide_ryu_x87_scale_deltas(
+		mantissa, power, shift, symmetric ? 2u : 1u, 2u);
+}
+
+[[nodiscard]] inline wide_ryu_x87_scaled wide_ryu_f128_scale_deltas(
+	__uint128_t target_mv, ::std::uint_least64_t const *power,
+	unsigned shift, unsigned lower_delta, unsigned upper_delta) noexcept
+{
+	auto const a0{static_cast<::std::uint_least64_t>(target_mv)};
+	auto const a1{static_cast<::std::uint_least64_t>(target_mv >> 64u)};
+	auto const b00{static_cast<__uint128_t>(a0) * power[0]};
+	auto const b01{static_cast<__uint128_t>(a0) * power[1]};
+	auto const b02{static_cast<__uint128_t>(a0) * power[2]};
+	auto const b03{static_cast<__uint128_t>(a0) * power[3]};
+	auto const b10{static_cast<__uint128_t>(a1) * power[0]};
+	auto const b11{static_cast<__uint128_t>(a1) * power[1]};
+	auto const b12{static_cast<__uint128_t>(a1) * power[2]};
+	auto const b13{static_cast<__uint128_t>(a1) * power[3]};
+
+	auto const s0{b00};
+	auto const s1{b01 + b10};
+	auto const c1{static_cast<__uint128_t>(s1 < b01)};
+	auto const s2{b02 + b11};
+	auto const c2{static_cast<__uint128_t>(s2 < b02)};
+	auto const s3{b03 + b12};
+	auto const c3{static_cast<__uint128_t>(s3 < b03)};
+
+	auto const center_low{s0 + (s1 << 64u)};
+	auto const d0{static_cast<__uint128_t>(center_low < b00)};
+	auto const q1{s2 + (s1 >> 64u) + (s3 << 64u)};
+	auto const d1{static_cast<__uint128_t>(q1 < s2)};
+	auto const center_middle{q1 + (c1 << 64u) + d0};
+	auto const d2{static_cast<__uint128_t>(center_middle < q1)};
+	auto const center_high{b13 + (s3 >> 64u) + c2 + (c3 << 64u) + d1 + d2};
+
+	auto const step_low{(static_cast<__uint128_t>(power[1]) << 64u) | power[0]};
+	auto const step_middle{(static_cast<__uint128_t>(power[3]) << 64u) | power[2]};
+
+	__uint128_t lower_low{center_low};
+	__uint128_t lower_middle{center_middle};
+	__uint128_t lower_high{center_high};
+	if (lower_delta != 0u)
+	{
+		unsigned const lsh{lower_delta == 1u ? 0u : (lower_delta == 2u ? 1u : 2u)};
+		auto const lstep_low{lsh ? (step_low << lsh) : step_low};
+		auto const lstep_middle{lsh ? ((step_middle << lsh) | (step_low >> (128u - lsh))) : step_middle};
+		bool const borrow{center_low < lstep_low};
+		lower_low = center_low - lstep_low;
+		auto const lmid_nb{center_middle - lstep_middle};
+		lower_middle = lmid_nb - static_cast<__uint128_t>(borrow);
+		lower_high = center_high - (lmid_nb > center_middle) - (lower_middle > lmid_nb);
+	}
+
+	__uint128_t upper_low{center_low};
+	__uint128_t upper_middle{center_middle};
+	__uint128_t upper_high{center_high};
+	if (upper_delta != 0u)
+	{
+		unsigned const ush{upper_delta == 2u ? 1u : 2u};
+		auto const ustep_low{step_low << ush};
+		auto const ustep_middle{(step_middle << ush) | (step_low >> (128u - ush))};
+		upper_low = center_low + ustep_low;
+		bool const carry{upper_low < center_low};
+		auto const umid_nc{center_middle + ustep_middle};
+		upper_middle = umid_nc + static_cast<__uint128_t>(carry);
+		upper_high = center_high + (umid_nc < center_middle) + (upper_middle < umid_nc);
+	}
+
+	return {
+		::fast_io::details::wide_ryu_extract_384(lower_low, lower_middle, lower_high, shift),
+		::fast_io::details::wide_ryu_extract_384(center_low, center_middle, center_high, shift),
+		::fast_io::details::wide_ryu_extract_384(upper_low, upper_middle, upper_high, shift)};
+}
+
+struct wide_ryu_divmod128_u32
+{
+	__uint128_t quotient;
+	::std::uint_least32_t remainder;
+};
+
+inline constexpr __uint128_t wide_ryu_div_1e8_odd_multiplier{[]() consteval noexcept {
+	constexpr ::std::uint_least64_t odd_div{390625u};
+	constexpr __uint128_t hi_num{static_cast<__uint128_t>(1u) << 82u};
+	constexpr __uint128_t q_hi{hi_num / odd_div};
+	constexpr __uint128_t r_hi{hi_num % odd_div};
+	constexpr __uint128_t q_lo{(r_hi << 64u) / odd_div};
+	return (q_hi << 64u) + q_lo + 1u;
+}()};
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr wide_ryu_divmod128_u32
+wide_ryu_divmod1e8_u128(__uint128_t x) noexcept
+{
+	constexpr ::std::uint_least32_t div8{100000000u};
+	if ((x >> 64u) == 0u)
+	{
+		auto const lo{static_cast<::std::uint_least64_t>(x)};
+		auto const q{static_cast<::std::uint_least64_t>(
+			(static_cast<__uint128_t>(lo) * UINT64_C(0xabcc77118461cefd)) >> 90u)};
+		return {q, static_cast<::std::uint_least32_t>(lo - q * div8)};
+	}
+	__uint128_t const a{x >> 8u};
+	constexpr ::std::uint_least64_t b0{static_cast<::std::uint_least64_t>(wide_ryu_div_1e8_odd_multiplier)};
+	constexpr ::std::uint_least64_t b1{static_cast<::std::uint_least64_t>(wide_ryu_div_1e8_odd_multiplier >> 64u)};
+	auto const a0{static_cast<::std::uint_least64_t>(a)};
+	auto const a1{static_cast<::std::uint_least64_t>(a >> 64u)};
+	auto const p00{static_cast<__uint128_t>(a0) * b0};
+	auto const p01{static_cast<__uint128_t>(a0) * b1};
+	auto const p10{static_cast<__uint128_t>(a1) * b0};
+	auto const p11{static_cast<__uint128_t>(a1) * b1};
+	auto const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01) +
+				   static_cast<::std::uint_least64_t>(p10)};
+	__uint128_t const q{(p11 + (p01 >> 64u) + (p10 >> 64u) + (mid >> 64u)) >> 18u};
+	return {q, static_cast<::std::uint_least32_t>(x - q * div8)};
+}
+
+static_assert(wide_ryu_divmod1e8_u128(99999999u).quotient == 0u);
+static_assert(wide_ryu_divmod1e8_u128(100000000u).quotient == 1u);
+static_assert(wide_ryu_divmod1e8_u128(~static_cast<__uint128_t>(0u)).quotient ==
+			  (~static_cast<__uint128_t>(0u)) / 100000000u);
+static_assert(wide_ryu_divmod1e8_u128(~static_cast<__uint128_t>(0u)).remainder ==
+			  static_cast<::std::uint_least32_t>((~static_cast<__uint128_t>(0u)) % 100000000u));
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr wide_ryu_divmod128_u32
+wide_ryu_divmod10_u128(__uint128_t x) noexcept
+{
+	if ((x >> 64u) == 0u)
+	{
+		auto const lo{static_cast<::std::uint_least64_t>(x)};
+		auto const q{lo / 10u};
+		return {q, static_cast<::std::uint_least32_t>(lo - q * 10u)};
+	}
+	constexpr ::std::uint_least64_t inv5_hi{0xccccccccccccccccULL};
+	constexpr ::std::uint_least64_t inv5_lo{0xcccccccccccccccdULL};
+	__uint128_t const vs{x >> 1u};
+	auto const vs_lo{static_cast<::std::uint_least64_t>(vs)};
+	auto const vs_hi{static_cast<::std::uint_least64_t>(vs >> 64u)};
+	__uint128_t const p00{static_cast<__uint128_t>(vs_lo) * inv5_lo};
+	__uint128_t const p01{static_cast<__uint128_t>(vs_lo) * inv5_hi};
+	__uint128_t const p10{static_cast<__uint128_t>(vs_hi) * inv5_lo};
+	__uint128_t const p11{static_cast<__uint128_t>(vs_hi) * inv5_hi};
+	__uint128_t const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01) +
+						  static_cast<::std::uint_least64_t>(p10)};
+	__uint128_t const q{(p11 + (p01 >> 64u) + (p10 >> 64u) + (mid >> 64u)) >> 2u};
+	return {q, static_cast<::std::uint_least32_t>(x - q * 10u)};
+}
+
+static_assert(wide_ryu_divmod10_u128(~static_cast<__uint128_t>(0u)).quotient ==
+			  (~static_cast<__uint128_t>(0u)) / 10u);
+static_assert(wide_ryu_divmod10_u128(~static_cast<__uint128_t>(0u)).remainder ==
+			  static_cast<::std::uint_least32_t>((~static_cast<__uint128_t>(0u)) % 10u));
 
 /*
 Fixed-width nearest-even conversion for binary80 and binary128
@@ -77,13 +275,13 @@ Fixed-width nearest-even conversion for binary80 and binary128
 This is the wide analogue of the Schubfach/DA interval construction.  Let the
 positive finite source be
 
-    x = m2 * 2^(e2+2),
+	x = m2 * 2^(e2+2),
 
 where the subtraction of two in `e2` reserves two endpoint bits.  In the
 regular case its nearest-even parsing interval, after multiplication by four,
 has integer endpoints
 
-    mm = 4*m2 - 1 - mm_shift,  mv = 4*m2,  mp = 4*m2 + 2.       (1)
+	mm = 4*m2 - 1 - mm_shift,  mv = 4*m2,  mp = 4*m2 + 2.       (1)
 
 `mm_shift` is one except at a normal power of two.  At such a power the
 predecessor lies in the lower binade and is only half as far away, so (1)
@@ -109,7 +307,7 @@ each individual object is below 3 KiB.
 After scaling, deleting a decimal digit maps (vm,vr,vp) to their floor
 quotients by ten.  The deletion is legal exactly while
 
-    floor(vp/10) > floor(vm/10),                                (2)
+	floor(vp/10) > floor(vm/10),                                (2)
 
 because then at least one shorter decimal grid point remains strictly between
 the interval endpoints.  Repeating (2) proves minimal digit count.  The
@@ -173,14 +371,14 @@ wide_ryu_nearest_even(
 	{
 		m2 |= static_cast<__uint128_t>(1u) << trait::mbits;
 		e2 = static_cast<::std::int_least32_t>(
-			binary_exponent) -
-			bias - static_cast<::std::int_least32_t>(trait::mbits) -
-			2;
+				 binary_exponent) -
+			 bias - static_cast<::std::int_least32_t>(trait::mbits) -
+			 2;
 	}
 	else
 	{
 		e2 = 1 - bias -
-			static_cast<::std::int_least32_t>(trait::mbits) - 2;
+			 static_cast<::std::int_least32_t>(trait::mbits) - 2;
 	}
 	auto const accept_bounds{(m2 & 1u) == 0u};
 	auto const mv{m2 << 2u};
@@ -203,9 +401,11 @@ wide_ryu_nearest_even(
 		}
 		else
 		{
-			vr = mulShift(mv, power, shift);
-			vp = mulShift(mv + 2u, power, shift);
-			vm = mulShift(mv - 1u - mm_shift, power, shift);
+			auto const scaled{::fast_io::details::wide_ryu_f128_scale_deltas(
+				mv, power, static_cast<unsigned>(shift), 1u + mm_shift, 2u)};
+			vm = scaled.lower;
+			vr = scaled.center;
+			vp = scaled.upper;
 		}
 	}};
 	::std::int_least32_t e10{};
@@ -242,10 +442,10 @@ wide_ryu_nearest_even(
 			at a floor boundary.  q-1 is used for mv because its factor four
 			already supplies the binary part of the decimal scale.
 			*/
-			if (mv % 5u == 0u)
+			if (multipleOfPowerOf5(mv, 1u))
 			{
 				vr_is_trailing_zeros =
-					multipleOfPowerOf5(mv, q - 1u);
+					(q <= 1u) || multipleOfPowerOf5(mv, q - 1u);
 			}
 			else if (accept_bounds)
 			{
@@ -318,29 +518,51 @@ wide_ryu_nearest_even(
 
 	::std::uint_least32_t removed{};
 	::std::uint_least8_t last_removed_digit{};
-	while (vp / 10u > vm / 10u)
+	while (vm <= vr && vr <= vp && (vp - vm) >= UINT64_C(100000000)) [[unlikely]]
 	{
-		vm_is_trailing_zeros &=
-			vm % 10u == 0u;
-		vr_is_trailing_zeros &=
-			last_removed_digit == 0u;
-		last_removed_digit =
-			static_cast<::std::uint_least8_t>(vr % 10u);
-		vr /= 10u;
-		vp /= 10u;
-		vm /= 10u;
-		++removed;
+		auto const [qm, rm]{::fast_io::details::wide_ryu_divmod1e8_u128(vm)};
+		auto const [qr, rr]{::fast_io::details::wide_ryu_divmod1e8_u128(vr)};
+		auto const [qp, rp]{::fast_io::details::wide_ryu_divmod1e8_u128(vp)};
+		(void)rp;
+		vm_is_trailing_zeros &= (rm == 0u);
+		vr_is_trailing_zeros &= (last_removed_digit == 0u) && ((rr % 10000000u) == 0u);
+		last_removed_digit = static_cast<::std::uint_least8_t>(rr / 10000000u);
+		vm = qm;
+		vr = qr;
+		vp = qp;
+		removed += 8u;
 	}
-	if (vm_is_trailing_zeros)
+	if (vm <= vr && vr <= vp && (vp - vm) < UINT64_C(100000000)) [[likely]]
 	{
-		/*
-		If the accepted lower endpoint remains a multiple of ten, equality
-		survives another digit deletion even though the strict quotient test has
-		converged.  Repeating until its first nonzero digit is both necessary and
-		sufficient; an open endpoint never enters this branch.
-		*/
-		while (vm % 10u == 0u)
+		auto d_r{static_cast<::std::uint_least64_t>(vr - vm)};
+		auto d_p{static_cast<::std::uint_least64_t>(vp - vm)};
+		while (d_p != 0u)
 		{
+			auto const [qm, rm]{::fast_io::details::wide_ryu_divmod10_u128(vm)};
+			auto const vp_sum{rm + d_p};
+			if (vp_sum < 10u)
+			{
+				break;
+			}
+			vm_is_trailing_zeros &= (rm == 0u);
+			vr_is_trailing_zeros &= (last_removed_digit == 0u);
+			auto const vr_sum{rm + d_r};
+			auto const q_dr{vr_sum / 10u};
+			last_removed_digit = static_cast<::std::uint_least8_t>(vr_sum - q_dr * 10u);
+			vm = qm;
+			d_r = q_dr;
+			d_p = vp_sum / 10u;
+			++removed;
+		}
+		vr = vm + d_r;
+		vp = vm + d_p;
+	}
+	else
+	{
+		while (vp / 10u > vm / 10u)
+		{
+			vm_is_trailing_zeros &=
+				vm % 10u == 0u;
 			vr_is_trailing_zeros &=
 				last_removed_digit == 0u;
 			last_removed_digit =
@@ -348,6 +570,36 @@ wide_ryu_nearest_even(
 			vr /= 10u;
 			vp /= 10u;
 			vm /= 10u;
+			++removed;
+		}
+	}
+	if (vm_is_trailing_zeros) [[unlikely]]
+	{
+		/*
+		If the accepted lower endpoint remains a multiple of ten, equality
+		survives another digit deletion even though the strict quotient test has
+		converged.  Repeating until its first nonzero digit is both necessary and
+		sufficient; an open endpoint never enters this branch.
+		*/
+		for (;;)
+		{
+			if ((static_cast<::std::uint_least64_t>(vm) & 1u) != 0u)
+			{
+				break;
+			}
+			auto const [qm, rm]{::fast_io::details::wide_ryu_divmod10_u128(vm)};
+			if (rm != 0u)
+			{
+				break;
+			}
+			auto const [qr, rr]{::fast_io::details::wide_ryu_divmod10_u128(vr)};
+			vr_is_trailing_zeros &=
+				last_removed_digit == 0u;
+			last_removed_digit =
+				static_cast<::std::uint_least8_t>(rr);
+			vr = qr;
+			vp /= 10u;
+			vm = qm;
 			++removed;
 		}
 	}
@@ -364,9 +616,9 @@ wide_ryu_nearest_even(
 	}
 	auto const output{
 		vr + static_cast<__uint128_t>(
-			(vr == vm &&
-			 (!accept_bounds || !vm_is_trailing_zeros)) ||
-			5u <= last_removed_digit)};
+				 (vr == vm &&
+				  (!accept_bounds || !vm_is_trailing_zeros)) ||
+				 5u <= last_removed_digit)};
 	return {
 		output,
 		static_cast<::std::int_least32_t>(
@@ -388,7 +640,7 @@ state from increasing nearest-even register pressure or binary size.
 Write the positive target as x=m*2^b and measure every endpoint in quarter-ulp
 units 2^(b-2), so X=4m.  The six nearest policies have the exact interval
 
-    [or ( X-(1+s), X+2 )or],                                  (3)
+	[or ( X-(1+s), X+2 )or],                                  (3)
 
 where s=1 except at a normal power of two.  At that boundary the predecessor
 comes from the lower binade and is one half-ulp below x, hence its midpoint is
@@ -398,7 +650,7 @@ independently by the requested tie policy.
 For a directed policy let `right_closed` mean that parsing rounds values below
 x upward to x.  Its interval is
 
-    (X-d, X]  if right_closed,     [X, X+4) otherwise,         (4)
+	(X-d, X]  if right_closed,     [X, X+4) otherwise,         (4)
 
 where d=2 at a normal power of two and d=4 elsewhere.  Equations (3) and (4)
 are exactly the dyadic intervals constructed by wide_shortest_make_interval;
@@ -408,14 +660,14 @@ After cached-power scaling, suppose an endpoint y has floor F and `exact`
 states whether y=F.  The integer decimal coefficients admitted at that scale
 are the inclusive interval
 
-    L = F_lower + (!lower_exact || !lower_closed),
-    U = F_upper - ( upper_exact && !upper_closed).             (5)
+	L = F_lower + (!lower_exact || !lower_closed),
+	U = F_upper - ( upper_exact && !upper_closed).             (5)
 
 Equation (5) handles all four combinations of open/closed and
 integral/nonintegral endpoints without an endpoint-specific removal loop.
 Moving to the next coarser decimal grid replaces [L,U] by
 
-    [ceil(L/10), floor(U/10)].                                 (6)
+	[ceil(L/10), floor(U/10)].                                 (6)
 
 If (6) is nonempty, let y be an admitted point on that coarser grid.  On the
 current grid y has a coefficient divisible by ten.  Monotonicity of the
@@ -549,21 +801,21 @@ wide_ryu_directed_round_up(bool negative) noexcept
 {
 	if constexpr (
 		rounding ==
-			::fast_io::manipulators::floating_rounding::
-				toward_plus_infinity)
+		::fast_io::manipulators::floating_rounding::
+			toward_plus_infinity)
 	{
 		return !negative;
 	}
 	else if constexpr (
 		rounding ==
-			::fast_io::manipulators::floating_rounding::
-				toward_minus_infinity)
+		::fast_io::manipulators::floating_rounding::
+			toward_minus_infinity)
 	{
 		return negative;
 	}
 	else if constexpr (
 		rounding ==
-			::fast_io::manipulators::floating_rounding::away_from_zero)
+		::fast_io::manipulators::floating_rounding::away_from_zero)
 	{
 		return true;
 	}
@@ -621,7 +873,7 @@ template <::fast_io::manipulators::floating_rounding rounding>
 }
 
 template <typename flt,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 	requires(
 		(iec559_traits<flt>::mbits == 63u ||
 		 iec559_traits<flt>::mbits == 112u) &&
@@ -663,14 +915,14 @@ wide_ryu_policy(
 	{
 		m2 |= static_cast<__uint128_t>(1u) << trait::mbits;
 		e2 = static_cast<::std::int_least32_t>(
-			binary_exponent) -
-			bias - static_cast<::std::int_least32_t>(trait::mbits) -
-			2;
+				 binary_exponent) -
+			 bias - static_cast<::std::int_least32_t>(trait::mbits) -
+			 2;
 	}
 	else
 	{
 		e2 = 1 - bias -
-			static_cast<::std::int_least32_t>(trait::mbits) - 2;
+			 static_cast<::std::int_least32_t>(trait::mbits) - 2;
 	}
 
 	auto const target_numerator{m2 << 2u};
@@ -727,6 +979,28 @@ wide_ryu_policy(
 	__uint128_t lower_floor{};
 	__uint128_t target_floor{};
 	__uint128_t upper_floor{};
+	auto const lower_delta{static_cast<unsigned>(target_numerator - lower_numerator)};
+	auto const upper_delta{static_cast<unsigned>(upper_numerator - target_numerator)};
+	auto const scale_policy_interval{[&](::std::uint_least64_t const *power, ::std::int_least32_t shift) noexcept {
+		if constexpr (trait::mbits == 63u)
+		{
+			auto const scaled{::fast_io::details::wide_ryu_x87_scale_deltas(
+				static_cast<::std::uint_least64_t>(m2), power,
+				static_cast<unsigned>(shift), lower_delta, upper_delta)};
+			lower_floor = scaled.lower;
+			target_floor = scaled.center;
+			upper_floor = scaled.upper;
+		}
+		else
+		{
+			auto const scaled{::fast_io::details::wide_ryu_f128_scale_deltas(
+				target_numerator, power,
+				static_cast<unsigned>(shift), lower_delta, upper_delta)};
+			lower_floor = scaled.lower;
+			target_floor = scaled.center;
+			upper_floor = scaled.upper;
+		}
+	}};
 	::std::int_least32_t e10{};
 	::std::uint_least32_t divisibility_power{};
 	bool scale_uses_power5{};
@@ -743,12 +1017,7 @@ wide_ryu_policy(
 			-e2 + static_cast<::std::int_least32_t>(q) + k};
 		::std::uint_least64_t power[4];
 		generic_computeInvPow5(q, power);
-		lower_floor =
-			mulShift(lower_numerator, power, shift);
-		target_floor =
-			mulShift(target_numerator, power, shift);
-		upper_floor =
-			mulShift(upper_numerator, power, shift);
+		scale_policy_interval(power, shift);
 		divisibility_power = q;
 		scale_uses_power5 = true;
 	}
@@ -760,47 +1029,41 @@ wide_ryu_policy(
 		e10 = static_cast<::std::int_least32_t>(q) + e2;
 		auto const i{
 			-e2 - static_cast<::std::int_least32_t>(q)};
-			auto const k{
-				static_cast<::std::int_least32_t>(
-					pow5bits(static_cast<::std::uint_least32_t>(i))) -
-				float_128_pow5_bitcount};
+		auto const k{
+			static_cast<::std::int_least32_t>(
+				pow5bits(static_cast<::std::uint_least32_t>(i))) -
+			float_128_pow5_bitcount};
 		auto const shift{
 			static_cast<::std::int_least32_t>(q) - k};
 		::std::uint_least64_t power[4];
 		generic_computePow5(
 			static_cast<::std::uint_least32_t>(i), power);
-		lower_floor =
-			mulShift(lower_numerator, power, shift);
-		target_floor =
-			mulShift(target_numerator, power, shift);
-		upper_floor =
-			mulShift(upper_numerator, power, shift);
+		scale_policy_interval(power, shift);
 		divisibility_power = q;
 	}
 
 	auto const scaled_integer =
-		[=](__uint128_t numerator) noexcept
-	{
-		if (scale_uses_power5)
-		{
+		[=](__uint128_t numerator) noexcept {
+			if (scale_uses_power5)
+			{
+				/*
+				n*2^e2/10^q = n*2^(e2-q)/5^q and e2>=q.
+				The remaining denominator is exactly 5^q.  A nonzero u128
+				cannot contain 5^q for q>floor(log_5(2^128))=55.
+				*/
+				return divisibility_power <= 55u &&
+					   multipleOfPowerOf5(
+						   numerator, divisibility_power);
+			}
 			/*
-			n*2^e2/10^q = n*2^(e2-q)/5^q and e2>=q.
-			The remaining denominator is exactly 5^q.  A nonzero u128
-			cannot contain 5^q for q>floor(log_5(2^128))=55.
+			n*5^(-e2-q)/2^q has the odd factor entirely in the numerator,
+			so integrality is exactly divisibility by 2^q.  No nonzero u128
+			is divisible by 2^128.
 			*/
-			return divisibility_power <= 55u &&
-				multipleOfPowerOf5(
-					numerator, divisibility_power);
-		}
-		/*
-		n*5^(-e2-q)/2^q has the odd factor entirely in the numerator,
-		so integrality is exactly divisibility by 2^q.  No nonzero u128
-		is divisible by 2^128.
-		*/
-		return divisibility_power < 128u &&
-			multipleOfPowerOf2(
-				numerator, divisibility_power);
-	};
+			return divisibility_power < 128u &&
+				   multipleOfPowerOf2(
+					   numerator, divisibility_power);
+		};
 	auto const lower_exact{scaled_integer(lower_numerator)};
 	auto const target_exact{scaled_integer(target_numerator)};
 	auto const upper_exact{scaled_integer(upper_numerator)};
@@ -824,65 +1087,79 @@ wide_ryu_policy(
 	::std::uint_least32_t removed{};
 	::std::uint_least8_t guard{};
 	bool sticky{!target_exact};
-	for (;;)
+	while (lower <= target_floor && target_floor <= upper &&
+		   (upper - lower) >= UINT64_C(100000000) &&
+		   target_floor >= UINT64_C(1000000000)) [[unlikely]]
 	{
-		/*
-		Significant-digit minimality is not decimal-grid coarseness
-		------------------------------------------------------------
-
-		Let the current grid spacing be h and write x/h=t.  Once
-		floor(t)<10, moving to spacing 10h cannot reduce the number of
-		significant digits of a nonzero result below one.  More importantly,
-		blindly accepting that coarser grid can change the canonical closest
-		one-digit result.
-
-		This is observable at the positive binary128 minimum subnormal under
-		toward-minus-infinity.  Its parsing interval is
-
-		    [x,2x),  x = 2^-16494 = 6.475...e-4966.
-
-		On the h=1e-4966 grid, 7h is the closest admitted one-digit decimal.
-		The 10h grid is also nonempty and contains 10h=1e-4965, but that
-		decimal still has one significant digit after normalization and is
-		farther from x.  The old loop therefore returned 1e-4965 at run time
-		while the exact constant-evaluation path correctly returned 7e-4966.
-
-		The following stop is complete, not special-case arithmetic.  If a
-		nonzero point y on the 10h grid belongs to the monotone parsing
-		interval containing x, the current-grid point z nearest x on the same
-		side satisfies x <= z <= y or y <= z <= x, hence z belongs as well.
-		When floor(t)<10, z has one decimal digit, except z=10h, which
-		normalizes to exactly the same one-digit value as y.  Thus the finer
-		grid always supplies a closer one-digit candidate or the identical
-		candidate; no coarser grid can improve significant-digit count or the
-		canonical distance/tie ordering.  Stopping here restores the proven
-		equivalence with wide_shortest_from_window and the full exact backend.
-		*/
-		if (target_floor < 10u)
+		auto const [q_low, r_low]{::fast_io::details::wide_ryu_divmod1e8_u128(lower)};
+		auto const [q_tgt, r_tgt]{::fast_io::details::wide_ryu_divmod1e8_u128(target_floor)};
+		auto const [q_up, r_up]{::fast_io::details::wide_ryu_divmod1e8_u128(upper)};
+		(void)r_up;
+		sticky |= (guard != 0u) || ((r_tgt % 10000000u) != 0u);
+		guard = static_cast<::std::uint_least8_t>(r_tgt / 10000000u);
+		lower = q_low + static_cast<__uint128_t>(r_low != 0u);
+		target_floor = q_tgt;
+		upper = q_up;
+		removed += 8u;
+	}
+	auto base_anchor{lower < target_floor ? lower : target_floor};
+	if (lower <= upper && (upper - base_anchor) < UINT64_C(100000000)) [[likely]]
+	{
+		auto d_low{static_cast<::std::uint_least64_t>(lower - base_anchor)};
+		auto d_tgt{static_cast<::std::uint_least64_t>(target_floor - base_anchor)};
+		auto d_up{static_cast<::std::uint_least64_t>(upper - base_anchor)};
+		for (;;)
 		{
-			break;
+			if ((base_anchor >> 64u) == 0u &&
+				static_cast<::std::uint_least64_t>(base_anchor) + d_tgt < 10u)
+			{
+				break;
+			}
+			auto const [qb, rb]{::fast_io::details::wide_ryu_divmod10_u128(base_anchor)};
+			auto const next_d_low{(rb + d_low + 9u) / 10u};
+			auto const next_d_up{(rb + d_up) / 10u};
+			if (next_d_up < next_d_low)
+			{
+				break;
+			}
+			sticky |= guard != 0u;
+			auto const tgt_sum{rb + d_tgt};
+			auto const next_d_tgt{tgt_sum / 10u};
+			guard = static_cast<::std::uint_least8_t>(tgt_sum - next_d_tgt * 10u);
+			base_anchor = qb;
+			d_low = next_d_low;
+			d_tgt = next_d_tgt;
+			d_up = next_d_up;
+			++removed;
 		}
-		auto const next_lower{
-			lower / 10u +
-			static_cast<__uint128_t>(lower % 10u != 0u)};
-		auto const next_upper{upper / 10u};
-		if (next_upper < next_lower)
+		lower = base_anchor + d_low;
+		target_floor = base_anchor + d_tgt;
+		upper = base_anchor + d_up;
+	}
+	else
+	{
+		for (;;)
 		{
-			break;
+			if (target_floor < 10u)
+			{
+				break;
+			}
+			auto const next_lower{
+				lower / 10u +
+				static_cast<__uint128_t>(lower % 10u != 0u)};
+			auto const next_upper{upper / 10u};
+			if (next_upper < next_lower)
+			{
+				break;
+			}
+			sticky |= guard != 0u;
+			guard = static_cast<::std::uint_least8_t>(
+				target_floor % 10u);
+			target_floor /= 10u;
+			lower = next_lower;
+			upper = next_upper;
+			++removed;
 		}
-		/*
-		The old guard becomes lower-order discarded information before the
-		next more-significant digit becomes the new guard.  Therefore sticky
-		is true exactly when any digit after the new guard, including a
-		nonintegral cache-scale tail, is nonzero.
-		*/
-		sticky |= guard != 0u;
-		guard = static_cast<::std::uint_least8_t>(
-			target_floor % 10u);
-		target_floor /= 10u;
-		lower = next_lower;
-		upper = next_upper;
-		++removed;
 	}
 
 	bool prefer_upper{};
@@ -919,10 +1196,9 @@ wide_ryu_policy(
 	auto const alternate{
 		prefer_upper ? lower_candidate : upper_candidate};
 	auto const in_interval =
-		[=](__uint128_t candidate) noexcept
-	{
-		return lower <= candidate && candidate <= upper;
-	};
+		[=](__uint128_t candidate) noexcept {
+			return lower <= candidate && candidate <= upper;
+		};
 	__uint128_t output{};
 	if (in_interval(preferred))
 	{
@@ -942,9 +1218,24 @@ wide_ryu_policy(
 		*/
 		return {};
 	}
-	while (output && output % 10u == 0u)
+	while (output && (static_cast<::std::uint_least64_t>(output) & 1u) == 0u)
 	{
-		output /= 10u;
+		if ((static_cast<::std::uint_least64_t>(output) & 0xffu) == 0u) [[unlikely]]
+		{
+			auto const [q8, r8]{::fast_io::details::wide_ryu_divmod1e8_u128(output)};
+			if (r8 == 0u)
+			{
+				output = q8;
+				e10 += 8;
+				continue;
+			}
+		}
+		auto const [q1, r1]{::fast_io::details::wide_ryu_divmod10_u128(output)};
+		if (r1 != 0u)
+		{
+			break;
+		}
+		output = q1;
 		++e10;
 	}
 	return {

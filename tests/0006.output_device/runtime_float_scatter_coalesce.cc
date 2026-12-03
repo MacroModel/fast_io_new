@@ -35,14 +35,14 @@ inline void write_all_overflow_define(direct_sink sink, char const *first,
 	sink.state->output.append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	direct_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	direct_sink sink, ::fast_io::io_scatter_t const *scatters,
 	std::size_t count)
 {
 	++sink.state->scatter_calls;
 	for (std::size_t index{}; index != count; ++index)
 	{
-		sink.state->output.append(scatters[index].base, scatters[index].len);
+		sink.state->output.append(static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -161,14 +161,14 @@ inline void write_all_overflow_define(buffered_sink sink, char const *first,
 	sink.state->current += last - first;
 }
 
-inline void scatter_write_all_overflow_define(
-	buffered_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	buffered_sink sink, ::fast_io::io_scatter_t const *scatters,
 	std::size_t count)
 {
 	++sink.state->scatter_calls;
 	for (std::size_t index{}; index != count; ++index)
 	{
-		std::copy_n(scatters[index].base, scatters[index].len,
+		std::copy_n(static_cast<char const *>(scatters[index].base), scatters[index].len,
 					sink.state->current);
 		sink.state->current += scatters[index].len;
 	}

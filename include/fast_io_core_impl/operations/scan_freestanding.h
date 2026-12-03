@@ -71,7 +71,7 @@ template <typename input, typename char_type, typename T>
 concept input_contiguous_scannable =
 	::std::integral<char_type> &&
 	(::fast_io::contiguous_scannable<char_type, T> ||
-	 ::fast_io::contiguous_padding_scannable_protocol<char_type, T>);
+	 ::fast_io::terminal_contiguous_padding_scannable<char_type, T>);
 
 /// @brief Invokes the strongest contiguous scanning protocol jointly supported by the input and scanner.
 /// @details Let S=[first,last), and, when available, P=`contiguous_range_padding_size(in)`.  The padded branch receives
@@ -105,18 +105,9 @@ inline constexpr ::fast_io::parse_result<char_type const *> scan_contiguous_invo
 			static_cast<input_type const &>(in))};
 		if (padding != 0u) [[likely]]
 		{
-			if constexpr (::fast_io::contiguous_padding_scannable_define<char_type, T>)
-			{
-				return scan_contiguous_padding_define(
-					io_reserve_type<char_type, scanner_type>, first, last,
-					padding, arg);
-			}
-			else
-			{
-				return scan_contiguous_define(
-					io_reserve_type<char_type, scanner_type>, first, last,
-					padding, arg);
-			}
+			return scan_contiguous_padding_define(
+				io_reserve_type<char_type, scanner_type>, first, last,
+				padding, arg);
 		}
 	}
 	/*
@@ -134,18 +125,9 @@ inline constexpr ::fast_io::parse_result<char_type const *> scan_contiguous_invo
 		// A padding-only scanner has no ordinary four-argument fallback.  A
 		// zero-padding query still invokes its exact protocol, preserving the
 		// provider's terminal semantics without forming a different CPO shape.
-		if constexpr (::fast_io::contiguous_padding_scannable_define<char_type, T>)
-		{
-			return scan_contiguous_padding_define(
-				io_reserve_type<char_type, scanner_type>, first, last,
-				::std::size_t{}, arg);
-		}
-		else
-		{
-			return scan_contiguous_define(
-				io_reserve_type<char_type, scanner_type>, first, last,
-				::std::size_t{}, arg);
-		}
+		return scan_contiguous_padding_define(
+			io_reserve_type<char_type, scanner_type>, first, last,
+			::std::size_t{}, arg);
 	}
 }
 
@@ -334,7 +316,7 @@ inline constexpr bool scan_buffer_underflow(Input &in) FAST_IO_HERBCEPTIONS_THRO
 	}
 	else
 #endif
-	if constexpr (N != 0 && requires { { ibuffer_underflow_reserve_define(in, N) } -> ::std::same_as<bool>; })
+		if constexpr (N != 0 && requires { { ibuffer_underflow_reserve_define(in, N) } -> ::std::same_as<bool>; })
 	{
 		return ibuffer_underflow_reserve_define(in, N);
 	}
@@ -771,6 +753,11 @@ inline constexpr bool scan_context_current_chunk_fallback(input &in, T &arg) FAS
 /** @brief Publishes one proven terminal prefix, or delegates the original span to the context scanner. */
 template <typename stack_policy, borrowed_terminal_input Input, typename T>
 	requires terminal_prefix_context_scannable<typename Input::input_char_type, T>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
 inline constexpr bool scan_context_terminal_prefix(Input &in, T &target) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const first{ibuffer_curr(in)};
@@ -930,8 +917,8 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 			// Context-only scanners preserve the ordinary stateful path exactly.
 			return ::fast_io::details::scan_context_status_impl<stack_policy>(in, arg);
 		}
-		else if constexpr (::fast_io::contiguous_padding_scannable_protocol<char_type, T> &&
-					   !::fast_io::contiguous_scannable<char_type, T>)
+		else if constexpr (::fast_io::terminal_contiguous_padding_scannable<char_type, T> &&
+						   !::fast_io::contiguous_scannable<char_type, T>)
 		{
 			// A padding-only scanner is terminal by construction: there is no
 			// refill-safe ordinary CPO to use on a live chunk.  Require the same
@@ -998,9 +985,9 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 	requires ::fast_io::details::
 		scan_terminal_padding_dispatch_available<input, T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
+	[[__gnu__::__always_inline__]]
 #endif
-[[nodiscard]] inline constexpr bool scan_single_impl(input &in, T &arg) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr bool scan_single_impl(input &in, T &arg) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// Precise staging may be reached only after the direct current-chunk test fails (or unconditionally under ASan).
 	// Carrying the policy in this caller's identity prevents inlining that policy-dependent branch into an otherwise
@@ -1201,8 +1188,8 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 			}
 			return ::fast_io::details::scan_context_status_impl<stack_policy>(in, arg);
 		}
-		else if constexpr (::fast_io::contiguous_padding_scannable_protocol<char_type, T> &&
-					   !::fast_io::contiguous_scannable<char_type, T>)
+		else if constexpr (::fast_io::terminal_contiguous_padding_scannable<char_type, T> &&
+						   !::fast_io::contiguous_scannable<char_type, T>)
 		{
 			// Padding-only scanners are terminal by construction.  This overload
 			// is selected when the input exposes a padding range, so route it
@@ -1671,6 +1658,247 @@ template <::std::size_t processed, typename stack_policy, scan_proxy_fallback_tr
 		in, targets, ::std::make_index_sequence<sizeof...(Args) - processed>{});
 }
 
+template <::std::size_t offset, typename stack_policy, typename input, typename tuple_type, ::std::size_t... indices>
+inline constexpr bool scan_controls_scalar_suffix_tuple_impl(
+	input &in, tuple_type &targets, ::std::index_sequence<indices...>) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return (::fast_io::details::scan_single_impl<stack_policy>(
+				in, ::fast_io::containers::get<offset + indices>(targets)) &&
+			...);
+}
+
+template <::std::size_t offset, typename stack_policy, typename input, typename... Args>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr bool scan_controls_scalar_suffix_outlined(input &in, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	static_assert(offset < sizeof...(Args));
+	auto targets{::fast_io::containers::forward_as_tuple(args...)};
+	return ::fast_io::details::decay::scan_controls_scalar_suffix_tuple_impl<offset, stack_policy>(
+		in, targets, ::std::make_index_sequence<sizeof...(Args) - offset>{});
+}
+
+template <typename input, typename U>
+inline constexpr bool scan_terminal_register_step_eligible_v = []() consteval noexcept -> bool {
+	using char_type = typename input::input_char_type;
+	if constexpr (!::fast_io::borrowed_terminal_input<input> ||
+				  ::fast_io::details::scan_terminal_padding_dispatch_available<input, U>)
+	{
+		return false;
+	}
+	else
+	{
+		return ::fast_io::terminal_prefix_context_scannable<char_type, U> ||
+			   (::fast_io::terminal_contiguous_context_scannable<char_type, U> &&
+				::fast_io::contiguous_scanner_result_in_range<char_type, U>) ||
+			   (::fast_io::precise_reserve_scannable<char_type, U> &&
+				!::fast_io::context_scannable<char_type, U> &&
+				!::fast_io::contiguous_scannable<char_type, U>);
+	}
+}();
+
+template <typename input, typename U>
+inline constexpr bool scan_chunk_register_step_eligible_v = []() consteval noexcept -> bool {
+	using char_type = typename input::input_char_type;
+	if constexpr (::fast_io::borrowed_terminal_input<input>)
+	{
+		return false;
+	}
+	else
+	{
+		return (::fast_io::current_chunk_context_scannable<char_type, U> &&
+				::fast_io::current_chunk_context_scanner_result_in_range<char_type, U>) ||
+			   (::fast_io::precise_reserve_scannable<char_type, U> &&
+				!::fast_io::context_scannable<char_type, U>);
+	}
+}();
+
+enum class scan_register_step_action : unsigned char
+{
+	ok_continue,
+	eof_stop,
+	delegate_suffix
+};
+
+template <bool terminal_mode, typename char_type, typename input, typename current_pointer, typename Target>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr scan_register_step_action
+scan_register_step_one(
+	input &in, current_pointer const initial, char_type const *const first_base,
+	char_type const *&curr, char_type const *const last, Target &item) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using scanner_type = ::std::remove_cvref_t<Target>;
+	if constexpr (terminal_mode)
+	{
+		if constexpr (::fast_io::terminal_prefix_context_scannable<char_type, Target>)
+		{
+			if (curr != last) [[likely]]
+			{
+				if (auto const *const next{scan_context_try_terminal_define(
+						::fast_io::io_reserve_type<char_type, scanner_type>, curr, last, item)}) [[likely]]
+				{
+					curr = next;
+					return scan_register_step_action::ok_continue;
+				}
+			}
+			ibuffer_set_curr(in, initial + (curr - first_base));
+			return scan_register_step_action::delegate_suffix;
+		}
+		else if constexpr (::fast_io::terminal_contiguous_context_scannable<char_type, Target>)
+		{
+			auto const [next, ec]{scan_contiguous_define(
+				::fast_io::io_reserve_type<char_type, scanner_type>, curr, last, item)};
+			if (ec == ::fast_io::parse_code::ok) [[likely]]
+			{
+				curr = next;
+				return scan_register_step_action::ok_continue;
+			}
+			ibuffer_set_curr(in, initial + (next - first_base));
+			if (ec == ::fast_io::parse_code::end_of_file)
+			{
+				return scan_register_step_action::eof_stop;
+			}
+			::fast_io::details::raise_scan_error(ec);
+		}
+		else
+		{
+			constexpr ::std::size_t sz{
+				scan_precise_reserve_size(::fast_io::io_reserve_type<char_type, scanner_type>)};
+			if (static_cast<::std::size_t>(last - curr) >= sz) [[likely]]
+			{
+				if constexpr (::fast_io::precise_reserve_scannable_no_error<char_type, scanner_type>)
+				{
+					scan_precise_reserve_define(::fast_io::io_reserve_type<char_type, scanner_type>, curr, item);
+					curr += sz;
+					return scan_register_step_action::ok_continue;
+				}
+				else
+				{
+					auto const ec{
+						scan_precise_reserve_define(::fast_io::io_reserve_type<char_type, scanner_type>, curr, item)};
+					curr += sz;
+					if (ec == ::fast_io::parse_code::ok) [[likely]]
+					{
+						return scan_register_step_action::ok_continue;
+					}
+					ibuffer_set_curr(in, initial + (curr - first_base));
+					if (ec == ::fast_io::parse_code::end_of_file)
+					{
+						return scan_register_step_action::eof_stop;
+					}
+					::fast_io::details::raise_scan_error(ec);
+				}
+			}
+			ibuffer_set_curr(in, initial + (curr - first_base));
+			return scan_register_step_action::delegate_suffix;
+		}
+	}
+	else
+	{
+		if constexpr (::fast_io::current_chunk_context_scannable<char_type, Target> &&
+					  ::fast_io::current_chunk_context_scanner_result_in_range<char_type, Target>)
+		{
+			auto const [next, ec]{scan_context_current_chunk_define(
+				::fast_io::io_reserve_type<char_type, scanner_type>, curr, last, item)};
+			if (ec == ::fast_io::parse_code::ok) [[likely]]
+			{
+				if (next == last) [[unlikely]]
+				{
+					ibuffer_set_curr(in, initial + (curr - first_base));
+					::fast_io::details::raise_scan_error(::fast_io::parse_code::invalid);
+				}
+				curr = next;
+				return scan_register_step_action::ok_continue;
+			}
+			if (ec == ::fast_io::parse_code::partial) [[likely]]
+			{
+				if (next != curr) [[unlikely]]
+				{
+					ibuffer_set_curr(in, initial + (curr - first_base));
+					::fast_io::details::raise_scan_error(::fast_io::parse_code::invalid);
+				}
+				ibuffer_set_curr(in, initial + (curr - first_base));
+				return scan_register_step_action::delegate_suffix;
+			}
+			if (next == last || ec == ::fast_io::parse_code::end_of_file) [[unlikely]]
+			{
+				ibuffer_set_curr(in, initial + (curr - first_base));
+				::fast_io::details::raise_scan_error(::fast_io::parse_code::invalid);
+			}
+			ibuffer_set_curr(in, initial + (next - first_base));
+			::fast_io::details::raise_scan_error(ec);
+		}
+		else
+		{
+			constexpr ::std::size_t sz{
+				scan_precise_reserve_size(::fast_io::io_reserve_type<char_type, scanner_type>)};
+			if (static_cast<::std::size_t>(last - curr) > sz) [[likely]]
+			{
+				if constexpr (::fast_io::precise_reserve_scannable_no_error<char_type, scanner_type>)
+				{
+					scan_precise_reserve_define(::fast_io::io_reserve_type<char_type, scanner_type>, curr, item);
+					curr += sz;
+					return scan_register_step_action::ok_continue;
+				}
+				else
+				{
+					auto const ec{
+						scan_precise_reserve_define(::fast_io::io_reserve_type<char_type, scanner_type>, curr, item)};
+					curr += sz;
+					if (ec == ::fast_io::parse_code::ok) [[likely]]
+					{
+						return scan_register_step_action::ok_continue;
+					}
+					ibuffer_set_curr(in, initial + (curr - first_base));
+					if (ec == ::fast_io::parse_code::end_of_file)
+					{
+						return scan_register_step_action::eof_stop;
+					}
+					::fast_io::details::raise_scan_error(ec);
+				}
+			}
+			ibuffer_set_curr(in, initial + (curr - first_base));
+			return scan_register_step_action::delegate_suffix;
+		}
+	}
+}
+
+template <bool terminal_mode, ::std::size_t idx, typename stack_policy, typename char_type,
+		  typename input, typename current_pointer, typename tuple_type, typename... AllArgs>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool
+scan_register_pack_loop(
+	input &in, current_pointer const initial, char_type const *const first_base,
+	char_type const *&curr, char_type const *const last,
+	tuple_type &targets, AllArgs &...all_args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const act{::fast_io::details::decay::scan_register_step_one<terminal_mode, char_type>(
+		in, initial, first_base, curr, last, ::fast_io::containers::get<idx>(targets))};
+	if (act != scan_register_step_action::ok_continue) [[unlikely]]
+	{
+		if (act == scan_register_step_action::eof_stop)
+		{
+			return false;
+		}
+		return ::fast_io::details::decay::scan_controls_scalar_suffix_outlined<idx, stack_policy>(
+			in, all_args...);
+	}
+	if constexpr (idx + 1u == sizeof...(AllArgs))
+	{
+		ibuffer_set_curr(in, initial + (curr - first_base));
+		return true;
+	}
+	else
+	{
+		return ::fast_io::details::decay::scan_register_pack_loop<terminal_mode, idx + 1u, stack_policy, char_type>(
+			in, initial, first_base, curr, last, targets, all_args...);
+	}
+}
+
 template <typename stack_policy, scan_proxy_fallback_transport transport, typename input>
 [[nodiscard]] inline constexpr bool scan_controls_impl(input &) noexcept
 {
@@ -1679,7 +1907,12 @@ template <typename stack_policy, scan_proxy_fallback_transport transport, typena
 
 template <typename stack_policy, scan_proxy_fallback_transport transport,
 		  typename input, typename T, typename... Args>
-[[nodiscard]] inline constexpr bool scan_controls_impl(input &in, T &t, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	[[nodiscard]] inline constexpr bool scan_controls_impl(input &in, T &t, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::details::asan_state::current == ::fast_io::details::asan_state::activate)
 	{
@@ -1749,6 +1982,42 @@ template <typename stack_policy, scan_proxy_fallback_transport transport,
 			return ::fast_io::details::decay::scan_controls_scalar_fallback_select<
 				transport, stack_policy>(in, t, args...);
 		}
+		else if constexpr (sizeof...(Args) >= 1u && sizeof...(Args) + 1u <= 16u &&
+						   (::fast_io::details::decay::scan_terminal_register_step_eligible_v<input, T> &&
+							(::fast_io::details::decay::scan_terminal_register_step_eligible_v<input, Args> && ...)))
+		{
+			auto const initial{ibuffer_curr(in)};
+			auto const last_ptr{ibuffer_end(in)};
+			if (initial == last_ptr) [[unlikely]]
+			{
+				return ::fast_io::details::decay::scan_controls_scalar_suffix_outlined<0u, stack_policy>(
+					in, t, args...);
+			}
+			char_type const *const first_base{static_cast<char_type const *>(initial)};
+			char_type const *curr{first_base};
+			char_type const *const last{static_cast<char_type const *>(last_ptr)};
+			auto targets{::fast_io::containers::forward_as_tuple(t, args...)};
+			return ::fast_io::details::decay::scan_register_pack_loop<true, 0u, stack_policy, char_type>(
+				in, initial, first_base, curr, last, targets, t, args...);
+		}
+		else if constexpr (sizeof...(Args) >= 1u && sizeof...(Args) + 1u <= 16u &&
+						   (::fast_io::details::decay::scan_chunk_register_step_eligible_v<input, T> &&
+							(::fast_io::details::decay::scan_chunk_register_step_eligible_v<input, Args> && ...)))
+		{
+			auto const initial{ibuffer_curr(in)};
+			auto const last_ptr{ibuffer_end(in)};
+			if (initial == last_ptr) [[unlikely]]
+			{
+				return ::fast_io::details::decay::scan_controls_scalar_suffix_outlined<0u, stack_policy>(
+					in, t, args...);
+			}
+			char_type const *const first_base{static_cast<char_type const *>(initial)};
+			char_type const *curr{first_base};
+			char_type const *const last{static_cast<char_type const *>(last_ptr)};
+			auto targets{::fast_io::containers::forward_as_tuple(t, args...)};
+			return ::fast_io::details::decay::scan_register_pack_loop<false, 0u, stack_policy, char_type>(
+				in, initial, first_base, curr, last, targets, t, args...);
+		}
 
 		// Once the leading item is not part of a selected precise run, one linear scalar fold preserves order and
 		// reporting semantics. Re-entering the full batch detector for every remaining suffix was another quadratic
@@ -1783,7 +2052,7 @@ inline consteval bool scan_owned_proxy_individually_eligible_impl()
 		return false;
 	}
 	else if constexpr (sizeof(arg) >
-				   ::fast_io::operations::decay::scan_owned_proxy_max_object_size)
+					   ::fast_io::operations::decay::scan_owned_proxy_max_object_size)
 	{
 		// A type-level ABI override can prove a wider HFA/HVA or target extension direct, but this controller's pack
 		// arithmetic and measured inline budget intentionally remain capped at the common two-word envelope.
@@ -1877,7 +2146,8 @@ inline consteval bool scan_chunked_proxy_pack_eligible_impl()
 	else
 	{
 		return (::fast_io::operations::decay::scan_owned_proxy_individually_eligible<
-			input, Args> && ...);
+					input, Args> &&
+				...);
 	}
 }
 
@@ -1938,7 +2208,8 @@ inline consteval bool scan_owned_proxy_context_pair_available()
 	else
 	{
 		return ((sizeof(Args) <= sizeof(::std::size_t) &&
-				 alignof(Args) <= alignof(::std::size_t)) && ...);
+				 alignof(Args) <= alignof(::std::size_t)) &&
+				...);
 	}
 }
 
@@ -1954,7 +2225,12 @@ inline consteval bool scan_owned_proxy_context_pair_available()
 ///          growth.
 template <typename stack_policy, ::fast_io::details::decay::scan_proxy_fallback_transport transport,
 		  typename input, typename... Args>
-[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_impl(input &instm, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_impl(input &instm, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::decay::defines::has_status_scan_define<input, Args &...>)
 	{
@@ -2004,6 +2280,108 @@ template <typename stack_policy, typename input, typename... Args>
 		::fast_io::details::decay::scan_proxy_fallback_transport::whole_value>(instm, args...);
 }
 
+/// @brief Flattens semantic scan target trees (`scan_pack`, `scan_cond`, admissible `pack`/`cond`, `io_null`)
+///        synchronously before stream/buffer strategy selection.
+/// @details Formal Homomorphism Law:
+///          Let `E` map a target tree to its active runtime sequence of leaf target references:
+///            `E(io_null) = ()`,
+///            `E(scan_pack(t_1, ..., t_k)) = E(t_1) ++ ... ++ E(t_k)`,
+///            `E(scan_cond(p, a, b)) = p ? E(a) : E(b)`,
+///            `E(leaf) = (leaf)`.
+///          Flattening prior to `scan_explicit` / `scan_freestanding_decay_dispatch` preserves the
+///          exact tuple of active leaf targets so `scan_integer_window`, `try_scan_resident_unsigned`,
+///          and `find_continuous_precise_scan_n` observe the complete un-erased leaf run.
+template <typename Continuation>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr decltype(auto) scan_semantic_targets_expand(Continuation &&cont) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return cont();
+}
+
+template <typename Continuation, typename T, typename... Rest>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr decltype(auto)
+	scan_semantic_targets_expand(Continuation &&cont, T &&t, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <typename Continuation, typename PackExpr, ::std::size_t... I, typename... Rest>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr decltype(auto)
+	scan_semantic_targets_expand_pack(Continuation &&cont, PackExpr &&pack_expr,
+									  ::std::index_sequence<I...>, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using node_t = ::std::remove_cvref_t<PackExpr>;
+	static_assert(
+		::fast_io::details::decay::scan_semantic_print_pack_all_members_writable_v<node_t>,
+		"print pack used as a scan target contains a value-copied scalar; use mnp::scan_pack for lvalue targets");
+	return ::fast_io::operations::decay::scan_semantic_targets_expand(
+		cont,
+		::fast_io::containers::get<I>(pack_expr.storage)...,
+		::std::forward<Rest>(rest)...);
+}
+
+template <typename Continuation, typename T, typename... Rest>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr decltype(auto)
+	scan_semantic_targets_expand(Continuation &&cont, T &&t, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::details::decay::scan_semantic_null_v<T>)
+	{
+		return ::fast_io::operations::decay::scan_semantic_targets_expand(
+			cont, ::std::forward<Rest>(rest)...);
+	}
+	else if constexpr (::fast_io::details::decay::scan_semantic_composite_v<T>)
+	{
+		decltype(auto) node{::fast_io::details::decay::scan_semantic_node_ref(::std::forward<T>(t))};
+		using node_t = ::std::remove_cvref_t<decltype(node)>;
+		if constexpr (::fast_io::details::decay::scan_semantic_pack_node_no_parameter_v<node_t>)
+		{
+			return ::fast_io::operations::decay::scan_semantic_targets_expand_pack(
+				cont, node, ::std::make_index_sequence<node_t::size>{}, ::std::forward<Rest>(rest)...);
+		}
+		else
+		{
+			if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_t>)
+			{
+				static_assert(
+					::fast_io::details::decay::scan_semantic_print_member_writable_v<typename node_t::alias_type1> &&
+						::fast_io::details::decay::scan_semantic_print_member_writable_v<typename node_t::alias_type2>,
+					"print cond used as a scan target contains a value-copied scalar; use mnp::scan_cond for lvalue targets");
+			}
+			if (node.pred)
+			{
+				return ::fast_io::operations::decay::scan_semantic_targets_expand(
+					cont, node.t1, ::std::forward<Rest>(rest)...);
+			}
+			return ::fast_io::operations::decay::scan_semantic_targets_expand(
+				cont, node.t2, ::std::forward<Rest>(rest)...);
+		}
+	}
+	else
+	{
+		auto next_cont = [&cont, &t](auto &&...expanded_rest) FAST_IO_HERBCEPTIONS_THROWS -> decltype(auto) {
+			return cont(t, ::std::forward<decltype(expanded_rest)>(expanded_rest)...);
+		};
+		return ::fast_io::operations::decay::scan_semantic_targets_expand(
+			next_cont, ::std::forward<Rest>(rest)...);
+	}
+}
+
 /// @brief Selects input strategy and bounded proxy transport from one stable normalized observer.
 /// @details Public alias/forward temporaries live through this complete call expression. Mutex recursion forwards those
 ///          same normalized expressions without re-running alias or character forwarding, then materializes an
@@ -2017,9 +2395,46 @@ template <typename stack_policy, typename input, typename... Args>
 ///          rebuilding a forwarding-reference graph.
 template <typename stack_policy = ::fast_io::details::default_print_stack_policy,
 		  typename input, typename... Args>
-[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_dispatch(input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_dispatch(input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<input>)
+	if constexpr (sizeof...(Args) == 0u)
+	{
+		if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<input>)
+		{
+			static_assert(
+				::fast_io::operations::decay::defines::has_complete_input_stream_mutex_protocol<input>,
+				"fast_io: an input mutex CPO requires a storable lock/unlock proxy and a type-progressing, "
+				"character-preserving unlocked input reference");
+			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
+				::fast_io::operations::decay::input_stream_mutex_ref_decay(instm)};
+			(void)::fast_io::operations::decay::input_stream_unlocked_ref_decay(instm);
+		}
+		return true;
+	}
+	else if constexpr ((::fast_io::details::decay::scan_semantic_composite_v<Args> || ...))
+	{
+		using char_type = typename input::input_char_type;
+		auto run_expanded = [&instm](auto &&...flat_args) FAST_IO_HERBCEPTIONS_THROWS -> bool {
+			if constexpr (sizeof...(flat_args) == 0u)
+			{
+				return ::fast_io::operations::decay::scan_freestanding_decay_dispatch<stack_policy>(instm);
+			}
+			else
+			{
+				return ::fast_io::operations::decay::scan_freestanding_decay_dispatch<stack_policy>(
+					instm,
+					::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(flat_args))...);
+			}
+		};
+		return ::fast_io::operations::decay::scan_semantic_targets_expand(
+			run_expanded, ::std::forward<Args>(args)...);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<input>)
 	{
 		if constexpr (
 			::fast_io::operations::decay::defines::has_complete_input_stream_mutex_protocol<input>)
@@ -2112,8 +2527,13 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 ///          the owning by-value compatibility boundary remains unambiguous.
 template <typename stack_policy = ::fast_io::details::default_print_stack_policy,
 		  typename input, typename... Args>
-[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_borrowed_input(
-	input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_borrowed_input(
+		input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::decay::scan_freestanding_decay_dispatch<stack_policy>(
 		instm, ::std::forward<Args>(args)...);
@@ -2182,77 +2602,144 @@ namespace fast_io::operations
 
 /** @brief Scans one normalized source and raises EOF if any required field remains unread. */
 template <typename Input, typename... Args>
-inline constexpr void scan_explicit_ref(Input &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11 && \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void scan_explicit_ref(Input &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (::std::same_as<::std::remove_cvref_t<Input>, ::fast_io::basic_ibuffer_view_ref<char>> &&
-				  sizeof...(Args) == 1 && ::std::numeric_limits<unsigned>::digits == 32 &&
-				  (::std::same_as<::std::remove_reference_t<Args>, unsigned> && ...) &&
-				  ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Input>, Args...>)
+	if constexpr (sizeof...(Args) == 0u)
 	{
-		if (!::std::is_constant_evaluated())
+		(void)::fast_io::operations::decay::scan_freestanding_decay_borrowed_input(ref);
+		return;
+	}
+	else if constexpr ((::fast_io::details::decay::scan_semantic_target_argument_v<Args> || ...))
+	{
+		auto run_flat = [&ref](auto &&...flat_args) FAST_IO_HERBCEPTIONS_THROWS -> void {
+			::fast_io::operations::scan_explicit_ref(
+				ref, ::std::forward<decltype(flat_args)>(flat_args)...);
+		};
+		::fast_io::operations::decay::scan_semantic_targets_expand(
+			run_flat, ::std::forward<Args>(args)...);
+		return;
+	}
+	else
+	{
+		if constexpr (::std::same_as<::std::remove_cvref_t<Input>, ::fast_io::basic_ibuffer_view_ref<char>> &&
+					  sizeof...(Args) == 1 && ::std::numeric_limits<unsigned>::digits == 32 &&
+					  (::std::same_as<::std::remove_reference_t<Args>, unsigned> && ...) &&
+					  ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Input>, Args...>)
 		{
-			auto const first{ibuffer_curr(ref)};
-			auto const last{ibuffer_end(ref)};
-			if (first != last && last - first <= 10)
+			if (!::std::is_constant_evaluated())
 			{
-				if (last - first <= 2)
+				auto const first{ibuffer_curr(ref)};
+				auto const last{ibuffer_end(ref)};
+				if (first != last && last - first <= 10)
 				{
-					constexpr unsigned zero{static_cast<unsigned char>(::fast_io::char_literal_v<u8'0', char>)};
-					auto digit = [](char ch) { return static_cast<unsigned>(static_cast<unsigned char>(ch)) - zero; };
-					auto const lead{digit(*first)};
-					if (lead <= 9u)
+					if (last - first <= 2)
 					{
-						auto next{first + 1};
-						if (next == last || digit(*next) > 9u)
+						constexpr unsigned zero{static_cast<unsigned char>(::fast_io::char_literal_v<u8'0', char>)};
+						auto digit = [](char ch) { return static_cast<unsigned>(static_cast<unsigned char>(ch)) - zero; };
+						auto const lead{digit(*first)};
+						if (lead <= 9u)
 						{
-							((args = lead), ...);
-							ibuffer_set_curr(ref, next);
-							return;
-						}
-						if (lead != 0u)
-						{
-							((args = lead * 10u + digit(*next)), ...);
-							ibuffer_set_curr(ref, last);
-							return;
+							auto next{first + 1};
+							if (next == last || digit(*next) > 9u)
+							{
+								((args = lead), ...);
+								ibuffer_set_curr(ref, next);
+								return;
+							}
+							if (lead != 0u)
+							{
+								((args = lead * 10u + digit(*next)), ...);
+								ibuffer_set_curr(ref, last);
+								return;
+							}
 						}
 					}
-				}
-				if (auto const *next{::fast_io::details::io_buffer::scan_small_terminal_unsigned(first, last, args...)};
-					next != nullptr)
-				{
-					ibuffer_set_curr(ref, next);
-					return;
+					if (auto const *next{::fast_io::details::io_buffer::scan_small_terminal_unsigned(first, last, args...)};
+						next != nullptr)
+					{
+						ibuffer_set_curr(ref, next);
+						return;
+					}
 				}
 			}
 		}
-	}
-	using char_type = typename ::std::remove_cvref_t<Input>::input_char_type;
-	if (!::fast_io::operations::decay::scan_freestanding_decay_borrowed_input(
-			ref, ::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(args))...)) [[unlikely]]
-	{
-		::fast_io::details::raise_scan_error(::fast_io::parse_code::end_of_file);
+		using char_type = typename ::std::remove_cvref_t<Input>::input_char_type;
+		if (!::fast_io::operations::decay::scan_freestanding_decay_borrowed_input(
+				ref, ::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(args))...)) [[unlikely]]
+		{
+			::fast_io::details::raise_scan_error(::fast_io::parse_code::end_of_file);
+		}
 	}
 }
 
-/** @brief Normalizes a named input once and preserves partial assignment on a failed scan. */
-template <typename Input, typename... Args>
-inline constexpr void scan_explicit(Input &&input, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+template <typename Ref, typename... Args>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void scan_explicit_normalized_ref_fastpath(Ref &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) ref{::fast_io::operations::input_stream_ref(input)};
-	if constexpr (sizeof...(Args) > 1u &&
-				  ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<decltype(ref)>, Args...> &&
-				  requires { { input_stream_try_scan_define(ref, args...) } noexcept -> ::std::same_as<bool>; })
+	if constexpr (sizeof...(Args) == 0u)
+	{
+		::fast_io::operations::scan_explicit_ref(ref);
+		return;
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<::std::remove_cvref_t<Ref>>)
+	{
+		if constexpr (::fast_io::operations::decay::defines::has_complete_input_stream_mutex_protocol<::std::remove_cvref_t<Ref>>)
+		{
+			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
+				::fast_io::operations::decay::input_stream_mutex_ref_decay(ref)};
+			decltype(auto) unlocked{
+				::fast_io::operations::decay::input_stream_unlocked_ref_decay(ref)};
+			::fast_io::operations::scan_explicit_normalized_ref_fastpath(
+				unlocked, static_cast<Args &&>(args)...);
+			return;
+		}
+		else
+		{
+			::fast_io::operations::scan_explicit_ref(ref, static_cast<Args &&>(args)...);
+			return;
+		}
+	}
+	else if constexpr (sizeof...(Args) > 1u &&
+					   (::fast_io::details::io_buffer::integer_or_scalar_manip_scan_target<Args> && ...) &&
+					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Ref>, ::std::remove_cvref_t<Args>...> &&
+					   requires { { input_stream_try_scan_define(ref, args...) } noexcept -> ::std::same_as<bool>; })
 	{
 		// A declined tuple probe preserves the cursor and every target for ordinary field-by-field parsing.
-		if (!::std::is_constant_evaluated() && input_stream_try_scan_define(ref, args...))
+		if (!::std::is_constant_evaluated() && input_stream_try_scan_define(ref, args...)) [[likely]]
 		{
 			return;
 		}
 	}
+	else if constexpr (sizeof...(Args) > 1u &&
+					   ::fast_io::details::asan_state::current != ::fast_io::details::asan_state::activate &&
+					   ::fast_io::operations::decay::defines::has_ibuffer_basic_operations<::std::remove_cvref_t<Ref>> &&
+					   ::fast_io::operations::decay::defines::has_ibuffer_minimum_size_operations<::std::remove_cvref_t<Ref>> &&
+					   (::fast_io::details::io_buffer::integer_or_scalar_manip_scan_target<Args> && ...) &&
+					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Ref>, ::std::remove_cvref_t<Args>...>)
+	{
+		if constexpr (ibuffer_minimum_size_define(
+						  ::fast_io::io_reserve_type<typename ::std::remove_cvref_t<Ref>::input_char_type,
+													 ::std::remove_cvref_t<Ref>>) >= 24u)
+		{
+			if (!::std::is_constant_evaluated() &&
+				::fast_io::details::io_buffer::try_scan_mixed_integer_window(ref, args...)) [[likely]]
+			{
+				return;
+			}
+		}
+	}
 	else if constexpr (sizeof...(Args) == 1u && ::std::numeric_limits<unsigned>::digits == 32 &&
 					   (::std::same_as<::std::remove_reference_t<Args>, unsigned> && ...) &&
-					   ::fast_io::details::io_buffer::builtin_decimal_window<::std::remove_cvref_t<decltype(ref)>> &&
-					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<decltype(ref)>, Args...>)
+					   ::fast_io::details::io_buffer::builtin_decimal_window<::std::remove_cvref_t<Ref>> &&
+					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Ref>, Args...>)
 	{
 		if (!::std::is_constant_evaluated() && ::fast_io::details::io_buffer::try_scan_resident_unsigned(ref, args...)) [[likely]]
 		{
@@ -2260,8 +2747,8 @@ inline constexpr void scan_explicit(Input &&input, Args &&...args) FAST_IO_HERBC
 		}
 	}
 	else if constexpr (sizeof...(Args) == 1u && (::fast_io::details::io_buffer::bounded_decimal_target<::std::remove_reference_t<Args>> && ...) &&
-					   ::fast_io::details::io_buffer::builtin_decimal_window<::std::remove_cvref_t<decltype(ref)>> &&
-					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<decltype(ref)>, Args...>)
+					   ::fast_io::details::io_buffer::builtin_decimal_window<::std::remove_cvref_t<Ref>> &&
+					   ::fast_io::details::io_buffer::plain_integer_window<::std::remove_cvref_t<Ref>, Args...>)
 	{
 		if (!::std::is_constant_evaluated() && ::fast_io::details::io_buffer::try_scan_resident_integral(ref, args...))
 		{
@@ -2269,6 +2756,31 @@ inline constexpr void scan_explicit(Input &&input, Args &&...args) FAST_IO_HERBC
 		}
 	}
 	::fast_io::operations::scan_explicit_ref(ref, static_cast<Args &&>(args)...);
+}
+
+/** @brief Normalizes a named input once and preserves partial assignment on a failed scan. */
+template <typename Input, typename... Args>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void scan_explicit(Input &&input, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) ref{::fast_io::operations::input_stream_ref(input)};
+	if constexpr ((::fast_io::details::decay::scan_semantic_target_argument_v<Args> || ...))
+	{
+		auto run_flat = [&ref](auto &&...flat_args) FAST_IO_HERBCEPTIONS_THROWS -> void {
+			::fast_io::operations::scan_explicit_normalized_ref_fastpath(
+				ref, ::std::forward<decltype(flat_args)>(flat_args)...);
+		};
+		::fast_io::operations::decay::scan_semantic_targets_expand(
+			run_flat, ::std::forward<Args>(args)...);
+	}
+	else
+	{
+		::fast_io::operations::scan_explicit_normalized_ref_fastpath(ref, static_cast<Args &&>(args)...);
+	}
 }
 
 } // namespace fast_io::operations

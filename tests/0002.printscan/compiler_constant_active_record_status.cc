@@ -42,8 +42,8 @@ print_alias_define(::fast_io::io_alias_t, runtime_suffix &value) noexcept
 }
 
 [[maybe_unused]] inline constexpr ::std::true_type
-print_borrowed_scatter_source(
-	::fast_io::io_reserve_type_t<char, runtime_suffix>) noexcept
+	print_borrowed_scatter_source(
+		::fast_io::io_reserve_type_t<char, runtime_suffix>) noexcept
 {
 	return {};
 }
@@ -179,15 +179,16 @@ output_stream_ref_define(statusless_sink sink) noexcept
 template <typename sink_type>
 	requires(::std::same_as<sink_type, status_sink> ||
 			 ::std::same_as<sink_type, statusless_sink>)
-[[maybe_unused]] inline void scatter_write_all_overflow_define(
+[[maybe_unused]] inline void scatter_write_all_bytes_overflow_define(
 	sink_type sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		assert(len <= sink.state->bytes.size() - sink.state->size);
 		for (::std::size_t offset{}; offset != len; ++offset)
 		{
@@ -209,17 +210,17 @@ using modeled_replacement = ::fast_io::operations::decay::
 // when the run reaches it. These assertions cover the zero, strict-prefix, and complete-prefix boundaries of the
 // position fold without relying on any output strategy selected later.
 static_assert(!::fast_io::details::decay::
-	print_first_n_contains_static_fragment<
-		0u, char, preserved_wrapper, normalized_suffix>::value);
+				  print_first_n_contains_static_fragment<
+					  0u, char, preserved_wrapper, normalized_suffix>::value);
 static_assert(::fast_io::details::decay::
-	print_first_n_contains_static_fragment<
-		1u, char, preserved_wrapper, normalized_suffix>::value);
+				  print_first_n_contains_static_fragment<
+					  1u, char, preserved_wrapper, normalized_suffix>::value);
 static_assert(!::fast_io::details::decay::
-	print_first_n_contains_static_fragment<
-		1u, char, normalized_suffix, preserved_wrapper>::value);
+				  print_first_n_contains_static_fragment<
+					  1u, char, normalized_suffix, preserved_wrapper>::value);
 static_assert(::fast_io::details::decay::
-	print_first_n_contains_static_fragment<
-		2u, char, normalized_suffix, preserved_wrapper>::value);
+				  print_first_n_contains_static_fragment<
+					  2u, char, normalized_suffix, preserved_wrapper>::value);
 
 template <bool line>
 [[maybe_unused]] inline void status_print_define(
@@ -469,15 +470,16 @@ output_stream_ref_define(capture_sink sink) noexcept
 	return {};
 }
 
-[[maybe_unused]] inline void scatter_write_all_overflow_define(
+[[maybe_unused]] inline void scatter_write_all_bytes_overflow_define(
 	capture_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		assert(len <= sink.state->bytes.size() - sink.state->size);
 		for (::std::size_t offset{}; offset != len; ++offset)
 		{

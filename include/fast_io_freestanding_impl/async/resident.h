@@ -21,6 +21,7 @@ class resident_operation
 {
 public:
 	using result_type = T;
+
 private:
 	enum class phase : unsigned char
 	{
@@ -32,6 +33,8 @@ private:
 	};
 	Work work;
 	task<T> child{typename task<T>::handle_type{}};
+	publication_frame::validator deferred_validator{};
+	bool deferred_validator_file{};
 	phase state{phase::initial};
 
 	/** @brief Returns the committed result or executes ready work at the throwing consumption boundary. */
@@ -52,8 +55,14 @@ private:
 	template <typename Report>
 	FAST_IO_GNU_ALWAYS_INLINE T consume_ready(Report report) FAST_IO_ASYNC_THROWS
 	{
-		if constexpr (requires { work.consume(report); }) return work.consume(report);
-		else return work.consume();
+		if constexpr (requires { work.consume(report); })
+		{
+			return work.consume(report);
+		}
+		else
+		{
+			return work.consume();
+		}
 	}
 
 	/** @brief Records a possible inline error before calling a throwing consumer, then commits success exactly once. */
@@ -63,23 +72,23 @@ private:
 		if constexpr (requires { work.consume(); })
 		{
 			// The resident phase is already part of the transaction. A throwing consumer leaves a stable failure there.
-			state=phase::local_error;
+			state = phase::local_error;
 
 			if constexpr (::std::is_void_v<T>)
 			{
 				consume_ready(report);
-				state=phase::consumed;
+				state = phase::consumed;
 			}
 			else
 			{
 				auto value{consume_ready(report)};
-				state=phase::consumed;
+				state = phase::consumed;
 				return value;
 			}
 		}
 		else
 		{
-			state=phase::consumed;
+			state = phase::consumed;
 			return success();
 		}
 	}
@@ -105,7 +114,7 @@ private:
 	{
 		if (owned(::std::true_type{}))
 		{
-			co_await publish_observation{observation_history::resident,1};
+			co_await publish_observation{observation_history::resident, 1};
 			if constexpr (::std::is_void_v<T>)
 			{
 				co_return;
@@ -123,7 +132,9 @@ private:
 	static task<T> completed_transaction()
 	{
 		if constexpr (::std::is_void_v<T>)
+		{
 			co_return;
+		}
 		else
 		{
 			static_assert(::std::is_same_v<T, bool>);
@@ -138,6 +149,10 @@ private:
 		{
 			auto issued{task<T>::materialize([this]() FAST_IO_ASYNC_THROWS { return work(::std::false_type{}); })};
 			child.frame = issued.release();
+			if (deferred_validator != nullptr)
+			{
+				child.validate_publications(deferred_validator, deferred_validator_file);
+			}
 			state = phase::framed;
 		}
 		if (state != phase::framed) [[unlikely]]
@@ -151,15 +166,22 @@ private:
 	template <bool Completed = false, typename Report>
 	FAST_IO_GNU_ALWAYS_INLINE T consume_child(Report report) FAST_IO_ASYNC_THROWS
 	{
-		auto retire = [&](observation_history const *history,bool error,bool local) noexcept {
-			report(history,error,local);
+		auto retire = [&](observation_history const *history, bool error, bool local) noexcept {
+			report(history, error, local);
 			state = phase::consumed;
 		};
 		if constexpr (Completed)
+		{
 			return child.consume_completed(retire);
+		}
 		else if constexpr (requires { typename Work::publication_graph; })
+		{
 			return child.template consume_result<Work::publication_graph::operation == algorithm::convert>(retire);
-		else return child.get(retire);
+		}
+		else
+		{
+			return child.get(retire);
+		}
 	}
 
 public:
@@ -167,7 +189,7 @@ public:
 	template <typename Graph>
 	static inline constexpr bool checks_publications = requires {
 		typename Work::publication_graph;
-		requires ::std::same_as<typename Work::publication_graph,Graph>;
+		requires ::std::same_as<typename Work::publication_graph, Graph>;
 	};
 
 	/** @brief Constructs the operation directly in its result storage. */
@@ -177,42 +199,84 @@ public:
 
 	/** @brief Transfers staged data and any already materialized task to a single new consumer. */
 	resident_operation(resident_operation &&other) noexcept(::std::is_nothrow_move_constructible_v<Work>)
-		: work(static_cast<Work &&>(other.work)), child(static_cast<task<T> &&>(other.child)), state(other.state)
+		: work(static_cast<Work &&>(other.work)), child(static_cast<task<T> &&>(other.child)),
+		  deferred_validator(other.deferred_validator), deferred_validator_file(other.deferred_validator_file),
+		  state(other.state)
 	{
 		other.state = phase::consumed;
 	}
 	resident_operation(resident_operation const &) = delete;
 
+	/** @brief Defers installing graph publication validation until a fallback coroutine frame is materialized. */
+	FAST_IO_GNU_ALWAYS_INLINE void defer_publication_validation(publication_frame::validator f, bool file = false) noexcept
+	{
+		deferred_validator = f;
+		deferred_validator_file = file;
+		if (state == phase::framed && child.frame)
+		{
+			child.validate_publications(f, file);
+		}
+	}
+
 	/** @brief Returns a known terminal state without probing, consuming, or touching the device. */
 	[[nodiscard]] bool finished() const noexcept
 	{
-		if (state == phase::framed) return child.finished();
-		if constexpr (requires { work.joining_history; }) if (work.joining_history) return false;
-		if constexpr (!requires { work.consume(); }) if (state == phase::ready) return true;
+		if (state == phase::framed)
+		{
+			return child.finished();
+		}
+		if constexpr (requires { work.joining_history; })
+		{
+			if (work.joining_history)
+			{
+				return false;
+			}
+		}
+		if constexpr (!requires { work.consume(); })
+		{
+			if (state == phase::ready)
+			{
+				return true;
+			}
+		}
 		return state == phase::consumed || state == phase::local_error;
 	}
 
 	/** @brief Borrows a nonterminal framed child's packed receipt during its issuer's current turn. */
 	FAST_IO_GNU_ALWAYS_INLINE observation_history const *live_framed_observations() const noexcept
 	{
-		if (state == phase::framed && child.frame && !child.frame.done()) return child.observations();
+		if (state == phase::framed && child.frame && !child.frame.done())
+		{
+			return child.observations();
+		}
 		return nullptr;
 	}
 
 	/** @brief Exposes a materialized child's actual publications without forcing a frame. */
 	[[nodiscard]] observation_history const *observations() const noexcept
 	{
-		if (state == phase::framed) return child.observations();
-		if constexpr (requires { work.joining_history; }) return work.joining_history;
-		else return nullptr;
+		if (state == phase::framed)
+		{
+			return child.observations();
+		}
+		if constexpr (requires { work.joining_history; })
+		{
+			return work.joining_history;
+		}
+		else
+		{
+			return nullptr;
+		}
 	}
 	/** @brief A buffered probe can succeed before the frame's result is consumed. */
 	[[nodiscard]] bool local_ready() const noexcept
-	{ return state == phase::consumed || (state == phase::ready && !requires { work.consume(); }); }
+	{
+		return state == phase::consumed || (state == phase::ready && !requires { work.consume(); });
+	}
 
 	/** @brief Commits a nonthrowing resident transaction for a return barrier. A miss preserves the file window. */
 	FAST_IO_GNU_ALWAYS_INLINE bool try_commit_at_issue() noexcept
-		requires (!requires(Work &w) { w.consume(); })
+		requires(!requires(Work &w) { w.consume(); })
 	{
 		return try_ready();
 	}
@@ -228,7 +292,7 @@ public:
 	[[__gnu__::__noinline__]]
 #endif
 	void finish_buffer_at_issue() noexcept
-		requires (!requires(Work &w) { w.consume(); })
+		requires(!requires(Work &w) { w.consume(); })
 	{
 		auto &issued{frame_after_probe()};
 		::std::coroutine_handle<> root{issued.frame};
@@ -239,7 +303,13 @@ public:
 	/** @brief Inspects a completed child's error while keeping it available for get or await. */
 	[[nodiscard]] bool failed() const noexcept
 	{
-		if constexpr (requires { work.joining_history; }) if (work.joining_history) return false;
+		if constexpr (requires { work.joining_history; })
+		{
+			if (work.joining_history)
+			{
+				return false;
+			}
+		}
 		return state == phase::local_error || (state == phase::framed && child.failed());
 	}
 
@@ -287,6 +357,10 @@ public:
 					return run_transaction(static_cast<Work &&>(work));
 				})};
 				child.frame = issued.release();
+				if (deferred_validator != nullptr)
+				{
+					child.validate_publications(deferred_validator, deferred_validator_file);
+				}
 				state = phase::framed;
 			}
 		}
@@ -317,11 +391,13 @@ public:
 			if (state == phase::initial || state == phase::ready)
 			{
 				if constexpr (requires { work.can_join_inline(); })
+				{
 					if (!work.can_join_inline())
 					{
 						frame_after_probe();
 						return consume_child(report);
 					}
+				}
 				return inline_result(report);
 			}
 			if (state != phase::framed) [[unlikely]]
@@ -349,7 +425,12 @@ public:
 			if (state == phase::initial)
 			{
 				if constexpr (requires { work.can_join_inline(); })
-					if (!work.can_join_inline()) return frame_after_probe().finished();
+				{
+					if (!work.can_join_inline())
+					{
+						return frame_after_probe().finished();
+					}
+				}
 				state = phase::ready;
 			}
 			if (state == phase::ready)
@@ -442,7 +523,9 @@ inline auto &root_task(async_operation<Graph, Job> &operation)
 {
 	auto &root{::fast_io::async::details::root_task(operation.job)};
 	if constexpr (Graph::input::count != 0u || Graph::output::count != 0u)
+	{
 		root.retain_file_publications();
+	}
 	return root;
 }
 
@@ -461,7 +544,7 @@ struct run_t
 		{
 			::std::coroutine_handle<> roots[]{::fast_io::async::details::root_task(jobs).frame...};
 			::std::coroutine_handle<> entries[]{root_task(jobs).frame.promise().history.next_entry(root_task(jobs).frame)...};
-			run_roots(roots, sizeof...(jobs),entries);
+			run_roots(roots, sizeof...(jobs), entries);
 		}
 	}
 };
@@ -499,7 +582,7 @@ struct run_with_t
 			};
 			::std::coroutine_handle<> roots[]{::fast_io::async::details::root_task(jobs).frame...};
 			::std::coroutine_handle<> entries[]{root_task(jobs).frame.promise().history.next_entry(root_task(jobs).frame)...};
-			drive(loop, roots, sizeof...(jobs),entries);
+			drive(loop, roots, sizeof...(jobs), entries);
 		}
 	}
 };

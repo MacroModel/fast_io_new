@@ -21,7 +21,7 @@
 	 ((defined(__SPIR__) || defined(__SPIRV__)) && __clang_major__ >= 22) ||                      \
 	 ((defined(__x86_64__) || defined(__i386__)) && defined(__SSE2__) && __clang_major__ >= 17 && \
 	  !(defined(__arm64ec__) || defined(_M_ARM64EC))) ||                                          \
-	 (defined(__arm__) && defined(__ARM_FP) && !defined(__SOFTFP__) && __clang_major__ >= 17) ||                          \
+	 (defined(__arm__) && defined(__ARM_FP) && !defined(__SOFTFP__) && __clang_major__ >= 17) ||  \
 	 (defined(__loongarch__) && __clang_major__ >= 21))
 #define FAST_IO_CLANG_HAS_BFLOAT16_TYPE 1
 #endif
@@ -34,9 +34,9 @@
 // Admit the GNU extension only from the first frontend with a distinct type.
 // Clang deliberately stays behind the standard macro because it rejects the
 // spelling on current targets while publishing the generic numeric macros.
-#if defined(__STDCPP_FLOAT64_T__) ||                                          \
-	(defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13 &&            \
-	 defined(__FLT64_MANT_DIG__) && __FLT64_MANT_DIG__ == 53 &&               \
+#if defined(__STDCPP_FLOAT64_T__) ||                               \
+	(defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13 && \
+	 defined(__FLT64_MANT_DIG__) && __FLT64_MANT_DIG__ == 53 &&    \
 	 defined(__FLT64_MAX_EXP__) && __FLT64_MAX_EXP__ == 1024)
 #define FAST_IO_HAS_FLOAT64_TYPE 1
 #endif
@@ -285,9 +285,9 @@ concept floating_io_value = my_floating_point<T> || interchange_floating<T>;
 /// @brief Selects floating I/O values that opt into a hexadecimal significand with a binary exponent.
 template <typename T>
 concept binary_floating_io_value = my_floating_point<T> ||
-	(interchange_floating<T> && requires {
-		requires interchange_floating_traits<::std::remove_cvref_t<T>>::radix == 2;
-	});
+								   (interchange_floating<T> && requires {
+									   requires interchange_floating_traits<::std::remove_cvref_t<T>>::radix == 2;
+								   });
 
 #ifdef __SIZEOF_INT128__
 inline constexpr __uint128_t calculate_byteswap_ff(::std::size_t v) noexcept
@@ -419,15 +419,20 @@ namespace details
 template <::std::endian Order, my_unsigned_integral U>
 inline constexpr U ordered_integer(U value) noexcept
 {
-	if constexpr (sizeof(U) == 1 || Order == ::std::endian::native) { return value; }
+	if constexpr (sizeof(U) == 1 || Order == ::std::endian::native)
+	{
+		return value;
+	}
 	else if constexpr (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big)
-	{ return ::fast_io::byte_swap(value); }
+	{
+		return ::fast_io::byte_swap(value);
+	}
 	else
 	{
-		::fast_io::freestanding::array<unsigned char,sizeof(U)> bytes{};
+		::fast_io::freestanding::array<unsigned char, sizeof(U)> bytes{};
 		for (::std::size_t i{}; i != sizeof(U); ++i)
 		{
-			bytes[Order == ::std::endian::little ? i : sizeof(U)-1-i] = static_cast<unsigned char>(value);
+			bytes[Order == ::std::endian::little ? i : sizeof(U) - 1 - i] = static_cast<unsigned char>(value);
 			value >>= ::std::numeric_limits<unsigned char>::digits;
 		}
 		return ::std::bit_cast<U>(bytes);
@@ -437,11 +442,17 @@ inline constexpr U ordered_integer(U value) noexcept
 
 /** @brief Converts between native unsigned representation and most-significant-byte-first wire order. */
 template <details::my_unsigned_integral U>
-inline constexpr U big_endian(U u) noexcept { return details::ordered_integer<::std::endian::big>(u); }
+inline constexpr U big_endian(U u) noexcept
+{
+	return details::ordered_integer<::std::endian::big>(u);
+}
 
 /** @brief Converts between native unsigned representation and least-significant-byte-first wire order. */
 template <details::my_unsigned_integral U>
-inline constexpr U little_endian(U u) noexcept { return details::ordered_integer<::std::endian::little>(u); }
+inline constexpr U little_endian(U u) noexcept
+{
+	return details::ordered_integer<::std::endian::little>(u);
+}
 
 namespace details
 {
@@ -592,298 +603,225 @@ inline constexpr bool need_seperate_print{(sizeof(T) > sizeof(optimal_print_unsi
 										  (sizeof(T) % sizeof(optimal_print_unsigned_type) == 0) &&
 										  (sizeof(T) / sizeof(optimal_print_unsigned_type) == 2)};
 
+/*
+Formal Proof — O(1) Log2-Guided Radix-b Digit Count (3 <= b <= 36)
+==================================================================
+Let b in [3, 36] be a non-power-of-two radix and u in [1, 2^64 - 1] have binary
+bit-width k = 64 - countl_zero(u) in [1, 64], so 2^(k-1) <= u < 2^k.
+Because log_b(2^k / 2^(k-1)) = log_b(2) <= log_3(2) = 0.6309297... < 1, the
+half-open binade [2^(k-1), 2^k) can contain AT MOST ONE integer power b^d:
+  - Let d(k) = digits_b(2^(k-1)) = floor((k - 1) * log_b(2)) + 1.
+  - Every u in [2^(k-1), 2^k) satisfies digits_b(u) in {d(k), d(k) + 1}.
+  - If b^(d(k)) < 2^k, define T(k) = b^(d(k)) - 1 in [2^(k-1), 2^k - 1]; then
+	u >= b^(d(k)) <=> u > T(k).
+  - Otherwise no power of b lies in (2^(k-1), 2^k), so define T(k) = 2^64 - 1;
+	then u > T(k) is identically false over all uint64_t u.
+For u = 0, u | 1 == 1 gives k = 1, d(1) = 1, and T(1) = b - 1 >= 2, so 0 > T(1)
+is false and the formula returns 1.  Hence digits_b(u) = d(k) + [u > T(k)] is
+exact for all u in [0, 2^64 - 1] in three branchless operations without loops
+or divisions.
+*/
+template <::std::uint_least32_t base>
+	requires(3u <= base && base <= 36u)
+struct radix_log2_length_table_t
+{
+	::std::uint_least8_t min_digits[64]{};
+	::std::uint_least64_t threshold_minus_one[64]{};
+};
+
+template <::std::uint_least32_t base>
+	requires(3u <= base && base <= 36u)
+inline constexpr radix_log2_length_table_t<base> radix_log2_length_table{[]() consteval noexcept {
+	radix_log2_length_table_t<base> table{};
+	constexpr ::std::uint_least64_t u64_max{~static_cast<::std::uint_least64_t>(0u)};
+	for (unsigned clz{}; clz != 64u; ++clz)
+	{
+		unsigned const bit_width{64u - clz};
+		::std::uint_least64_t const binade_min{static_cast<::std::uint_least64_t>(1u) << (bit_width - 1u)};
+		::std::uint_least8_t d{1u};
+		::std::uint_least64_t pow_b{1u};
+		bool overflow{};
+		while (pow_b <= binade_min / base)
+		{
+			pow_b *= base;
+			++d;
+		}
+		if (pow_b <= u64_max / base)
+		{
+			pow_b *= base;
+		}
+		else
+		{
+			overflow = true;
+		}
+		table.min_digits[clz] = d;
+		table.threshold_minus_one[clz] = overflow ? u64_max : (pow_b - 1u);
+	}
+	return table;
+}()};
+
+#if defined(__SIZEOF_INT128__)
+/*
+Theorem Int128-Log10 (Branchless 128-bit Base-10 Digit Count):
+For every binade [2^(127 - clz), 2^(128 - clz) - 1] with 0 <= clz < 64, since
+10 > 2^3 > 2, at most one power of ten 10^d can lie inside the binade. Storing
+min_digits[clz] = floor(log10(2^(127 - clz))) + 1 and threshold_minus_one[clz] = 10^d - 1
+determines the exact decimal digit length of any value >= 2^64 in O(1) without
+serial branches:
+	digits(v) = min_digits[clz] + (threshold_minus_one[clz] < v).
+
+Theorem Int128-Div1e19 (Exact Odd-Factor 128-bit Reciprocal Division by 10^19):
+Factor 10^19 = 2^19 * 5^19 where 2^44 < 5^19 = 19073486328125 < 2^45.
+For any 0 <= n < 2^128, let n' = floor(n / 2^19) < 2^109 and
+M = floor(2^172 / 5^19) + 1 < 2^128. Writing M * 5^19 = 2^172 + r gives
+1 <= r < 5^19 < 2^45, whence for every 0 <= n' < 2^109:
+	0 <= n' * M / 2^172 - n' / 5^19 < (n' * r) / 2^172 < 2^154 / 2^172 = 2^-18 < 1 / 5^19.
+Therefore floor(n / 10^19) == floor(((n >> 19) * M) / 2^172) identically on the
+entire [0, 2^128 - 1] domain with zero branches and zero __udivti3 calls.
+*/
+struct u128_high_base10_length_table_t
+{
+	__uint128_t threshold_minus_one[64]{};
+	::std::uint_least8_t min_digits[64]{};
+};
+
+inline constexpr u128_high_base10_length_table_t u128_high_base10_length_table{[]() consteval noexcept {
+	u128_high_base10_length_table_t table{};
+	constexpr __uint128_t u128_max{~static_cast<__uint128_t>(0u)};
+	for (unsigned clz{}; clz != 64u; ++clz)
+	{
+		unsigned const bit_width{128u - clz};
+		__uint128_t const binade_min{static_cast<__uint128_t>(1u) << (bit_width - 1u)};
+		::std::uint_least8_t d{1u};
+		__uint128_t pow10{1u};
+		bool overflow{};
+		while (pow10 <= binade_min / 10u)
+		{
+			pow10 *= 10u;
+			++d;
+		}
+		if (pow10 <= u128_max / 10u)
+		{
+			pow10 *= 10u;
+		}
+		else
+		{
+			overflow = true;
+		}
+		table.min_digits[clz] = d;
+		table.threshold_minus_one[clz] = overflow ? u128_max : (pow10 - 1u);
+	}
+	return table;
+}()};
+
+struct u128_divmod_1e19_result
+{
+	__uint128_t quotient;
+	::std::uint_least64_t remainder;
+};
+
+inline constexpr __uint128_t u128_div_1e19_odd_multiplier{[]() consteval noexcept {
+	constexpr ::std::uint_least64_t divisor{UINT64_C(10000000000000000000)};
+	constexpr ::std::uint_least64_t odd_div{UINT64_C(19073486328125)};
+	static_assert((odd_div << 19u) == divisor);
+	constexpr __uint128_t hi_num{static_cast<__uint128_t>(1u) << 108u};
+	constexpr __uint128_t q_hi{hi_num / odd_div};
+	constexpr __uint128_t r_hi{hi_num % odd_div};
+	constexpr __uint128_t q_lo{(r_hi << 64u) / odd_div};
+	return (q_hi << 64u) + q_lo + 1u;
+}()};
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr u128_divmod_1e19_result
+divmod_1e19_u128(__uint128_t n) noexcept
+{
+	constexpr ::std::uint_least64_t divisor{UINT64_C(10000000000000000000)};
+	__uint128_t const a{n >> 19u};
+	constexpr ::std::uint_least64_t b0{static_cast<::std::uint_least64_t>(u128_div_1e19_odd_multiplier)};
+	constexpr ::std::uint_least64_t b1{static_cast<::std::uint_least64_t>(u128_div_1e19_odd_multiplier >> 64u)};
+	auto const a0{static_cast<::std::uint_least64_t>(a)};
+	auto const a1{static_cast<::std::uint_least64_t>(a >> 64u)};
+	__uint128_t high_prod{};
+	if (a1 == 0u)
+	{
+		auto const p00{static_cast<__uint128_t>(a0) * b0};
+		auto const p01{static_cast<__uint128_t>(a0) * b1};
+		auto const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01)};
+		high_prod = (p01 >> 64u) + (mid >> 64u);
+	}
+	else
+	{
+		auto const p00{static_cast<__uint128_t>(a0) * b0};
+		auto const p01{static_cast<__uint128_t>(a0) * b1};
+		auto const p10{static_cast<__uint128_t>(a1) * b0};
+		auto const p11{static_cast<__uint128_t>(a1) * b1};
+		auto const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01) +
+					   static_cast<::std::uint_least64_t>(p10)};
+		high_prod = p11 + (p01 >> 64u) + (p10 >> 64u) + (mid >> 64u);
+	}
+	__uint128_t const q{high_prod >> 44u};
+	auto const rem{static_cast<::std::uint_least64_t>(n - q * divisor)};
+	return {q, rem};
+}
+
+static_assert(divmod_1e19_u128(static_cast<__uint128_t>(UINT64_C(10000000000000000000)) - 1u).quotient == 0u);
+static_assert(divmod_1e19_u128(static_cast<__uint128_t>(UINT64_C(10000000000000000000))).quotient == 1u);
+static_assert(divmod_1e19_u128(~static_cast<__uint128_t>(0u)).quotient ==
+			  (~static_cast<__uint128_t>(0u)) / UINT64_C(10000000000000000000));
+static_assert(divmod_1e19_u128(~static_cast<__uint128_t>(0u)).remainder ==
+			  static_cast<::std::uint_least64_t>((~static_cast<__uint128_t>(0u)) % UINT64_C(10000000000000000000)));
+#endif
+
 template <::std::uint_least32_t base, bool ryu_mode = false,
 		  ::std::size_t mx_size = ::std::numeric_limits<::std::size_t>::max(), my_unsigned_integral U>
 inline constexpr ::std::size_t chars_len(U value) noexcept
 {
 	if constexpr (base == 10 && sizeof(U) <= 16)
 	{
-		if constexpr (15 < sizeof(U))
+#if defined(__SIZEOF_INT128__)
+		if constexpr (sizeof(U) == sizeof(__uint128_t))
 		{
-			using M = ::std::remove_cvref_t<U>;
-			if constexpr (16 < sizeof(M) || !ryu_mode)
+			::std::uint_least64_t const hi{static_cast<::std::uint_least64_t>(value >> 64u)};
+			::std::size_t d{};
+			if (hi == 0u)
 			{
-				if constexpr (39 <= mx_size)
-				{
-					if (compile_pow10<M, 38> <= value)
-					{
-						return 39;
-					}
-				}
-				if constexpr (38 <= mx_size)
-				{
-					if (compile_pow10<M, 37> <= value)
-					{
-						return 38;
-					}
-				}
-				if constexpr (37 <= mx_size)
-				{
-					if (compile_pow10<M, 36> <= value)
-					{
-						return 37;
-					}
-				}
+				::std::uint_least64_t const v{static_cast<::std::uint_least64_t>(value) | 1u};
+				unsigned const clz{static_cast<unsigned>(::std::countl_zero(v))};
+				auto const &tbl{radix_log2_length_table<10u>};
+				d = static_cast<::std::size_t>(tbl.min_digits[clz]) +
+					static_cast<::std::size_t>(tbl.threshold_minus_one[clz] < v);
 			}
-			if constexpr (36 <= mx_size)
+			else
 			{
-				if (compile_pow10<M, 35> <= value)
-				{
-					return 36;
-				}
+				unsigned const clz{static_cast<unsigned>(::std::countl_zero(hi))};
+				auto const &tbl{u128_high_base10_length_table};
+				d = static_cast<::std::size_t>(tbl.min_digits[clz]) +
+					static_cast<::std::size_t>(tbl.threshold_minus_one[clz] < static_cast<__uint128_t>(value));
 			}
-			if constexpr (35 <= mx_size)
+			if constexpr (mx_size < 39u)
 			{
-				if (compile_pow10<M, 34> <= value)
-				{
-					return 35;
-				}
+				return d > mx_size ? mx_size : d;
 			}
-			if constexpr (34 <= mx_size)
+			else
 			{
-				if (compile_pow10<M, 33> <= value)
-				{
-					return 34;
-				}
-			}
-			if constexpr (33 <= mx_size)
-			{
-				if (compile_pow10<M, 32> <= value)
-				{
-					return 33;
-				}
-			}
-			if constexpr (32 <= mx_size)
-			{
-				if (compile_pow10<M, 31> <= value)
-				{
-					return 32;
-				}
-			}
-			if constexpr (31 <= mx_size)
-			{
-				if (compile_pow10<M, 30> <= value)
-				{
-					return 31;
-				}
-			}
-			if constexpr (30 <= mx_size)
-			{
-				if (compile_pow10<M, 29> <= value)
-				{
-					return 30;
-				}
-			}
-			if constexpr (29 <= mx_size)
-			{
-				if (compile_pow10<M, 28> <= value)
-				{
-					return 29;
-				}
-			}
-			if constexpr (28 <= mx_size)
-			{
-				if (compile_pow10<M, 27> <= value)
-				{
-					return 28;
-				}
-			}
-			if constexpr (27 <= mx_size)
-			{
-				if (compile_pow10<M, 26> <= value)
-				{
-					return 27;
-				}
-			}
-			if constexpr (26 <= mx_size)
-			{
-				if (compile_pow10<M, 25> <= value)
-				{
-					return 26;
-				}
-			}
-			if constexpr (25 <= mx_size)
-			{
-				if (compile_pow10<M, 24> <= value)
-				{
-					return 25;
-				}
-			}
-			if constexpr (24 <= mx_size)
-			{
-				if (compile_pow10<M, 23> <= value)
-				{
-					return 24;
-				}
-			}
-			if constexpr (23 <= mx_size)
-			{
-				if (compile_pow10<M, 22> <= value)
-				{
-					return 23;
-				}
-			}
-			if constexpr (22 <= mx_size)
-			{
-				if (compile_pow10<M, 21> <= value)
-				{
-					return 22;
-				}
-			}
-			if constexpr (21 <= mx_size)
-			{
-				if (compile_pow10<M, 20> <= value)
-				{
-					return 21;
-				}
+				return d;
 			}
 		}
-		if constexpr (7 < sizeof(U))
+		else
+#endif
+			if constexpr (sizeof(U) <= sizeof(::std::uint_least64_t))
 		{
-			if constexpr (8 < sizeof(U) || !ryu_mode)
+			::std::uint_least64_t const v{static_cast<::std::uint_least64_t>(value) | 1u};
+			unsigned const clz{static_cast<unsigned>(::std::countl_zero(v))};
+			auto const &tbl{radix_log2_length_table<10u>};
+			::std::size_t const d{static_cast<::std::size_t>(tbl.min_digits[clz]) +
+								  static_cast<::std::size_t>(tbl.threshold_minus_one[clz] < v)};
+			if constexpr (mx_size < 20u)
 			{
-				if constexpr (20 <= mx_size)
-				{
-					if (10000000000000000000ULL <= value)
-					{
-						return 20;
-					}
-				}
-				if constexpr (19 <= mx_size)
-				{
-					if (1000000000000000000ULL <= value)
-					{
-						return 19;
-					}
-				}
-				if constexpr (18 <= mx_size)
-				{
-					if (100000000000000000ULL <= value)
-					{
-						return 18;
-					}
-				}
+				return d > mx_size ? mx_size : d;
 			}
-			if constexpr (17 <= mx_size)
+			else
 			{
-				if (10000000000000000ULL <= value)
-				{
-					return 17;
-				}
-			}
-			if constexpr (16 <= mx_size)
-			{
-				if (1000000000000000ULL <= value)
-				{
-					return 16;
-				}
-			}
-			if constexpr (15 <= mx_size)
-			{
-				if (100000000000000ULL <= value)
-				{
-					return 15;
-				}
-			}
-			if constexpr (14 <= mx_size)
-			{
-				if (10000000000000ULL <= value)
-				{
-					return 14;
-				}
-			}
-			if constexpr (13 <= mx_size)
-			{
-				if (1000000000000ULL <= value)
-				{
-					return 13;
-				}
-			}
-			if constexpr (12 <= mx_size)
-			{
-				if (100000000000ULL <= value)
-				{
-					return 12;
-				}
-			}
-			if constexpr (11 <= mx_size)
-			{
-				if (10000000000ULL <= value)
-				{
-					return 11;
-				}
-			}
-		}
-		if constexpr (3 < sizeof(U))
-		{
-			if constexpr (4 < sizeof(U) || !ryu_mode)
-			{
-				if constexpr (10 <= mx_size)
-				{
-					if (1000000000U <= value)
-					{
-						return 10;
-					}
-				}
-			}
-			if constexpr (9 <= mx_size)
-			{
-				if (100000000U <= value)
-				{
-					return 9;
-				}
-			}
-			if constexpr (8 <= mx_size)
-			{
-				if (10000000U <= value)
-				{
-					return 8;
-				}
-			}
-			if constexpr (7 <= mx_size)
-			{
-				if (1000000U <= value)
-				{
-					return 7;
-				}
-			}
-			if constexpr (6 <= mx_size)
-			{
-				if (100000U <= value)
-				{
-					return 6;
-				}
-			}
-		}
-		if constexpr (1 < sizeof(U))
-		{
-			if constexpr (5 <= mx_size)
-			{
-				if (10000U <= value)
-				{
-					return 5;
-				}
-			}
-			if constexpr (4 <= mx_size)
-			{
-				if (1000U <= value)
-				{
-					return 4;
-				}
-			}
-		}
-		if constexpr (3 <= mx_size)
-		{
-			if (100U <= value)
-			{
-				return 3;
-			}
-		}
-		if constexpr (2 <= mx_size)
-		{
-			if (10U <= value)
-			{
-				return 2;
+				return d;
 			}
 		}
 		return 1;
@@ -939,6 +877,15 @@ inline constexpr ::std::size_t chars_len(U value) noexcept
 	}
 	else
 	{
+		if constexpr (sizeof(U) <= sizeof(::std::uint_least64_t) &&
+					  ::std::numeric_limits<::std::uint_least64_t>::digits == 64)
+		{
+			::std::uint_least64_t const u64{static_cast<::std::uint_least64_t>(value)};
+			unsigned const clz{static_cast<unsigned>(::std::countl_zero(u64 | UINT64_C(1)))};
+			auto const &tbl{::fast_io::details::radix_log2_length_table<base>};
+			return static_cast<::std::size_t>(tbl.min_digits[clz]) +
+				   static_cast<::std::size_t>(u64 > tbl.threshold_minus_one[clz]);
+		}
 		constexpr ::std::uint_least32_t base2(base * base);
 		constexpr ::std::uint_least32_t base3(base2 * base);
 		constexpr ::std::uint_least32_t base4(base3 * base);

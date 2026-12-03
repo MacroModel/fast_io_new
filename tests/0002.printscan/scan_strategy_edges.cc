@@ -290,7 +290,6 @@ inline constexpr ::fast_io::parse_code scan_iterative_eof_define(
 	return ::fast_io::parse_code::end_of_file;
 }
 
-static_assert(::fast_io::iterative_scannable<char, iterative_only>);
 static_assert(!::fast_io::precise_reserve_scannable<char, iterative_only>);
 static_assert(!::fast_io::contiguous_scannable<char, iterative_only>);
 static_assert(!::fast_io::context_scannable<char, iterative_only>);
@@ -348,8 +347,14 @@ namespace
 inline bool throws_parse_error(auto &&operation, ::fast_io::parse_code expected)
 {
 #if defined(__HERBCEPTIONS__)
-	try { operation(); }
-	catch throws (::std::error error) { return error == static_cast<::std::parse_errc>(expected); }
+	try
+	{
+		operation();
+	}
+	catch throws(::std::error error)
+	{
+		return error == static_cast<::std::parse_errc>(expected);
+	}
 #else
 	try
 	{
@@ -422,8 +427,14 @@ inline void test_throwing_precise_batch_cursor() FAST_IO_TEST_THROWS
 	{
 #if defined(__HERBCEPTIONS__)
 		// The dual-ABI scan may transport the legacy formatter exception through its HC result.
-		try { ::fast_io::io::scan(input, first, second, third); }
-		catch throws (::std::error error) { error.throw_legacy_exception(); }
+		try
+		{
+			::fast_io::io::scan(input, first, second, third);
+		}
+		catch throws(::std::error error)
+		{
+			error.throw_legacy_exception();
+		}
 #else
 		::fast_io::io::scan(input, first, second, third);
 #endif
@@ -519,15 +530,18 @@ int main()
 	{
 #endif
 #if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	test_checked_iterators_and_progress();
+		test_checked_iterators_and_progress();
 #endif
-	test_lock_and_reference_routing();
-	test_throwing_precise_batch_cursor();
-	test_precise_batch_cursor_schedule();
-	test_terminal_query_and_empty_contiguous_semantics();
-	test_nonreporting_eof();
+		test_lock_and_reference_routing();
+		test_throwing_precise_batch_cursor();
+		test_precise_batch_cursor_schedule();
+		test_terminal_query_and_empty_contiguous_semantics();
+		test_nonreporting_eof();
 #if defined(__HERBCEPTIONS__)
 	}
-	catch throws (::std::error) { return 1; }
+	catch throws(::std::error)
+	{
+		return 1;
+	}
 #endif
 }

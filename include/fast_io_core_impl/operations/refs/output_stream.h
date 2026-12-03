@@ -30,8 +30,9 @@ namespace details
  * @details An async consumer may stage the same fields, then submit the bytes to the selected layers.
  * The return type identifies the overload that actually won ADL, including source-specific overrides.
  */
-struct staged_print_equivalent {};
-}
+struct staged_print_equivalent
+{};
+} // namespace details
 
 namespace operations::decay::defines
 {
@@ -78,7 +79,7 @@ concept has_obuffer_basic_operations = requires(T instm) {
 template <bool line, typename T, typename... Args>
 concept has_status_print_define = requires(T out, Args... args) {
 	requires ::std::same_as<decltype(status_print_define<line>(out, args...)), void> ||
-		::std::same_as<decltype(status_print_define<line>(out, args...)), ::fast_io::details::staged_print_equivalent>;
+				 ::std::same_as<decltype(status_print_define<line>(out, args...)), ::fast_io::details::staged_print_equivalent>;
 };
 
 /** @brief A void-returning customization owns the complete record and can change its representation. */
@@ -95,7 +96,7 @@ concept has_indivisible_status_print = requires(T out, Args... args) {
 template <typename T>
 concept has_write_some_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
 	{ write_some_overflow_define(instm, ptr, ptr) }
-		-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
+	-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
 };
 
 template <typename T>
@@ -117,28 +118,13 @@ template <typename T>
 concept has_scatter_write_some_bytes_overflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_write_some_bytes_overflow_define(instm, scatter, len) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
+		-> ::std::same_as<::fast_io::io_scatter_status_t>;
 	};
 
 template <typename T>
 concept has_scatter_write_all_bytes_overflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_write_all_bytes_overflow_define(instm, scatter, len) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_scatter_write_some_overflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::output_char_type> const *pscatter,
-			 ::std::size_t len) {
-		{ scatter_write_some_overflow_define(instm, pscatter, len) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_write_all_overflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::output_char_type> const *pscatter,
-			 ::std::size_t len) {
-		{ scatter_write_all_overflow_define(instm, pscatter, len) } -> ::std::same_as<void>;
 	};
 
 /// @brief Recognizes a stream assertion that its current output extent cannot overflow.
@@ -171,7 +157,7 @@ template <typename T>
 concept has_scatter_pwrite_some_bytes_overflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_pwrite_some_bytes_overflow_define(instm, scatter, len, 0) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
+		-> ::std::same_as<::fast_io::io_scatter_status_t>;
 	};
 
 template <typename T>
@@ -183,30 +169,13 @@ concept has_scatter_pwrite_all_bytes_overflow_define =
 template <typename T>
 concept has_pwrite_some_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
 	{ pwrite_some_overflow_define(instm, ptr, ptr, 0) }
-		-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
+	-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
 };
 
 template <typename T>
 concept has_pwrite_all_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
 	{ pwrite_all_overflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
 };
-
-
-template <typename T>
-concept has_scatter_pwrite_some_overflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::output_char_type> const *scatter,
-			 ::std::size_t len) {
-		{ scatter_pwrite_some_overflow_define(instm, scatter, len, 0) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_pwrite_all_overflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::output_char_type> const *scatter,
-			 ::std::size_t len) {
-		{ scatter_pwrite_all_overflow_define(instm, scatter, len, 0) } -> ::std::same_as<void>;
-	};
-
 
 /// @brief Recognizes the exact run-time line-buffering query protocol.
 /// @details The current write consumers deliberately use the query's existence as a behavioral type marker: such a
@@ -229,9 +198,7 @@ concept has_any_of_write_bytes_operations =
 template <typename stmtype>
 concept has_any_of_write_operations =
 	::fast_io::operations::decay::defines::has_write_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_write_all_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<stmtype>;
+	::fast_io::operations::decay::defines::has_write_all_overflow_define<stmtype>;
 
 template <typename stmtype>
 concept has_any_of_pwrite_bytes_operations =
@@ -243,9 +210,7 @@ concept has_any_of_pwrite_bytes_operations =
 template <typename stmtype>
 concept has_any_of_pwrite_operations =
 	::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<stmtype>;
+	::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<stmtype>;
 
 template <typename stmtype>
 concept has_any_of_write_or_seek_pwrite_bytes_operations =
@@ -307,10 +272,10 @@ concept has_obuffer_minimum_size_operations =
 			obuffer_minimum_size_define(::fast_io::io_reserve_type<typename T::output_char_type, T>)
 		} -> ::std::same_as<::std::size_t>;
 		requires(obuffer_minimum_size_define(
-			::fast_io::io_reserve_type<typename T::output_char_type, T>) != 0u);
+					 ::fast_io::io_reserve_type<typename T::output_char_type, T>) != 0u);
 		requires(obuffer_minimum_size_define(
-			::fast_io::io_reserve_type<typename T::output_char_type, T>) <
-			 static_cast<::std::size_t>(PTRDIFF_MAX));
+					 ::fast_io::io_reserve_type<typename T::output_char_type, T>) <
+				 static_cast<::std::size_t>(PTRDIFF_MAX));
 	} &&
 	requires(T outstm) {
 		{ obuffer_minimum_size_flush_prepare_define(outstm) } -> ::std::same_as<void>;

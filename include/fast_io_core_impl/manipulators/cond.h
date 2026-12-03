@@ -89,8 +89,7 @@ inline constexpr bool cond_alias_nothrow_constructible = []() constexpr {
 ///          preserves the entry policy: alias once, then store either the compact owned value or the exact reference.
 template <typename T>
 	requires ::fast_io::details::cond_alias_storable<T>
-inline constexpr ::fast_io::details::cond_alias_type<T> cond_store(T &&t)
-	noexcept(::fast_io::details::cond_alias_nothrow_constructible<T>)
+inline constexpr ::fast_io::details::cond_alias_type<T> cond_store(T &&t) noexcept(::fast_io::details::cond_alias_nothrow_constructible<T>)
 {
 	return static_cast<::fast_io::details::cond_alias_type<T>>(
 		::fast_io::io_print_alias(::std::forward<T>(t)));
@@ -207,6 +206,65 @@ inline constexpr auto cond(bool pred, T1 &&t1) noexcept(::fast_io::details::cond
 			::fast_io::details::cond_store(::std::forward<T1>(t1)),
 			::fast_io::io_null};
 	}
+}
+
+struct scan_condition_manip_tag_t
+{};
+
+/// @brief Conditional semantic scan target node selecting one of two scan target graphs at runtime.
+template <typename T1, typename T2>
+struct scan_condition
+{
+	using manip_tag = manip_tag_t;
+	using semantic_tag = scan_condition_manip_tag_t;
+	using alias_type1 = T1;
+	using alias_type2 = T2;
+	bool pred;
+#ifndef __INTELLISENSE__
+#if __has_cpp_attribute(msvc::no_unique_address)
+	[[msvc::no_unique_address]]
+#elif __has_cpp_attribute(no_unique_address)
+	[[no_unique_address]]
+#endif
+#endif
+	alias_type1 t1;
+#ifndef __INTELLISENSE__
+#if __has_cpp_attribute(msvc::no_unique_address)
+	[[msvc::no_unique_address]]
+#elif __has_cpp_attribute(no_unique_address)
+	[[no_unique_address]]
+#endif
+#endif
+	alias_type2 t2;
+};
+
+/// @brief Selects one of two scan target graphs at runtime (`pred ? t1 : t2`) in `scan`, `parse_by_scan`, and `inplace_to`.
+template <typename T1, typename T2>
+	requires(::fast_io::details::scan_pack_alias_storable<T1> &&
+			 ::fast_io::details::scan_pack_alias_storable<T2>)
+inline constexpr auto scan_cond(bool pred, T1 &&t1, T2 &&t2) noexcept(
+	::fast_io::details::scan_pack_alias_nothrow_constructible<T1> &&
+	::fast_io::details::scan_pack_alias_nothrow_constructible<T2>)
+{
+	using s1_type = ::fast_io::details::scan_pack_alias_type<T1>;
+	using s2_type = ::fast_io::details::scan_pack_alias_type<T2>;
+	return scan_condition<s1_type, s2_type>{
+		pred,
+		::fast_io::details::scan_pack_store(::std::forward<T1>(t1)),
+		::fast_io::details::scan_pack_store(::std::forward<T2>(t2))};
+}
+
+/// @brief Conditionally scans `t1` when `pred == true`, or consumes zero input (`io_null`) when `pred == false`.
+template <typename T1>
+	requires ::fast_io::details::scan_pack_alias_storable<T1>
+inline constexpr auto scan_cond(bool pred, T1 &&t1) noexcept(
+	::fast_io::details::scan_pack_alias_nothrow_constructible<T1>)
+{
+	using s1_type = ::fast_io::details::scan_pack_alias_type<T1>;
+	return scan_condition<s1_type, ::fast_io::io_null_t>{
+		pred,
+		::fast_io::details::scan_pack_store(::std::forward<T1>(t1)),
+		::fast_io::io_null};
 }
 
 } // namespace manipulators

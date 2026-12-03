@@ -278,13 +278,14 @@ template <typename sink_type>
 [[__gnu__::__noinline__]]
 #endif
 inline void capture_scatters(
-	sink_type sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+	sink_type sink, ::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	for (std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		sink.state->observed_expected_source |=
 			base == sink.state->expected_source;
 		for (auto first{base}, last{base + len}; first != last; ++first)
@@ -296,8 +297,8 @@ inline void capture_scatters(
 
 // Keep the direct-sink scatter endpoint available for the concept matrix even
 // when the provider shortcut proves that a scalar write is sufficient.
-[[maybe_unused]] inline void scatter_write_all_overflow_define(
-	direct_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+[[maybe_unused]] inline void scatter_write_all_bytes_overflow_define(
+	direct_sink sink, ::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	capture_scatters(sink, scatters, count);
@@ -306,45 +307,47 @@ inline void capture_scatters(
 // The unmarked adapter is a negative lifetime-control case; some optimized
 // instantiations materialize it through scalar writes and leave this ADL
 // endpoint intentionally unevaluated.
-[[maybe_unused]] inline void scatter_write_all_overflow_define(
+[[maybe_unused]] inline void scatter_write_all_bytes_overflow_define(
 	unmarked_scatter_adapter sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	capture_scatters(sink, scatters, count);
 }
 
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	scatter_only_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	capture_scatters(sink, scatters, count);
 }
 
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	large_direct_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	sink.state->descriptor_count += count;
 	for (std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		validate_large_range(*sink.state, base, base + len);
 	}
 }
 
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	greedy_direct_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	for (std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		auto const descriptor{sink.state->descriptor_count++};
 		sink.state->sources[descriptor] = base;
 		sink.state->sizes[descriptor] = len;
@@ -375,26 +378,26 @@ static_assert(!::fast_io::synchronous_direct_scatter_output<char, scalar_only_si
 static_assert(!::fast_io::synchronous_direct_scalar_output<char, scatter_only_sink>);
 static_assert(::fast_io::synchronous_direct_scatter_output<char, scatter_only_sink>);
 static_assert(!::fast_io::synchronous_direct_scalar_output<
-	char, unmarked_scatter_adapter>);
+			  char, unmarked_scatter_adapter>);
 static_assert(!::fast_io::synchronous_direct_scatter_output<
 			  char, unmarked_scatter_adapter>);
 static_assert(::fast_io::details::decay::
-			  print_output_accepts_static_provider_scalar<direct_sink>);
+				  print_output_accepts_static_provider_scalar<direct_sink>);
 static_assert(::fast_io::details::decay::
-			  print_output_accepts_static_provider_scalar<scalar_only_sink>);
+				  print_output_accepts_static_provider_scalar<scalar_only_sink>);
 static_assert(!::fast_io::details::decay::
-			  print_output_accepts_static_provider_scalar<scatter_only_sink>);
+				  print_output_accepts_static_provider_scalar<scatter_only_sink>);
 static_assert(!::fast_io::details::decay::
-			  print_output_accepts_static_provider_scalar<
-				  unmarked_scatter_adapter>);
+				  print_output_accepts_static_provider_scalar<
+					  unmarked_scatter_adapter>);
 static_assert(!::fast_io::synchronous_direct_scatter_output<
 			  char, ::fast_io::basic_obuffer_view_ref<char>>);
 static_assert(
 	::fast_io::details::decay::print_output_retains_static_scatter<direct_sink>);
 static_assert(!::fast_io::details::decay::
-			  print_output_retains_static_scatter<scalar_only_sink>);
+				  print_output_retains_static_scatter<scalar_only_sink>);
 static_assert(::fast_io::details::decay::
-			  print_output_retains_static_scatter<scatter_only_sink>);
+				  print_output_retains_static_scatter<scatter_only_sink>);
 static_assert(!::fast_io::details::decay::print_output_retains_static_scatter<
 			  unmarked_scatter_adapter>);
 static_assert(!::fast_io::details::decay::print_output_retains_static_scatter<

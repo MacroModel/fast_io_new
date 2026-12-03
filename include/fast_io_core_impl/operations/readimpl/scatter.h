@@ -126,8 +126,8 @@ scatter_read_some_bytes_abi_value_direct_impl(
  *          as the borrowed cold graph.
  */
 template <typename instmtype>
-	requires (::fast_io::details::abi_value_direct_scatter_read_some_bytes<instmtype> &&
-			  ::fast_io::details::abi_value_direct_read_some_bytes<instmtype>)
+	requires(::fast_io::details::abi_value_direct_scatter_read_some_bytes<instmtype> &&
+			 ::fast_io::details::abi_value_direct_read_some_bytes<instmtype>)
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
 scatter_read_all_bytes_abi_value_direct_impl(
 	instmtype insm, ::fast_io::io_scatter_t const *pscatters,
@@ -171,8 +171,7 @@ using scatter_read_some_byte_adapter_stream_t = ::std::conditional_t<
 
 template <typename instmtype>
 using scatter_read_all_byte_adapter_stream_t = ::std::conditional_t<
-	::fast_io::details::abi_value_direct_scatter_read_some_bytes<instmtype> &&
-		::fast_io::details::abi_value_direct_read_some_bytes<instmtype>,
+	::fast_io::details::abi_value_direct_scatter_read_some_bytes<instmtype> && ::fast_io::details::abi_value_direct_read_some_bytes<instmtype>,
 	instmtype, instmtype &>;
 
 /// @brief Materializes byte descriptors for input without violating descriptor effective type.
@@ -274,14 +273,16 @@ scatter_read_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 							::std::size_t n)
 {
 	using char_type = typename instmtype::input_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_read_some_underflow_define<instmtype>)
+	if constexpr (sizeof(char_type) == 1u &&
+				  (::fast_io::operations::decay::defines::has_scatter_read_some_bytes_underflow_define<instmtype> ||
+				   ::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<instmtype>))
 	{
-		// "Some" performs one native attempt. Admit only the stream's legal descriptor prefix and leave the returned
-		// status in the caller's descriptor coordinate system; a completed bounded prefix is therefore continuation,
-		// not an implicit request to consume the suffix in this operation.
-		::std::size_t const count{
-			::fast_io::details::scatter_read_maximum_count_clamp<char_type, instmtype>(n)};
-		return scatter_read_some_underflow_define(insm, pscatters, count);
+		return ::fast_io::details::scatter_read_some_via_byte_descriptors_cold_impl<instmtype>(insm, pscatters, n);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<instmtype>)
+	{
+		::fast_io::details::scatter_read_all_via_byte_descriptors_cold_impl<instmtype>(insm, pscatters, n);
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_read_some_underflow_define<instmtype>)
 	{
@@ -302,8 +303,7 @@ scatter_read_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 		}
 		return {n, 0};
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_underflow_define<instmtype> ||
-					   ::fast_io::operations::decay::defines::has_read_all_underflow_define<instmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_read_all_underflow_define<instmtype>)
 	{
 		scatter_read_all_cold_impl(insm, pscatters, n);
 		return {n, 0};
@@ -354,7 +354,7 @@ scatter_read_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 		// submitted descriptor range, so advancing current by its checked extent makes the synthesized operation
 		// observationally identical to a sequential scatter read at the queried origin.
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, fposoffadd_scatters(0, pscatters, ret),
-															  ::fast_io::seekdir::cur);
+																	   ::fast_io::seekdir::cur);
 		return ret;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
@@ -464,20 +464,11 @@ scatter_read_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtyp
 						   ::std::size_t n)
 {
 	using char_type = typename instmtype::input_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_underflow_define<instmtype>)
+	if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<instmtype> ||
+				  (sizeof(char_type) == 1u &&
+				   ::fast_io::operations::decay::defines::has_scatter_read_some_bytes_underflow_define<instmtype>))
 	{
-		constexpr ::std::size_t maximum{
-			::fast_io::details::scatter_read_maximum_count_or_unlimited<char_type, instmtype>()};
-		// Every all-CPO either completes its admitted prefix or reports EOF by its normal failure mechanism. Splitting
-		// only after a completed descriptor batch preserves order and observable destination contents. SIZE_MAX makes
-		// the loop inactive for an unbounded stream; a finite policy is nonzero, so n decreases monotonically.
-		while (maximum < n)
-		{
-			scatter_read_all_underflow_define(insm, pscatters, maximum);
-			pscatters += maximum;
-			n -= maximum;
-		}
-		scatter_read_all_underflow_define(insm, pscatters, n);
+		::fast_io::details::scatter_read_all_via_byte_descriptors_cold_impl<instmtype>(insm, pscatters, n);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_read_all_underflow_define<instmtype>)
 	{
@@ -489,32 +480,6 @@ scatter_read_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtyp
 				::fast_io::details::scatter_to_input_scalar_range(base, len)};
 			::fast_io::details::read_all_impl(
 				insm, range.first, range.last);
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_some_underflow_define<instmtype>)
-	{
-		for (;;)
-		{
-			auto ret{::fast_io::details::scatter_read_some_impl(insm, pscatters, n)};
-			::std::size_t retpos{ret.position};
-			if (retpos == n)
-			{
-				return;
-			}
-			::std::size_t pisc{ret.position_in_scatter};
-			if (retpos == 0u && pisc == 0u)
-			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-			}
-			if (pisc)
-			{
-				auto pi = pscatters[ret.position];
-				char_type *base{const_cast<char_type *>(pi.base)};
-				::fast_io::details::read_all_impl(insm, base + pisc, base + pi.len);
-				++retpos;
-			}
-			pscatters += retpos;
-			n -= retpos;
 		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_read_some_underflow_define<instmtype>)

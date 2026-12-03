@@ -39,12 +39,18 @@ class aes_ctr
 	constexpr void check_capacity(::std::size_t size) const
 	{
 		auto left{16u - offset};
-		if (size <= left) { return; }
+		if (size <= left)
+		{
+			return;
+		}
 		if (!exhausted)
 		{
 			if constexpr (sizeof(::std::size_t) < 16)
 			{
-				if (counter[0] != ::std::byte{255}) { return; }
+				if (counter[0] != ::std::byte{255})
+				{
+					return;
+				}
 			}
 			// The highest counter used is current + ceil((size - left) / 16) - 1.
 			auto add{(size - left - 1u) / 16u};
@@ -53,7 +59,10 @@ class aes_ctr
 				auto sum{::std::to_integer<unsigned>(counter[i - 1u]) + (add & 255u)};
 				add = (add >> 8u) + (sum >> 8u);
 			}
-			if (!add) { return; }
+			if (!add)
+			{
+				return;
+			}
 		}
 		::fast_io::throw_parse_code(::fast_io::parse_code::overflow);
 	}
@@ -83,7 +92,10 @@ class aes_ctr
 		{
 			for (::std::size_t n{}; n != Blocks; ++n)
 			{
-				for (::std::size_t i{}; i != 15; ++i) { stream[16 * n + i] = counter[i]; }
+				for (::std::size_t i{}; i != 15; ++i)
+				{
+					stream[16 * n + i] = counter[i];
+				}
 				stream[16 * n + 15] = static_cast<::std::byte>(low + n);
 			}
 			counter[15] = static_cast<::std::byte>(low + Blocks);
@@ -92,12 +104,18 @@ class aes_ctr
 		{
 			for (::std::size_t n{}; n != Blocks; ++n)
 			{
-				for (::std::size_t i{}; i != 16; ++i) { stream[16 * n + i] = counter[i]; }
+				for (::std::size_t i{}; i != 16; ++i)
+				{
+					stream[16 * n + i] = counter[i];
+				}
 				advance();
 			}
 		}
 		cipher.encrypt(stream, Blocks, stream);
-		for (::std::size_t i{}; i != 16 * Blocks; ++i) { dest[i] = src[i] ^ stream[i]; }
+		for (::std::size_t i{}; i != 16 * Blocks; ++i)
+		{
+			dest[i] = src[i] ^ stream[i];
+		}
 		::fast_io::secure_clear_array(stream);
 	}
 
@@ -120,7 +138,11 @@ public:
 	constexpr aes_ctr(aes_ctr &&other) noexcept
 		: cipher(::std::move(other.cipher)), offset(other.offset), exhausted(other.exhausted)
 	{
-		for (unsigned i{}; i != 16; ++i) { counter[i] = other.counter[i]; tail[i] = other.tail[i]; }
+		for (unsigned i{}; i != 16; ++i)
+		{
+			counter[i] = other.counter[i];
+			tail[i] = other.tail[i];
+		}
 		other.clear_stream();
 	}
 
@@ -134,13 +156,20 @@ public:
 		return *this;
 	}
 
-	constexpr ~aes_ctr() { clear_stream(); }
+	constexpr ~aes_ctr()
+	{
+		clear_stream();
+	}
 
-	friend constexpr ::std::true_type transcode_sensitive_define(io_type_t<aes_ctr>) noexcept { return {}; }
+	friend constexpr ::std::true_type transcode_sensitive_define(io_type_t<aes_ctr>) noexcept
+	{
+		return {};
+	}
 
 	friend constexpr transcode_buffer_sizes transcode_preferred_buffer_sizes_define(transcode_reserve_t<aes_ctr>) noexcept
 	{
-		return {256u, 256u};
+		constexpr ::std::size_t bytes{SIZE_MAX <= UINT_LEAST16_MAX ? 128u : 4096u};
+		return {bytes, bytes};
 	}
 
 	/**
@@ -159,17 +188,23 @@ public:
 		if (size >= 256)
 		{
 			auto copied{cipher.transform_ctr_bulk(counter, src, dest, size)};
-			src += copied; dest += copied; size -= copied;
+			src += copied;
+			dest += copied;
+			size -= copied;
 		}
 		while (size >= 256)
 		{
 			bulk<16>(src, dest);
-			src += 256; dest += 256; size -= 256;
+			src += 256;
+			dest += 256;
+			size -= 256;
 		}
 		while (size >= 64)
 		{
 			bulk<4>(src, dest);
-			src += 64; dest += 64; size -= 64;
+			src += 64;
+			dest += 64;
+			size -= 64;
 		}
 		while (size)
 		{
@@ -192,7 +227,7 @@ public:
 /** @brief Advertises progress with a single writable byte and no terminal expansion. */
 template <::std::size_t N>
 inline constexpr ::std::size_t transcode_min_output_size_define(::fast_io::transcode_reserve_t<aes_ctr<N>>,
-															   ::fast_io::transcode_phase) noexcept
+																::fast_io::transcode_phase) noexcept
 {
 	return 1;
 }
@@ -206,8 +241,7 @@ transcode_process_define(aes_ctr<N> &ctx, ::std::byte const *first, ::std::byte 
 	auto const available{end - out}, requested{last - first};
 	auto const n{available < requested ? available : requested};
 	ctx.transform(first, static_cast<::std::size_t>(n), out);
-	return {first + n, out + n, n == requested ? ::fast_io::transcode_step_status::need_input
-											   : ::fast_io::transcode_step_status::need_output};
+	return {first + n, out + n, n == requested ? ::fast_io::transcode_step_status::need_input : ::fast_io::transcode_step_status::need_output};
 }
 
 /** @brief Completes a CTR message immediately. Counter mode emits no padding or trailer. */

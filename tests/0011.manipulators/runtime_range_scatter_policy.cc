@@ -69,7 +69,7 @@ inline constexpr ::std::true_type print_buffered_preferred_stream(
 }
 
 inline constexpr ::std::size_t
-scatter_write_maximum_count(::fast_io::io_reserve_type_t<char, direct_scatter_sink>) noexcept
+	scatter_write_maximum_count(::fast_io::io_reserve_type_t<char, direct_scatter_sink>) noexcept
 {
 	return 4u;
 }
@@ -92,14 +92,14 @@ inline void write_all_overflow_define(non_idempotent_output_ref sink, char const
 	sink.state->output.append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(direct_scatter_sink sink,
-											  ::fast_io::basic_io_scatter_t<char> const *scatters,
-											  ::std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(direct_scatter_sink sink,
+													::fast_io::io_scatter_t const *scatters,
+													::std::size_t count)
 {
 	sink.state->scatter_batches.push_back(count);
 	for (::std::size_t i{}; i != count; ++i)
 	{
-		sink.state->output.append(scatters[i].base, scatters[i].len);
+		sink.state->output.append(static_cast<char const *>(scatters[i].base), scatters[i].len);
 	}
 }
 
@@ -214,7 +214,7 @@ static_assert(::std::ranges::range<move_only_text_range>);
 static_assert(!::std::copy_constructible<move_only_text_range>);
 
 inline constexpr ::std::size_t
-print_reserve_size(::fast_io::io_reserve_type_t<char, fixed_text>) noexcept
+	print_reserve_size(::fast_io::io_reserve_type_t<char, fixed_text>) noexcept
 {
 	return 1u;
 }
@@ -311,7 +311,7 @@ struct counting_input_iterator
 	}
 
 	friend inline constexpr bool operator==(counting_input_iterator left,
-										 counting_input_iterator right) noexcept
+											counting_input_iterator right) noexcept
 	{
 		return left.current == right.current;
 	}
@@ -420,7 +420,7 @@ inline void test_cardinality_and_separators()
 	static_assert(::fast_io::put_area_printable_preferred<char, decltype(two_range)>);
 	static_assert(!::fast_io::buffered_printable_preferred<char, decltype(two_range)>);
 	static_assert(::fast_io::put_area_printable_preferred<
-		char, ::fast_io::parameter<decltype(two_range) &>>);
+				  char, ::fast_io::parameter<decltype(two_range) &>>);
 	auto two_state{capture_print(two_range)};
 	require(two_state.output == "left|right");
 	require(two_state.scatter_batches.size() == 1u);
@@ -618,17 +618,16 @@ inline void test_width_placements()
 	auto right{::fast_io::mnp::right(range, width, '.')};
 	auto internal{::fast_io::mnp::internal(range, width, '.')};
 	static_assert(::fast_io::operations::decay::print_semantic_top_level_width_has_runtime_scatter<
-		char, decltype(left)>());
-	using forwarded_left_type = decltype(
-		::fast_io::io_print_forward<char>(::fast_io::io_print_alias(left)));
+				  char, decltype(left)>());
+	using forwarded_left_type = decltype(::fast_io::io_print_forward<char>(::fast_io::io_print_alias(left)));
 	static_assert(::fast_io::operations::decay::print_semantic_top_level_width_v<forwarded_left_type>);
 	static_assert(::fast_io::operations::decay::print_semantic_top_level_width_has_runtime_scatter<
-		char, forwarded_left_type>());
+				  char, forwarded_left_type>());
 
 	::std::string const expected_left{child + ::std::string(padding, '.')};
 	::std::size_t const middle_left{padding >> 1u};
 	::std::string const expected_middle{::std::string(middle_left, '.') + child +
-											 ::std::string(padding - middle_left, '.')};
+										::std::string(padding - middle_left, '.')};
 	::std::string const expected_right{::std::string(padding, '.') + child};
 
 	auto left_state{capture_print(left)};
@@ -651,16 +650,16 @@ inline void test_owning_prvalue_elements_are_materialized()
 {
 	::std::array seeds{'a', 'b', 'c'};
 	auto owning_values{seeds | ::std::views::transform([](char ch) {
-		// Exceed common small-string capacities so an incorrectly retained scatter is caught by address sanitizers.
-		return ::std::string(96u, ch);
-	})};
+						   // Exceed common small-string capacities so an incorrectly retained scatter is caught by address sanitizers.
+						   return ::std::string(96u, ch);
+					   })};
 	auto range{::fast_io::mnp::rgvw(owning_values, "|")};
 	static_assert(::fast_io::printable<char, decltype(range)>);
 	static_assert(!::fast_io::dynamic_reserve_printable<char, decltype(range)>);
 	static_assert(!::fast_io::dynamic_reserve_scatters_printable<char, decltype(range)>);
 
 	::std::string const expected{::std::string(96u, 'a') + "|" + ::std::string(96u, 'b') + "|" +
-							 ::std::string(96u, 'c')};
+								 ::std::string(96u, 'c')};
 	auto state{capture_print(range)};
 	require(state.output == expected);
 	require(::fast_io::concat_std(range) == expected);

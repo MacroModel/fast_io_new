@@ -177,14 +177,14 @@ inline void print_define(
 // The empty compiled plan never reaches this primitive, but writable admission must still prove the exact final
 // output protocol. Keeping the CPO reference-only ensures the test cannot accidentally regain validity through a
 // hidden observer copy at the strategy boundary.
-inline void scatter_write_all_overflow_define(
-	counting_observer &observer, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t)
+inline void scatter_write_all_bytes_overflow_define(
+	counting_observer &observer, ::fast_io::io_scatter_t const *, ::std::size_t)
 {
 	++observer.state->scatter_calls;
 }
 
-inline void scatter_write_all_overflow_define(
-	move_only_observer &observer, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t)
+inline void scatter_write_all_bytes_overflow_define(
+	move_only_observer &observer, ::fast_io::io_scatter_t const *, ::std::size_t)
 {
 	++observer.state->scatter_calls;
 }

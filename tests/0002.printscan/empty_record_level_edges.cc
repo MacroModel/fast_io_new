@@ -187,9 +187,9 @@ inline void status_print_define(zero_physical_sink &sink) noexcept
 	++sink.state->empty_status_calls;
 }
 
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	zero_physical_sink &sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;

@@ -219,14 +219,15 @@ struct transmit_stack_storage
 	Unit *ptr{storage};
 	::std::size_t size;
 
-	inline constexpr explicit transmit_stack_storage(::std::size_t count) noexcept : size{count} {}
+	inline constexpr explicit transmit_stack_storage(::std::size_t count) noexcept : size{count}
+	{}
 	transmit_stack_storage(transmit_stack_storage const &) = delete;
 	transmit_stack_storage &operator=(transmit_stack_storage const &) = delete;
 };
 
 template <typename Unit, ::std::size_t Capacity, typename Allocator = ::fast_io::native_thread_local_allocator>
 using transmit_batch_storage = ::std::conditional_t<allocator_provider_available<Allocator>,
-	local_operator_new_array_ptr<Unit, Allocator>, transmit_stack_storage<Unit, Capacity>>;
+													local_operator_new_array_ptr<Unit, Allocator>, transmit_stack_storage<Unit, Capacity>>;
 
 /** @brief Keeps the ordinary I/O budget with an allocator and bounds stack staging to 256 bytes otherwise. */
 template <typename Unit, typename Output, typename Input, typename Allocator = ::fast_io::native_thread_local_allocator>
@@ -236,7 +237,7 @@ inline constexpr ::std::size_t transmit_batch_size = [] {
 	constexpr auto capacity{transmit_buffer_size_cache<sizeof(Unit)>};
 	constexpr auto budget{allocator_provider_available<Allocator> ? capacity : transcode_buffer_units<Unit>(256u, capacity)};
 	// An unbuffered device may need a syscall per batch. Keep the bulk I/O budget on that edge.
-	if constexpr (source && sink)
+	if constexpr (source != 0u && sink != 0u)
 	{
 		return transcode_buffer_units<Unit>(source < sink ? sink : source, budget);
 	}
@@ -251,9 +252,7 @@ concept transmit_borrowable_window =
 	(input_transcode_bytes<Input> != 0 || output_transcode_bytes<Output> != 0) &&
 	(borrowed_terminal_input<Input> || requires(Input &in, ::std::size_t n) {
 		{ ibuffer_underflow_reserve_define(in, n) } -> ::std::same_as<bool>;
-	}) && operations::decay::defines::has_ibuffer_basic_operations<Input> &&
-	((Bytes && transcode_input_window<::std::byte, Input>) ||
-	 (!Bytes && ::std::same_as<typename Input::input_char_type, typename Output::output_char_type>));
+	}) && operations::decay::defines::has_ibuffer_basic_operations<Input> && ((Bytes && transcode_input_window<::std::byte, Input>) || (!Bytes && ::std::same_as<typename Input::input_char_type, typename Output::output_char_type>));
 
 #if defined(__HERBCEPTIONS__)
 /** @brief Selects the checked refill only where the existing borrowed window can use it. */
@@ -281,44 +280,59 @@ concept checked_transmit_transcode_read = requires(Input &in, Unit *position) {
  */
 template <bool Bytes, typename Input>
 concept transmit_exact_terminal_cursor = ::fast_io::borrowed_terminal_input<Input> &&
-	operations::decay::defines::has_ibuffer_basic_operations<Input> &&
-	(!Bytes || sizeof(typename Input::input_char_type) == 1u) &&
-	!operations::decay::defines::has_any_of_read_operations<Input> &&
-	!operations::decay::defines::has_any_of_read_bytes_operations<Input> &&
-	!(operations::decay::defines::has_input_or_io_stream_seek_define<Input> &&
-		operations::decay::defines::has_any_of_pread_operations<Input>) &&
-	!(operations::decay::defines::has_input_or_io_stream_seek_bytes_define<Input> &&
-		operations::decay::defines::has_any_of_pread_bytes_operations<Input>);
+										 operations::decay::defines::has_ibuffer_basic_operations<Input> &&
+										 (!Bytes || sizeof(typename Input::input_char_type) == 1u) &&
+										 !operations::decay::defines::has_any_of_read_operations<Input> &&
+										 !operations::decay::defines::has_any_of_read_bytes_operations<Input> &&
+										 !(operations::decay::defines::has_input_or_io_stream_seek_define<Input> &&
+										   operations::decay::defines::has_any_of_pread_operations<Input>) &&
+										 !(operations::decay::defines::has_input_or_io_stream_seek_bytes_define<Input> &&
+										   operations::decay::defines::has_any_of_pread_bytes_operations<Input>);
 
 #if defined(__HERBCEPTIONS__)
 /** @brief Retains the ordinary byte-to-character fallback for one-byte scalar observers. */
 template <typename Input, typename Unit>
 using transmit_scalar_read_unit = ::std::conditional_t<::std::same_as<Unit, ::std::byte> &&
-	sizeof(typename Input::input_char_type) == 1 &&
-	!operations::decay::defines::has_any_of_read_bytes_operations<Input>, typename Input::input_char_type, Unit>;
+														   sizeof(typename Input::input_char_type) == 1 &&
+														   !operations::decay::defines::has_any_of_read_bytes_operations<Input>,
+													   typename Input::input_char_type, Unit>;
 
 template <typename Output, typename Unit>
 using transmit_scalar_write_unit = ::std::conditional_t<::std::same_as<Unit, ::std::byte> &&
-	sizeof(typename Output::output_char_type) == 1 &&
-	!operations::decay::defines::has_any_of_write_bytes_operations<Output>, typename Output::output_char_type, Unit>;
+															sizeof(typename Output::output_char_type) == 1 &&
+															!operations::decay::defines::has_any_of_write_bytes_operations<Output>,
+														typename Output::output_char_type, Unit>;
 
 /** @brief Discovers the selected unbuffered scalar read effect without calling the provider. */
 template <typename Input, typename Unit>
 inline constexpr bool transmit_scalar_read_throws = [] {
 	using Leaf = transmit_scalar_read_unit<Input, Unit>;
 	namespace definitions = operations::decay::defines;
-	if constexpr (definitions::has_ibuffer_basic_operations<Input>) return false;
+	if constexpr (definitions::has_ibuffer_basic_operations<Input>)
+	{
+		return false;
+	}
 	else if constexpr (::std::same_as<Leaf, ::std::byte>)
 	{
 		if constexpr (definitions::has_read_some_bytes_underflow_define<Input>)
+		{
 			return throws((read_some_bytes_underflow_define(::std::declval<Input &>(),
-				static_cast<Leaf *>(nullptr), static_cast<Leaf *>(nullptr))));
-		else return false;
+															static_cast<Leaf *>(nullptr), static_cast<Leaf *>(nullptr))));
+		}
+		else
+		{
+			return false;
+		}
 	}
 	else if constexpr (definitions::has_read_some_underflow_define<Input>)
+	{
 		return throws((read_some_underflow_define(::std::declval<Input &>(),
-			static_cast<Leaf *>(nullptr), static_cast<Leaf *>(nullptr))));
-	else return false;
+												  static_cast<Leaf *>(nullptr), static_cast<Leaf *>(nullptr))));
+	}
+	else
+	{
+		return false;
+	}
 }();
 
 /** @brief Discovers the selected unbuffered scalar completion effect without calling the provider. */
@@ -326,18 +340,31 @@ template <typename Output, typename Unit>
 inline constexpr bool transmit_scalar_write_throws = [] {
 	using Leaf = transmit_scalar_write_unit<Output, Unit>;
 	namespace definitions = operations::decay::defines;
-	if constexpr (definitions::has_obuffer_basic_operations<Output>) return false;
+	if constexpr (definitions::has_obuffer_basic_operations<Output>)
+	{
+		return false;
+	}
 	else if constexpr (::std::same_as<Leaf, ::std::byte>)
 	{
 		if constexpr (definitions::has_write_all_bytes_overflow_define<Output>)
+		{
 			return throws((write_all_bytes_overflow_define(::std::declval<Output &>(),
-				static_cast<Leaf const *>(nullptr), static_cast<Leaf const *>(nullptr))));
-		else return false;
+														   static_cast<Leaf const *>(nullptr), static_cast<Leaf const *>(nullptr))));
+		}
+		else
+		{
+			return false;
+		}
 	}
 	else if constexpr (definitions::has_write_all_overflow_define<Output>)
+	{
 		return throws((write_all_overflow_define(::std::declval<Output &>(),
-			static_cast<Leaf const *>(nullptr), static_cast<Leaf const *>(nullptr))));
-	else return false;
+												 static_cast<Leaf const *>(nullptr), static_cast<Leaf const *>(nullptr))));
+	}
+	else
+	{
+		return false;
+	}
 }();
 
 /** @brief Recognizes exact reads completed by repeated scalar reads in the selected domain.
@@ -353,14 +380,13 @@ inline constexpr bool transmit_exact_uses_scalar_read = [] {
 	if constexpr (::std::same_as<Leaf, ::std::byte>)
 	{
 		return !definitions::has_read_all_bytes_underflow_define<Input> &&
-			!definitions::has_scatter_read_all_bytes_underflow_define<Input> &&
-			definitions::has_read_some_bytes_underflow_define<Input>;
+			   !definitions::has_scatter_read_all_bytes_underflow_define<Input> &&
+			   definitions::has_read_some_bytes_underflow_define<Input>;
 	}
 	else
 	{
 		return !definitions::has_read_all_underflow_define<Input> &&
-			!definitions::has_scatter_read_all_underflow_define<Input> &&
-			definitions::has_read_some_underflow_define<Input>;
+			   definitions::has_read_some_underflow_define<Input>;
 	}
 }();
 
@@ -395,9 +421,13 @@ template <typename Input, typename Unit>
 inline constexpr Unit *transmit_read_block(Input &in, Unit *first, Unit *last)
 {
 	if constexpr (::std::same_as<Unit, ::std::byte>)
+	{
 		return operations::decay::read_some_bytes_decay_dispatch(in, first, last);
+	}
 	else
+	{
 		return operations::decay::read_some_decay_dispatch(in, first, last);
+	}
 }
 
 #if defined(__HERBCEPTIONS__)
@@ -413,9 +443,13 @@ inline constexpr Unit *transmit_read_checked_block(Input &in, Unit *first, Unit 
 	{
 		using Leaf = transmit_scalar_read_unit<Input, Unit>;
 		if constexpr (::std::same_as<Leaf, ::std::byte>)
+		{
 			return read_some_bytes_underflow_define(in, first, last);
+		}
 		else if constexpr (::std::same_as<Leaf, Unit>)
+		{
 			return read_some_underflow_define(in, first, last);
+		}
 		else
 		{
 			using LeafPtr
@@ -424,11 +458,13 @@ inline constexpr Unit *transmit_read_checked_block(Input &in, Unit *first, Unit 
 #endif
 				= Leaf *;
 			return reinterpret_cast<Unit *>(read_some_underflow_define(in,
-				reinterpret_cast<LeafPtr>(first), reinterpret_cast<LeafPtr>(last)));
+																	   reinterpret_cast<LeafPtr>(first), reinterpret_cast<LeafPtr>(last)));
 		}
 	}
 	else
+	{
 		return transmit_read_block(in, first, last);
+	}
 }
 
 /** @brief Reports a short exact transfer in the deterministic exception ABI. */
@@ -450,7 +486,9 @@ inline constexpr void transmit_read_exact_checked_block(Input &in, Unit *first, 
 	{
 		// A short prefix advances the source. The stage is published only on a complete read.
 		if (!read_try_all_cursor(in, first, last)) [[unlikely]]
+		{
 			transmit_raise_checked_eof();
+		}
 	}
 	else if constexpr (transmit_exact_typed_byte_eof<Bytes, Input> && !checked_transmit_transcode_read<Input, Unit>)
 	{
@@ -459,11 +497,13 @@ inline constexpr void transmit_read_exact_checked_block(Input &in, Unit *first, 
 			in, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last));
 	}
 	else if constexpr (transmit_exact_scalar_eof<Bytes, Input> && ::std::same_as<Leaf, Unit> &&
-		!checked_transmit_transcode_read<Input, Unit> && !transmit_scalar_read_throws<Input, Unit>)
+					   !checked_transmit_transcode_read<Input, Unit> && !transmit_scalar_read_throws<Input, Unit>)
 	{
 		// The ordinary scalar provider keeps its ABI. Only EOF is produced here.
 		if (!read_try_all_unbuffered_some_impl(in, first, last)) [[unlikely]]
+		{
 			transmit_raise_checked_eof();
+		}
 	}
 	else if constexpr (checked_transmit_transcode_read<Input, Unit> || transmit_exact_uses_scalar_read<Bytes, Input>)
 	{
@@ -471,14 +511,20 @@ inline constexpr void transmit_read_exact_checked_block(Input &in, Unit *first, 
 		{
 			auto next{transmit_read_checked_block(in, first, last)};
 			if (next == first) [[unlikely]]
+			{
 				transmit_raise_checked_eof();
+			}
 			first = next;
 		}
 	}
 	else if constexpr (Bytes)
+	{
 		operations::decay::read_all_bytes_decay_dispatch(in, first, last);
+	}
 	else
+	{
 		operations::decay::read_all_decay_dispatch(in, first, last);
+	}
 }
 #endif
 
@@ -487,9 +533,13 @@ template <typename Output, typename Unit>
 inline constexpr void transmit_write_block(Output &out, Unit const *first, Unit const *last)
 {
 	if constexpr (::std::same_as<Unit, ::std::byte>)
+	{
 		operations::decay::write_all_bytes_decay_dispatch(out, first, last);
+	}
 	else
+	{
 		operations::decay::write_all_decay_dispatch(out, first, last);
+	}
 }
 
 #if defined(__HERBCEPTIONS__)
@@ -507,7 +557,7 @@ inline constexpr void transmit_write_checked_block(Output &out, Unit const *firs
 			{
 				// Preserve a live one-byte put area before using the byte-overflow engine path.
 				if (output_pointer_range_size(first, last) <= obuffer_remaining_size<Char, Output>(
-					obuffer_curr(out), obuffer_end(out)))
+																  obuffer_curr(out), obuffer_end(out)))
 				{
 					operations::decay::write_all_bytes_decay_dispatch(out, first, last);
 					return;
@@ -524,9 +574,13 @@ inline constexpr void transmit_write_checked_block(Output &out, Unit const *firs
 	{
 		using Leaf = transmit_scalar_write_unit<Output, Unit>;
 		if constexpr (::std::same_as<Leaf, ::std::byte>)
+		{
 			write_all_bytes_overflow_define(out, first, last);
+		}
 		else if constexpr (::std::same_as<Leaf, Unit>)
+		{
 			write_all_overflow_define(out, first, last);
+		}
 		else
 		{
 			using LeafPtr
@@ -538,15 +592,17 @@ inline constexpr void transmit_write_checked_block(Output &out, Unit const *firs
 		}
 	}
 	else
+	{
 		transmit_write_block(out, first, last);
+	}
 }
 #endif
 
 /** @brief Retains the existing byte dispatch unless the borrowed window certifies a typed write. */
 template <bool Bytes, typename Output, typename Input>
 inline constexpr bool transmit_window_writes_bytes = Bytes &&
-	!(::std::same_as<typename Input::input_char_type, typename Output::output_char_type> &&
-		transcode_output_window<::std::byte, Output>);
+													 !(::std::same_as<typename Input::input_char_type, typename Output::output_char_type> &&
+													   transcode_output_window<::std::byte, Output>);
 
 /** @brief Uses ordinary providers without imposing a Herbceptions or noexcept signature. */
 struct transmit_native_io
@@ -595,9 +651,13 @@ struct transmit_checked_io : transcode_input_error_slot
 	inline bool refill(Input &in, ::std::size_t count, bool &ready)
 	{
 		if constexpr (checked_transmit_refill<Input>)
+		{
 			return checked_step(ready, [&]() throws { return ibuffer_underflow_checked_define(in, count); });
+		}
 		else
+		{
 			return transmit_native_io::refill(in, count, ready);
+		}
 	}
 
 	template <typename Input, typename Unit>
@@ -632,7 +692,9 @@ struct transmit_checked_io : transcode_input_error_slot
 	inline void propagate() throws
 	{
 		if (failure.domain != nullptr) [[unlikely]]
+		{
 			throw throws failure;
+		}
 	}
 };
 #endif
@@ -644,7 +706,7 @@ struct transmit_checked_io : transcode_input_error_slot
  * The ordinary exact read consumes the rest of a short window before reporting EOF or refilling it.
  */
 template <bool Bytes, bool UntilEof, bool Exact = false, typename Output, typename Input, typename Progress,
-	typename Effects = transmit_native_io>
+		  typename Effects = transmit_native_io>
 inline constexpr ::fast_io::uintfpos_t transmit_from_window(
 	Output &out, Input &in, ::fast_io::uintfpos_t remaining, Progress progress, Effects &&effects = {})
 {
@@ -665,11 +727,15 @@ inline constexpr ::fast_io::uintfpos_t transmit_from_window(
 			{
 				bool ready;
 				if (!effects.refill(in, wanted, ready))
+				{
 					return remaining;
+				}
 				if (!ready)
 				{
 					if constexpr (Exact)
+					{
 						effects.eof();
+					}
 					return remaining;
 				}
 				first = ibuffer_curr(in);
@@ -691,7 +757,9 @@ inline constexpr ::fast_io::uintfpos_t transmit_from_window(
 			{
 				// Keep the last short block for the exact read, which may need another refill.
 				if (count < batch)
+				{
 					return remaining;
+				}
 				count -= count % batch;
 			}
 			remaining -= count;
@@ -709,7 +777,9 @@ inline constexpr ::fast_io::uintfpos_t transmit_from_window(
 			written = effects.write(out, first, first + count);
 		}
 		if (!written)
+		{
 			return remaining;
+		}
 		progress(count);
 	}
 	return remaining;
@@ -720,19 +790,20 @@ inline constexpr ::fast_io::uintfpos_t transmit_from_window(
  * Progress counts only prefixes that the selected output has accepted.
  */
 template <bool Bytes, bool Bounded = false, typename Output, typename Input, typename Progress,
-	typename Effects = transmit_native_io>
+		  typename Effects = transmit_native_io>
 inline constexpr void transmit_copy_available(Output &out, Input &in, Progress &progress,
-	::fast_io::uintfpos_t remaining = 0u, Effects &&effects = {})
+											  ::fast_io::uintfpos_t remaining = 0u, Effects &&effects = {})
 {
 	if constexpr (Bounded)
 	{
 		if (!remaining)
+		{
 			return;
+		}
 	}
 	if constexpr (transmit_borrowable_window<Bytes, Output, Input>)
 	{
-		transmit_from_window<Bytes, !Bounded>(out, in, remaining,
-			[&](::std::size_t count) { transmit_integer_add_define(progress, count); }, effects);
+		transmit_from_window<Bytes, !Bounded>(out, in, remaining, [&](::std::size_t count) { transmit_integer_add_define(progress, count); }, effects);
 	}
 	else
 	{
@@ -743,7 +814,8 @@ inline constexpr void transmit_copy_available(Output &out, Input &in, Progress &
 		auto const capacity{Bounded && remaining < batch ? static_cast<::std::size_t>(remaining) : batch};
 		transmit_batch_storage<Unit, batch> storage(capacity);
 		conditional_secure_clear_guard<Unit, transcode_stream_sensitive<true, Input>() ||
-			transcode_stream_sensitive<false, Output>()> erase{storage.ptr, storage.size};
+												 transcode_stream_sensitive<false, Output>()>
+			erase{storage.ptr, storage.size};
 		auto first{storage.ptr};
 		for (;;)
 		{
@@ -751,10 +823,14 @@ inline constexpr void transmit_copy_available(Output &out, Input &in, Progress &
 			auto const last{first + amount};
 			Unit *next;
 			if (!effects.read(in, first, last, next) || first == next)
+			{
 				return;
+			}
 			bool written;
 			if constexpr (Bytes || ::std::same_as<Char, Unit>)
+			{
 				written = effects.write(out, first, next);
+			}
 			else
 			{
 				// Equal-width distinct types use the existing alias-safe output view.
@@ -766,14 +842,18 @@ inline constexpr void transmit_copy_available(Output &out, Input &in, Progress &
 				written = effects.write(out, reinterpret_cast<CharPtr>(first), reinterpret_cast<CharPtr>(next));
 			}
 			if (!written)
+			{
 				return;
+			}
 			auto const count{static_cast<::std::size_t>(next - first)};
 			transmit_integer_add_define(progress, count);
 			if constexpr (Bounded)
 			{
 				remaining -= count;
 				if (!remaining)
+				{
 					return;
+				}
 			}
 		}
 	}
@@ -826,16 +906,16 @@ namespace details
  */
 template <bool Bytes, typename Output, typename Input>
 concept transmit_direct_terminal_window = ::fast_io::borrowed_terminal_input<Input> &&
-	((Bytes && ::fast_io::transcode_input_window<::std::byte, Input> &&
-	  ::fast_io::transcode_output_window<::std::byte, Output>) ||
-	 (!Bytes && ::std::same_as<typename Input::input_char_type, typename Output::output_char_type>)) &&
-	::fast_io::direct_obuffer_copy_safe<typename Output::output_char_type, Output> &&
-	::fast_io::deferred_obuffer_commit_safe<typename Output::output_char_type, Output> &&
-	requires(Output &out, typename Output::output_char_type *position) {
-		{ obuffer_curr(out) } noexcept -> ::std::same_as<typename Output::output_char_type *>;
-		{ obuffer_end(out) } noexcept -> ::std::same_as<typename Output::output_char_type *>;
-		{ obuffer_set_curr(out, position) } noexcept -> ::std::same_as<void>;
-	};
+										  ((Bytes && ::fast_io::transcode_input_window<::std::byte, Input> &&
+											::fast_io::transcode_output_window<::std::byte, Output>) ||
+										   (!Bytes && ::std::same_as<typename Input::input_char_type, typename Output::output_char_type>)) &&
+										  ::fast_io::direct_obuffer_copy_safe<typename Output::output_char_type, Output> &&
+										  ::fast_io::deferred_obuffer_commit_safe<typename Output::output_char_type, Output> &&
+										  requires(Output &out, typename Output::output_char_type *position) {
+											  { obuffer_curr(out) } noexcept -> ::std::same_as<typename Output::output_char_type *>;
+											  { obuffer_end(out) } noexcept -> ::std::same_as<typename Output::output_char_type *>;
+											  { obuffer_set_curr(out, position) } noexcept -> ::std::same_as<void>;
+										  };
 
 /** @brief Re-enters the ordinary transfer path after a terminal-window miss.
  * @details Both observers still have their original cursor state. The fallback
@@ -856,7 +936,7 @@ inline constexpr decltype(auto) transmit_terminal_window_miss(Args &...args)
 #if defined(__HERBCEPTIONS__)
 /** @brief Outlines the same window miss when the chosen fallback uses the checked ABI. */
 template <auto Operation, typename... Args>
-	requires (throws((Operation(::std::declval<Args &>()...))))
+	requires(throws((Operation(::std::declval<Args &>()...))))
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
@@ -911,14 +991,16 @@ template <typename OutputChar, typename InputChar>
 [[__gnu__::__noinline__, __gnu__::__cold__]]
 #endif
 [[noreturn]] inline void transmit_terminal_put_overflow(OutputChar *destination, InputChar const *source,
-	::std::ptrdiff_t writable, ::std::size_t block) noexcept
+														::std::ptrdiff_t writable, ::std::size_t block) noexcept
 {
 	if (writable > 0)
 	{
 		auto const capacity{static_cast<::std::size_t>(writable)};
 		auto const prefix{capacity - capacity % block};
 		if (prefix != 0u)
+		{
 			transmit_move_large_window(destination, source, prefix, block);
+		}
 	}
 	::fast_io::fast_terminate();
 }
@@ -1000,14 +1082,20 @@ inline constexpr transmit_terminal_window_result transmit_try_direct_terminal_wi
 	auto *destination{obuffer_curr(out)}, *destination_end{obuffer_end(out)};
 	// The selected count cannot exceed the nonnegative source ptrdiff_t.
 	if (::std::is_constant_evaluated())
+	{
 		return Result::staging;
+	}
 	auto const writable{destination_end - destination};
 	if (writable < static_cast<::std::ptrdiff_t>(count))
 	{
 		if constexpr (!Exact && ::fast_io::terminal_put_area<Output> && transmit_exact_terminal_cursor<Bytes, Input>)
+		{
 			transmit_terminal_put_overflow(destination, first, writable, block);
+		}
 		else
+		{
 			return Result::staging;
+		}
 	}
 
 	auto const *last{first + count};
@@ -1044,9 +1132,13 @@ namespace details
 template <bool Bytes, typename Output, typename Input>
 inline constexpr bool has_transmit_eof_status = [] {
 	if constexpr (Bytes)
+	{
 		return requires(Output &out, Input &in) { requires ::std::same_as<decltype(status_transmit_bytes_until_eof_define(out, in)), transmit_result>; };
+	}
 	else
+	{
 		return requires(Output &out, Input &in) { requires ::std::same_as<decltype(status_transmit_until_eof_define(out, in)), transmit_result>; };
+	}
 }();
 
 #if defined(__HERBCEPTIONS__)
@@ -1057,13 +1149,20 @@ inline constexpr bool transmit_block_write_throws = [] {
 	{
 		using Owner = decltype(transcode_output_owner(::std::declval<Output &>()));
 		if constexpr (::std::same_as<Unit, ::std::byte>)
+		{
 			return throws((::std::declval<Owner>().template write_all_bytes_overflow_impl<true>(
 				static_cast<Unit const *>(nullptr), static_cast<Unit const *>(nullptr))));
+		}
 		else
+		{
 			return throws((::std::declval<Owner>().write_checked(
 				static_cast<Unit const *>(nullptr), static_cast<Unit const *>(nullptr))));
+		}
 	}
-	else return transmit_scalar_write_throws<Output, Unit>;
+	else
+	{
+		return transmit_scalar_write_throws<Output, Unit>;
+	}
 }();
 
 /** @brief Selects the writer's domain after accounting for a borrowed one-byte get window. */
@@ -1071,7 +1170,8 @@ template <bool Bytes, typename Output, typename Input>
 inline constexpr bool transmit_window_write_throws = [] {
 	using Char = typename Output::output_char_type;
 	using Unit = ::std::conditional_t<Bytes && (!transmit_borrowable_window<Bytes, Output, Input> ||
-		transmit_window_writes_bytes<Bytes, Output, Input>), ::std::byte, Char>;
+												transmit_window_writes_bytes<Bytes, Output, Input>),
+									  ::std::byte, Char>;
 	return transmit_block_write_throws<Output, Unit>;
 }();
 
@@ -1081,16 +1181,24 @@ inline constexpr bool uses_checked_transmit_eof_loop = [] {
 	using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
 	using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
 	if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
+	{
 		return false;
+	}
 	else
 	{
 		using Out = transcode_endpoint_ref_t<false, Sink>;
 		using In = transcode_endpoint_ref_t<true, Source>;
 		using Unit = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
-		if constexpr (PreferStatus && has_transmit_eof_status<Bytes, Out, In>) return false;
-		else return transmit_window_write_throws<Bytes, Out, In> || checked_transmit_window<Bytes, Out, In> ||
-			(!transmit_borrowable_window<Bytes, Out, In> &&
-			 (checked_transmit_transcode_read<In, Unit> || transmit_scalar_read_throws<In, Unit>));
+		if constexpr (PreferStatus && has_transmit_eof_status<Bytes, Out, In>)
+		{
+			return false;
+		}
+		else
+		{
+			return transmit_window_write_throws<Bytes, Out, In> || checked_transmit_window<Bytes, Out, In> ||
+				   (!transmit_borrowable_window<Bytes, Out, In> &&
+					(checked_transmit_transcode_read<In, Unit> || transmit_scalar_read_throws<In, Unit>));
+		}
 	}
 }();
 
@@ -1098,19 +1206,26 @@ inline constexpr bool uses_checked_transmit_eof_loop = [] {
 template <typename Output>
 inline constexpr bool uses_checked_transmit_finish = [] {
 	if constexpr (::std::is_lvalue_reference_v<Output> || !temporary_output_finish_enabled<::std::remove_cvref_t<Output>>)
+	{
 		return false;
+	}
 	else
 	{
 		using Ref = ::std::remove_cvref_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
 		if constexpr (sync_transcode_output_checked<Ref>)
+		{
 			return throws((transcode_output_owner(::std::declval<Ref &>()).template finish_impl<true>()));
-		else return false;
+		}
+		else
+		{
+			return false;
+		}
 	}
 }();
 
 template <bool Bytes, bool PreferStatus, typename Output, typename Input>
 inline constexpr bool uses_checked_transmit_eof = uses_checked_transmit_eof_loop<Bytes, PreferStatus, Output, Input> ||
-	uses_checked_transmit_finish<Output>;
+												  uses_checked_transmit_finish<Output>;
 
 /** @brief Resolves effects from both branches of the exact-transfer schedule.
  * @details A short borrowed window can continue through a staged read. Either path
@@ -1122,7 +1237,9 @@ inline constexpr bool uses_checked_transmit_all = [] {
 	using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
 	using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
 	if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
+	{
 		return false;
+	}
 	else
 	{
 		using In = transcode_endpoint_ref_t<true, Source>;
@@ -1130,9 +1247,9 @@ inline constexpr bool uses_checked_transmit_all = [] {
 		using Read = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
 		using Write = ::std::conditional_t<Bytes, ::std::byte, typename Out::output_char_type>;
 		return transmit_exact_terminal_cursor<Bytes, In> || checked_transmit_window<Bytes, Out, In> ||
-			checked_transmit_transcode_read<In, Read> || transmit_exact_scalar_eof<Bytes, In> ||
-			transmit_window_write_throws<Bytes, Out, In> || transmit_block_write_throws<Out, Write> ||
-			uses_checked_transmit_finish<Output>;
+			   checked_transmit_transcode_read<In, Read> || transmit_exact_scalar_eof<Bytes, In> ||
+			   transmit_window_write_throws<Bytes, Out, In> || transmit_block_write_throws<Out, Write> ||
+			   uses_checked_transmit_finish<Output>;
 	}
 }();
 
@@ -1165,8 +1282,8 @@ inline constexpr void transmit_checked(Output &out, Input &in, Argument &argumen
 {
 	namespace definitions = operations::decay::defines;
 	if constexpr (::fast_io::borrowed_terminal_input<Input> &&
-		!definitions::has_output_or_io_stream_mutex_ref_define<Output> &&
-		!definitions::has_input_or_io_stream_mutex_ref_define<Input>)
+				  !definitions::has_output_or_io_stream_mutex_ref_define<Output> &&
+				  !definitions::has_input_or_io_stream_mutex_ref_define<Input>)
 	{
 		// The normalized observers already denote the target cursors. There are no locks to release.
 		Copy(out, in, argument);
@@ -1177,7 +1294,9 @@ inline constexpr void transmit_checked(Output &out, Input &in, Argument &argumen
 		operations::decay::transmit_stream_pair_accumulator_dispatch<
 			&transmit_checked_borrowed<Copy, Output, Input, Argument>>(out, in, state);
 		if (state.error.failure.domain != nullptr) [[unlikely]]
+		{
 			throw throws state.error.failure;
+		}
 	}
 }
 
@@ -1205,7 +1324,7 @@ struct checked_transmit_some_progress
 
 /** @brief Runs a bounded checked transfer without draining its source past the requested count. */
 template <bool Bytes, typename Output, typename Input>
-	requires (Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
+	requires(Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
 inline constexpr ::fast_io::uintfpos_t transmit_checked_some(Output &out, Input &in, ::fast_io::uintfpos_t count) throws
 {
 	checked_transmit_some_progress state{count};
@@ -1223,9 +1342,13 @@ template <typename Output, typename Guard>
 inline void finish_checked_transmit(Guard &guard) throws
 {
 	if constexpr (uses_checked_transmit_finish<Output>)
+	{
 		transcode_output_owner(guard.ref()).template finish_impl<true>();
+	}
 	else
+	{
 		guard.commit();
+	}
 }
 #endif
 

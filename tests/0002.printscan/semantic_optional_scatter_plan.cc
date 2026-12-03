@@ -42,8 +42,8 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 }
 
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<char, scatter_sink>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<char, scatter_sink>) noexcept
 {
 	// Direct-only fixture leaves are hard control boundaries; resuming on this observer preserves descriptor order.
 	return {};
@@ -66,17 +66,17 @@ inline void write_all_overflow_define(
 		first, static_cast<::std::size_t>(last - first));
 }
 
-inline void scatter_write_all_overflow_define(
-	scatter_sink sink, scatter const *scatters, ::std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(
+	scatter_sink sink, ::fast_io::io_scatter_t const *scatters, ::std::size_t count)
 {
 	assert(!sink.state->lock_required || sink.state->locked);
 	++sink.state->scatter_calls;
 	sink.state->operations.push_back('s');
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		assert(scatters[index].len == 0u || scatters[index].base != nullptr);
+		assert(scatters[index].len == 0u || static_cast<char const *>(scatters[index].base) != nullptr);
 		sink.state->output.append(
-			scatters[index].base, scatters[index].len);
+			static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -107,8 +107,8 @@ inline void write_all_overflow_define(
 		first, static_cast<::std::size_t>(last - first));
 }
 
-inline void scatter_write_all_overflow_define(
-	fallback_scatter_sink sink, scatter const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	fallback_scatter_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	++sink.state->scatter_calls;
@@ -116,7 +116,7 @@ inline void scatter_write_all_overflow_define(
 	for (::std::size_t index{}; index != count; ++index)
 	{
 		sink.state->output.append(
-			scatters[index].base, scatters[index].len);
+			static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -140,8 +140,8 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 }
 
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<char, coalescing_sink>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<char, coalescing_sink>) noexcept
 {
 	// The fixture's direct-only leaf ends one coalesced prefix and the same observer accepts the following prefix.
 	return {};
@@ -211,8 +211,8 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 }
 
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<char, whole_coalescing_sink>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<char, whole_coalescing_sink>) noexcept
 {
 	// Failed whole-record materialization may resume at the same width boundaries as the ordinary control scanner.
 	return {};
@@ -246,8 +246,8 @@ inline void write_all_overflow_define(
 		first, static_cast<::std::size_t>(last - first));
 }
 
-inline void scatter_write_all_overflow_define(
-	whole_coalescing_sink sink, scatter const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	whole_coalescing_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	++sink.state->scatter_calls;
@@ -255,7 +255,7 @@ inline void scatter_write_all_overflow_define(
 	for (::std::size_t index{}; index != count; ++index)
 	{
 		sink.state->output.append(
-			scatters[index].base, scatters[index].len);
+			static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -273,21 +273,21 @@ inline constexpr fallback_whole_coalescing_sink output_stream_ref_define(
 
 inline constexpr ::std::true_type print_synchronous_direct_scatter_output(
 	::fast_io::io_reserve_type_t<char,
-		fallback_whole_coalescing_sink>) noexcept
+								 fallback_whole_coalescing_sink>) noexcept
 {
 	return {};
 }
 
 inline constexpr ::std::size_t full_output_coalesce_threshold(
 	::fast_io::io_reserve_type_t<char,
-		fallback_whole_coalescing_sink>) noexcept
+								 fallback_whole_coalescing_sink>) noexcept
 {
 	return 64u;
 }
 
 inline constexpr ::std::size_t full_output_dynamic_coalesce_threshold(
 	::fast_io::io_reserve_type_t<char,
-		fallback_whole_coalescing_sink>) noexcept
+								 fallback_whole_coalescing_sink>) noexcept
 {
 	return 96u;
 }
@@ -302,8 +302,8 @@ inline void write_all_overflow_define(
 		first, static_cast<::std::size_t>(last - first));
 }
 
-inline void scatter_write_all_overflow_define(
-	fallback_whole_coalescing_sink sink, scatter const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	fallback_whole_coalescing_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	++sink.state->scatter_calls;
@@ -311,7 +311,7 @@ inline void scatter_write_all_overflow_define(
 	for (::std::size_t index{}; index != count; ++index)
 	{
 		sink.state->output.append(
-			scatters[index].base, scatters[index].len);
+			static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -399,8 +399,8 @@ inline constexpr void print_define(
 
 template <::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_leaf(
-	::fast_io::io_reserve_type_t<char_type, barrier_leaf>) noexcept
+	print_semantic_optional_scatter_barrier_leaf(
+		::fast_io::io_reserve_type_t<char_type, barrier_leaf>) noexcept
 {
 	// This type owns no status customization and only the direct print CPO above. Its recursive call completes before
 	// the caller resumes, so preceding and following descriptor segments retain their ordinary observable boundaries.
@@ -409,9 +409,9 @@ print_semantic_optional_scatter_barrier_leaf(
 
 template <::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_leaf(
-	::fast_io::io_reserve_type_t<char_type,
-								 source_status_barrier_leaf>) noexcept
+	print_semantic_optional_scatter_barrier_leaf(
+		::fast_io::io_reserve_type_t<char_type,
+									 source_status_barrier_leaf>) noexcept
 {
 	// This deliberately dishonest fixture is paired with an exact source-record status overload below. The consumer's
 	// mechanical source-graph guard must still reject the mixed optimization before relying on the provider promise.
@@ -424,7 +424,7 @@ template <bool line, typename... Args>
 		 ::std::same_as<
 			 ::fast_io::details::decay::
 				 print_runtime_scatter_plan_unwrapped_t<Args &>,
-						 source_status_barrier_leaf>))
+			 source_status_barrier_leaf>))
 inline void status_print_define(scatter_sink, Args &...);
 
 inline constexpr ::std::size_t print_reserve_size(
@@ -449,9 +449,8 @@ using optional_user_leaf =
 	::fast_io::manipulators::condition<user_leaf, ::fast_io::io_null_t>;
 
 template <typename T>
-using normalized_source = ::std::remove_reference_t<decltype(
-	::fast_io::details::decay::print_semantic_input_forward<char>(
-		::std::declval<T &>()))>;
+using normalized_source = ::std::remove_reference_t<decltype(::fast_io::details::decay::print_semantic_input_forward<char>(
+	::std::declval<T &>()))>;
 
 using normalized_optional = normalized_source<optional_static_scatter>;
 using normalized_optional_character = normalized_source<optional_character>;
@@ -470,8 +469,7 @@ using normalized_unmarked_barrier =
 	normalized_source<unmarked_barrier_leaf>;
 using normalized_source_status_barrier =
 	normalized_source<source_status_barrier_leaf>;
-using normalized_width = normalized_source<decltype(
-	::fast_io::mnp::left("W", 4u))>;
+using normalized_width = normalized_source<decltype(::fast_io::mnp::left("W", 4u))>;
 using explicit_barrier_transport =
 	::fast_io::parameter<barrier_leaf const &>;
 using explicit_source_status_barrier_transport =
@@ -1113,7 +1111,7 @@ inline ::std::string expected_barrier_record(
 	auto const prefix_digits{::std::to_string(mask & 15u)};
 	auto const complete_digits{::std::to_string(mask)};
 	expected.replace(expected.size() - prefix_digits.size(),
-				 prefix_digits.size(), complete_digits);
+					 prefix_digits.size(), complete_digits);
 	expected += "<B>";
 	if ((mask & 16u) != 0u)
 	{
@@ -1148,7 +1146,7 @@ inline void check_barrier_equivalence(
 		auto const fallback_scalar_calls{fallback_state.scalar_calls};
 		emit_barrier_record<line>(marked_sink, mask, marked_barrier);
 		emit_barrier_record<line>(fallback_sink, mask,
-								   fallback_barrier);
+								  fallback_barrier);
 		auto const expected{expected_barrier_record(mask, line)};
 		assert(marked_state.output == expected);
 		assert(fallback_state.output == expected);

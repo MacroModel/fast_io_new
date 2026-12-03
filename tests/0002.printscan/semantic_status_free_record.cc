@@ -121,15 +121,15 @@ inline void write_all_overflow_define(output<Kind> out, char const *first, char 
 }
 
 template <flavor Kind>
-inline void scatter_write_all_overflow_define(output<Kind> out,
-											  ::fast_io::basic_io_scatter_t<char> const *scatters, ::std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(output<Kind> out,
+													::fast_io::io_scatter_t const *scatters, ::std::size_t count)
 {
 	out.state->events.push_back('S');
 	out.state->events += ::std::to_string(count);
 	out.state->events.push_back(':');
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		append_extent(*out.state, scatters[index].base, scatters[index].len);
+		append_extent(*out.state, static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 	out.state->events.push_back(';');
 }

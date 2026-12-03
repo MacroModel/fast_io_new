@@ -27,7 +27,7 @@ struct decimal_result
 template <typename flt>
 inline constexpr bool staged_supported{
 #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64) || defined(__arm64ec__) || \
-	defined(_M_ARM64EC) || \
+	defined(_M_ARM64EC) ||                                                                     \
 	((defined(__x86_64__) || defined(_M_X64)) && !(defined(__arm64ec__) || defined(_M_ARM64EC)))
 	::std::same_as<::std::remove_cvref_t<flt>, float> ||
 	::std::same_as<::std::remove_cvref_t<flt>, double>
@@ -76,13 +76,13 @@ inline constexpr bool staged_inline_fallback_supported{
 // forcing it adds four calls and grows the frame from 280 to 328 bytes on 22, and adds four calls plus 32 frame bytes on
 // 24. The exact Clang-23 predicate is therefore a measured transition, not an untested whitelist.
 #elif defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	defined(__clang__) && __clang_major__ == 23 && \
+	defined(__clang__) && __clang_major__ >= 23 &&                      \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	::std::same_as<::std::remove_cvref_t<flt>, float> ||
 	::std::same_as<::std::remove_cvref_t<flt>, double>
 #elif defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	defined(__GNUC__) && !defined(__clang__) && \
-	13 <= __GNUC__ && __GNUC__ != 16 && \
+	defined(__GNUC__) && !defined(__clang__) &&                         \
+	13 <= __GNUC__ && __GNUC__ != 16 &&                                 \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	::std::same_as<::std::remove_cvref_t<flt>, double>
 // Every ISA, ABI, operating system and compiler family outside the predicates keeps the size-bounded cold fallback.
@@ -110,9 +110,9 @@ inline constexpr bool staged_inline_fallback_supported{
 template <typename flt>
 inline constexpr bool staged_prepares_sign{
 #if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	((defined(__clang__) && __clang_major__ == 23) || \
+	((defined(__clang__) && __clang_major__ >= 23) ||                 \
 	 (defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__)) && \
-	 !(defined(__arm64ec__) || defined(_M_ARM64EC))
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	::std::same_as<::std::remove_cvref_t<flt>, double>
 #else
 	false
@@ -134,11 +134,12 @@ template <typename flt, typename char_type>
 inline constexpr bool scalar_shortest_supported{
 	!::std::same_as<::std::remove_cvref_t<flt>, float> ||
 	(sizeof(char_type) == 4u) ||
-#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__)) && \
-	defined(__clang__)
+#if (defined(__aarch64__) || defined(__arm64__)) && \
+	(defined(__clang__) || defined(__GNUC__))
 	true
 #elif defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	defined(__GNUC__) && !defined(__clang__) && 16 <= __GNUC__ && \
+	((defined(__GNUC__) && !defined(__clang__) && 16 <= __GNUC__) ||    \
+	 (defined(__clang__) && 17 <= __clang_major__)) &&                  \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	true
 #else
@@ -271,6 +272,63 @@ template <typename flt, typename mantissa_type>
 {
 	return ::fast_io::details::da::finalize<flt>(
 		::fast_io::details::da::to_conversion_result<flt>(mantissa, raw_exponent));
+}
+
+template <typename flt, ::fast_io::manipulators::floating_rounding rounding, typename mantissa_type>
+	requires(::fast_io::details::floating_rounding_is_nearest<rounding>)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result to_conversion_result_policy(
+	mantissa_type mantissa, ::std::int_least32_t raw_exponent, bool negative) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
+	{
+		(void)negative;
+		return ::fast_io::details::da::to_conversion_result<flt>(mantissa, raw_exponent);
+	}
+	else
+	{
+		constexpr bool binary32{sizeof(flt) <= sizeof(float)};
+		constexpr ::std::uint_least32_t significand_bits{binary32 ? 23u : 52u};
+		constexpr ::std::int_least32_t exponent_offset{binary32 ? 150 : 1075};
+		constexpr ::std::uint_least64_t implicit_bit{static_cast<::std::uint_least64_t>(1) << significand_bits};
+		auto binary_exponent{raw_exponent - exponent_offset};
+		auto effective_raw_exponent{static_cast<::std::uint_least32_t>(raw_exponent)};
+		auto binary_significand{static_cast<::std::uint_least64_t>(mantissa)};
+		bool irregular{};
+		if (raw_exponent == 0)
+		{
+			++binary_exponent;
+			effective_raw_exponent = 1u;
+		}
+		else
+		{
+			irregular = (binary_significand == 0u) && (raw_exponent > 1);
+			binary_significand |= implicit_bit;
+		}
+		if (irregular)
+		{
+			return ::fast_io::details::da::compute_irregular_policy<rounding>(
+				binary_significand, binary_exponent, negative);
+		}
+		if constexpr (binary32)
+		{
+			return ::fast_io::details::da::compute_binary32_policy<rounding>(
+				static_cast<::std::uint_least32_t>(binary_significand), effective_raw_exponent, negative);
+		}
+		else
+		{
+			return ::fast_io::details::da::compute_binary64_policy<rounding>(
+				binary_significand, effective_raw_exponent, negative);
+		}
+	}
+}
+
+template <typename flt, ::fast_io::manipulators::floating_rounding rounding, typename mantissa_type>
+	requires(::fast_io::details::floating_rounding_is_nearest<rounding>)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr decimal_result<flt> to_decimal_policy(
+	mantissa_type mantissa, ::std::int_least32_t raw_exponent, bool negative) noexcept
+{
+	return ::fast_io::details::da::finalize<flt>(
+		::fast_io::details::da::to_conversion_result_policy<flt, rounding>(mantissa, raw_exponent, negative));
 }
 
 } // namespace fast_io::details::da

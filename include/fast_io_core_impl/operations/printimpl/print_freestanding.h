@@ -1007,21 +1007,6 @@ prrsvsct_byte_common_rsvsc_impl(io_scatter_t *pscatters, char_type *buffer, T &t
 		print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, value_type>)};
 	static_assert(capacity.scatters_size != 0u);
 
-	if constexpr (::fast_io::reserve_scatters_bytes_printable<char_type, T>)
-	{
-		auto const result{print_reserve_scatters_bytes_define(
-			::fast_io::io_reserve_type<char_type, value_type>, pscatters, buffer, t)};
-		if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-				pscatters, pscatters + capacity.scatters_size, result.scatters_pos_ptr) ||
-			!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-				buffer, buffer + capacity.reserve_size, result.reserve_pos_ptr)) [[unlikely]]
-		{
-			// Native byte production changes descriptor representation, not either capacity contract.
-			::fast_io::fast_terminate();
-		}
-		return {result.scatters_pos_ptr, result.reserve_pos_ptr};
-	}
-
 	/*
 	`basic_io_scatter_t<char_type>` and `io_scatter_t` intentionally have the same ABI layout, but layout compatibility
 	does not grant C++ aliasing permission between two distinct class-template specializations. The former implementation
@@ -1300,10 +1285,7 @@ inline constexpr bool print_has_direct_write_bytes_operations =
 template <typename outputstmtype>
 inline constexpr bool print_has_direct_scatter_write_bytes_operations =
 	::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outputstmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outputstmtype> ||
-	(sizeof(typename outputstmtype::output_char_type) == 1 &&
-	 (::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outputstmtype> ||
-	  ::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outputstmtype>));
+	::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outputstmtype>;
 
 /// @brief    Detects whether an output stream can write a contiguous character range directly.
 /// @tparam   outputstmtype the decayed output stream reference type
@@ -1328,8 +1310,9 @@ inline constexpr bool print_has_preferred_direct_write_operations{[]() consteval
 		return true;
 	}
 	else if constexpr (
-		::fast_io::operations::decay::defines::
-			has_scatter_write_all_overflow_define<outputstmtype>)
+		sizeof(typename outputstmtype::output_char_type) == 1 &&
+		!::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outputstmtype> &&
+		::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outputstmtype>)
 	{
 		return false;
 	}
@@ -1338,12 +1321,6 @@ inline constexpr bool print_has_preferred_direct_write_operations{[]() consteval
 			outputstmtype>)
 	{
 		return true;
-	}
-	else if constexpr (
-		::fast_io::operations::decay::defines::
-			has_scatter_write_some_overflow_define<outputstmtype>)
-	{
-		return false;
 	}
 	else if constexpr (sizeof(typename outputstmtype::output_char_type) == 1)
 	{
@@ -1555,24 +1532,19 @@ inline constexpr void print_write_all_bytes_direct(
 /// @tparam   outputstmtype the decayed output stream reference type
 template <typename outputstmtype>
 inline constexpr bool print_has_direct_scatter_write_operations =
-	::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outputstmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outputstmtype> ||
-	(sizeof(typename outputstmtype::output_char_type) == 1 &&
-	 (::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outputstmtype> ||
-	  ::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outputstmtype>));
+	::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outputstmtype> ||
+	::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outputstmtype>;
 
 /// @brief Chooses the native descriptor representation advertised by the output graph.
-/// @details A one-byte typed stream is `bytes_writable` because the generic byte writer can adapt byte ranges back to
-///          character ranges. That fallback is an output capability, not permission to replace the producer's typed
-///          customization with a byte customization: the two CPOs may have independent cost and state. Byte descriptor
-///          construction is therefore selected only when the normalized stream graph itself exposes byte write or
-///          byte scatter operations (including the seek-plus-pwrite fallback). Centralizing this stricter test keeps
-///          buffered, unbuffered, and compiled plans consistent; notably, a C `FILE` observer does expose byte writes,
-///          while a synthetic typed-only `char` sink deliberately remains on typed descriptors.
 template <typename outputstmtype>
 inline constexpr bool print_uses_byte_scatter_representation =
-	::fast_io::operations::decay::defines::has_any_of_write_or_seek_pwrite_bytes_operations<
-		outputstmtype>;
+	(::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outputstmtype> ||
+	 ::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outputstmtype> ||
+	 (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outputstmtype> &&
+	  (::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outputstmtype> ||
+	   ::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<outputstmtype>))) ||
+	(!::fast_io::operations::decay::defines::has_any_of_write_or_seek_pwrite_operations<outputstmtype> &&
+	 ::fast_io::operations::decay::defines::has_any_of_write_or_seek_pwrite_bytes_operations<outputstmtype>);
 
 /// @brief Selects outputs which may consume provider-owned immutable fragment pointers directly.
 /// @details A scatter CPO alone does not prove synchronous consumption or lack of buffering. The public marker carries
@@ -1661,51 +1633,6 @@ inline constexpr void print_static_scatter_write_all_bytes_cold_continuation(
 	}
 }
 
-/// @brief Continues a typed-scatter all-operation after one synchronous hot attempt made partial progress.
-template <typename outputstmtype>
-#if __has_cpp_attribute(__gnu__::__cold__)
-[[__gnu__::__cold__]]
-#endif
-#if __has_cpp_attribute(__gnu__::__noinline__)
-[[__gnu__::__noinline__]]
-#endif
-inline constexpr void print_static_scatter_write_all_cold_continuation(
-	outputstmtype &outstm,
-	::fast_io::basic_io_scatter_t<
-		typename outputstmtype::output_char_type> const *scatters,
-	::std::size_t count, ::fast_io::io_scatter_status_t status)
-{
-	auto position{status.position};
-	if (position > count) [[unlikely]]
-	{
-		::fast_io::fast_terminate();
-	}
-	if (position == count)
-	{
-		if (status.position_in_scatter != 0u) [[unlikely]]
-		{
-			::fast_io::fast_terminate();
-		}
-		return;
-	}
-	if (status.position_in_scatter != 0u)
-	{
-		auto const [base, length]{scatters[position]};
-		if (status.position_in_scatter > length) [[unlikely]]
-		{
-			::fast_io::fast_terminate();
-		}
-		::fast_io::details::write_all_impl(
-			outstm, base + status.position_in_scatter, base + length);
-		++position;
-	}
-	if (position != count)
-	{
-		::fast_io::details::scatter_write_all_cold_impl(
-			outstm, scatters + position, count - position);
-	}
-}
-
 /// @brief Selects the narrow static-provider byte-scatter hot path without changing ordinary scatter precedence.
 /// @details A byte scatter-all or byte scalar-all customization precedes scatter-some in the generic dispatcher and
 ///          therefore disables this shortcut.  A buffered, locked, asynchronous, or pointer-retaining output cannot
@@ -1722,20 +1649,6 @@ inline constexpr bool print_static_scatter_hot_first_bytes_available =
 		has_write_all_bytes_overflow_define<outputstmtype> &&
 	::fast_io::operations::decay::defines::
 		has_scatter_write_some_bytes_overflow_define<outputstmtype>;
-
-/// @brief Selects the matching typed static-provider hot path while preserving generic CPO precedence.
-template <typename outputstmtype>
-inline constexpr bool print_static_scatter_hot_first_available =
-	::fast_io::details::decay::
-		print_output_retains_static_scatter<outputstmtype> &&
-	!::fast_io::details::decay::
-		print_uses_byte_scatter_representation<outputstmtype> &&
-	!::fast_io::operations::decay::defines::
-		has_scatter_write_all_overflow_define<outputstmtype> &&
-	!::fast_io::operations::decay::defines::
-		has_write_all_overflow_define<outputstmtype> &&
-	::fast_io::operations::decay::defines::
-		has_scatter_write_some_overflow_define<outputstmtype>;
 
 /// @brief Compiler code-generation policy for placing the first static scatter attempt in the caller.
 /// @details Twenty-five alternating `/dev/null` process pairs on one pinned i9-14900HX P-core showed a median
@@ -1790,37 +1703,6 @@ print_static_scatter_write_all_bytes_direct(
 	}
 	::fast_io::details::decay::
 		print_static_scatter_write_all_bytes_cold_continuation(
-			outstm, scatters, count, status);
-}
-
-/// @brief Issues the first synchronous typed-scatter attempt in the static-fragment caller's hot path.
-template <typename outputstmtype>
-inline constexpr void
-print_static_scatter_write_all_direct(
-	outputstmtype &outstm,
-	::fast_io::basic_io_scatter_t<
-		typename outputstmtype::output_char_type> const *scatters,
-	::std::size_t count)
-{
-	static_assert(
-		::fast_io::details::decay::
-			print_static_scatter_hot_first_available<outputstmtype>);
-	if (count == 0u)
-	{
-		return;
-	}
-	using char_type = typename outputstmtype::output_char_type;
-	auto const admitted{
-		::fast_io::details::scatter_write_maximum_count_clamp<
-			char_type, outputstmtype>(count)};
-	auto const status{scatter_write_some_overflow_define(
-		outstm, scatters, admitted)};
-	if (status.position == count && status.position_in_scatter == 0u)
-	{
-		return;
-	}
-	::fast_io::details::decay::
-		print_static_scatter_write_all_cold_continuation(
 			outstm, scatters, count, status);
 }
 
@@ -2136,7 +2018,7 @@ inline constexpr bool print_scatter_write_all_bytes_try_repack_small(
 						// A single repacked byte range can bypass scatter output entirely.
 						auto first{static_cast<::std::byte const *>(out_scatters->base)};
 						::fast_io::operations::decay::write_all_bytes_decay_dispatch(outstm, first,
-																			first + out_scatters->len);
+																					 first + out_scatters->len);
 						return;
 					}
 				}
@@ -3309,6 +3191,102 @@ print_runtime_scatter_plan_retain_static_arg(T &&t) noexcept
 ///          default here would permit a 64-KiB metadata frame before descriptor and reserve storage are considered.
 ///          This separate ceiling prevents a very large formatting pack from turning validation metadata itself into
 ///          a stack performance or exhaustion accident.
+template <::std::integral char_type, typename T>
+inline consteval bool print_adaptive_syscall_coalesce_leaf_ok() noexcept
+{
+	using raw_t = ::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_t<T>;
+	using dec_t = ::std::remove_cvref_t<raw_t>;
+	if constexpr (::std::same_as<dec_t, ::fast_io::io_null_t> ||
+				  ::fast_io::details::decay::print_static_scatter_traits<char_type, dec_t>::available ||
+				  ::fast_io::reserve_printable<char_type, dec_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::scatter_printable_for<char_type, raw_t &>)
+	{
+		return requires(raw_t &v) {
+			{ print_scatter_define(::fast_io::io_reserve_type<char_type, dec_t>, v) } noexcept;
+		};
+	}
+	else if constexpr (::fast_io::dynamic_reserve_printable<char_type, dec_t>)
+	{
+		return requires {
+			{
+				print_single_pass_bounded_direct_put_area_safe(
+					::fast_io::io_reserve_type<char_type, dec_t>)
+			} -> ::std::same_as<::std::true_type>;
+		};
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <::std::integral char_type, typename T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool
+print_adaptive_syscall_coalesce_add_bound(::std::size_t &total, ::std::size_t limit, T &t) noexcept
+{
+	decltype(auto) raw{::fast_io::details::decay::print_runtime_scatter_plan_unwrap(t)};
+	using dec_t = ::std::remove_cvref_t<decltype(raw)>;
+	using static_sc = ::fast_io::details::decay::print_static_scatter_traits<char_type, dec_t>;
+	::std::size_t add{};
+	if constexpr (::std::same_as<dec_t, ::fast_io::io_null_t>)
+	{
+		return true;
+	}
+	else if constexpr (static_sc::available)
+	{
+		add = static_sc::size;
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, dec_t>)
+	{
+		add = print_reserve_size(::fast_io::io_reserve_type<char_type, dec_t>);
+	}
+	else if constexpr (::fast_io::scatter_printable_for<char_type, decltype(raw)>)
+	{
+		add = print_scatter_define(::fast_io::io_reserve_type<char_type, dec_t>, raw).len;
+	}
+	else
+	{
+		add = print_reserve_size(::fast_io::io_reserve_type<char_type, dec_t>, raw);
+	}
+	if (limit - total < add) [[unlikely]]
+	{
+		return false;
+	}
+	total += add;
+	return true;
+}
+
+template <::std::integral char_type, typename T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+print_adaptive_syscall_coalesce_emit_leaf(char_type *iter, T &t)
+{
+	decltype(auto) raw{::fast_io::details::decay::print_runtime_scatter_plan_unwrap(t)};
+	using dec_t = ::std::remove_cvref_t<decltype(raw)>;
+	using static_sc = ::fast_io::details::decay::print_static_scatter_traits<char_type, dec_t>;
+	if constexpr (::std::same_as<dec_t, ::fast_io::io_null_t>)
+	{
+		return iter;
+	}
+	else if constexpr (static_sc::available)
+	{
+		auto const sc{static_sc::define(raw)};
+		return ::fast_io::details::non_overlapped_copy_n(sc.base, sc.len, iter);
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, dec_t> ||
+					   ::fast_io::dynamic_reserve_printable<char_type, dec_t>)
+	{
+		return print_reserve_define(::fast_io::io_reserve_type<char_type, dec_t>, iter, raw);
+	}
+	else
+	{
+		auto const sc{print_scatter_define(::fast_io::io_reserve_type<char_type, dec_t>, raw)};
+		return ::fast_io::details::non_overlapped_copy_n(sc.base, sc.len, iter);
+	}
+}
+
 template <bool line, typename outputstmtype, typename Allocator = ::fast_io::native_thread_local_allocator,
 		  typename... Args>
 	requires ::fast_io::details::decay::print_runtime_scatter_plan_fast_entry_available_v<
@@ -3317,6 +3295,37 @@ inline constexpr void print_runtime_scatter_plan_fast_entry(outputstmtype &outst
 {
 	using capacity_type = ::fast_io::reserve_scatters_size_result;
 	using char_type = typename outputstmtype::output_char_type;
+	if constexpr (::fast_io::adaptive_syscall_coalesce_stream<char_type, outputstmtype> &&
+				  ::fast_io::details::decay::print_has_direct_write_operations<outputstmtype> &&
+				  (print_adaptive_syscall_coalesce_leaf_ok<char_type, Args>() && ...))
+	{
+		constexpr ::std::size_t syscall_coalesce_chars{
+			scatter_syscall_coalesce_threshold_define(
+				::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<outputstmtype>>)};
+		if constexpr (syscall_coalesce_chars != 0u &&
+					  ::fast_io::details::decay::print_stack_buffer_size_within_limit<
+						  syscall_coalesce_chars, char_type>)
+		{
+			if (!::std::is_constant_evaluated())
+			{
+				::std::size_t total{line ? 1u : 0u};
+				if (total <= syscall_coalesce_chars &&
+					(print_adaptive_syscall_coalesce_add_bound<char_type>(total, syscall_coalesce_chars, args) &&
+					 ...)) [[likely]]
+				{
+					char_type stack_buf[syscall_coalesce_chars];
+					char_type *p{stack_buf};
+					((p = print_adaptive_syscall_coalesce_emit_leaf<char_type>(p, args)), ...);
+					if constexpr (line)
+					{
+						*p++ = ::fast_io::char_literal_v<u8'\n', char_type>;
+					}
+					::fast_io::details::decay::print_write_all_direct(outstm, stack_buf, p);
+					return;
+				}
+			}
+		}
+	}
 	constexpr ::std::size_t component_count{sizeof...(Args)};
 	static_assert(component_count != 0u);
 	constexpr bool retain_static_scatter{
@@ -3408,10 +3417,10 @@ inline consteval bool print_retained_buffered_reserve_scatters_nothrow() noexcep
 		// weakened because the expression category below is identical to the materializer's `unwrap(t)` call.
 #if defined(__HERBCEPTIONS__)
 		if constexpr (throws((print_reserve_scatters_define(
-				::fast_io::io_reserve_type<char_type, value_type>,
-				::std::declval<::fast_io::basic_io_scatter_t<char_type> *>(),
-				::std::declval<char_type *>(),
-				::fast_io::details::decay::print_runtime_scatter_plan_unwrap(::std::declval<T &>())))))
+						  ::fast_io::io_reserve_type<char_type, value_type>,
+						  ::std::declval<::fast_io::basic_io_scatter_t<char_type> *>(),
+						  ::std::declval<char_type *>(),
+						  ::fast_io::details::decay::print_runtime_scatter_plan_unwrap(::std::declval<T &>())))))
 		{
 			// Formal safety obligation: a retained producer may be reordered only when its deterministic error channel
 			// is empty independently of the traditional C++ exception channel checked below.
@@ -3429,82 +3438,6 @@ inline consteval bool print_retained_buffered_reserve_scatters_nothrow() noexcep
 template <::std::integral char_type, typename T>
 inline constexpr bool print_retained_buffered_reserve_scatters_nothrow_v =
 	::fast_io::details::decay::print_retained_buffered_reserve_scatters_nothrow<char_type, T>();
-
-/// @brief Proves that one retained component has an exact, non-throwing byte-descriptor materializer.
-/// @details `noexcept` proves only that deferring this call cannot move an exception past earlier output. It does not
-///          make `basic_io_scatter_t<char_type>` and `io_scatter_t` alias-compatible, nor does it authorize the generic
-///          typed-to-byte adapter. A byte aggregate is therefore admitted only by the exact byte CPO that constructs
-///          real `io_scatter_t` objects. Absence of that refinement deliberately returns false; the caller then builds
-///          one typed aggregate and invokes the producer's original typed CPO without descriptor conversion.
-template <::std::integral char_type, typename T>
-inline consteval bool print_retained_buffered_reserve_scatters_exact_byte_nothrow() noexcept
-{
-	using value_type =
-		::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_t<T &>;
-	using value_expression =
-		::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_expression_t<T &>;
-	if constexpr (::fast_io::reserve_scatters_bytes_printable<char_type, value_expression>)
-	{
-		// Model the named `decltype(auto) value` in the materializer, including cv-qualification, without changing the
-		// phase-one owner into a reference. The capability proof makes the direct effect query substitution-safe and
-		// avoids the same Clang 17 requires-expression constant-evaluation defect as the typed path above.
-		using named_value_expression =
-			::std::add_lvalue_reference_t<::std::remove_reference_t<value_expression>>;
-#if defined(__HERBCEPTIONS__)
-		if constexpr (throws((print_reserve_scatters_bytes_define(
-				  ::fast_io::io_reserve_type<char_type, value_type>,
-				  ::std::declval<::fast_io::io_scatter_t *>(), ::std::declval<char_type *>(),
-				  ::std::declval<named_value_expression>()))))
-		{
-			// A deferred byte producer must also have an empty deterministic error channel; `noexcept` alone does not
-			// establish that Herbceptions obligation.
-			return false;
-		}
-#endif
-		return noexcept(print_reserve_scatters_bytes_define(
-			::fast_io::io_reserve_type<char_type, value_type>,
-			::std::declval<::fast_io::io_scatter_t *>(), ::std::declval<char_type *>(),
-			::std::declval<named_value_expression>()));
-	}
-	else
-	{
-		return false;
-	}
-}
-
-template <::std::integral char_type, typename T>
-inline constexpr bool print_retained_buffered_reserve_scatters_exact_byte_nothrow_v =
-	::fast_io::details::decay::print_retained_buffered_reserve_scatters_exact_byte_nothrow<char_type, T>();
-
-/// @brief Proves exact byte-plan availability and exception safety for the selected leading component count.
-/// @details Prefix length is a strategy result and can be shorter than the argument pack. Recursing on the explicit
-///          count prevents a non-selected tail from disabling a safe byte plan. Requiring every selected leaf is also
-///          what makes one homogeneous byte array sound: a mixed pack must not pay per-leaf typed scratch conversion or
-///          silently substitute an adapter for an exact refinement.
-template <::std::size_t count, ::std::integral char_type, typename T, typename... Args>
-inline consteval bool print_retained_buffered_reserve_scatters_exact_byte_prefix_nothrow() noexcept
-{
-	static_assert(count != 0u);
-	if constexpr (!::fast_io::details::decay::print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
-					  char_type, T>)
-	{
-		return false;
-	}
-	else if constexpr (count == 1u)
-	{
-		return true;
-	}
-	else
-	{
-		static_assert(sizeof...(Args) != 0u);
-		return []<typename next, typename... tail>(::std::type_identity<next>,
-												   ::std::type_identity<tail>...) consteval {
-			return ::fast_io::details::decay::
-				print_retained_buffered_reserve_scatters_exact_byte_prefix_nothrow<
-					count - 1u, char_type, next, tail...>();
-		}(::std::type_identity<Args>{}...);
-	}
-}
 
 /// @brief Compile-time capacities of the leading retained buffered reserve-scatters run.
 /// @details `position` is kept distinct from `component_count` even though they are equal for the current strict
@@ -3569,17 +3502,6 @@ find_retained_buffered_reserve_scatters_run() noexcept
 }
 
 /// @brief Selects the retained buffered run only when its complete local plan is inexpensive.
-/// @details The source scanner proves representation and lifetime; this predicate owns destination and placement cost.
-///          A real put area is required because the measured regression came from repeatedly entering the primitive
-///          buffered scatter path. Two producers are the minimum run that can amortize that entry. Descriptor and
-///          reserve arrays share one byte budget: the active central stack policy is the hard limit, while a 4-KiB
-///          local ceiling prevents the 64-KiB GNU/Linux default from admitting a page-probed metadata frame. The one-
-///          element reserve extent is a legal sentinel for zero-scratch producers and is included in the byte proof.
-///
-///          The descriptor representation is chosen for the whole selected prefix. Byte representation requires an
-///          exact non-throwing byte CPO from every leaf; otherwise the already-proved non-throwing typed CPOs construct
-///          a typed aggregate. This all-or-nothing rule removes the measured per-leaf scratch/conversion cost and, more
-///          importantly, never treats layout equality as effective-type permission.
 template <bool line, ::std::integral char_type, typename outputstmtype, typename... Args>
 inline consteval bool print_retained_buffered_reserve_scatters_run_selected() noexcept
 {
@@ -3599,14 +3521,7 @@ inline consteval bool print_retained_buffered_reserve_scatters_run_selected() no
 		else
 		{
 			constexpr bool append_line{line && result.position == sizeof...(Args)};
-			constexpr bool use_byte_descriptors{
-				::fast_io::details::decay::print_uses_byte_scatter_representation<outputstmtype> &&
-				::fast_io::details::decay::
-					print_retained_buffered_reserve_scatters_exact_byte_prefix_nothrow<
-						result.position, char_type, Args...>()};
-			using scatter_type = ::std::conditional_t<
-				use_byte_descriptors, ::fast_io::io_scatter_t,
-				::fast_io::basic_io_scatter_t<char_type>>;
+			using scatter_type = ::fast_io::basic_io_scatter_t<char_type>;
 			constexpr ::std::size_t descriptor_capacity{
 				::fast_io::details::decay::print_strategy_extent_add_or_unavailable(
 					result.scatters_size, static_cast<::std::size_t>(append_line))};
@@ -3634,55 +3549,19 @@ inline consteval bool print_retained_buffered_reserve_scatters_run_selected() no
 }
 
 /// @brief Materializes the first `count` retained components once, in source order.
-/// @details The shared materializer validates both returned cursors against this component's own compile-time slice
-///          before either cursor can seed the next producer. Advancing by actual consumption reuses unused capacity
-///          without allowing slices containing live output to overlap.
 template <::std::size_t count, ::std::integral char_type, typename scatter_type, typename T,
 		  typename... Args>
 inline constexpr void print_retained_buffered_reserve_scatters_materialize(
 	scatter_type *&scatter_curr, char_type *&reserve_curr, T &t, Args &...args)
 {
 	static_assert(count != 0u);
-	if constexpr (::std::same_as<scatter_type, ::fast_io::io_scatter_t>)
-	{
-		static_assert(
-			::fast_io::details::decay::print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
-				char_type, T>);
-		// Selection proves that this exact CPO exists and is non-throwing. Invoke it directly into storage whose actual
-		// element type is `io_scatter_t`; routing through the generic adapter would weaken that proof by retaining a
-		// typed-scratch fallback which this homogeneous byte plan is specifically designed never to use.
-		decltype(auto) value{
-			::fast_io::details::decay::print_runtime_scatter_plan_unwrap(t)};
-		using value_type = ::std::remove_cvref_t<decltype(value)>;
-		constexpr auto component_capacity{
-			print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, value_type>)};
-		auto const scatter_first{scatter_curr};
-		auto const reserve_first{reserve_curr};
-		auto const result{print_reserve_scatters_bytes_define(
-			::fast_io::io_reserve_type<char_type, value_type>, scatter_first, reserve_first, value)};
-		if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-				scatter_first, scatter_first + component_capacity.scatters_size,
-				result.scatters_pos_ptr) ||
-			!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-				reserve_first, reserve_first + component_capacity.reserve_size,
-				result.reserve_pos_ptr)) [[unlikely]]
-		{
-			// Reject forged cursors before they can become the storage slice supplied to the next producer.
-			::fast_io::fast_terminate();
-		}
-		scatter_curr = result.scatters_pos_ptr;
-		reserve_curr = result.reserve_pos_ptr;
-	}
-	else
-	{
-		static_assert(::std::same_as<scatter_type, ::fast_io::basic_io_scatter_t<char_type>>);
-		using value_type =
-			::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_t<T &>;
-		constexpr auto component_capacity{
-			print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, value_type>)};
-		::fast_io::details::decay::print_runtime_scatter_plan_materialize_one<char_type>(
-			scatter_curr, reserve_curr, component_capacity, t);
-	}
+	static_assert(::std::same_as<scatter_type, ::fast_io::basic_io_scatter_t<char_type>>);
+	using value_type =
+		::fast_io::details::decay::print_runtime_scatter_plan_unwrapped_t<T &>;
+	constexpr auto component_capacity{
+		print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, value_type>)};
+	::fast_io::details::decay::print_runtime_scatter_plan_materialize_one<char_type>(
+		scatter_curr, reserve_curr, component_capacity, t);
 	if constexpr (1u < count)
 	{
 		::fast_io::details::decay::print_retained_buffered_reserve_scatters_materialize<
@@ -3691,13 +3570,6 @@ inline constexpr void print_retained_buffered_reserve_scatters_materialize(
 }
 
 /// @brief Builds and drains one selected retained buffered reserve-scatters prefix.
-/// @details Both arrays have exact compile-time extents admitted by the combined stack-byte proof above. Every producer
-///          is called once and in argument order; the newline, when owned by this prefix, is appended only after all
-///          component cursors have been validated. The final call submits the complete descriptor sequence to the
-///          existing scatter machinery, which performs one put-area discovery/commit for a fitting buffered run and
-///          retains its established overflow, native-scatter, and descriptor-limit behavior otherwise. A mixed exact-
-///          byte/typed prefix deliberately uses typed descriptors for every leaf: exact byte is a refinement, not a
-///          license to convert the remaining typed descriptors inside the hot aggregate build.
 template <bool needprintlf, ::std::size_t position, ::std::integral char_type, typename outputstmtype,
 		  typename T, typename... Args>
 inline constexpr void print_retained_buffered_reserve_scatters_run(outputstmtype &outstm, T &t,
@@ -3706,14 +3578,7 @@ inline constexpr void print_retained_buffered_reserve_scatters_run(outputstmtype
 	constexpr auto result{
 		::fast_io::details::decay::find_retained_buffered_reserve_scatters_run<char_type, T, Args...>()};
 	static_assert(result.component_count >= 2u && result.position == position);
-	constexpr bool use_byte_descriptors{
-		::fast_io::details::decay::print_uses_byte_scatter_representation<outputstmtype> &&
-		::fast_io::details::decay::
-			print_retained_buffered_reserve_scatters_exact_byte_prefix_nothrow<
-				position, char_type, T, Args...>()};
-	using scatter_type = ::std::conditional_t<
-		use_byte_descriptors, ::fast_io::io_scatter_t,
-		::fast_io::basic_io_scatter_t<char_type>>;
+	using scatter_type = ::fast_io::basic_io_scatter_t<char_type>;
 	constexpr ::std::size_t descriptor_capacity{
 		result.scatters_size + static_cast<::std::size_t>(needprintlf)};
 	constexpr ::std::size_t reserve_extent{result.reserve_size == 0u ? 1u : result.reserve_size};
@@ -3733,14 +3598,7 @@ inline constexpr void print_retained_buffered_reserve_scatters_run(outputstmtype
 	}
 	if constexpr (needprintlf)
 	{
-		if constexpr (::std::same_as<scatter_type, ::fast_io::io_scatter_t>)
-		{
-			*scatter_curr++ = ::fast_io::details::decay::line_scatter_common<char_type, void>;
-		}
-		else
-		{
-			*scatter_curr++ = ::fast_io::details::decay::line_scatter_common<char_type>;
-		}
+		*scatter_curr++ = ::fast_io::details::decay::line_scatter_common<char_type>;
 	}
 	::fast_io::details::decay::print_scatter_write_all_dispatch(
 		outstm, scatters, static_cast<::std::size_t>(scatter_curr - scatters));
@@ -4409,7 +4267,7 @@ template <bool line, ::std::integral char_type, typename output_type,
 /// @brief Proves the non-throwing cursor operations used by deferred put-area publication.
 template <typename outputstmtype, typename char_type>
 concept print_buffered_mixed_nothrow_put_area = ::std::integral<char_type> && requires(
-																	  outputstmtype &optstm, char_type *cursor) {
+																				  outputstmtype &optstm, char_type *cursor) {
 #if defined(__HERBCEPTIONS__)
 	// These are the exact named output expressions used by both mixed emitters. A deterministic error cannot be
 	// represented after raw bytes have been written but before the final cursor is published.
@@ -4445,8 +4303,7 @@ struct print_fixed_external_overstore_traits
 
 template <typename char_type, typename T>
 concept print_fixed_external_exact_reserve = ::std::integral<char_type> && requires(char_type *ptr, T &value) {
-	{ print_fixed_external_overstore_traits<char_type, ::std::remove_cvref_t<T>>::define_exact(ptr, value) }
-		noexcept -> ::std::same_as<char_type *>;
+	{ print_fixed_external_overstore_traits<char_type, ::std::remove_cvref_t<T>>::define_exact(ptr, value) } noexcept -> ::std::same_as<char_type *>;
 };
 
 template <bool line, typename output, ::std::integral char_type,
@@ -5880,6 +5737,85 @@ struct print_fixed_external_semantic_overstore
 		  char_type, T>
 {};
 
+template <::std::integral char_type, typename T>
+struct print_fixed_external_semantic_unhandled_overstore;
+
+template <::std::integral char_type, typename node_expression, ::std::size_t... index>
+inline consteval bool print_fixed_external_semantic_pack_unhandled_overstore(
+	::std::index_sequence<index...>) noexcept
+{
+	return (false || ... ||
+			::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+				char_type,
+				::fast_io::details::decay::print_semantic_stable_forwarded_arg_t<
+					char_type,
+					decltype(::fast_io::containers::get<index>(
+						::std::declval<node_expression>().storage))>>::value);
+}
+
+template <::std::integral char_type, typename T>
+inline consteval bool print_fixed_external_semantic_node_unhandled_overstore() noexcept
+{
+	using node_expression =
+		::fast_io::details::decay::print_semantic_node_expression_t<T>;
+	using node_type = ::std::remove_cvref_t<node_expression>;
+	if constexpr (::fast_io::details::print_pack<node_type>)
+	{
+		return ::fast_io::details::decay::print_fixed_external_semantic_pack_unhandled_overstore<
+			char_type, node_expression>(::std::make_index_sequence<node_type::size>{});
+	}
+	else if constexpr (
+		::fast_io::details::decay::print_semantic_condition_v<node_type>)
+	{
+		using first_expression = decltype((::std::declval<node_expression>().t1));
+		using second_expression = decltype((::std::declval<node_expression>().t2));
+		return ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+				   char_type,
+				   ::fast_io::details::decay::print_semantic_stable_input_forwarded_arg_t<
+					   char_type, first_expression>>::value ||
+			   ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+				   char_type,
+				   ::fast_io::details::decay::print_semantic_stable_input_forwarded_arg_t<
+					   char_type, second_expression>>::value;
+	}
+	else if constexpr (
+		::fast_io::details::decay::print_semantic_width_v<node_type>)
+	{
+		using child_expression =
+			decltype((::std::declval<node_expression>().reference));
+		return ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+			char_type,
+			::fast_io::details::decay::print_semantic_stable_input_forwarded_arg_t<
+				char_type, child_expression>>::value;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <::std::integral char_type, typename T>
+struct print_fixed_external_semantic_unhandled_overstore_dispatch
+	: ::std::bool_constant<
+		  ::fast_io::details::decay::print_fixed_external_overstore_traits<
+			  char_type, ::std::remove_cvref_t<T>>::available &&
+		  !::fast_io::details::decay::print_fixed_external_exact_reserve<char_type, T>>
+{};
+
+template <::std::integral char_type, typename T>
+	requires ::fast_io::details::decay::print_semantic_node<T>
+struct print_fixed_external_semantic_unhandled_overstore_dispatch<char_type, T>
+	: ::std::bool_constant<
+		  ::fast_io::details::decay::print_fixed_external_semantic_node_unhandled_overstore<
+			  char_type, T>()>
+{};
+
+template <::std::integral char_type, typename T>
+struct print_fixed_external_semantic_unhandled_overstore
+	: ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore_dispatch<
+		  char_type, T>
+{};
+
 template <::std::integral char_type, bool exact_bounds = false, typename value_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_fixed_static_reserve_emit_one(char_type *ptr, value_type &value)
@@ -6218,8 +6154,27 @@ inline constexpr void print_fixed_static_reserve_staged(output &outstm, char_typ
 
 // Keep the scratch frame for a short external view off the in-place path.
 template <bool line, ::std::size_t output_size, typename output, ::std::integral char_type, typename... Args>
+	requires(::std::is_trivially_copyable_v<::std::remove_cvref_t<Args>> && ...)
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_fixed_static_reserve_exact_bound_miss(
+	::std::conditional_t<::std::is_trivially_copyable_v<output>, output, output &> outstm,
+	char_type *curr, char_type *end, ::std::remove_cvref_t<Args>... args)
+{
+	print_fixed_static_reserve_staged<line, output_size>(outstm, curr, end, args...);
+}
+
+template <bool line, ::std::size_t output_size, typename output, ::std::integral char_type, typename... Args>
+	requires(!(::std::is_trivially_copyable_v<::std::remove_cvref_t<Args>> && ...))
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
 #endif
 inline constexpr void print_fixed_static_reserve_exact_bound_miss(
 	output &outstm, char_type *curr, char_type *end, Args &...args)
@@ -6279,7 +6234,7 @@ print_fixed_static_reserve_run(output &outstm, Args &...args)
 
 	if constexpr (!requires_external_staging && (print_fixed_external_exact_reserve<char_type, Args> || ...))
 	{
-		print_fixed_static_reserve_exact_bound_miss<line, output_size>(outstm, curr, end, args...);
+		print_fixed_static_reserve_exact_bound_miss<line, output_size, output, char_type, Args...>(outstm, curr, end, args...);
 	}
 	else
 	{
@@ -6680,7 +6635,8 @@ inline constexpr bool print_buffered_small_decimal_run{
 	::fast_io::single_pass_bounded_obuffer_materialization_safe<char_type, output> &&
 	(print_fixed_hot_scalar_traits<::std::remove_cvref_t<Args>>::available || ...) &&
 	((print_fixed_hot_scalar_traits<::std::remove_cvref_t<Args>>::available ||
-	  print_buffered_passive_reserve_leaf<::std::remove_cvref_t<Args>>::value) && ...)
+	  print_buffered_passive_reserve_leaf<::std::remove_cvref_t<Args>>::value) &&
+	 ...)
 #else
 	false
 #endif
@@ -6692,7 +6648,7 @@ inline constexpr bool print_buffered_small_decimal_run{
 ///          forwarding has reduced it to `basic_io_scatter_t`; reading that value object adds no producer observation
 ///          and its three source-side semantic proofs are supplied directly by the core descriptor type. Null output
 ///          is the neutral member of the run.
-template <::std::integral char_type, typename T>
+template <::std::integral char_type, typename T, bool exact_external = false>
 inline consteval bool print_buffered_mixed_put_area_leaf() noexcept
 {
 	using value_type = ::std::remove_cvref_t<T>;
@@ -6702,7 +6658,20 @@ inline consteval bool print_buffered_mixed_put_area_leaf() noexcept
 		return true;
 	}
 	else if constexpr (
-		::fast_io::details::decay::print_buffered_passive_reserve_leaf<value_type>::value &&
+		exact_external &&
+		::fast_io::details::decay::print_fixed_external_overstore_traits<char_type, value_type>::available &&
+		!::fast_io::details::decay::print_fixed_external_exact_reserve<char_type, T>)
+	{
+		return false;
+	}
+	else if constexpr (
+		(::fast_io::details::decay::print_buffered_passive_reserve_leaf<value_type>::value ||
+		 requires {
+			 {
+				 print_extended_bounded_passive_companion_safe(
+					 ::fast_io::io_reserve_type<char_type, value_type>)
+			 } -> ::std::same_as<::std::true_type>;
+		 }) &&
 		::fast_io::reserve_printable<char_type, value_type>)
 	{
 #if defined(__HERBCEPTIONS__)
@@ -6749,6 +6718,29 @@ inline consteval bool print_buffered_mixed_put_area_run_available() noexcept
 		static_assert(sizeof...(Args) != 0u);
 		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available<
 			n - 1u, char_type, Args...>();
+	}
+}
+
+template <::std::size_t n, ::std::integral char_type, bool exact_external, typename T, typename... Args>
+inline consteval bool print_buffered_mixed_put_area_run_available_for_output() noexcept
+{
+	if constexpr (n == 0u)
+	{
+		return true;
+	}
+	else if constexpr (!::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, T, exact_external>())
+	{
+		return false;
+	}
+	else if constexpr (n == 1u)
+	{
+		return true;
+	}
+	else
+	{
+		static_assert(sizeof...(Args) != 0u);
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available_for_output<
+			n - 1u, char_type, exact_external, Args...>();
 	}
 }
 
@@ -6843,15 +6835,28 @@ inline constexpr bool print_buffered_mixed_put_area_fit_one_large(
  * @details This non-recursive leaf lets the enclosing fold expose every copy to the
  *          optimizer without creating one externally visible helper per pack suffix.
  */
-template <::std::integral char_type, bool compact_copy, typename Value>
+template <::std::integral char_type, bool compact_copy, bool exact_external = false, typename Value>
 inline constexpr char_type *print_buffered_mixed_put_area_emit_one_large(
 	char_type *cursor, Value &value)
 {
 	using value_type = ::std::remove_cvref_t<Value>;
 	if constexpr (::fast_io::reserve_printable<char_type, value_type>)
 	{
-		cursor = print_reserve_define(
-			::fast_io::io_reserve_type<char_type, value_type>, cursor, value);
+		if constexpr (exact_external &&
+					  ::fast_io::details::decay::print_fixed_external_exact_reserve<char_type, Value>)
+		{
+			cursor = ::fast_io::details::decay::print_fixed_external_overstore_traits<
+				char_type, value_type>::define_exact(cursor, value);
+		}
+		else if constexpr (::fast_io::details::decay::print_fixed_hot_scalar_traits<value_type>::available)
+		{
+			cursor = ::fast_io::details::decay::print_fixed_decimal_integer_emit<char_type>(cursor, value.reference);
+		}
+		else
+		{
+			cursor = print_reserve_define(
+				::fast_io::io_reserve_type<char_type, value_type>, cursor, value);
+		}
 	}
 	else if constexpr (::std::same_as<
 						   value_type, ::fast_io::basic_io_scatter_t<char_type>>)
@@ -6878,7 +6883,7 @@ inline constexpr char_type *print_buffered_mixed_put_area_emit_one_large(
 /// @details Ordinary-sized packs retain this code-size-conscious recursive fallback. Forcing every
 ///          recursion level raised compile cost and duplicated small call sites; the direct-fold path
 ///          below is therefore confined to the measured large-record threshold.
-template <::std::size_t n, ::std::integral char_type, bool compact_copy = false,
+template <::std::size_t n, ::std::integral char_type, bool compact_copy = false, bool exact_external = false,
 		  typename T, typename... Args>
 inline constexpr char_type *print_buffered_mixed_put_area_emit(
 	char_type *cursor, T &t, Args &...args)
@@ -6887,7 +6892,20 @@ inline constexpr char_type *print_buffered_mixed_put_area_emit(
 	using value_type = ::std::remove_cvref_t<T>;
 	if constexpr (::fast_io::reserve_printable<char_type, value_type>)
 	{
-		cursor = print_reserve_define(::fast_io::io_reserve_type<char_type, value_type>, cursor, t);
+		if constexpr (exact_external &&
+					  ::fast_io::details::decay::print_fixed_external_exact_reserve<char_type, T>)
+		{
+			cursor = ::fast_io::details::decay::print_fixed_external_overstore_traits<
+				char_type, value_type>::define_exact(cursor, t);
+		}
+		else if constexpr (::fast_io::details::decay::print_fixed_hot_scalar_traits<value_type>::available)
+		{
+			cursor = ::fast_io::details::decay::print_fixed_decimal_integer_emit<char_type>(cursor, t.reference);
+		}
+		else
+		{
+			cursor = print_reserve_define(::fast_io::io_reserve_type<char_type, value_type>, cursor, t);
+		}
 	}
 	else if constexpr (::std::same_as<value_type, ::fast_io::basic_io_scatter_t<char_type>>)
 	{
@@ -6912,10 +6930,9 @@ inline constexpr char_type *print_buffered_mixed_put_area_emit(
 	else
 	{
 		return ::fast_io::details::decay::print_buffered_mixed_put_area_emit<
-			n - 1u, char_type, compact_copy>(cursor, args...);
+			n - 1u, char_type, compact_copy, exact_external>(cursor, args...);
 	}
 }
-
 
 
 /**
@@ -6960,9 +6977,11 @@ inline constexpr bool print_buffered_mixed_put_area_try_large(
 	{
 		return false;
 	}
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 	char_type *cursor{initial};
 	((cursor = ::fast_io::details::decay::print_buffered_mixed_put_area_emit_one_large<
-		  char_type, compact_copy>(cursor, args)),
+		  char_type, compact_copy, exact_external>(cursor, args)),
 	 ...);
 	if constexpr (line)
 	{
@@ -7004,9 +7023,11 @@ inline constexpr bool print_buffered_mixed_put_area_try_impl(
 	{
 		return false;
 	}
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 	char_type *cursor{
 		::fast_io::details::decay::print_buffered_mixed_put_area_emit<
-			n, char_type, compact_copy>(initial, t, args...)};
+			n, char_type, compact_copy, exact_external>(initial, t, args...)};
 	if constexpr (line)
 	{
 		*cursor = ::fast_io::char_literal_v<u8'\n', char_type>;
@@ -8101,6 +8122,125 @@ inline constexpr void print_controls_scatters_reserve_with_scatter(
 	}
 }
 
+template <::std::size_t n, ::std::integral char_type, bool retain_static_scatter, typename T, typename... Args>
+inline consteval ::std::size_t print_controls_scatters_reserve_coalesce_static_extra() noexcept
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	using static_scatter_traits =
+		::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>;
+	::std::size_t head_extra{};
+	if constexpr (retain_static_scatter && static_scatter_traits::available)
+	{
+		head_extra = static_scatter_traits::size;
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, nocvreft> ||
+					   ::std::same_as<nocvreft, ::fast_io::io_null_t> ||
+					   ::std::same_as<nocvreft, ::fast_io::basic_io_scatter_t<char_type>> ||
+					   (::fast_io::scatter_printable_for<char_type, T &> &&
+						!::std::same_as<nocvreft, ::fast_io::io_scatter_t>))
+	{
+		head_extra = 0u;
+	}
+	else
+	{
+		return SIZE_MAX;
+	}
+	if constexpr (1u < n)
+	{
+		constexpr ::std::size_t tail_extra{
+			print_controls_scatters_reserve_coalesce_static_extra<
+				n - 1u, char_type, retain_static_scatter, Args...>()};
+		if (tail_extra == SIZE_MAX || head_extra > SIZE_MAX - tail_extra)
+		{
+			return SIZE_MAX;
+		}
+		return head_extra + tail_extra;
+	}
+	else
+	{
+		return head_extra;
+	}
+}
+
+template <::std::size_t n, ::std::integral char_type, bool retain_static_scatter, typename T, typename... Args>
+inline constexpr bool print_controls_scatters_reserve_coalesce_dyn_fits(
+	::std::size_t remaining, T &t, Args &...args) noexcept
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	using static_scatter_traits =
+		::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>;
+	if constexpr (!(retain_static_scatter && static_scatter_traits::available) &&
+				  !::fast_io::reserve_printable<char_type, nocvreft> &&
+				  !::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		::std::size_t len{};
+		if constexpr (::std::same_as<nocvreft, ::fast_io::basic_io_scatter_t<char_type>>)
+		{
+			len = t.len;
+		}
+		else
+		{
+			len = print_scatter_define(::fast_io::io_reserve_type<char_type, nocvreft>, t).len;
+		}
+		if (remaining < len)
+		{
+			return false;
+		}
+		remaining -= len;
+	}
+	if constexpr (1u < n)
+	{
+		return print_controls_scatters_reserve_coalesce_dyn_fits<
+			n - 1u, char_type, retain_static_scatter>(remaining, args...);
+	}
+	else
+	{
+		return true;
+	}
+}
+
+template <bool needprintlf, ::std::size_t n, ::std::integral char_type, bool retain_static_scatter,
+		  typename T, typename... Args>
+inline constexpr char_type *print_controls_scatters_reserve_coalesce_emit(
+	char_type *iter, T &t, Args &...args)
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	using static_scatter_traits =
+		::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>;
+	if constexpr (retain_static_scatter && static_scatter_traits::available)
+	{
+		auto const sct{::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
+		iter = ::fast_io::details::non_overlapped_copy_n(sct.base, sct.len, iter);
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, nocvreft>)
+	{
+		iter = print_reserve_define(::fast_io::io_reserve_type<char_type, nocvreft>, iter, t);
+	}
+	else if constexpr (::std::same_as<nocvreft, ::fast_io::basic_io_scatter_t<char_type>>)
+	{
+		iter = ::fast_io::details::non_overlapped_copy_n(t.base, t.len, iter);
+	}
+	else if constexpr (!::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		auto const sct{print_scatter_define(::fast_io::io_reserve_type<char_type, nocvreft>, t)};
+		iter = ::fast_io::details::non_overlapped_copy_n(sct.base, sct.len, iter);
+	}
+	if constexpr (1u < n)
+	{
+		return print_controls_scatters_reserve_coalesce_emit<
+			needprintlf, n - 1u, char_type, retain_static_scatter>(iter, args...);
+	}
+	else
+	{
+		if constexpr (needprintlf)
+		{
+			*iter = ::fast_io::char_literal_v<u8'\n', char_type>;
+			++iter;
+		}
+		return iter;
+	}
+}
+
 /// @brief    Writes a mixed static reserve/scatter prefix using stack or heap descriptor storage.
 /// @tparam   needprintlf   true when the final consumed output should append a newline
 /// @tparam   position      the number of argument positions included in the prefix
@@ -8119,6 +8259,35 @@ template <bool needprintlf, ::std::size_t position, ::std::size_t scatterscount,
 		  typename... Args>
 inline constexpr void print_controls_scatters_reserve(outputstmtype &optstm, T &t, Args &...args)
 {
+	if constexpr (!preserve_static_fragments &&
+				  ::fast_io::adaptive_syscall_coalesce_stream<char_type, outputstmtype>)
+	{
+		constexpr ::std::size_t coalesce_limit{
+			scatter_syscall_coalesce_threshold_define(
+				::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<outputstmtype>>)};
+		constexpr ::std::size_t static_extra{
+			::fast_io::details::decay::print_controls_scatters_reserve_coalesce_static_extra<
+				position, char_type, retain_static_scatter, T, Args...>()};
+		if constexpr (static_extra != SIZE_MAX && mxsize <= coalesce_limit &&
+					  static_extra <= coalesce_limit - mxsize)
+		{
+			constexpr ::std::size_t static_used{mxsize + static_extra};
+			constexpr ::std::size_t dyn_budget{coalesce_limit - static_used};
+			if (::fast_io::details::decay::print_controls_scatters_reserve_coalesce_dyn_fits<
+					position, char_type, retain_static_scatter>(dyn_budget, t, args...)) [[likely]]
+			{
+				char_type stack_buf[coalesce_limit];
+				char_type *const end_iter{
+					::fast_io::details::decay::print_controls_scatters_reserve_coalesce_emit<
+						needprintlf, position, char_type, retain_static_scatter>(stack_buf, t, args...)};
+				if (end_iter != stack_buf)
+				{
+					::fast_io::operations::decay::write_all_decay_dispatch(optstm, stack_buf, end_iter);
+				}
+				return;
+			}
+		}
+	}
 	using scatter_type = ::std::conditional_t<
 		::fast_io::details::decay::print_uses_byte_scatter_representation<outputstmtype>,
 		::fast_io::io_scatter_t, ::fast_io::basic_io_scatter_t<char_type>>;
@@ -8874,8 +9043,10 @@ inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Ar
 			::fast_io::deferred_obuffer_commit_safe<char_type, outputstmtype> &&
 			::fast_io::details::decay::print_buffered_mixed_nothrow_put_area<
 				outputstmtype, char_type> &&
-			::fast_io::details::decay::print_buffered_mixed_put_area_run_available<
-				mixed_result.position, char_type, T, Args...>()};
+			::fast_io::details::decay::print_buffered_mixed_put_area_run_available_for_output<
+				mixed_result.position, char_type,
+				::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>,
+				T, Args...>()};
 		if constexpr (mixed_put_area_run)
 		{
 			constexpr bool needprintlf{line && mixed_result.position == n};
@@ -9175,13 +9346,13 @@ print_fixed_public_integral_manip_source_available() noexcept
 	}
 	else if constexpr (requires(source_reference &source) {
 #if defined(__HERBCEPTIONS__)
-							   // The shortcut elides the generic normalization graph. Each expression it elides must have
-							   // neither deterministic failure nor a traditional unwind edge for this exact named public lvalue.
-							   requires(!throws((::fast_io::io_print_alias(source))));
-							   requires(!throws((::fast_io::io_print_forward<char_type>(
-								   ::fast_io::io_print_alias(source)))));
+						   // The shortcut elides the generic normalization graph. Each expression it elides must have
+						   // neither deterministic failure nor a traditional unwind edge for this exact named public lvalue.
+						   requires(!throws((::fast_io::io_print_alias(source))));
+						   requires(!throws((::fast_io::io_print_forward<char_type>(
+							   ::fast_io::io_print_alias(source)))));
 #endif
-							   {
+						   {
 							   ::fast_io::io_print_alias(source)
 						   } noexcept;
 						   {
@@ -9194,10 +9365,10 @@ print_fixed_public_integral_manip_source_available() noexcept
 			requires(char_type * ptr, source_value & value)
 		{
 #if defined(__HERBCEPTIONS__)
-				requires(!throws((print_reserve_define(
-					::fast_io::io_reserve_type<char_type, source_value>, ptr, value))));
+			requires(!throws((print_reserve_define(
+				::fast_io::io_reserve_type<char_type, source_value>, ptr, value))));
 #endif
-				{
+			{
 				print_reserve_define(
 					::fast_io::io_reserve_type<char_type, source_value>,
 					ptr, value)
@@ -9259,8 +9430,8 @@ inline constexpr bool print_semantic_input_forward_nothrow = []() constexpr {
 template <::std::integral char_type, typename T>
 inline constexpr bool print_semantic_input_forward_herbceptions_throws = []() constexpr {
 	if constexpr (::fast_io::details::decay::print_semantic_node_no_parameter_v<
-						  ::std::remove_cvref_t<
-							  decltype(::fast_io::io_print_alias(::std::declval<T>()))>>)
+					  ::std::remove_cvref_t<
+						  decltype(::fast_io::io_print_alias(::std::declval<T>()))>>)
 	{
 		return throws((::fast_io::details::io_print_forward_transport(
 			::fast_io::io_print_alias(::std::declval<T>()))));
@@ -9289,8 +9460,8 @@ inline constexpr decltype(auto) print_semantic_input_forward(T &&t)
 	// The exact alias-and-forward transaction determines one conditional deterministic effect. A false condition remains
 	// on the language-defined plain ABI; ordinary compilers retain the historical conditional-noexcept signature.
 	if constexpr (::fast_io::details::decay::print_semantic_node_no_parameter_v<
-						  ::std::remove_cvref_t<
-							  decltype(::fast_io::io_print_alias(::std::forward<T>(t)))>>)
+					  ::std::remove_cvref_t<
+						  decltype(::fast_io::io_print_alias(::std::forward<T>(t)))>>)
 	{
 		// Alias results that are already parameterless semantic nodes must not enter status forwarding again. They do,
 		// however, need the ordinary value-or-reference transport at this normalization boundary: copying a large
@@ -9488,7 +9659,11 @@ struct print_semantic_lvalue_prefix_continuation
 	/// @param    tail_args the tail arguments
 	/// @return   decltype(auto) the downstream continuation result
 	template <typename... TailArgs>
-	inline constexpr decltype(auto) operator()(TailArgs &&...tail_args) const
+#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	(defined(__clang__) && __clang_major__ >= 17)
+	FAST_IO_GNU_ALWAYS_INLINE
+#endif
+		inline constexpr decltype(auto) operator()(TailArgs &&...tail_args) const
 	{
 		return (*contptr)(*valueptr, ::std::forward<TailArgs>(tail_args)...);
 	}
@@ -9714,7 +9889,11 @@ struct print_semantic_selected_pack_continuation
 
 	/// @brief Recursively selects conditions in the expanded branch and then in the saved tail.
 	template <::std::size_t... I, typename... PackArgs>
-	inline constexpr decltype(auto) operator_impl(::std::index_sequence<I...>, PackArgs &&...pack_args) const
+#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	(defined(__clang__) && __clang_major__ >= 17)
+	FAST_IO_GNU_ALWAYS_INLINE
+#endif
+		inline constexpr decltype(auto) operator_impl(::std::index_sequence<I...>, PackArgs &&...pack_args) const
 	{
 		return ::fast_io::details::decay::print_semantic_select_conditions<char_type>(
 			*contptr, ::std::forward<PackArgs>(pack_args)...,
@@ -9723,7 +9902,11 @@ struct print_semantic_selected_pack_continuation
 
 	/// @brief Reattaches the saved tail using a compile-time pointer index sequence.
 	template <typename... PackArgs>
-	inline constexpr decltype(auto) operator()(PackArgs &&...pack_args) const
+#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	(defined(__clang__) && __clang_major__ >= 17)
+	FAST_IO_GNU_ALWAYS_INLINE
+#endif
+		inline constexpr decltype(auto) operator()(PackArgs &&...pack_args) const
 	{
 		return operator_impl(::std::make_index_sequence<sizeof...(TailArgs)>{},
 							 ::std::forward<PackArgs>(pack_args)...);
@@ -11827,8 +12010,8 @@ struct print_semantic_optional_scatter_barrier_scan<
 template <bool line, ::std::integral char_type, typename output, typename... Args>
 struct print_semantic_optional_scatter_barrier_partition
 	: print_semantic_optional_scatter_barrier_scan<
-		line, char_type, output, print_semantic_active_record_type_list<>,
-		print_semantic_active_record_type_list<Args...>>
+		  line, char_type, output, print_semantic_active_record_type_list<>,
+		  print_semantic_active_record_type_list<Args...>>
 {};
 
 #endif
@@ -12914,7 +13097,7 @@ inline constexpr ::std::size_t print_semantic_precise_size_arg(T &&t)
 /// @param    iter      the current output cursor
 /// @param    t         the semantic node or leaf to emit
 /// @return   char_type* one past the emitted output
-template <::std::integral char_type, bool bounded = false, typename T>
+template <::std::integral char_type, bool bounded = false, bool exact_external = false, typename T>
 inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t);
 
 /// @brief    Forwards one semantic print argument and emits it into an already-sized buffer.
@@ -12926,20 +13109,152 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 /// @param    iter       a pointer to the next output position in a buffer large enough for the argument
 /// @param    t          the argument to print
 /// @return   char_type* a pointer one past the emitted argument
-template <::std::integral char_type, bool bounded = false, typename T>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+
+template <::std::integral char_type>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr char_type *print_semantic_fill_short_no_plt(
+		char_type *dst, ::std::size_t count, char_type ch) noexcept
+{
+#if defined(__GNUC__) || defined(__clang__)
+	if (!::std::is_constant_evaluated() && __builtin_constant_p(count))
+	{
+		return ::fast_io::details::my_fill_n(dst, count, ch);
+	}
+#endif
+	if (!::std::is_constant_evaluated() && sizeof(char_type) == 1u && count <= 32u) [[likely]]
+	{
+		::std::uint_least64_t const w8{
+			UINT64_C(0x0101010101010101) * static_cast<::std::uint_least64_t>(static_cast<unsigned char>(ch))};
+		if (count >= 8u)
+		{
+			if (count <= 16u) [[likely]]
+			{
+				__builtin_memcpy(dst, &w8, 8u);
+				__builtin_memcpy(dst + count - 8u, &w8, 8u);
+				return dst + count;
+			}
+			__builtin_memcpy(dst, &w8, 8u);
+			__builtin_memcpy(dst + 8u, &w8, 8u);
+			__builtin_memcpy(dst + count - 16u, &w8, 8u);
+			__builtin_memcpy(dst + count - 8u, &w8, 8u);
+			return dst + count;
+		}
+		if (count >= 4u)
+		{
+			::std::uint_least32_t const w4{static_cast<::std::uint_least32_t>(w8)};
+			__builtin_memcpy(dst, &w4, 4u);
+			__builtin_memcpy(dst + count - 4u, &w4, 4u);
+			return dst + count;
+		}
+		if (count != 0u)
+		{
+			dst[0] = ch;
+			dst[count >> 1u] = ch;
+			dst[count - 1u] = ch;
+		}
+		return dst + count;
+	}
+	return ::fast_io::details::my_fill_n(dst, count, ch);
+}
+
+template <::std::integral char_type>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr char_type *print_semantic_copy_long_cold(
+	char_type const *src, ::std::size_t count, char_type *dst) noexcept
+{
+	return ::fast_io::details::non_overlapped_copy_n(src, count, dst);
+}
+
+template <::std::integral char_type>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr char_type *print_semantic_copy_short_no_plt(
+		char_type const *src, ::std::size_t count, char_type *dst) noexcept
+{
+#if defined(__GNUC__) || defined(__clang__)
+	if (!::std::is_constant_evaluated() && __builtin_constant_p(count))
+	{
+		return ::fast_io::details::non_overlapped_copy_n(src, count, dst);
+	}
+#endif
+	if (!::std::is_constant_evaluated() && sizeof(char_type) == 1u && count <= 32u) [[likely]]
+	{
+		if (count >= 8u)
+		{
+			if (count <= 16u) [[likely]]
+			{
+				::std::uint_least64_t head, tail;
+				__builtin_memcpy(&head, src, 8u);
+				__builtin_memcpy(&tail, src + count - 8u, 8u);
+				__builtin_memcpy(dst, &head, 8u);
+				__builtin_memcpy(dst + count - 8u, &tail, 8u);
+				return dst + count;
+			}
+			::std::uint_least64_t h0, h1, t0, t1;
+			__builtin_memcpy(&h0, src, 8u);
+			__builtin_memcpy(&h1, src + 8u, 8u);
+			__builtin_memcpy(&t0, src + count - 16u, 8u);
+			__builtin_memcpy(&t1, src + count - 8u, 8u);
+			__builtin_memcpy(dst, &h0, 8u);
+			__builtin_memcpy(dst + 8u, &h1, 8u);
+			__builtin_memcpy(dst + count - 16u, &t0, 8u);
+			__builtin_memcpy(dst + count - 8u, &t1, 8u);
+			return dst + count;
+		}
+		if (count >= 4u)
+		{
+			::std::uint_least32_t head, tail;
+			__builtin_memcpy(&head, src, 4u);
+			__builtin_memcpy(&tail, src + count - 4u, 4u);
+			__builtin_memcpy(dst, &head, 4u);
+			__builtin_memcpy(dst + count - 4u, &tail, 4u);
+			return dst + count;
+		}
+		if (count != 0u)
+		{
+			dst[0] = src[0];
+			dst[count >> 1u] = src[count >> 1u];
+			dst[count - 1u] = src[count - 1u];
+		}
+		return dst + count;
+	}
+	return print_semantic_copy_long_cold(src, count, dst);
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+template <::std::integral char_type, bool bounded = false, bool exact_external = false, typename T>
 inline constexpr char_type *print_semantic_emit_unchecked_arg(char_type *iter, T &&t)
 {
 	decltype(auto) forwarded{
 		::fast_io::details::decay::print_semantic_input_forward<char_type>(::std::forward<T>(t))};
 	// Emit from the stable local expression that the concept graph measured. Re-forwarding an owned result as an
 	// xvalue would impose an unproved second transport and make stored move-only leaves spuriously ill-formed.
-	return ::fast_io::operations::decay::print_semantic_emit_unchecked<char_type, bounded>(iter, forwarded);
+	return ::fast_io::operations::decay::print_semantic_emit_unchecked<char_type, bounded, exact_external>(
+		iter, forwarded);
 }
 
 /// @brief    Applies unchecked semantic emission to every element supplied by a pack expansion.
 /// @tparam   char_type the character type of the destination buffer
 /// @tparam   bounded   true when every expanded element may consume its reserve upper-bound capacity
-template <::std::integral char_type, bool bounded = false>
+template <::std::integral char_type, bool bounded = false, bool exact_external = false>
 struct print_semantic_emit_unchecked_pack_continuation
 {
 	char_type **iterptr;
@@ -12951,8 +13266,8 @@ struct print_semantic_emit_unchecked_pack_continuation
 	inline constexpr void operator()(PackArgs &&...pack_args) const
 	{
 		// Preserve the caller's capacity policy across every element in the expanded pack.
-		((*iterptr = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded>(
-			  *iterptr, ::std::forward<PackArgs>(pack_args))),
+		((*iterptr = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+			  char_type, bounded, exact_external>(*iterptr, ::std::forward<PackArgs>(pack_args))),
 		 ...);
 	}
 };
@@ -12966,14 +13281,29 @@ struct print_semantic_emit_unchecked_pack_continuation
 /// @param    iter       a pointer to the next output position
 /// @param    t          the leaf to emit
 /// @return   char_type* a pointer one past the emitted leaf
-template <::std::integral char_type, bool bounded = false, typename T>
-inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, T &&t)
+template <::std::integral char_type, bool bounded = false, bool exact_external = false, typename T>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, T &&t)
 {
 	using value_type = ::std::remove_cvref_t<T>;
 	if constexpr (::std::same_as<value_type, ::fast_io::io_null_t>)
 	{
 		// Null leaves intentionally emit no output and leave the cursor unchanged.
 		return iter;
+	}
+	else if constexpr (bounded && exact_external &&
+					   ::fast_io::details::decay::print_fixed_external_exact_reserve<char_type, T>)
+	{
+		return ::fast_io::details::decay::print_fixed_external_overstore_traits<
+			char_type, value_type>::define_exact(iter, t);
+	}
+	else if constexpr (bounded && ::fast_io::details::decay::print_fixed_hot_scalar_traits<value_type>::available)
+	{
+		return ::fast_io::details::decay::print_fixed_decimal_integer_emit<char_type>(iter, t.reference);
 	}
 	else if constexpr (bounded && (::fast_io::reserve_printable<char_type, value_type> ||
 								   ::fast_io::dynamic_reserve_printable<char_type, value_type>))
@@ -13027,7 +13357,7 @@ inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, 
 	{
 		// Emission preserves the leaf's forwarded category; checking another category cannot justify the call below.
 		auto scatter{print_scatter_define(::fast_io::io_reserve_type<char_type, value_type>, ::std::forward<T>(t))};
-		return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+		return print_semantic_copy_short_no_plt(scatter.base, scatter.len, iter);
 	}
 	else if constexpr (::fast_io::reserve_scatters_printable<char_type, value_type>)
 	{
@@ -13099,7 +13429,7 @@ inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, 
 /// @param    iter       a pointer to the next output position
 /// @param    t          the node to emit
 /// @return   char_type* a pointer one past the emitted node
-template <::std::integral char_type, bool bounded, typename T>
+template <::std::integral char_type, bool bounded, bool exact_external, typename T>
 inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t)
 {
 	auto &&node_ref{::fast_io::details::decay::print_semantic_node_ref(::std::forward<T>(t))};
@@ -13109,8 +13439,8 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 		// Packs emit each element in storage order into the same unchecked output run.
 		::fast_io::details::decay::print_semantic_pack_apply(
 			node_ref,
-			::fast_io::operations::decay::print_semantic_emit_unchecked_pack_continuation<char_type, bounded>{
-				__builtin_addressof(iter)});
+			::fast_io::operations::decay::print_semantic_emit_unchecked_pack_continuation<
+				char_type, bounded, exact_external>{__builtin_addressof(iter)});
 		return iter;
 	}
 	else if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_type>)
@@ -13118,11 +13448,11 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 		// Branch selection is cheaper than comparing emitted values at run time and preserves the caller's capacity proof.
 		if (node_ref.pred)
 		{
-			return ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded>(iter,
-																									   node_ref.t1);
+			return ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+				char_type, bounded, exact_external>(iter, node_ref.t1);
 		}
-		return ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded>(iter,
-																								   node_ref.t2);
+		return ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+			char_type, bounded, exact_external>(iter, node_ref.t2);
 	}
 	else if constexpr (::fast_io::details::decay::print_semantic_width_v<node_type>)
 	{
@@ -13139,6 +13469,170 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 		::std::size_t const placement_code{
 			::fast_io::operations::decay::print_semantic_width_placement_code(placement)};
 		char_type *const first{iter};
+		if constexpr (!::fast_io::details::decay::print_semantic_execution_node_v<width_child_type> &&
+					  (::fast_io::scatter_printable<char_type, width_child_type> ||
+					   ::fast_io::precise_reserve_printable<char_type, width_child_type> ||
+					   ::fast_io::reserve_printable<char_type, width_child_type>))
+		{
+			// For scatter, precise-reserve, and compact reserve leaves under right or center placement, measuring exact
+			// child length once (or formatting into a tiny L1 stack scratch array) and writing padding before copying
+			// avoids overlapping `memmove` shifts and store-to-load forwarding stalls on small fields.
+			if (placement_code == 2u || placement_code == 3u || placement_code == 4u)
+			{
+				decltype(auto) child_fwd{
+					::fast_io::details::decay::print_semantic_input_forward<char_type>(node_ref.reference)};
+				using child_val_t = ::std::remove_cvref_t<decltype(child_fwd)>;
+				if constexpr (::fast_io::scatter_printable<char_type, child_val_t>)
+				{
+					if (placement_code != 4u)
+					{
+						auto const sc{
+							print_scatter_define(::fast_io::io_reserve_type<char_type, child_val_t>, child_fwd)};
+						::std::size_t const len{sc.len};
+						if (width <= len)
+						{
+							return print_semantic_copy_short_no_plt(sc.base, len, first);
+						}
+						::std::size_t const padding{width - len};
+						if (placement_code == 2u)
+						{
+							::std::size_t const left_padding{padding >> 1u};
+							::std::size_t const right_padding{padding - left_padding};
+							char_type *dst{print_semantic_fill_short_no_plt(first, left_padding, fillch)};
+							dst = print_semantic_copy_short_no_plt(sc.base, len, dst);
+							return print_semantic_fill_short_no_plt(dst, right_padding, fillch);
+						}
+						char_type *const dst{print_semantic_fill_short_no_plt(first, padding, fillch)};
+						return print_semantic_copy_short_no_plt(sc.base, len, dst);
+					}
+				}
+				else if constexpr (::fast_io::precise_reserve_printable<char_type, child_val_t> &&
+								   !::fast_io::details::decay::print_fixed_hot_scalar_traits<child_val_t>::available)
+				{
+					::std::size_t const len{
+						print_reserve_precise_size(::fast_io::io_reserve_type<char_type, child_val_t>, child_fwd)};
+					auto emit_precise = [&](char_type *dst) constexpr -> char_type * {
+						using define_result = decltype(print_reserve_precise_define(
+							::fast_io::io_reserve_type<char_type, child_val_t>, dst, len, child_fwd));
+						if constexpr (::std::same_as<define_result, char_type *>)
+						{
+							return print_reserve_precise_define(
+								::fast_io::io_reserve_type<char_type, child_val_t>, dst, len, child_fwd);
+						}
+						else
+						{
+							print_reserve_precise_define(
+								::fast_io::io_reserve_type<char_type, child_val_t>, dst, len, child_fwd);
+							return dst + len;
+						}
+					};
+					if (width <= len)
+					{
+						return emit_precise(first);
+					}
+					::std::size_t const padding{width - len};
+					if (placement_code == 2u)
+					{
+						::std::size_t const left_padding{padding >> 1u};
+						::std::size_t const right_padding{padding - left_padding};
+						char_type *dst{print_semantic_fill_short_no_plt(first, left_padding, fillch)};
+						dst = emit_precise(dst);
+						return print_semantic_fill_short_no_plt(dst, right_padding, fillch);
+					}
+					if (placement_code == 4u)
+					{
+						::std::size_t const internal_len{
+							::fast_io::operations::decay::print_semantic_internal_shift_arg<char_type>(node_ref.reference)};
+						if (internal_len == 0u)
+						{
+							char_type *const dst{print_semantic_fill_short_no_plt(first, padding, fillch)};
+							return emit_precise(dst);
+						}
+						if (internal_len <= len && len <= 32u)
+						{
+							if (!::std::is_constant_evaluated())
+							{
+								alignas(8)::std::uint_least64_t child_words[(32u * sizeof(char_type) + 7u) / 8u];
+								auto *const child_buf{reinterpret_cast<char_type *>(child_words)};
+								emit_precise(child_buf);
+								char_type *dst{print_semantic_copy_short_no_plt(child_buf, internal_len, first)};
+								dst = print_semantic_fill_short_no_plt(dst, padding, fillch);
+								return print_semantic_copy_short_no_plt(
+									child_buf + internal_len, len - internal_len, dst);
+							}
+							char_type child_buf[32]{};
+							emit_precise(child_buf);
+							char_type *dst{print_semantic_copy_short_no_plt(child_buf, internal_len, first)};
+							dst = print_semantic_fill_short_no_plt(dst, padding, fillch);
+							return print_semantic_copy_short_no_plt(
+								child_buf + internal_len, len - internal_len, dst);
+						}
+					}
+					else
+					{
+						char_type *const dst{print_semantic_fill_short_no_plt(first, padding, fillch)};
+						return emit_precise(dst);
+					}
+				}
+				else if constexpr (::fast_io::reserve_printable<char_type, child_val_t>)
+				{
+					constexpr ::std::size_t rsv_size{
+						print_reserve_size(::fast_io::io_reserve_type<char_type, child_val_t>)};
+					if constexpr (0u < rsv_size && rsv_size <= 64u)
+					{
+						auto emit_reserve_padded = [&](char_type *child_buf) constexpr -> char_type * {
+							char_type *child_end;
+							if constexpr (::fast_io::details::decay::print_fixed_hot_scalar_traits<child_val_t>::available)
+							{
+								child_end = ::fast_io::details::decay::print_fixed_decimal_integer_emit<char_type>(
+									child_buf, child_fwd.reference);
+							}
+							else
+							{
+								child_end = print_reserve_define(
+									::fast_io::io_reserve_type<char_type, child_val_t>, child_buf, child_fwd);
+							}
+							::std::size_t const len{static_cast<::std::size_t>(child_end - child_buf)};
+							if (width <= len)
+							{
+								return print_semantic_copy_short_no_plt(child_buf, len, first);
+							}
+							::std::size_t const padding{width - len};
+							if (placement_code == 2u)
+							{
+								::std::size_t const left_padding{padding >> 1u};
+								::std::size_t const right_padding{padding - left_padding};
+								char_type *dst{print_semantic_fill_short_no_plt(first, left_padding, fillch)};
+								dst = print_semantic_copy_short_no_plt(child_buf, len, dst);
+								return print_semantic_fill_short_no_plt(dst, right_padding, fillch);
+							}
+							if (placement_code == 4u)
+							{
+								::std::size_t const internal_len{
+									::fast_io::operations::decay::print_semantic_internal_shift_arg<char_type>(
+										node_ref.reference)};
+								if (internal_len != 0u && internal_len <= len)
+								{
+									char_type *dst{print_semantic_copy_short_no_plt(child_buf, internal_len, first)};
+									dst = print_semantic_fill_short_no_plt(dst, padding, fillch);
+									return print_semantic_copy_short_no_plt(
+										child_buf + internal_len, len - internal_len, dst);
+								}
+							}
+							char_type *const dst{print_semantic_fill_short_no_plt(first, padding, fillch)};
+							return print_semantic_copy_short_no_plt(child_buf, len, dst);
+						};
+						if (!::std::is_constant_evaluated())
+						{
+							alignas(8)::std::uint_least64_t child_words[(rsv_size * sizeof(char_type) + 7u) / 8u];
+							return emit_reserve_padded(reinterpret_cast<char_type *>(child_words));
+						}
+						char_type child_buf[rsv_size]{};
+						return emit_reserve_padded(child_buf);
+					}
+				}
+			}
+		}
 		char_type *last;
 		if constexpr (!bounded && ::fast_io::details::decay::print_semantic_static_bounded_size<
 									  char_type, width_child_type>::available)
@@ -13150,13 +13644,13 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 			if (placement_code != 0u && child_bound <= width)
 			{
 				// The requested field contains the complete reserve frame, allowing one-pass bounded child emission.
-				last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, true>(
+				last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, true, exact_external>(
 					iter, node_ref.reference);
 			}
 			else
 			{
 				// Without a dominating field width, the exact outer allocation cannot safely admit reserve over-allocation.
-				last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, false>(
+				last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, false, exact_external>(
 					iter, node_ref.reference);
 			}
 		}
@@ -13164,7 +13658,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 		{
 			// Already-bounded runs propagate their proof directly; children without a static bound retain the caller's
 			// exact policy.
-			last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded>(
+			last = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded, exact_external>(
 				iter, node_ref.reference);
 		}
 		::std::size_t const len{static_cast<::std::size_t>(last - first)};
@@ -13177,7 +13671,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 		if (placement_code == 1u)
 		{
 			// Left placement appends all padding after the already-emitted child.
-			return ::fast_io::details::my_fill_n(last, padding, fillch);
+			return print_semantic_fill_short_no_plt(last, padding, fillch);
 		}
 		if (placement_code == 2u)
 		{
@@ -13212,7 +13706,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 	else
 	{
 		// Leaf nodes use the fastest printable protocol supported by their decayed type.
-		return ::fast_io::operations::decay::print_semantic_emit_unchecked_leaf<char_type, bounded>(
+		return ::fast_io::operations::decay::print_semantic_emit_unchecked_leaf<char_type, bounded, exact_external>(
 			iter, node_ref);
 	}
 }
@@ -13675,7 +14169,7 @@ print_semantic_staged_fallback_inline(char_type *iter, Args &&...args)
 /// @param    iter      a pointer to the next output position
 /// @param    args      the arguments to emit in order
 /// @return   char_type* a pointer one past the emitted run
-template <bool line, ::std::integral char_type, bool bounded = false, typename... Args>
+template <bool line, ::std::integral char_type, bool bounded = false, bool exact_external = false, typename... Args>
 // The full dynamic-floating benchmark matrix found no measurable advantage from
 // forcing this whole semantic run into its caller; ordinary inlining avoids an
 // unconditional code-size policy on heterogeneous packs.
@@ -13684,7 +14178,7 @@ inline constexpr char_type *print_semantic_emit_unchecked_run(
 {
 	using staged_group =
 		::fast_io::operations::decay::print_semantic_staged_group<char_type, ::std::remove_cvref_t<Args>...>;
-	if constexpr (staged_group::available && bounded)
+	if constexpr (!exact_external && staged_group::available && bounded)
 	{
 		// A compatible group in an upper-bound-sized buffer can safely use the two-phase staged protocol.
 		using prepared_type = typename staged_group::prepared_type;
@@ -13722,7 +14216,8 @@ inline constexpr char_type *print_semantic_emit_unchecked_run(
 	else
 	{
 		// Small, incompatible, or exact-sized runs retain the established per-argument semantic emission path.
-		((iter = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<char_type, bounded>(
+		((iter = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+			  char_type, bounded, exact_external>(
 			  iter, ::std::forward<Args>(args))),
 		 ...);
 	}
@@ -13920,11 +14415,11 @@ inline consteval bool print_semantic_single_pass_bounded_internal_shift_nothrow(
 {
 	if constexpr (!requires {
 #if defined(__HERBCEPTIONS__)
-						  requires(!throws((
-							  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
-								  ::std::declval<expression_type>()))));
+					  requires(!throws((
+						  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
+							  ::std::declval<expression_type>()))));
 #endif
-						  {
+					  {
 						  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
 							  ::std::declval<expression_type>())
 					  } noexcept;
@@ -13977,11 +14472,11 @@ inline consteval bool print_semantic_single_pass_bounded_define_nothrow() noexce
 {
 	if constexpr (!requires {
 #if defined(__HERBCEPTIONS__)
-						  requires(!throws((
-							  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
-								  ::std::declval<expression_type>()))));
+					  requires(!throws((
+						  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
+							  ::std::declval<expression_type>()))));
 #endif
-						  {
+					  {
 						  ::fast_io::details::decay::print_semantic_input_forward<char_type>(
 							  ::std::declval<expression_type>())
 					  } noexcept;
@@ -14057,6 +14552,12 @@ inline consteval bool print_semantic_single_pass_bounded_define_nothrow() noexce
 				} noexcept -> ::std::same_as<char_type *>;
 			};
 		}
+		else if constexpr (
+			::std::same_as<node_type, ::fast_io::basic_io_scatter_t<char_type>> ||
+			::std::same_as<node_type, ::fast_io::io_null_t>)
+		{
+			return true;
+		}
 		else
 		{
 			return false;
@@ -14094,29 +14595,43 @@ concept print_semantic_single_pass_bounded_source = ::std::integral<char_type> &
 template <typename char_type, typename T>
 concept print_semantic_single_pass_bounded_passive_companion =
 	::std::integral<char_type> &&
-	::fast_io::details::decay::print_buffered_passive_reserve_leaf<
-		::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>::value &&
-	::fast_io::reserve_printable<
-		char_type,
-		::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>> &&
-	requires(T &value, char_type *iter) {
+	(::std::same_as<
+		 ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>,
+		 ::fast_io::io_null_t> ||
+	 ::std::same_as<
+		 ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>,
+		 ::fast_io::basic_io_scatter_t<char_type>> ||
+	 ((::fast_io::details::decay::print_buffered_passive_reserve_leaf<
+		   ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>::value ||
+	   requires {
+		   {
+			   print_extended_bounded_passive_companion_safe(
+				   ::fast_io::io_reserve_type<
+					   char_type,
+					   ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>)
+		   } -> ::std::same_as<::std::true_type>;
+	   }) &&
+	  ::fast_io::reserve_printable<
+		  char_type,
+		  ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>> &&
+	  requires(T &value, char_type *iter) {
 #if defined(__HERBCEPTIONS__)
-		requires(!throws((print_reserve_define(
-			::fast_io::io_reserve_type<
-				char_type,
-				::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>,
-			iter,
-			::fast_io::details::decay::print_semantic_node_ref(value)))));
+		  requires(!throws((print_reserve_define(
+			  ::fast_io::io_reserve_type<
+				  char_type,
+				  ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>,
+			  iter,
+			  ::fast_io::details::decay::print_semantic_node_ref(value)))));
 #endif
-		{
-			print_reserve_define(
-				::fast_io::io_reserve_type<
-					char_type,
-					::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>,
-				iter,
-				::fast_io::details::decay::print_semantic_node_ref(value))
-		} noexcept -> ::std::same_as<char_type *>;
-	};
+		  {
+			  print_reserve_define(
+				  ::fast_io::io_reserve_type<
+					  char_type,
+					  ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_t<T>>,
+				  iter,
+				  ::fast_io::details::decay::print_semantic_node_ref(value))
+		  } noexcept -> ::std::same_as<char_type *>;
+	  }));
 
 /// @brief Admits one component to the speculative put-area plan without an object-dependent fallback query.
 /// @details Marked sources provide their audited cheap bound. Every companion must be a whitelisted passive core leaf;
@@ -14150,6 +14665,8 @@ print_semantic_extended_bounded_passive_companion_impl() noexcept
 			using stable_node_expression =
 				::std::add_lvalue_reference_t<::std::remove_reference_t<node_expression>>;
 			using child_expression = decltype((::std::declval<stable_node_expression>().reference));
+			using child_forwarded =
+				::fast_io::details::decay::print_semantic_stable_input_forward_t<char_type, child_expression>;
 			// A width emitter writes a child of length L and max(W-L,0) fill characters, so its length is
 			// max(W,L). From the child's proof L <= B, monotonicity of max gives max(W,L) <= max(W,B),
 			// exactly the semantic bound queried by the extended capacity probe below.
@@ -14157,7 +14674,7 @@ print_semantic_extended_bounded_passive_companion_impl() noexcept
 					   print_semantic_single_pass_bounded_define_nothrow<char_type, T &>() &&
 				   ::fast_io::operations::decay::
 					   print_semantic_extended_bounded_passive_companion_impl<
-						   char_type, child_expression>();
+						   char_type, child_forwarded>();
 		}
 		else
 		{
@@ -14258,15 +14775,24 @@ inline consteval bool print_semantic_single_pass_bounded_run() noexcept
 template <::std::integral char_type, typename... Args>
 inline consteval bool print_semantic_extended_bounded_run() noexcept
 {
-	if constexpr (sizeof...(Args) <= 8u || 64u < sizeof...(Args))
+	if constexpr (sizeof...(Args) < 2u || 64u < sizeof...(Args) ||
+				  ::fast_io::operations::decay::print_semantic_single_pass_bounded_run<
+					  char_type, Args...>() ||
+				  ::fast_io::operations::decay::print_semantic_large_passive_bounded_run<
+					  char_type, Args...>())
 	{
 		return false;
 	}
 	else
 	{
-		return (::fast_io::operations::decay::print_semantic_single_pass_bounded_source<
-					char_type, Args> ||
-				...) &&
+		constexpr bool has_width_or_bounded_source{
+			((::fast_io::operations::decay::print_semantic_single_pass_bounded_source<
+				  char_type, Args> ||
+			  ::fast_io::details::decay::print_semantic_width_v<
+				  ::std::remove_cvref_t<
+					  ::fast_io::operations::decay::print_semantic_single_pass_bounded_node_ref_t<Args>>>) ||
+			 ...)};
+		return has_width_or_bounded_source &&
 			   (::fast_io::operations::decay::print_semantic_extended_bounded_component_v<
 					char_type, Args> &&
 				...);
@@ -14285,7 +14811,7 @@ inline consteval bool print_semantic_single_pass_bounded_put_area_run() noexcept
 			char_type, Args...>() ||
 		(::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
 		 (false || ... ||
-		  ::fast_io::details::decay::print_fixed_external_semantic_overstore<
+		  ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
 			  char_type, Args>::value)) ||
 		!::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> ||
 		!::fast_io::deferred_obuffer_commit_safe<char_type, outputstmtype> ||
@@ -14307,11 +14833,7 @@ template <::std::integral char_type, typename outputstmtype, typename... Args>
 inline consteval bool print_semantic_extended_bounded_put_area_run() noexcept
 {
 	if constexpr (!::fast_io::operations::decay::print_semantic_extended_bounded_run<
-					  char_type, Args...>() ||
-				  (::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
-				   (false || ... ||
-					::fast_io::details::decay::print_fixed_external_semantic_overstore<
-						char_type, Args>::value)))
+					  char_type, Args...>())
 	{
 		return false;
 	}
@@ -14333,7 +14855,7 @@ inline consteval bool print_semantic_large_passive_bounded_put_area_run() noexce
 					  char_type, Args...>() ||
 				  (::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
 				   (false || ... ||
-					::fast_io::details::decay::print_fixed_external_semantic_overstore<
+					::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
 						char_type, Args>::value)))
 	{
 		return false;
@@ -14398,6 +14920,14 @@ inline constexpr void print_semantic_single_pass_bounded_add_component(
 			::fast_io::single_pass_bounded_materialization_size_invoke<char_type>(
 				node_ref, remaining);
 	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::io_null_t>)
+	{
+		component_size = 0u;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::basic_io_scatter_t<char_type>>)
+	{
+		component_size = node_ref.len;
+	}
 	else
 	{
 		component_size = print_reserve_size(
@@ -14426,6 +14956,7 @@ inline constexpr void print_semantic_extended_bounded_add_component(
 		return;
 	}
 	auto &&node_ref{::fast_io::details::decay::print_semantic_node_ref(value)};
+	using node_type = ::std::remove_cvref_t<decltype(node_ref)>;
 	auto const remaining{maximum_size - total};
 	::std::size_t component_size;
 	if constexpr (
@@ -14435,6 +14966,14 @@ inline constexpr void print_semantic_extended_bounded_add_component(
 		component_size =
 			::fast_io::single_pass_bounded_materialization_size_invoke<char_type>(
 				node_ref, remaining);
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::io_null_t>)
+	{
+		component_size = 0u;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::basic_io_scatter_t<char_type>>)
+	{
+		component_size = node_ref.len;
 	}
 	else
 	{
@@ -14451,24 +14990,99 @@ inline constexpr void print_semantic_extended_bounded_add_component(
 	total += component_size;
 }
 
+template <::std::integral char_type, typename T>
+inline consteval ::std::size_t print_semantic_put_area_static_component_size() noexcept
+{
+	using node_ref_t = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<T &>()));
+	using node_type = ::std::remove_cvref_t<node_ref_t>;
+	if constexpr (::fast_io::operations::decay::print_semantic_single_pass_bounded_source<char_type, T>)
+	{
+		return 0u;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::io_null_t>)
+	{
+		return 0u;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::basic_io_scatter_t<char_type>> ||
+					   ::fast_io::details::decay::print_semantic_width_v<node_type>)
+	{
+		return 0u;
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, node_type>)
+	{
+		return print_reserve_size(::fast_io::io_reserve_type<char_type, node_type>);
+	}
+	else
+	{
+		return 0u;
+	}
+}
+
+template <::std::integral char_type, typename T>
+inline consteval bool print_semantic_put_area_component_is_pure_static() noexcept
+{
+	using node_ref_t = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<T &>()));
+	using node_type = ::std::remove_cvref_t<node_ref_t>;
+	if constexpr (::fast_io::operations::decay::print_semantic_single_pass_bounded_source<char_type, T>)
+	{
+		return false;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::io_null_t>)
+	{
+		return true;
+	}
+	else if constexpr (::std::same_as<node_type, ::fast_io::basic_io_scatter_t<char_type>> ||
+					   ::fast_io::details::decay::print_semantic_width_v<node_type>)
+	{
+		return false;
+	}
+	else
+	{
+		return ::fast_io::reserve_printable<char_type, node_type>;
+	}
+}
+
+template <bool line, ::std::integral char_type, typename... Args>
+inline consteval ::std::size_t print_semantic_put_area_static_total_size() noexcept
+{
+	::std::size_t sum{line ? 1u : 0u};
+	bool overflow{};
+	auto accumulate = [&]<typename Arg>() constexpr noexcept {
+		constexpr ::std::size_t sz{print_semantic_put_area_static_component_size<char_type, Arg>()};
+		if (sz > SIZE_MAX - sum)
+		{
+			overflow = true;
+		}
+		else
+		{
+			sum += sz;
+		}
+	};
+	(accumulate.template operator()<Args>(), ...);
+	return overflow ? SIZE_MAX : sum;
+}
+
 /// @brief Publishes one already-admitted audited bounded run from a caller-provided put-area cursor.
-/// @details GCC otherwise inlines the large dynamic-precision conversion separately into the early probe and the
-///          historical bounded fallback. One non-clonable GNU call boundary lets both branches share that formatter;
-///          other compilers retain their ordinary optimizer-selected boundary because their floating backend is already
-///          outlined.
+/// @details Because the capacity-miss continuation is explicitly outlined in a cold helper below, keeping the hot
+///          put-area emitter inline never duplicates the formatter in the caller and preserves constant propagation of
+///          runtime precision/width literals (e.g., `mnp::fixed(d, 3)`).
 template <bool line, ::std::integral char_type, typename outputstmtype, typename... Args>
 	requires(
 		::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_run<
 			char_type, outputstmtype, Args...>())
-#if defined(__GNUC__) && !defined(__clang__)
-[[gnu::noinline, gnu::noclone]]
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void print_semantic_emit_single_pass_bounded_put_area(
-	outputstmtype &optstm, char_type *curr, Args &&...args)
+	inline constexpr void print_semantic_emit_single_pass_bounded_put_area(
+		outputstmtype &optstm, char_type *curr, Args &&...args)
 {
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 	char_type *const actual_end{
 		::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-			line, char_type, true>(curr, ::std::forward<Args>(args)...)};
+			line, char_type, true, exact_external>(curr, ::std::forward<Args>(args)...)};
 	obuffer_set_curr(optstm, actual_end);
 }
 
@@ -14482,8 +15096,13 @@ template <bool line, ::std::integral char_type, typename outputstmtype, typename
 	requires(
 		::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_run<
 			char_type, outputstmtype, Args...>())
-inline constexpr bool
-print_semantic_try_single_pass_bounded_put_area(outputstmtype &optstm, Args &...args)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr bool
+	print_semantic_try_single_pass_bounded_put_area(outputstmtype &optstm, Args &...args)
 {
 	char_type *const curr{obuffer_curr(optstm)};
 	char_type *const end{obuffer_end(optstm)};
@@ -14497,11 +15116,26 @@ print_semantic_try_single_pass_bounded_put_area(outputstmtype &optstm, Args &...
 	{
 		return false;
 	}
+	constexpr ::std::size_t static_total{
+		print_semantic_put_area_static_total_size<line, char_type, Args...>()};
+	if constexpr (static_total == SIZE_MAX)
+	{
+		return false;
+	}
 	::std::size_t const available{static_cast<::std::size_t>(difference)};
-	::std::size_t total{line ? 1u : 0u};
-	(::fast_io::operations::decay::print_semantic_single_pass_bounded_add_component<
-		 char_type>(total, available, args),
-	 ...);
+	if (available < static_total)
+	{
+		return false;
+	}
+	::std::size_t total{static_total};
+	auto check_runtime = [&]<typename Arg>(Arg &arg) constexpr {
+		if constexpr (!print_semantic_put_area_component_is_pure_static<char_type, Arg>())
+		{
+			::fast_io::operations::decay::print_semantic_single_pass_bounded_add_component<
+				char_type>(total, available, arg);
+		}
+	};
+	(check_runtime(args), ...);
 	if (total == SIZE_MAX)
 	{
 		return false;
@@ -14518,12 +15152,76 @@ template <bool line, ::std::integral char_type, typename outputstmtype, typename
 	requires(
 		::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
 			char_type, outputstmtype, Args...>())
-inline constexpr void print_semantic_emit_extended_bounded_put_area(
-	outputstmtype &optstm, char_type *current, Args &...args)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void print_semantic_emit_extended_bounded_put_area(
+		outputstmtype &optstm, char_type *current, ::std::size_t bounded_total, Args &...args)
 {
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
+	if constexpr (
+		exact_external &&
+		(false || ... ||
+		 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+			 char_type, Args>::value))
+	{
+		if (!::std::is_constant_evaluated() && sizeof(char_type) == 1u && bounded_total <= 256u) [[likely]]
+		{
+			alignas(16)::std::uint_least64_t stage_words[32];
+			auto *const stage{reinterpret_cast<char_type *>(stage_words)};
+			char_type *const stage_end{
+				::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+					line, char_type, true, false>(stage, args...)};
+			::std::size_t const len{static_cast<::std::size_t>(stage_end - stage)};
+			if (len <= 64u) [[likely]]
+			{
+				if (len > 32u)
+				{
+					::std::uint_least64_t h0, h1, h2, h3, t0, t1, t2, t3;
+					__builtin_memcpy(&h0, stage, 8u);
+					__builtin_memcpy(&h1, stage + 8u, 8u);
+					__builtin_memcpy(&h2, stage + 16u, 8u);
+					__builtin_memcpy(&h3, stage + 24u, 8u);
+					__builtin_memcpy(&t0, stage + len - 32u, 8u);
+					__builtin_memcpy(&t1, stage + len - 24u, 8u);
+					__builtin_memcpy(&t2, stage + len - 16u, 8u);
+					__builtin_memcpy(&t3, stage + len - 8u, 8u);
+					__builtin_memcpy(current, &h0, 8u);
+					__builtin_memcpy(current + 8u, &h1, 8u);
+					__builtin_memcpy(current + 16u, &h2, 8u);
+					__builtin_memcpy(current + 24u, &h3, 8u);
+					__builtin_memcpy(current + len - 32u, &t0, 8u);
+					__builtin_memcpy(current + len - 24u, &t1, 8u);
+					__builtin_memcpy(current + len - 16u, &t2, 8u);
+					__builtin_memcpy(current + len - 8u, &t3, 8u);
+					obuffer_set_curr(optstm, current + len);
+					return;
+				}
+				obuffer_set_curr(optstm, print_semantic_copy_short_no_plt(stage, len, current));
+				return;
+			}
+			obuffer_set_curr(optstm, print_semantic_copy_long_cold(stage, len, current));
+			return;
+		}
+		if (bounded_total != 0u)
+		{
+			::fast_io::details::buffer_alloc_arr_ptr<char_type, false> heap_stage(bounded_total);
+			char_type *const first{heap_stage.get()};
+			char_type *const stage_end{
+				::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+					line, char_type, true, false>(first, args...)};
+			obuffer_set_curr(
+				optstm,
+				print_semantic_copy_long_cold(first, static_cast<::std::size_t>(stage_end - first), current));
+		}
+		return;
+	}
 	char_type *const actual_end{
 		::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-			line, char_type, true>(current, args...)};
+			line, char_type, true, exact_external>(current, args...)};
 	obuffer_set_curr(optstm, actual_end);
 }
 
@@ -14535,8 +15233,13 @@ template <bool line, ::std::integral char_type, typename outputstmtype, typename
 	requires(
 		::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
 			char_type, outputstmtype, Args...>())
-inline constexpr bool
-print_semantic_try_extended_bounded_put_area(outputstmtype &optstm, Args &...args)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr bool
+	print_semantic_try_extended_bounded_put_area(outputstmtype &optstm, Args &...args)
 {
 	char_type *const current{obuffer_curr(optstm)};
 	char_type *const end{obuffer_end(optstm)};
@@ -14549,17 +15252,32 @@ print_semantic_try_extended_bounded_put_area(outputstmtype &optstm, Args &...arg
 	{
 		return false;
 	}
+	constexpr ::std::size_t static_total{
+		print_semantic_put_area_static_total_size<line, char_type, Args...>()};
+	if constexpr (static_total == SIZE_MAX)
+	{
+		return false;
+	}
 	::std::size_t const available{static_cast<::std::size_t>(difference)};
-	::std::size_t total{line ? 1u : 0u};
-	(::fast_io::operations::decay::print_semantic_extended_bounded_add_component<
-		 char_type>(total, available, args),
-	 ...);
+	if (available < static_total)
+	{
+		return false;
+	}
+	::std::size_t total{static_total};
+	auto check_runtime = [&]<typename Arg>(Arg &arg) constexpr {
+		if constexpr (!print_semantic_put_area_component_is_pure_static<char_type, Arg>())
+		{
+			::fast_io::operations::decay::print_semantic_extended_bounded_add_component<
+				char_type>(total, available, arg);
+		}
+	};
+	(check_runtime(args), ...);
 	if (total == SIZE_MAX)
 	{
 		return false;
 	}
 	::fast_io::operations::decay::print_semantic_emit_extended_bounded_put_area<
-		line, char_type>(optstm, current, args...);
+		line, char_type>(optstm, current, total, args...);
 	return true;
 }
 
@@ -14594,9 +15312,11 @@ inline constexpr bool print_semantic_try_large_passive_bounded_put_area(
 	{
 		return false;
 	}
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 	char_type *const actual_end{
 		::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-			line, char_type, true>(current, args...)};
+			line, char_type, true, exact_external>(current, args...)};
 	obuffer_set_curr(optstm, actual_end);
 	return true;
 }
@@ -14679,6 +15399,67 @@ inline constexpr ::std::size_t print_semantic_single_pass_bounded_stack_capacity
 {
 	constexpr ::std::size_t requested_bytes{512u};
 	return requested_bytes / sizeof(char_type);
+}
+
+template <::std::integral char_type, typename outputstmtype, typename... Args>
+inline consteval bool print_semantic_extended_syscall_coalesce_stack_run() noexcept
+{
+	if constexpr (!::fast_io::operations::decay::print_semantic_extended_bounded_run<char_type, Args...>() ||
+				  ::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> ||
+				  !::fast_io::adaptive_syscall_coalesce_stream<char_type, outputstmtype>)
+	{
+		return false;
+	}
+	else
+	{
+		constexpr ::std::size_t limit{
+			scatter_syscall_coalesce_threshold_define(
+				::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<outputstmtype>>)};
+		return limit != 0u &&
+			   ::fast_io::details::decay::print_stack_buffer_size_within_limit<limit, char_type>;
+	}
+}
+
+template <bool line, ::std::integral char_type, typename outputstmtype, typename... Args>
+	requires(::fast_io::operations::decay::print_semantic_extended_syscall_coalesce_stack_run<
+			 char_type, outputstmtype, Args...>())
+inline constexpr bool print_semantic_try_extended_syscall_coalesce_stack(
+	outputstmtype &optstm, Args &...args)
+{
+	constexpr ::std::size_t capacity{
+		scatter_syscall_coalesce_threshold_define(
+			::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<outputstmtype>>)};
+	constexpr ::std::size_t static_total{
+		print_semantic_put_area_static_total_size<line, char_type, Args...>()};
+	if constexpr (static_total == SIZE_MAX || capacity < static_total)
+	{
+		return false;
+	}
+	else
+	{
+		::std::size_t total{static_total};
+		auto check_runtime = [&]<typename Arg>(Arg &arg) constexpr {
+			if constexpr (!print_semantic_put_area_component_is_pure_static<char_type, Arg>())
+			{
+				::fast_io::operations::decay::print_semantic_extended_bounded_add_component<
+					char_type>(total, capacity, arg);
+			}
+		};
+		(check_runtime(args), ...);
+		if (total == SIZE_MAX)
+		{
+			return false;
+		}
+		char_type buffer[capacity];
+		char_type *const iter{
+			::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+				line, char_type, true>(buffer, args...)};
+		if (iter != buffer)
+		{
+			::fast_io::operations::decay::write_all_decay_dispatch(optstm, buffer, iter);
+		}
+		return true;
+	}
 }
 
 /// @brief Selects compact stack materialization for an audited run on a stream that explicitly coalesces output.
@@ -14902,7 +15683,12 @@ inline constexpr bool print_semantic_try_static_bounded_coalesce(outputstmtype &
 	else
 	{
 		// A non-zero compile-time bound can be consumed either by the stream's put area or by a fixed stack frame.
-		if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype>)
+		if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> &&
+					  !(::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
+						(false || ... ||
+						 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+							 char_type,
+							 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args>>::value)))
 		{
 			// Buffered streams avoid a temporary frame when their current put area contains the entire reserve bound.
 			char_type *const curr{obuffer_curr(optstm)};
@@ -14910,9 +15696,12 @@ inline constexpr bool print_semantic_try_static_bounded_coalesce(outputstmtype &
 			if (curr != nullptr && end != nullptr &&
 				static_cast<::std::size_t>(end - curr) >= static_bound)
 			{
+				constexpr bool exact_external{
+					::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 				// The static capacity proof permits bounded leaf emission directly into the stream buffer.
 				char_type *const iter{
-					::fast_io::operations::decay::print_semantic_emit_unchecked_run<line, char_type, true>(
+					::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+						line, char_type, true, exact_external>(
 						curr, ::std::forward<Args>(args)...)};
 				obuffer_set_curr(optstm, iter);
 				return true;
@@ -14928,9 +15717,278 @@ inline constexpr bool print_semantic_try_static_bounded_coalesce(outputstmtype &
 			// A zero-byte result is still successfully handled because the non-zero bound is only a maximum.
 			return true;
 		}
+		if constexpr (!::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> &&
+					  !::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outputstmtype> &&
+					  !::fast_io::synchronous_direct_scatter_output<char_type, outputstmtype> &&
+					  ::fast_io::details::decay::print_has_direct_scatter_write_bytes_operations<outputstmtype> &&
+					  static_bound <= 256u &&
+					  ::fast_io::details::decay::print_stack_buffer_size_within_limit<static_bound, char_type>)
+		{
+			char_type buffer[static_bound];
+			char_type *const last{
+				::fast_io::operations::decay::print_semantic_emit_unchecked_run<line, char_type, true>(
+					buffer, ::std::forward<Args>(args)...)};
+			if (last != buffer) [[likely]]
+			{
+				::fast_io::io_scatter_t const sc{
+					buffer, static_cast<::std::size_t>(last - buffer) * sizeof(char_type)};
+				::fast_io::operations::decay::scatter_write_all_bytes_decay_dispatch(
+					optstm, __builtin_addressof(sc), 1u);
+			}
+			return true;
+		}
 		// Neither available output storage nor the coalescing policy can hold the static reserve frame.
 		return false;
 	}
+}
+
+/// @brief Tests whether a forwarded semantic argument's upper bound can be computed without invoking any formatting leaf CPO.
+template <::std::integral char_type, typename T>
+inline consteval bool print_semantic_zero_cpo_bounded_ok() noexcept
+{
+	using node_ref_t = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<T &>()));
+	using node_t = ::std::remove_cvref_t<node_ref_t>;
+	if constexpr (::fast_io::details::decay::print_semantic_static_bounded_size<char_type, ::std::remove_cvref_t<T>>::available)
+	{
+		return true;
+	}
+	else if constexpr (::std::same_as<node_t, ::fast_io::io_null_t> ||
+					   ::std::same_as<node_t, ::fast_io::basic_io_scatter_t<char_type>>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::operations::decay::print_semantic_single_pass_bounded_source<char_type, T>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::print_pack<node_t>)
+	{
+		return [&]<::std::size_t... I>(::std::index_sequence<I...>) constexpr noexcept {
+			return (print_semantic_zero_cpo_bounded_ok<
+						char_type,
+						::fast_io::details::decay::print_semantic_stable_input_forward_t<
+							char_type, decltype((::fast_io::containers::get<I>(::std::declval<node_ref_t &>().storage)))>>() &&
+					...);
+		}(::std::make_index_sequence<node_t::size>{});
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_t>)
+	{
+		return print_semantic_zero_cpo_bounded_ok<
+				   char_type,
+				   ::fast_io::details::decay::print_semantic_stable_input_forward_t<
+					   char_type, decltype((::std::declval<node_ref_t &>().t1))>>() &&
+			   print_semantic_zero_cpo_bounded_ok<
+				   char_type,
+				   ::fast_io::details::decay::print_semantic_stable_input_forward_t<
+					   char_type, decltype((::std::declval<node_ref_t &>().t2))>>();
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_width_v<node_t>)
+	{
+		return print_semantic_zero_cpo_bounded_ok<
+			char_type,
+			::fast_io::details::decay::print_semantic_stable_input_forward_t<
+				char_type, decltype((::std::declval<node_ref_t &>().reference))>>();
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <::std::integral char_type, typename T>
+inline constexpr void print_semantic_zero_cpo_add_bounded_arg(
+	::std::size_t &total, ::std::size_t maximum_size, T &&arg) noexcept
+{
+	if (total == SIZE_MAX || maximum_size < total)
+	{
+		total = SIZE_MAX;
+		return;
+	}
+	decltype(auto) forwarded{
+		::fast_io::details::decay::print_semantic_input_forward<char_type>(::std::forward<T>(arg))};
+	using forwarded_t = ::std::remove_cvref_t<decltype(forwarded)>;
+	auto &&node_ref{::fast_io::details::decay::print_semantic_node_ref(forwarded)};
+	using node_t = ::std::remove_cvref_t<decltype(node_ref)>;
+	::std::size_t const remaining{maximum_size - total};
+	if constexpr (::std::same_as<node_t, ::fast_io::io_null_t>)
+	{
+		return;
+	}
+	else if constexpr (::std::same_as<node_t, ::fast_io::basic_io_scatter_t<char_type>>)
+	{
+		if (remaining < node_ref.len)
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		total += node_ref.len;
+	}
+	else if constexpr (::fast_io::operations::decay::print_semantic_single_pass_bounded_source<
+						   char_type, forwarded_t>)
+	{
+		::std::size_t const sz{
+			::fast_io::single_pass_bounded_materialization_size_invoke<char_type>(node_ref, remaining)};
+		if (sz == SIZE_MAX || remaining < sz)
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		total += sz;
+	}
+	else if constexpr (::fast_io::details::print_pack<node_t>)
+	{
+		[&]<::std::size_t... I>(::std::index_sequence<I...>) constexpr noexcept {
+			(print_semantic_zero_cpo_add_bounded_arg<char_type>(
+				 total, maximum_size, ::fast_io::containers::get<I>(node_ref.storage)),
+			 ...);
+		}(::std::make_index_sequence<node_t::size>{});
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_t>)
+	{
+		if (node_ref.pred)
+		{
+			print_semantic_zero_cpo_add_bounded_arg<char_type>(total, maximum_size, node_ref.t1);
+		}
+		else
+		{
+			print_semantic_zero_cpo_add_bounded_arg<char_type>(total, maximum_size, node_ref.t2);
+		}
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_width_v<node_t>)
+	{
+		using width_traits = ::fast_io::details::decay::print_semantic_width_traits<node_t>;
+		::std::size_t child_total{};
+		print_semantic_zero_cpo_add_bounded_arg<char_type>(child_total, remaining, node_ref.reference);
+		if (child_total == SIZE_MAX)
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		::std::size_t const width{node_ref.width};
+		auto const placement{
+			::fast_io::operations::decay::print_semantic_width_placement<width_traits>(node_ref)};
+		::std::size_t const placement_code{
+			::fast_io::operations::decay::print_semantic_width_placement_code(placement)};
+		::std::size_t const needed{(width <= child_total || placement_code == 0u) ? child_total : width};
+		if (remaining < needed)
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		total += needed;
+	}
+	else
+	{
+		::std::size_t const sz{
+			::fast_io::operations::decay::print_semantic_bounded_size<char_type>(node_ref)};
+		if (sz == SIZE_MAX || remaining < sz)
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		total += sz;
+	}
+}
+
+/// @brief Emits directly into an existing put area when every leaf has an O(1) non-formatting upper bound
+///        (static reserve, scatter length, or audited single-pass bounded source), avoiding a duplicate
+///        pre-pass Dragonbox / `chars_len` traversal before formatting.
+template <bool line, ::std::integral char_type, typename outputstmtype, typename... Args>
+inline constexpr bool print_semantic_try_zero_cpo_bounded_put_area(outputstmtype &optstm, Args &&...args)
+{
+	if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> &&
+				  !(::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
+					(false || ... ||
+					 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+						 char_type,
+						 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args>>::value)) &&
+				  (print_semantic_zero_cpo_bounded_ok<
+					   char_type,
+					   ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args>>() &&
+				   ...))
+	{
+		constexpr bool exact_external{
+			::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
+		char_type *curr{obuffer_curr(optstm)};
+		char_type *end{obuffer_end(optstm)};
+		if (curr != nullptr && end != nullptr && curr <= end)
+		{
+			::std::size_t const available{static_cast<::std::size_t>(end - curr)};
+			::std::size_t total{line ? 1u : 0u};
+			(print_semantic_zero_cpo_add_bounded_arg<char_type>(total, available, args), ...);
+			if (total == 0u)
+			{
+				return true;
+			}
+			if (total != SIZE_MAX) [[likely]]
+			{
+				char_type *const iter{
+					::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+						line, char_type, true, exact_external>(
+						curr, ::std::forward<Args>(args)...)};
+				obuffer_set_curr(optstm, iter);
+				return true;
+			}
+		}
+		if constexpr (requires { print_single_pass_bounded_put_area_refresh(optstm); } &&
+					  ::fast_io::single_pass_bounded_obuffer_materialization_safe<char_type, outputstmtype> &&
+					  ::fast_io::details::decay::print_buffered_mixed_nothrow_put_area<outputstmtype, char_type>)
+		{
+			char_type *const begin{obuffer_begin(optstm)};
+			if (begin != nullptr && curr != begin && end != nullptr && begin <= end)
+			{
+				::std::size_t const full_capacity{static_cast<::std::size_t>(end - begin)};
+				::std::size_t retry_total{line ? 1u : 0u};
+				(print_semantic_zero_cpo_add_bounded_arg<char_type>(retry_total, full_capacity, args), ...);
+				if (retry_total != SIZE_MAX)
+				{
+					print_single_pass_bounded_put_area_refresh(optstm);
+					curr = obuffer_curr(optstm);
+					end = obuffer_end(optstm);
+					if (curr != nullptr && end != nullptr && curr <= end &&
+						retry_total <= static_cast<::std::size_t>(end - curr)) [[likely]]
+					{
+						char_type *const iter{
+							::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+								line, char_type, true, exact_external>(
+								curr, ::std::forward<Args>(args)...)};
+						obuffer_set_curr(optstm, iter);
+						return true;
+					}
+				}
+			}
+		}
+		else if constexpr (
+			::fast_io::operations::decay::defines::has_obuffer_minimum_size_operations<outputstmtype> &&
+			requires(char_type *p) {
+				{ output_stream_try_reserve_define(optstm, ::std::size_t{}) } noexcept -> ::std::same_as<char_type *>;
+				{ output_stream_commit_reserved_define(optstm, p) } noexcept;
+			})
+		{
+			constexpr ::std::size_t min_cap{obuffer_minimum_size_define(
+				::fast_io::io_reserve_type<char_type, outputstmtype>)};
+			::std::size_t retry_total{line ? 1u : 0u};
+			(print_semantic_zero_cpo_add_bounded_arg<char_type>(retry_total, min_cap, args), ...);
+			if (retry_total == 0u)
+			{
+				return true;
+			}
+			if (retry_total != SIZE_MAX) [[likely]]
+			{
+				obuffer_minimum_size_flush_prepare_define(optstm);
+				if (char_type *const reserved{output_stream_try_reserve_define(optstm, retry_total)}) [[likely]]
+				{
+					char_type *const iter{
+						::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+							line, char_type, true, exact_external>(
+							reserved, ::std::forward<Args>(args)...)};
+					output_stream_commit_reserved_define(optstm, iter);
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 /// @brief    Attempts to coalesce a bounded semantic print run into one contiguous output operation.
@@ -14985,8 +16043,11 @@ inline constexpr bool print_semantic_try_bounded_coalesce(outputstmtype &optstm,
 				}
 				else
 				{
+					constexpr bool exact_external{
+						::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 					char_type *const iter{
-						::fast_io::operations::decay::print_semantic_emit_unchecked_run<line, char_type, true>(
+						::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+							line, char_type, true, exact_external>(
 							curr, ::std::forward<Args>(args)...)};
 					obuffer_set_curr(optstm, iter);
 				}
@@ -15606,7 +16667,12 @@ inline constexpr void print_semantic_emit_width_direct(outputstmtype &optstm, T 
 				// The line variant terminates the stack-buffered field with a newline.
 				*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
 			}
-			::fast_io::operations::decay::write_all_decay_dispatch(optstm, buffer, iter);
+			::std::size_t const emitted_len{static_cast<::std::size_t>(iter - buffer)};
+			if (emitted_len > small_width_buffer_size) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
+			::fast_io::operations::decay::write_all_decay_dispatch(optstm, buffer, buffer + emitted_len);
 			return;
 		}
 	}
@@ -16522,7 +17588,7 @@ struct print_semantic_emit_flat_runtime_continuation
 			constexpr bool fixed_external_overstore_run{
 				::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
 				(false || ... ||
-				 ::fast_io::details::decay::print_fixed_external_semantic_overstore<
+				 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
 					 char_type,
 					 ::fast_io::details::decay::print_semantic_forwarded_arg_t<
 						 char_type, FilteredArgs>>::value)};
@@ -16746,6 +17812,16 @@ struct print_semantic_emit_flat_runtime_continuation
 							return;
 						}
 					}
+					else if constexpr (
+						::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
+							char_type, outputstmtype, FilteredArgs...>())
+					{
+						if (::fast_io::operations::decay::print_semantic_try_extended_bounded_put_area<
+								line, char_type>(optstm, filtered_args...))
+						{
+							return;
+						}
+					}
 					if constexpr (
 						::fast_io::operations::decay::print_semantic_single_pass_bounded_stack_run<
 							char_type, outputstmtype, FilteredArgs...>())
@@ -16754,6 +17830,16 @@ struct print_semantic_emit_flat_runtime_continuation
 						// must precede exact sizing: dynamic fixed floating fields otherwise build precise decimal metadata only
 						// to discover that their already-audited reserve bound fits in a very small contiguous output.
 						if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_stack<
+								line, char_type>(optstm, filtered_args...))
+						{
+							return;
+						}
+					}
+					else if constexpr (
+						::fast_io::operations::decay::print_semantic_extended_syscall_coalesce_stack_run<
+							char_type, outputstmtype, FilteredArgs...>())
+					{
+						if (::fast_io::operations::decay::print_semantic_try_extended_syscall_coalesce_stack<
 								line, char_type>(optstm, filtered_args...))
 						{
 							return;
@@ -16779,6 +17865,10 @@ struct print_semantic_emit_flat_runtime_continuation
 									 optstm,
 									 ::std::forward<FilteredArgs>(filtered_args)...) &&
 							 !::fast_io::operations::decay::
+								 print_semantic_try_zero_cpo_bounded_put_area<line, char_type>(
+									 optstm,
+									 ::std::forward<FilteredArgs>(filtered_args)...) &&
+							 !::fast_io::operations::decay::
 								 print_semantic_try_precise_coalesce<line, char_type>(
 									 optstm,
 									 ::std::forward<FilteredArgs>(filtered_args)...) &&
@@ -16793,6 +17883,26 @@ struct print_semantic_emit_flat_runtime_continuation
 				}
 				else
 				{
+					if constexpr (
+						::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
+							char_type, outputstmtype, FilteredArgs...>())
+					{
+						if (::fast_io::operations::decay::print_semantic_try_extended_bounded_put_area<
+								line, char_type>(optstm, filtered_args...))
+						{
+							return;
+						}
+					}
+					else if constexpr (
+						::fast_io::operations::decay::print_semantic_extended_syscall_coalesce_stack_run<
+							char_type, outputstmtype, FilteredArgs...>())
+					{
+						if (::fast_io::operations::decay::print_semantic_try_extended_syscall_coalesce_stack<
+								line, char_type>(optstm, filtered_args...))
+						{
+							return;
+						}
+					}
 					constexpr bool has_contiguous_target{
 						::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> ||
 						(::fast_io::details::decay::print_full_output_coalesce_threshold<char_type, outputstmtype>() != 0u) ||
@@ -16801,8 +17911,10 @@ struct print_semantic_emit_flat_runtime_continuation
 							 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, FilteredArgs>...>() != 0u)};
 					if constexpr (has_contiguous_target)
 					{
-						// Long bounded packs with contiguous storage skip precise sizing but retain both bounded stages.
+						// Long bounded packs with contiguous storage skip precise sizing but retain zero-CPO and bounded stages.
 						if (!::fast_io::operations::decay::print_semantic_try_static_bounded_coalesce<line, char_type>(
+								optstm, ::std::forward<FilteredArgs>(filtered_args)...) &&
+							!::fast_io::operations::decay::print_semantic_try_zero_cpo_bounded_put_area<line, char_type>(
 								optstm, ::std::forward<FilteredArgs>(filtered_args)...) &&
 							!::fast_io::operations::decay::print_semantic_try_bounded_coalesce<line, char_type>(
 								optstm, ::std::forward<FilteredArgs>(filtered_args)...))
@@ -18035,7 +19147,7 @@ inline consteval bool print_semantic_single_width_put_area_run() noexcept
 	if constexpr (
 		!::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype> ||
 		(::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
-		 ::fast_io::details::decay::print_fixed_external_semantic_overstore<
+		 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
 			 char_type, T>::value) ||
 		!::fast_io::single_pass_bounded_obuffer_materialization_safe<
 			char_type, outputstmtype> ||
@@ -18108,9 +19220,11 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 	if (current != nullptr && end != nullptr && current <= end &&
 		static_cast<::std::size_t>(end - current) >= required) [[likely]]
 	{
+		constexpr bool exact_external{
+			::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
 		char_type *iter{
 			::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
-				char_type, true>(current, width_source)};
+				char_type, true, exact_external>(current, width_source)};
 		if constexpr (line)
 		{
 			*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
@@ -18122,38 +19236,67 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 		optstm, width_source);
 }
 
-/// @brief Gives a destination-neutral bounded semantic run one shared put-area attempt.
-/// @details The source concepts prove a non-fatal capacity bound and a non-throwing
-///          reserve definition. Core can consequently classify the complete run,
-///          write it behind an unpublished cursor, and commit that cursor exactly
-///          once. Format lowering contributes only typed semantic leaves; neither
-///          this policy nor its capacity check names a format-layer endpoint.
 template <bool line, typename outputstmtype, typename... bounded_source_types>
-	requires(
-		requires { typename outputstmtype::output_char_type; } &&
-		::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_run<
-			typename outputstmtype::output_char_type, outputstmtype,
-			bounded_source_types...>() &&
-		// A direct fixed view with a compile-time reserve proof is a strictly stronger
-		// execution policy: it needs neither the conservative capacity probe nor its
-		// generic continuation.  Making that implication explicit keeps the overload
-		// set disjoint when a leaf, such as exact_decimal, advertises both protocols.
-		!::fast_io::details::decay::print_fixed_static_reserve_run_available<
-			outputstmtype, typename outputstmtype::output_char_type,
-			bounded_source_types...>() &&
-		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
-			outputstmtype> &&
-		!::fast_io::operations::decay::defines::has_status_print_define<
-			line, outputstmtype, bounded_source_types...>)
-inline constexpr void print_freestanding_decay_borrowed_output(
-	outputstmtype &optstm, bounded_source_types... bounded_sources)
+	requires(::std::is_trivially_copyable_v<bounded_source_types> && ...)
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_semantic_single_pass_bounded_put_area_fallback(
+	::std::conditional_t<::std::is_trivially_copyable_v<outputstmtype>, outputstmtype, outputstmtype &> optstm,
+	bounded_source_types... bounded_sources)
 {
 	using char_type = typename outputstmtype::output_char_type;
-	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_put_area<
-			line, char_type>(optstm, bounded_sources...)) [[likely]]
+	if constexpr (requires {
+					  print_single_pass_bounded_put_area_refresh(optstm);
+				  })
 	{
-		return;
+		char_type *const begin{obuffer_begin(optstm)};
+		char_type *const current{obuffer_curr(optstm)};
+		char_type *const end{obuffer_end(optstm)};
+		if (begin != nullptr && current != begin && end != nullptr && begin <= end)
+		{
+			::std::size_t const full_capacity{
+				static_cast<::std::size_t>(end - begin)};
+			::std::size_t total{line ? 1u : 0u};
+			(::fast_io::operations::decay::
+				 print_semantic_single_pass_bounded_add_component<char_type>(
+					 total, full_capacity, bounded_sources),
+			 ...);
+			if (total != SIZE_MAX)
+			{
+				print_single_pass_bounded_put_area_refresh(optstm);
+				if (::fast_io::operations::decay::
+						print_semantic_try_single_pass_bounded_put_area<
+							line, char_type>(optstm, bounded_sources...)) [[likely]]
+				{
+					return;
+				}
+			}
+		}
 	}
+	::fast_io::operations::decay::print_freestanding_decay_impl<line>(
+		optstm, bounded_sources...);
+}
+
+template <bool line, typename outputstmtype, typename... bounded_source_types>
+	requires(!(::std::is_trivially_copyable_v<bounded_source_types> && ...))
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_semantic_single_pass_bounded_put_area_fallback(
+	outputstmtype &optstm, bounded_source_types &...bounded_sources)
+{
+	using char_type = typename outputstmtype::output_char_type;
 	if constexpr (requires {
 					  print_single_pass_bounded_put_area_refresh(optstm);
 				  })
@@ -18187,6 +19330,47 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 		}
 	}
 	::fast_io::operations::decay::print_freestanding_decay_impl<line>(
+		optstm, bounded_sources...);
+}
+
+/// @brief Gives a destination-neutral bounded semantic run one shared put-area attempt.
+/// @details The source concepts prove a non-fatal capacity bound and a non-throwing
+///          reserve definition. Core can consequently classify the complete run,
+///          write it behind an unpublished cursor, and commit that cursor exactly
+///          once. Format lowering contributes only typed semantic leaves; neither
+///          this policy nor its capacity check names a format-layer endpoint.
+template <bool line, typename outputstmtype, typename... bounded_source_types>
+	requires(
+		requires { typename outputstmtype::output_char_type; } &&
+		::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		// A direct fixed view with a compile-time reserve proof is a strictly stronger
+		// execution policy: it needs neither the conservative capacity probe nor its
+		// generic continuation.  Making that implication explicit keeps the overload
+		// set disjoint when a leaf, such as exact_decimal, advertises both protocols.
+		!::fast_io::details::decay::print_fixed_static_reserve_run_available<
+			outputstmtype, typename outputstmtype::output_char_type,
+			bounded_source_types...>() &&
+		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
+			outputstmtype> &&
+		!::fast_io::operations::decay::defines::has_status_print_define<
+			line, outputstmtype, bounded_source_types...>)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void print_freestanding_decay_borrowed_output(
+		outputstmtype &optstm, bounded_source_types... bounded_sources)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_put_area<
+			line, char_type>(optstm, bounded_sources...)) [[likely]]
+	{
+		return;
+	}
+	::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_fallback<line, outputstmtype>(
 		optstm, bounded_sources...);
 }
 
@@ -18269,30 +19453,62 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 		line, char_type>(optstm, passive_bounded_values...);
 }
 
-/// @brief Gives only an extended bounded run one destination put-area attempt.
-/// @details This overload is disjoint from the established compact overload above by component count. A failed cheap
-///          capacity proof has not formatted any source or changed the cursor, so the unchanged dispatcher receives the
-///          same named objects. Keeping both the attempt and fallback out of the generic selector prevents runs beyond
-///          the extended cap from instantiating any of this machinery.
 template <bool line, typename outputstmtype, typename... bounded_source_types>
-	requires(
-		requires { typename outputstmtype::output_char_type; } &&
-		::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
-			typename outputstmtype::output_char_type, outputstmtype,
-			bounded_source_types...>() &&
-		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
-			outputstmtype> &&
-		!::fast_io::operations::decay::defines::has_status_print_define<
-			line, outputstmtype, bounded_source_types...>)
-inline constexpr void print_freestanding_decay_borrowed_output(
-	outputstmtype &optstm, bounded_source_types... bounded_sources)
+	requires(::std::is_trivially_copyable_v<bounded_source_types> && ...)
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_semantic_extended_bounded_put_area_fallback(
+	::std::conditional_t<::std::is_trivially_copyable_v<outputstmtype>, outputstmtype, outputstmtype &> optstm,
+	bounded_source_types... bounded_sources)
 {
 	using char_type = typename outputstmtype::output_char_type;
-	if (::fast_io::operations::decay::print_semantic_try_extended_bounded_put_area<
-			line, char_type>(optstm, bounded_sources...)) [[likely]]
+	if constexpr (requires { print_single_pass_bounded_put_area_refresh(optstm); })
 	{
-		return;
+		char_type *const begin{obuffer_begin(optstm)};
+		char_type *const current{obuffer_curr(optstm)};
+		char_type *const end{obuffer_end(optstm)};
+		if (begin != nullptr && current != begin && end != nullptr && begin <= end)
+		{
+			::std::size_t const full_capacity{static_cast<::std::size_t>(end - begin)};
+			::std::size_t total{line ? 1u : 0u};
+			(::fast_io::operations::decay::print_semantic_extended_bounded_add_component<
+				 char_type>(total, full_capacity, bounded_sources),
+			 ...);
+			if (total != SIZE_MAX)
+			{
+				print_single_pass_bounded_put_area_refresh(optstm);
+				if (::fast_io::operations::decay::print_semantic_try_extended_bounded_put_area<
+						line, char_type>(optstm, bounded_sources...)) [[likely]]
+				{
+					return;
+				}
+			}
+		}
 	}
+	::fast_io::operations::decay::print_freestanding_decay_impl<line>(
+		optstm, bounded_sources...);
+}
+
+template <bool line, typename outputstmtype, typename... bounded_source_types>
+	requires(!(::std::is_trivially_copyable_v<bounded_source_types> && ...))
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_semantic_extended_bounded_put_area_fallback(
+	outputstmtype &optstm, bounded_source_types &...bounded_sources)
+{
+	using char_type = typename outputstmtype::output_char_type;
 	if constexpr (requires { print_single_pass_bounded_put_area_refresh(optstm); })
 	{
 		char_type *const begin{obuffer_begin(optstm)};
@@ -18319,6 +19535,39 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 		}
 	}
 	::fast_io::operations::decay::print_freestanding_decay_impl<line>(
+		optstm, bounded_sources...);
+}
+
+/// @brief Gives only an extended bounded run one destination put-area attempt.
+/// @details This overload is disjoint from the established compact overload above by component count. A failed cheap
+///          capacity proof has not formatted any source or changed the cursor, so the unchanged dispatcher receives the
+///          same named objects. Keeping both the attempt and fallback out of the generic selector prevents runs beyond
+///          the extended cap from instantiating any of this machinery.
+template <bool line, typename outputstmtype, typename... bounded_source_types>
+	requires(
+		requires { typename outputstmtype::output_char_type; } &&
+		::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
+			outputstmtype> &&
+		!::fast_io::operations::decay::defines::has_status_print_define<
+			line, outputstmtype, bounded_source_types...>)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void print_freestanding_decay_borrowed_output(
+		outputstmtype &optstm, bounded_source_types... bounded_sources)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	if (::fast_io::operations::decay::print_semantic_try_extended_bounded_put_area<
+			line, char_type>(optstm, bounded_sources...)) [[likely]]
+	{
+		return;
+	}
+	::fast_io::operations::decay::print_semantic_extended_bounded_put_area_fallback<line, outputstmtype>(
 		optstm, bounded_sources...);
 }
 
@@ -18352,6 +19601,41 @@ inline constexpr void print_freestanding_decay_borrowed_output(
 {
 	using char_type = typename outputstmtype::output_char_type;
 	if (::fast_io::operations::decay::print_semantic_try_single_pass_bounded_stack<
+			line, char_type>(optstm, bounded_sources...)) [[likely]]
+	{
+		return;
+	}
+	::fast_io::operations::decay::print_freestanding_decay_impl<line>(
+		optstm, bounded_sources...);
+}
+
+template <bool line, typename outputstmtype, typename... bounded_source_types>
+	requires(
+		requires { typename outputstmtype::output_char_type; } &&
+		!::fast_io::operations::decay::print_semantic_single_pass_bounded_put_area_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		!::fast_io::operations::decay::print_semantic_extended_bounded_put_area_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		!::fast_io::operations::decay::print_semantic_single_pass_bounded_stack_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		::fast_io::operations::decay::print_semantic_extended_syscall_coalesce_stack_run<
+			typename outputstmtype::output_char_type, outputstmtype,
+			bounded_source_types...>() &&
+		!::fast_io::details::decay::print_fixed_static_reserve_run_available<
+			outputstmtype, typename outputstmtype::output_char_type,
+			bounded_source_types...>() &&
+		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
+			outputstmtype> &&
+		!::fast_io::operations::decay::defines::has_status_print_define<
+			line, outputstmtype, bounded_source_types...>)
+inline constexpr void print_freestanding_decay_borrowed_output(
+	outputstmtype &optstm, bounded_source_types... bounded_sources)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	if (::fast_io::operations::decay::print_semantic_try_extended_syscall_coalesce_stack<
 			line, char_type>(optstm, bounded_sources...)) [[likely]]
 	{
 		return;
@@ -18423,7 +19707,7 @@ template <bool line, typename outputstmtype, ::std::integral char_type, ::std::s
 			} noexcept -> ::std::same_as<char_type *>;
 		}
 #endif
-)
+		)
 inline constexpr void print_freestanding_decay_borrowed_output(
 	outputstmtype &optstm,
 	::fast_io::manipulators::static_scatter_t<char_type, extent> static_prefix,
@@ -18718,8 +20002,10 @@ inline consteval bool print_passive_mixed_put_area_fast_entry_available() noexce
 				   output_type> &&
 			   !::fast_io::operations::decay::defines::has_status_print_define<
 				   line, output_type, ::std::remove_cvref_t<Args>...> &&
-			   ::fast_io::details::decay::print_buffered_mixed_put_area_run_available<
-				   sizeof...(Args), char_type, ::std::remove_cvref_t<Args>...>();
+			   ::fast_io::details::decay::print_buffered_mixed_put_area_run_available_for_output<
+				   sizeof...(Args), char_type,
+				   ::fast_io::direct_obuffer_copy_safe<char_type, output_type>,
+				   ::std::remove_cvref_t<Args>...>();
 	}
 }
 
@@ -18805,8 +20091,13 @@ FAST_IO_GNU_ALWAYS_INLINE
 ///          keeps one stable borrow. That is the lifetime premise for a move-only observer and the reason nested range
 ///          iteration cannot accumulate observer copies.
 template <bool line, typename outputstmtype, typename... Args>
-inline constexpr void
-print_freestanding_decay_unforwarded(outputstmtype &optstm, Args &&...args)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void
+	print_freestanding_decay_unforwarded(outputstmtype &optstm, Args &&...args)
 {
 	using char_type = typename outputstmtype::output_char_type;
 	if constexpr ((false || ... ||
@@ -20967,20 +22258,8 @@ print_compiler_constant_prepared_single_static_fragments_try(
 	}
 	else
 	{
-		if constexpr (
-			::fast_io::details::decay::
-				print_static_scatter_hot_first_compiler_policy &&
-			::fast_io::details::decay::
-				print_static_scatter_hot_first_available<outputstmtype>)
-		{
-			::fast_io::details::decay::print_static_scatter_write_all_direct(
-				optstm, scatters, emitted);
-		}
-		else
-		{
-			::fast_io::operations::decay::scatter_write_all_decay_dispatch(
-				optstm, scatters, emitted);
-		}
+		::fast_io::operations::decay::scatter_write_all_decay_dispatch(
+			optstm, scatters, emitted);
 	}
 	return true;
 }
@@ -22010,9 +23289,8 @@ template <::std::integral char_type, typename T>
 // to their final output bytes. GCC 13 alone erases every tested source shape
 // without assistance; GCC 15 still outlines the raw and bare-format shapes.
 // Clang 21--23 also need the leaf to avoid 4.9 KiB of text and one extra call.
-#if (defined(__GNUC__) && !defined(__clang__) &&            \
-	 (__GNUC__ == 11 || __GNUC__ == 12 || __GNUC__ == 14 || \
-	  __GNUC__ >= 15)) ||                                   \
+#if (defined(__GNUC__) && !defined(__clang__) &&              \
+	 (__GNUC__ == 11 || __GNUC__ == 12 || __GNUC__ >= 14)) || \
 	(defined(__clang__) && __clang_major__ >= 21)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
@@ -22038,9 +23316,8 @@ FAST_IO_GNU_ALWAYS_INLINE
 }
 
 template <::std::integral char_type, typename T>
-#if (defined(__GNUC__) && !defined(__clang__) &&            \
-	 (__GNUC__ == 11 || __GNUC__ == 12 || __GNUC__ == 14 || \
-	  __GNUC__ >= 15)) ||                                   \
+#if (defined(__GNUC__) && !defined(__clang__) &&              \
+	 (__GNUC__ == 11 || __GNUC__ == 12 || __GNUC__ >= 14)) || \
 	(defined(__clang__) && __clang_major__ >= 21)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
@@ -24213,12 +25490,7 @@ print_compiler_constant_clang_small_byte_fragment_run_available() noexcept
 			!::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outputstmtype> &&
 			!::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outputstmtype> &&
 			::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outputstmtype>};
-		constexpr bool typed_scatter_shape{
-			!::fast_io::details::decay::print_uses_byte_scatter_representation<outputstmtype> &&
-			!::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outputstmtype> &&
-			!::fast_io::operations::decay::defines::has_write_all_overflow_define<outputstmtype> &&
-			::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outputstmtype>};
-		if constexpr (!(byte_scatter_shape || typed_scatter_shape))
+		if constexpr (!byte_scatter_shape)
 		{
 			return false;
 		}

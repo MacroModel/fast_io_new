@@ -2313,7 +2313,7 @@ concept basic_general_concat_ordered_staging_preferred_destination =
 				::fast_io::io_strlike_type<ch_type, T>)
 		} -> ::std::same_as<::std::size_t>;
 		requires(concat_ordered_staging_minimum_leaf_count(
-				 ::fast_io::io_strlike_type<ch_type, T>) != 0u);
+					 ::fast_io::io_strlike_type<ch_type, T>) != 0u);
 	};
 
 /// @brief Recognizes a destination whose ordered-staging cost proof covers every long neutral-protocol pack.
@@ -2602,7 +2602,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline ch_type *strlike_begin(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer) noexcept
 {
 	return buffer.buffer_begin;
@@ -2613,7 +2613,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline ch_type *strlike_curr(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer) noexcept
 {
 	return buffer.buffer_current;
@@ -2624,7 +2624,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline ch_type *strlike_end(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer) noexcept
 {
 	return buffer.buffer_end;
@@ -2635,7 +2635,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 inline void strlike_set_curr(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer,
 	ch_type *current) noexcept
 {
@@ -2709,7 +2709,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 inline void strlike_reserve(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>,
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer,
 	::std::size_t capacity)
 {
@@ -2721,7 +2721,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline constexpr ::std::size_t strlike_sso_size(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
 {
 	return ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>::buffer_size;
 }
@@ -2731,7 +2731,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline constexpr ::std::true_type strlike_buffered_print_preferred(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
 {
 	return {};
 }
@@ -2741,7 +2741,7 @@ template <::std::integral ch_type, typename T>
 		ch_type, T>
 [[nodiscard]] inline constexpr ::std::true_type strlike_deferred_obuffer_commit_safe(
 	::fast_io::io_strlike_type_t<ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
+								 ::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>) noexcept
 {
 	// The local cursor is a plain pointer publication; after the one-way switch, the final target's independent marker
 	// supplies the same stability and publication proof. No deferred operation can observe both backing arrays.
@@ -2769,12 +2769,12 @@ inline consteval bool basic_general_concat_ordered_staging_dispatch_safe() noexc
 	{
 		auto const output_safe = []<typename output_type>() consteval {
 			return !::fast_io::operations::decay::defines::
-					has_output_or_io_stream_mutex_ref_define<output_type> &&
+					   has_output_or_io_stream_mutex_ref_define<output_type> &&
 				   (!(::fast_io::operations::decay::defines::has_status_print_define<
-						  false, output_type, Args>) &&
+						false, output_type, Args>) &&
 					...) &&
 				   (!(::fast_io::details::direct_printable_to<
-						  ch_type, output_type, Args>) &&
+						ch_type, output_type, Args>) &&
 					...);
 		};
 		bool staging_safe{};
@@ -2800,7 +2800,7 @@ inline consteval bool basic_general_concat_ordered_staging_dispatch_safe() noexc
 		}
 		auto const whole_output_safe = []<typename output_type>() consteval {
 			return !::fast_io::operations::decay::defines::
-					has_output_or_io_stream_mutex_ref_define<output_type> &&
+					   has_output_or_io_stream_mutex_ref_define<output_type> &&
 				   !::fast_io::operations::decay::defines::has_status_print_define<
 					   line, output_type, Args...>;
 		};
@@ -2850,9 +2850,9 @@ template <bool amortize_growth = true, ::std::integral ch_type, typename T>
 	defined(__clang__) && 23 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_concat_ordered_adaptive_ensure(
-	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer,
-	::std::size_t required)
+	inline constexpr void basic_concat_ordered_adaptive_ensure(
+		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> &buffer,
+		::std::size_t required)
 {
 	::std::size_t const available{
 		static_cast<::std::size_t>(buffer.buffer_end - buffer.buffer_current)};
@@ -2893,12 +2893,12 @@ template <bool amortize_growth = true, ::std::integral ch_type, typename T, type
 	defined(__clang__) && 23 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_general_concat_ordered_emit_one(
-	::fast_io::io_strlike_reference_wrapper<
-		ch_type,
-		::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>
-		&destination,
-	Arg &arg)
+	inline constexpr void basic_general_concat_ordered_emit_one(
+		::fast_io::io_strlike_reference_wrapper<
+			ch_type,
+			::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T>>
+			&destination,
+		Arg &arg)
 {
 	using value_type = ::std::remove_cvref_t<Arg>;
 	auto &buffer{*destination.ptr};
@@ -2970,8 +2970,8 @@ template <typename Destination, typename AfterPair, typename Arg>
 	defined(__clang__) && 23 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_general_concat_ordered_emit_pairs(
-	Destination &destination, AfterPair &, Arg &arg)
+	inline constexpr void basic_general_concat_ordered_emit_pairs(
+		Destination &destination, AfterPair &, Arg &arg)
 {
 	::fast_io::details::decay::basic_general_concat_ordered_emit_one<false>(
 		destination, arg);
@@ -2983,9 +2983,9 @@ template <typename Destination, typename AfterPair, typename First, typename Sec
 	defined(__clang__) && 23 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_general_concat_ordered_emit_pairs(
-	Destination &destination, AfterPair &after_pair, First &first, Second &second,
-	Rest &...rest)
+	inline constexpr void basic_general_concat_ordered_emit_pairs(
+		Destination &destination, AfterPair &after_pair, First &first, Second &second,
+		Rest &...rest)
 {
 	::fast_io::details::decay::basic_general_concat_ordered_emit_one(
 		destination, first);
@@ -3007,8 +3007,8 @@ template <bool line, ::std::integral ch_type, typename Destination, typename Aft
 // cold and non-inlined, so this attribute does not replicate allocation or string-growth code.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_general_concat_ordered_emit(
-	Destination &destination, AfterPair &after_pair, Args &...args)
+	inline constexpr void basic_general_concat_ordered_emit(
+		Destination &destination, AfterPair &after_pair, Args &...args)
 {
 	// Type selection must not introduce a comma-expression requirement on a printable class. Taking built-in
 	// addresses first makes every fold operand a pointer, excludes overloaded comma/address-of, and preserves the
@@ -3065,7 +3065,8 @@ inline T basic_general_concat_ordered_adaptive_construct(Args &...args)
 	::fast_io::details::decay::basic_concat_ordered_adaptive_buffer<ch_type, T> buffer;
 	{
 		::fast_io::io_strlike_reference_wrapper<
-			ch_type, decltype(buffer)> destination{__builtin_addressof(buffer)};
+			ch_type, decltype(buffer)>
+			destination{__builtin_addressof(buffer)};
 		auto after_pair{[&buffer] {
 			::fast_io::details::decay::basic_concat_ordered_adaptive_promote_between_pairs(
 				buffer);
@@ -3525,7 +3526,7 @@ inline constexpr ch_type *basic_general_concat_single_pass_bounded_emit_componen
 ///          inlining because its independently measured construct boundary has the opposite cost response.
 template <::std::integral ch_type, typename T>
 	requires ::fast_io::details::decay::basic_general_concat_single_pass_bounded_component_v<ch_type, T>
-#if defined(__clang__) &&                                                                          \
+#if defined(__clang__) &&                                                                                \
 	((defined(__APPLE__) && __clang_major__ >= 23) || (!defined(__APPLE__) && __clang_major__ >= 22)) && \
 	__has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -3564,15 +3565,15 @@ inline constexpr bool basic_general_concat_fresh_runtime_exact_direct_run_v =
 template <bool line, ::std::integral ch_type, typename... Args>
 	requires(
 		::fast_io::details::decay::basic_general_concat_single_pass_exact_component_v<ch_type, Args> && ...)
-#if defined(__clang__) &&                                                                     \
+#if defined(__clang__) && \
 	((defined(__APPLE__) && __clang_major__ >= 23) || (!defined(__APPLE__) && __clang_major__ >= 22))
 // Apple Clang 23 already inlines the eight-leaf form naturally. At 32 leaves the marker removed 1,016 bytes of Mach-O
 // __text with neutral paired runtime. Linux Clang 22 instead added 1,177 text bytes but improved the direct exact record
 // by 5.42%; the separate platform gates preserve both measured cost decisions for their future compiler families.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr ch_type *basic_general_concat_fresh_runtime_exact_emit(
-	ch_type *first, ::std::size_t total_size, Args &...args)
+	inline constexpr ch_type *basic_general_concat_fresh_runtime_exact_emit(
+		ch_type *first, ::std::size_t total_size, Args &...args)
 {
 	ch_type *current{first};
 	auto emit_one = [&current](auto &arg) constexpr {
@@ -3679,9 +3680,8 @@ inline constexpr T basic_general_concat_fresh_runtime_exact_direct_run(Args &...
 template <bool line, ::std::integral ch_type, typename T, typename... Args>
 	requires ::fast_io::details::decay::basic_general_concat_single_pass_bounded_run_v<
 		ch_type, T, Args...>
-FAST_IO_GNU_ALWAYS_INLINE
-inline constexpr T basic_general_concat_single_pass_bounded_construct_implementation(
-		::std::size_t bounded_size, Args &...args)
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr T basic_general_concat_single_pass_bounded_construct_implementation(
+	::std::size_t bounded_size, Args &...args)
 {
 	constexpr ::std::size_t stack_size{
 		::fast_io::details::decay::basic_general_concat_single_pass_bounded_effective_stack_size<
@@ -3755,8 +3755,7 @@ template <bool line, ::std::integral ch_type, typename T, typename... Args>
 	requires(
 		::fast_io::details::decay::basic_general_concat_single_pass_bounded_run_v<ch_type, T, Args...> &&
 		::fast_io::details::decay::basic_general_concat_single_pass_bounded_force_outer_inline_v<Args...>)
-FAST_IO_GNU_ALWAYS_INLINE
-inline constexpr T basic_general_concat_single_pass_bounded_construct_forced(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr T basic_general_concat_single_pass_bounded_construct_forced(
 	::std::size_t bounded_size, Args &...args)
 {
 	return ::fast_io::details::decay::basic_general_concat_single_pass_bounded_construct_implementation<
@@ -4244,6 +4243,102 @@ inline constexpr T basic_general_concat_phase1_decay_ref_impl(Args &...args)
 					destination, args...);
 			}
 			return str;
+		}
+		else if constexpr (
+			sizeof(ch_type) <= 512u &&
+			(::fast_io::buffer_strlike<ch_type, T> || ::fast_io::range_constructible_strlike<ch_type, T>) &&
+			::fast_io::operations::decay::print_semantic_extended_bounded_run<ch_type, Args...>() &&
+			((::fast_io::operations::decay::print_semantic_single_pass_bounded_source<ch_type, Args> ||
+			  ::fast_io::details::decay::concat_float_scalar_traits<::std::remove_cvref_t<Args>>::available) ||
+			 ...))
+		{
+			constexpr ::std::size_t stack_cap{512u / sizeof(ch_type)};
+			constexpr ::std::size_t static_total{
+				::fast_io::operations::decay::print_semantic_put_area_static_total_size<
+					line, ch_type, Args...>()};
+			if constexpr (static_total != SIZE_MAX && static_total <= stack_cap)
+			{
+				::std::size_t total{static_total};
+				auto add_dyn = [&]<typename Arg>(Arg &arg) constexpr {
+					if constexpr (!::fast_io::operations::decay::
+									  print_semantic_put_area_component_is_pure_static<ch_type, Arg>())
+					{
+						::fast_io::operations::decay::print_semantic_extended_bounded_add_component<
+							ch_type>(total, stack_cap, arg);
+					}
+				};
+				(add_dyn(args), ...);
+				if (total != SIZE_MAX) [[likely]]
+				{
+					if constexpr (::fast_io::buffer_strlike<ch_type, T>)
+					{
+						T str;
+						if constexpr (::fast_io::sso_buffer_strlike<ch_type, T>)
+						{
+							constexpr ::std::size_t local_cap{
+								strlike_sso_size(::fast_io::io_strlike_type<ch_type, T>)};
+							if (local_cap < total)
+							{
+								strlike_reserve(::fast_io::io_strlike_type<ch_type, T>, str, total);
+							}
+						}
+						else
+						{
+							strlike_reserve(::fast_io::io_strlike_type<ch_type, T>, str, total);
+						}
+						auto *const first{strlike_begin(::fast_io::io_strlike_type<ch_type, T>, str)};
+						auto *const actual_end{
+							::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+								line, ch_type, true>(first, args...)};
+						strlike_set_curr(::fast_io::io_strlike_type<ch_type, T>, str, actual_end);
+						return str;
+					}
+					else
+					{
+						ch_type buffer[stack_cap];
+						ch_type *const actual_end{
+							::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+								line, ch_type, true>(buffer, args...)};
+						return strlike_construct_define(
+							::fast_io::io_strlike_type<ch_type, T>, buffer, actual_end);
+					}
+				}
+			}
+			if constexpr (basic_general_concat_semantic_precise_ok<ch_type, Args...>)
+			{
+				if constexpr (buffer_strlike<ch_type, T>)
+				{
+					T str;
+					basic_general_concat_decay_ref_impl_semantic_precise<line, ch_type>(str, args...);
+					return str;
+				}
+				else if constexpr (precise_resize_writable_strlike<ch_type, T>)
+				{
+					return ::fast_io::details::decay::basic_general_concat_semantic_precise_resize<
+						line, ch_type, T>(args...);
+				}
+				else
+				{
+					basic_concat_buffer<ch_type> buffer;
+					basic_general_concat_decay_ref_impl_semantic_precise<line, ch_type>(buffer, args...);
+					return strlike_construct_define(io_strlike_type<ch_type, T>, buffer.buffer_begin, buffer.buffer_curr);
+				}
+			}
+			else
+			{
+				if constexpr (buffer_strlike<ch_type, T>)
+				{
+					T str;
+					basic_general_concat_decay_ref_impl_semantic_bounded<line, ch_type>(str, args...);
+					return str;
+				}
+				else
+				{
+					basic_concat_buffer<ch_type> buffer;
+					basic_general_concat_decay_ref_impl_semantic_bounded<line, ch_type>(buffer, args...);
+					return strlike_construct_define(io_strlike_type<ch_type, T>, buffer.buffer_begin, buffer.buffer_curr);
+				}
+			}
 		}
 		else if constexpr (basic_general_concat_semantic_precise_ok<ch_type, Args...>)
 		{
@@ -5572,7 +5667,11 @@ struct basic_general_concat_select_conditions_continuation
 
 	/// @brief Recursively removes inactive branches and forwards the active leaves to the saved continuation.
 	template <typename... Args>
-	inline constexpr decltype(auto) operator()(Args &&...args) const
+#if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
+	(defined(__clang__) && 13 <= __clang_major__)
+	FAST_IO_GNU_ALWAYS_INLINE
+#endif
+		inline constexpr decltype(auto) operator()(Args &&...args) const
 	{
 		return ::fast_io::details::decay::print_semantic_select_conditions<ch_type>(
 			*contptr, ::std::forward<Args>(args)...);
@@ -5785,11 +5884,15 @@ namespace details
 template <bool Line, typename Char, typename T, typename... Args>
 inline constexpr bool concat_range_has_hc = [] {
 	if constexpr ((async::annotated_operand<Args> || ...) || !range_constructible_strlike<Char, T> || sizeof...(Args) == 0)
+	{
 		return false;
+	}
 	else
+	{
 		return throws((strlike_construct_define(io_strlike_type<Char, T>,
-			::std::declval<Char const *>(), ::std::declval<Char const *>()))) ||
-			checked_print_record<Line, basic_dynamic_output_buffer<Char>, Args...>;
+												::std::declval<Char const *>(), ::std::declval<Char const *>()))) ||
+			   checked_print_record<Line, basic_dynamic_output_buffer<Char>, Args...>;
+	}
 }();
 
 /** @brief Invokes a fallible range constructor directly for one scatter and after emission for a general record. */
@@ -5798,14 +5901,16 @@ inline constexpr T concat_checked_range(Args &&...args) throws
 {
 	auto emit = [&](auto &&...fields) throws -> T {
 		if constexpr (!Line && sizeof...(fields) == 1 &&
-			(scatter_printable_for<Char, decltype(decay::print_runtime_scatter_plan_unwrap(fields))> && ...))
+					  (scatter_printable_for<Char, decltype(decay::print_runtime_scatter_plan_unwrap(fields))> && ...))
 		{
 			auto scatter = [&](auto &field) throws {
 				return print_scatter_define(io_reserve_type<Char, ::std::remove_cvref_t<decltype(field)>>, field);
 			};
 			auto span{(scatter(decay::print_runtime_scatter_plan_unwrap(fields)), ...)};
 			if (decay::print_contiguous_char_extent_add_or_unavailable<Char>(0, span.len) == SIZE_MAX) [[unlikely]]
+			{
 				fast_terminate();
+			}
 			auto first{span.len ? span.base : __builtin_addressof(char_literal_v<u8'\0', Char>)};
 			return strlike_construct_define(io_strlike_type<Char, T>, first, first + span.len);
 		}
@@ -5814,34 +5919,37 @@ inline constexpr T concat_checked_range(Args &&...args) throws
 			basic_dynamic_output_buffer<Char> buffer;
 			auto ref{operations::output_stream_ref(buffer)};
 			(print_checked_field(ref, decay::print_runtime_scatter_plan_unwrap(fields)), ...);
-			if constexpr (Line) operations::decay::char_put_decay_dispatch(ref, char_literal_v<u8'\n', Char>);
+			if constexpr (Line)
+			{
+				operations::decay::char_put_decay_dispatch(ref, char_literal_v<u8'\n', Char>);
+			}
 			return strlike_construct_define(io_strlike_type<Char, T>, static_cast<Char const *>(buffer.begin_ptr),
-				static_cast<Char const *>(buffer.curr_ptr));
+											static_cast<Char const *>(buffer.curr_ptr));
 		}
 	};
 	return emit(io_print_forward<Char>(io_print_alias(::std::forward<Args>(args)))...);
 }
-}
+} // namespace details
 #endif
 
 /** @brief Binds marked fields to the selected string materializer through their associated namespace. */
 template <bool Line, ::std::integral C, typename T, typename... A>
-	requires (async::annotated_operand<A> || ...) && requires(A &&...values) {
-		async_concat_define(io_reserve_type<C,T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
+	requires(async::annotated_operand<A> || ...) && requires(A &&...values) {
+		async_concat_define(io_reserve_type<C, T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
 	}
 [[nodiscard]] inline auto basic_general_concat(A &&...values)
 {
-	return async_concat_define(io_reserve_type<C,T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
+	return async_concat_define(io_reserve_type<C, T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
 }
 
 /** @brief Preserves source identity through string facades until the I/O layer binds the marked pack. */
 template <bool Line, ::std::integral C, typename T, typename... A>
-	requires (async::annotated_operand<A> || ...) && requires(A &&...values) {
-		async_concat_define(io_reserve_type<C,T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
+	requires(async::annotated_operand<A> || ...) && requires(A &&...values) {
+		async_concat_define(io_reserve_type<C, T>, ::std::bool_constant<Line>{}, static_cast<A &&>(values)...);
 	}
 [[nodiscard]] inline auto basic_general_concat_compiler_constant_checked_entry(A &&...values)
 {
-	return ::fast_io::basic_general_concat<Line,C,T>(static_cast<A &&>(values)...);
+	return ::fast_io::basic_general_concat<Line, C, T>(static_cast<A &&>(values)...);
 }
 
 /// @brief Concat overload for one formally proved active compiler-constant condition record.
@@ -5859,19 +5967,21 @@ FAST_IO_GNU_ALWAYS_INLINE
 #endif
 	inline constexpr T basic_general_concat(Args &&...args)
 #if defined(__HERBCEPTIONS__)
-	throws(details::concat_range_has_hc<line, char_type, T, Args...>)
+		throws(details::concat_range_has_hc<line, char_type, T, Args...>)
 #endif
 {
 #if defined(__HERBCEPTIONS__)
 	if constexpr (details::concat_range_has_hc<line, char_type, T, Args...>)
+	{
 		return details::concat_checked_range<line, char_type, T>(::std::forward<Args>(args)...);
+	}
 	else
 #endif
 	{
-	return (::fast_io::details::decay::
-				basic_general_concat_single_condition_active_record<
-					line, char_type, T>(::std::forward<Args>(args)),
-			...);
+		return (::fast_io::details::decay::
+					basic_general_concat_single_condition_active_record<
+						line, char_type, T>(::std::forward<Args>(args)),
+				...);
 	}
 }
 
@@ -5888,50 +5998,52 @@ inline constexpr T basic_general_concat(Args &&...args)
 {
 #if defined(__HERBCEPTIONS__)
 	if constexpr (details::concat_range_has_hc<line, char_type, T, Args...>)
+	{
 		return details::concat_checked_range<line, char_type, T>(::std::forward<Args>(args)...);
+	}
 	else
 #endif
 	{
-	// Normalization order is part of the allocation proof: alias/forward first, expand packs and remove nulls, select
-	// active conditions recursively, and only then allow phase 1 to compute the output capacity. Public argument value
-	// categories are preserved through the first CPO pair; every continuation below is synchronous and therefore keeps
-	// a returned proxy/value alive until phase 1 finishes.
-	using normalize_continuation =
-		::fast_io::details::decay::basic_general_concat_normalized_phase1_continuation<line, char_type, T>;
-	constexpr bool has_pack_or_null{
-		(false || ... ||
-		 (::fast_io::details::decay::print_semantic_pack_argument_v<
-			  ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>> ||
-		  ::std::same_as<::std::remove_cvref_t<
-							 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>,
-						 ::fast_io::io_null_t>))};
-	constexpr bool has_condition{
-		(false || ... ||
-		 ::fast_io::details::decay::print_semantic_top_level_condition_v<
-			 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>)};
-	if constexpr (has_pack_or_null)
-	{
-		// Pack expansion comes first because it may reveal nested conditions. The following continuation then selects
-		// those conditions, ensuring that neither inactive leaves nor nulls influence concat's capacity or cost model.
-		normalize_continuation normalize;
-		return ::fast_io::details::decay::print_semantic_pack_expand<true, char_type>(
-			::fast_io::details::decay::basic_general_concat_select_conditions_continuation<
-				char_type, normalize_continuation>{__builtin_addressof(normalize)},
-			io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
-	}
-	else if constexpr (has_condition)
-	{
-		// Without packs, direct recursive condition selection can enter phase 1 immediately after choosing active arms.
-		return ::fast_io::details::decay::print_semantic_select_conditions<char_type>(
-			normalize_continuation{},
-			io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
-	}
-	else
-	{
-		// A structurally flat run retains the original direct instantiation and pays no continuation machinery.
-		return ::fast_io::details::decay::basic_general_concat_phase1_decay_impl<line, char_type, T>(
-			io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
-	}
+		// Normalization order is part of the allocation proof: alias/forward first, expand packs and remove nulls, select
+		// active conditions recursively, and only then allow phase 1 to compute the output capacity. Public argument value
+		// categories are preserved through the first CPO pair; every continuation below is synchronous and therefore keeps
+		// a returned proxy/value alive until phase 1 finishes.
+		using normalize_continuation =
+			::fast_io::details::decay::basic_general_concat_normalized_phase1_continuation<line, char_type, T>;
+		constexpr bool has_pack_or_null{
+			(false || ... ||
+			 (::fast_io::details::decay::print_semantic_pack_argument_v<
+				  ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>> ||
+			  ::std::same_as<::std::remove_cvref_t<
+								 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>,
+							 ::fast_io::io_null_t>))};
+		constexpr bool has_condition{
+			(false || ... ||
+			 ::fast_io::details::decay::print_semantic_top_level_condition_v<
+				 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>)};
+		if constexpr (has_pack_or_null)
+		{
+			// Pack expansion comes first because it may reveal nested conditions. The following continuation then selects
+			// those conditions, ensuring that neither inactive leaves nor nulls influence concat's capacity or cost model.
+			normalize_continuation normalize;
+			return ::fast_io::details::decay::print_semantic_pack_expand<true, char_type>(
+				::fast_io::details::decay::basic_general_concat_select_conditions_continuation<
+					char_type, normalize_continuation>{__builtin_addressof(normalize)},
+				io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
+		}
+		else if constexpr (has_condition)
+		{
+			// Without packs, direct recursive condition selection can enter phase 1 immediately after choosing active arms.
+			return ::fast_io::details::decay::print_semantic_select_conditions<char_type>(
+				normalize_continuation{},
+				io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
+		}
+		else
+		{
+			// A structurally flat run retains the original direct instantiation and pays no continuation machinery.
+			return ::fast_io::details::decay::basic_general_concat_phase1_decay_impl<line, char_type, T>(
+				io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
+		}
 	}
 }
 
@@ -6016,7 +6128,7 @@ inline constexpr T basic_general_concat_checked(Args &&...args)
 ///       for appending to an existing string, and inplace_to with whole_get only when replacement through the generic
 ///       print/scan conversion model is specifically required.
 template <bool line, ::std::integral char_type, typename T, typename... Args>
-	requires (!async::annotated_operand<Args> && ...) && strlike<char_type, T>
+	requires(!async::annotated_operand<Args> && ...) && strlike<char_type, T>
 // This is the concat-level builtin-query boundary, not an implementation
 // detail which may be outlined.  A GCC 11--16 paired symbol audit found both
 // literal and unknown precision callers invoking this function out of line;
@@ -6031,86 +6143,88 @@ FAST_IO_GNU_ALWAYS_INLINE
 	inline constexpr T
 	basic_general_concat_compiler_constant_checked_entry(Args &&...args)
 #if defined(__HERBCEPTIONS__)
-	throws(details::concat_range_has_hc<line, char_type, T, Args...>)
+		throws(details::concat_range_has_hc<line, char_type, T, Args...>)
 #endif
 {
 #if defined(__HERBCEPTIONS__)
 	if constexpr (details::concat_range_has_hc<line, char_type, T, Args...>)
+	{
 		return details::concat_checked_range<line, char_type, T>(::std::forward<Args>(args)...);
+	}
 	else
 #endif
 	{
-	if constexpr (
-		::fast_io::basic_general_concat_checked_available<
-			line, char_type, T, Args...>())
-	{
 		if constexpr (
-			::fast_io::details::decay::
-				basic_general_concat_single_condition_active_record_available<
-					line, char_type, T, Args &&...>())
+			::fast_io::basic_general_concat_checked_available<
+				line, char_type, T, Args...>())
 		{
-			// The checked source proof covers both alternatives, while the
-			// specialized proof above covers exact active-record status and
-			// replacement safety. Keep the builtin query in this public concat
-			// boundary so a literal never becomes an opaque callee parameter.
-			return (::fast_io::details::decay::
-						basic_general_concat_single_condition_active_record<
-							line, char_type, T>(::std::forward<Args>(args)),
-					...);
-		}
-		else if constexpr (
-			!::fast_io::details::decay::
-				basic_general_concat_compiler_constant_source_codegen_supported<
-					char_type, T, Args &&...>())
-		{
-			// This destination/source pair is closed before source availability can form or query a replacement.
-		}
-		else if constexpr (
-			::fast_io::details::decay::
-				basic_general_concat_compiler_constant_source_available<
-					line, char_type, T, Args &&...>())
-		{
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 11
 			if constexpr (
-				sizeof...(Args) == 1u &&
-				(::fast_io::compiler_constant_flat_integer_replacement<
-					 char_type,
-					 ::fast_io::details::decay::
-						 basic_general_concat_compiler_constant_source_normalized_t<
-							 char_type, Args &&>> &&
-				 ...))
+				::fast_io::details::decay::
+					basic_general_concat_single_condition_active_record_available<
+						line, char_type, T, Args &&...>())
 			{
-				// GCC 11 otherwise schedules the unknown continuation through a spill after admitting this new
-				// exact-integer arm. Paired `%u` roots prove the cold edge restores its historical instructions while
-				// the literal erases the native writer. The attribute is confined to the newly admitted graph, so
-				// unrelated compiler-constant categories retain their independently audited schedules.
-				if (::fast_io::operations::decay::
-						print_compiler_constant_pre_normalization_gate<
-							char_type>(args...)) [[unlikely]]
-				{
-					return ::fast_io::details::decay::
-						basic_general_concat_compiler_constant_source_materialized<
-							line, char_type, T>(
-							::std::forward<Args>(args)...);
-				}
+				// The checked source proof covers both alternatives, while the
+				// specialized proof above covers exact active-record status and
+				// replacement safety. Keep the builtin query in this public concat
+				// boundary so a literal never becomes an opaque callee parameter.
+				return (::fast_io::details::decay::
+							basic_general_concat_single_condition_active_record<
+								line, char_type, T>(::std::forward<Args>(args)),
+						...);
 			}
-			else
-#endif
+			else if constexpr (
+				!::fast_io::details::decay::
+					basic_general_concat_compiler_constant_source_codegen_supported<
+						char_type, T, Args &&...>())
 			{
-				if (::fast_io::operations::decay::
-						print_compiler_constant_pre_normalization_gate<
-							char_type>(args...))
+				// This destination/source pair is closed before source availability can form or query a replacement.
+			}
+			else if constexpr (
+				::fast_io::details::decay::
+					basic_general_concat_compiler_constant_source_available<
+						line, char_type, T, Args &&...>())
+			{
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 11
+				if constexpr (
+					sizeof...(Args) == 1u &&
+					(::fast_io::compiler_constant_flat_integer_replacement<
+						 char_type,
+						 ::fast_io::details::decay::
+							 basic_general_concat_compiler_constant_source_normalized_t<
+								 char_type, Args &&>> &&
+					 ...))
 				{
-					return ::fast_io::details::decay::
-						basic_general_concat_compiler_constant_source_materialized<
-							line, char_type, T>(
-							::std::forward<Args>(args)...);
+					// GCC 11 otherwise schedules the unknown continuation through a spill after admitting this new
+					// exact-integer arm. Paired `%u` roots prove the cold edge restores its historical instructions while
+					// the literal erases the native writer. The attribute is confined to the newly admitted graph, so
+					// unrelated compiler-constant categories retain their independently audited schedules.
+					if (::fast_io::operations::decay::
+							print_compiler_constant_pre_normalization_gate<
+								char_type>(args...)) [[unlikely]]
+					{
+						return ::fast_io::details::decay::
+							basic_general_concat_compiler_constant_source_materialized<
+								line, char_type, T>(
+								::std::forward<Args>(args)...);
+					}
+				}
+				else
+#endif
+				{
+					if (::fast_io::operations::decay::
+							print_compiler_constant_pre_normalization_gate<
+								char_type>(args...))
+					{
+						return ::fast_io::details::decay::
+							basic_general_concat_compiler_constant_source_materialized<
+								line, char_type, T>(
+								::std::forward<Args>(args)...);
+					}
 				}
 			}
 		}
-	}
-	return ::fast_io::basic_general_concat_checked<line, char_type, T>(
-		::std::forward<Args>(args)...);
+		return ::fast_io::basic_general_concat_checked<line, char_type, T>(
+			::std::forward<Args>(args)...);
 	}
 }
 

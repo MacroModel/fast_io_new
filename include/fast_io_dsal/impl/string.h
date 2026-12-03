@@ -1812,8 +1812,8 @@ template <::std::integral char_type, typename allocator_type>
 			 (::std::same_as<allocator_type, ::fast_io::native_global_allocator> ||
 			  ::std::same_as<allocator_type, ::fast_io::native_thread_local_allocator>))
 [[nodiscard]] inline constexpr ::std::true_type
-concat_ordered_staging_adaptive_promotion_safe(
-	::fast_io::io_strlike_type_t<char_type, basic_string<char_type, allocator_type>>) noexcept
+	concat_ordered_staging_adaptive_promotion_safe(
+		::fast_io::io_strlike_type_t<char_type, basic_string<char_type, allocator_type>>) noexcept
 {
 	return {};
 }
@@ -1843,6 +1843,79 @@ struct scan_fast_io_string_context
 namespace details
 {
 
+template <::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type const *
+fast_io_string_find_c_space_fast(char_type const *first, char_type const *last) noexcept
+{
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__INTEL_COMPILER) &&            \
+	(defined(__SSE2__) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+		{
+			if (static_cast<::std::size_t>(last - first) >= 16u) [[likely]]
+			{
+				using namespace ::fast_io::intrinsics;
+				x86_64_v16qu chunk;
+				__builtin_memcpy(__builtin_addressof(chunk), first, 16u);
+				x86_64_v16qs const schunk{(x86_64_v16qs)chunk};
+				x86_64_v16qs const shifted{(x86_64_v16qs)(chunk + x86_64_v16qu{
+																	  0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
+																	  0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77})};
+				x86_64_v16qs const eq_space{
+					schunk == x86_64_v16qs{0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+										   0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20}};
+				x86_64_v16qs const eq_ctrl{
+					x86_64_v16qs{-123, -123, -123, -123, -123, -123, -123, -123,
+								 -123, -123, -123, -123, -123, -123, -123, -123} > shifted};
+				::std::uint_least16_t const mask{static_cast<::std::uint_least16_t>(
+					__builtin_ia32_pmovmskb128((x86_64_v16qi)(eq_space | eq_ctrl)))};
+				if (mask != 0u) [[likely]]
+				{
+					return first + static_cast<unsigned>(::std::countr_zero(mask));
+				}
+				first += 16u;
+			}
+		}
+	}
+#endif
+	return ::fast_io::find_c_space(first, last);
+}
+
+template <::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type const *
+fast_io_string_find_lf_fast(char_type const *first, char_type const *last) noexcept
+{
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__INTEL_COMPILER) &&            \
+	(defined(__SSE2__) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+		{
+			if (static_cast<::std::size_t>(last - first) >= 16u) [[likely]]
+			{
+				using namespace ::fast_io::intrinsics;
+				x86_64_v16qs chunk;
+				__builtin_memcpy(__builtin_addressof(chunk), first, 16u);
+				x86_64_v16qs const eq_lf{
+					chunk == x86_64_v16qs{0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+										  0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a}};
+				::std::uint_least16_t const mask{static_cast<::std::uint_least16_t>(
+					__builtin_ia32_pmovmskb128((x86_64_v16qi)eq_lf))};
+				if (mask != 0u) [[likely]]
+				{
+					return first + static_cast<unsigned>(::std::countr_zero(mask));
+				}
+				first += 16u;
+			}
+		}
+	}
+#endif
+	return ::fast_io::find_lf(first, last);
+}
+
 template <bool noskipws, bool line, ::std::integral char_type, typename allocator_type>
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_context_define_fast_io_string_impl(bool &skip_space_done, char_type const *first, char_type const *last, basic_string<char_type, allocator_type> &ref)
@@ -1852,23 +1925,40 @@ scan_context_define_fast_io_string_impl(bool &skip_space_done, char_type const *
 	{
 		if (!skip_space_done)
 		{
-			it = ::fast_io::find_none_c_space(it, last);
 			if (it == last)
 			{
 				return {it, ::fast_io::parse_code::partial};
 			}
+			if (::fast_io::char_category::is_c_space(*it))
+			{
+				++it;
+				if (it != last && ::fast_io::char_category::is_c_space(*it)) [[unlikely]]
+				{
+					it = ::fast_io::find_none_c_space(it, last);
+				}
+				if (it == last)
+				{
+					return {it, ::fast_io::parse_code::partial};
+				}
+			}
+			auto const it_space{fast_io_string_find_c_space_fast(it, last)};
+			ref.assign(::fast_io::containers::basic_string_view<char_type>{it, static_cast<::std::size_t>(it_space - it)});
 			skip_space_done = true;
-			ref.clear();
+			if (it_space == last)
+			{
+				return {it_space, ::fast_io::parse_code::partial};
+			}
+			return {it_space, ::fast_io::parse_code::ok};
 		}
 	}
 	auto it_space{it};
 	if constexpr (line)
 	{
-		it_space = ::fast_io::find_lf(it_space, last);
+		it_space = fast_io_string_find_lf_fast(it_space, last);
 	}
 	else
 	{
-		it_space = ::fast_io::find_c_space(it_space, last);
+		it_space = fast_io_string_find_c_space_fast(it_space, last);
 	}
 	if constexpr (noskipws || line)
 	{
@@ -1895,6 +1985,96 @@ scan_context_define_fast_io_string_impl(bool &skip_space_done, char_type const *
 		++it_space;
 	}
 	return {it_space, ::fast_io::parse_code::ok};
+}
+
+template <bool noskipws, bool line, ::std::integral char_type, typename allocator_type>
+inline constexpr ::fast_io::parse_result<char_type const *>
+scan_contiguous_define_fast_io_string_impl(char_type const *first, char_type const *last,
+										   basic_string<char_type, allocator_type> &ref)
+{
+	if (first == last) [[unlikely]]
+	{
+		return {last, ::fast_io::parse_code::end_of_file};
+	}
+	if constexpr (line)
+	{
+		auto it_lf{fast_io_string_find_lf_fast(first, last)};
+		ref.assign(::fast_io::containers::basic_string_view<char_type>{first, static_cast<::std::size_t>(it_lf - first)});
+		if (it_lf != last)
+		{
+			++it_lf;
+		}
+		return {it_lf, ::fast_io::parse_code::ok};
+	}
+	else
+	{
+		auto it{first};
+		if constexpr (!noskipws)
+		{
+			if (::fast_io::char_category::is_c_space(*it))
+			{
+				++it;
+				if (it != last && ::fast_io::char_category::is_c_space(*it)) [[unlikely]]
+				{
+					it = ::fast_io::find_none_c_space(it, last);
+				}
+				if (it == last)
+				{
+					return {last, ::fast_io::parse_code::end_of_file};
+				}
+			}
+		}
+		auto const it_space{fast_io_string_find_c_space_fast(it, last)};
+		ref.assign(::fast_io::containers::basic_string_view<char_type>{it, static_cast<::std::size_t>(it_space - it)});
+		return {it_space, ::fast_io::parse_code::ok};
+	}
+}
+
+template <bool noskipws, bool line, ::std::integral char_type, typename allocator_type>
+inline constexpr ::fast_io::parse_result<char_type const *>
+scan_current_chunk_define_fast_io_string_impl(char_type const *first, char_type const *last,
+											  basic_string<char_type, allocator_type> &ref)
+{
+	if (first == last) [[unlikely]]
+	{
+		return {first, ::fast_io::parse_code::partial};
+	}
+	if constexpr (line)
+	{
+		auto const it_lf{fast_io_string_find_lf_fast(first, last)};
+		if (it_lf == last || it_lf + 1 == last) [[unlikely]]
+		{
+			return {first, ::fast_io::parse_code::partial};
+		}
+		ref.assign(::fast_io::containers::basic_string_view<char_type>{first, static_cast<::std::size_t>(it_lf - first)});
+		return {it_lf + 1, ::fast_io::parse_code::ok};
+	}
+	else
+	{
+		auto it{first};
+		if constexpr (!noskipws)
+		{
+			if (::fast_io::char_category::is_c_space(*it))
+			{
+				++it;
+				if (it != last && ::fast_io::char_category::is_c_space(*it)) [[unlikely]]
+				{
+					it = ::fast_io::find_none_c_space(it, last);
+				}
+				if (it == last)
+				{
+					return {first, ::fast_io::parse_code::partial};
+				}
+			}
+		}
+		auto const it_space{fast_io_string_find_c_space_fast(it, last)};
+		if (it_space == last) [[unlikely]]
+		{
+			return {first, ::fast_io::parse_code::partial};
+		}
+		ref.assign(::fast_io::containers::basic_string_view<char_type>{it, static_cast<::std::size_t>(it_space - it)});
+		return {it_space, ::fast_io::parse_code::ok};
+	}
 }
 
 inline constexpr ::fast_io::parse_code scan_context_eof_fast_io_string_define_impl(bool skip_space_done) noexcept
@@ -1966,6 +2146,52 @@ inline constexpr ::fast_io::parse_code scan_context_eof_define(
 	return details::scan_context_eof_fast_io_string_define_impl(skip_space_done.copying);
 }
 
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr parse_result<char_type const *> scan_contiguous_define(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>,
+	char_type const *first, char_type const *last,
+	::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &> str)
+{
+	return details::scan_contiguous_define_fast_io_string_impl<flags.noskipws, flags.line>(first, last, str.reference);
+}
+
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr ::std::true_type scan_contiguous_result_in_range(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>) noexcept
+{
+	return {};
+}
+
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr ::std::true_type scan_context_terminal_contiguous_equivalent(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>) noexcept
+{
+	return {};
+}
+
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr ::std::size_t scan_context_current_chunk_minimum_size(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>) noexcept
+{
+	return 1u;
+}
+
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr parse_result<char_type const *> scan_context_current_chunk_define(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>,
+	char_type const *first, char_type const *last,
+	::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &> str)
+{
+	return details::scan_current_chunk_define_fast_io_string_impl<flags.noskipws, flags.line>(first, last, str.reference);
+}
+
+template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags, typename allocator_type>
+inline constexpr ::std::true_type scan_context_current_chunk_result_in_range(
+	io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, basic_string<char_type, allocator_type> &>>) noexcept
+{
+	return {};
+}
+
 template <::std::integral char_type, typename allocator_type>
 inline constexpr ::fast_io::manipulators::scalar_manip_t<
 	details::fast_io_string_default_scalar_flags<false, false>,
@@ -1984,7 +2210,9 @@ inline constexpr bool inplace_to_direct_ranges_overlap(
 	char_type const *source_begin, ::std::size_t source_size) noexcept
 {
 	if (source_size == 0u || source_begin == nullptr || target_begin == nullptr || target_end == nullptr)
+	{
 		return false;
+	}
 	// Pointer ordering across unrelated allocations is not a portable C++ operation. Compare byte addresses instead and
 	// conservatively reject arithmetic wraparound; a false negative would make clear() invalidate a borrowed source.
 	auto const tb{reinterpret_cast<::std::uintptr_t>(target_begin)};
@@ -1992,7 +2220,9 @@ inline constexpr bool inplace_to_direct_ranges_overlap(
 	auto const sb{reinterpret_cast<::std::uintptr_t>(source_begin)};
 	if (te < tb || te > UINTPTR_MAX - sizeof(char_type) ||
 		source_size > (UINTPTR_MAX - sb) / sizeof(char_type))
+	{
 		return true;
+	}
 	auto const se{sb + source_size * sizeof(char_type)};
 	return sb < te + sizeof(char_type) && tb < se;
 }

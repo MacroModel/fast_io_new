@@ -240,7 +240,9 @@ template <typename Input, typename Unit>
 inline constexpr void read_all_cursor(Input &insm, Unit *first, Unit *last)
 {
 	if (!read_try_all_cursor(insm, first, last)) [[unlikely]]
+	{
 		::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+	}
 }
 
 template <typename instmtype>
@@ -256,12 +258,24 @@ inline constexpr
 	{
 		return read_some_underflow_define(insm, first, last);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_some_underflow_define<instmtype>)
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_read_some_bytes_underflow_define<instmtype>)
+	{
+		using char_type_ptr
+#if __has_cpp_attribute(__gnu__::__may_alias__)
+			[[__gnu__::__may_alias__]]
+#endif
+			= char_type *;
+		return reinterpret_cast<char_type_ptr>(
+			read_some_bytes_underflow_define(insm, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last)));
+	}
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_scatter_read_some_bytes_underflow_define<instmtype>)
 	{
 		::std::size_t const len{
 			::fast_io::details::input_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		auto [pos, scpos]{scatter_read_some_underflow_define(insm, __builtin_addressof(sc), 1)};
+		io_scatter_t sc{first, len};
+		auto [pos, scpos]{scatter_read_some_bytes_underflow_define(insm, __builtin_addressof(sc), 1)};
 		if (!pos)
 		{
 			return ::fast_io::details::input_pointer_advance(first, scpos);
@@ -273,12 +287,18 @@ inline constexpr
 		read_all_underflow_define(insm, first, last);
 		return last;
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_underflow_define<instmtype>)
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_read_all_bytes_underflow_define<instmtype>)
 	{
-		::std::size_t const len{
-			::fast_io::details::input_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		scatter_read_all_underflow_define(insm, __builtin_addressof(sc), 1);
+		read_all_bytes_underflow_define(insm, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last));
+		return last;
+	}
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<instmtype>)
+	{
+		io_scatter_t sc{
+			first, ::fast_io::details::input_pointer_range_size(first, last)};
+		scatter_read_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>)
@@ -444,7 +464,7 @@ inline constexpr ::std::byte *read_some_bytes_cold_impl(instmtype &insm, ::std::
 	else
 	{
 		static_assert(::fast_io::operations::decay::defines::bytes_readable<instmtype>,
-			"byte reads require a byte read provider or a compatible one-byte input cursor");
+					  "byte reads require a byte read provider or a compatible one-byte input cursor");
 	}
 }
 
@@ -454,9 +474,13 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr Unit *read_unbuffered_some_impl(
 	Input &input, Unit *first, Unit *last)
 {
 	if constexpr (::std::same_as<Unit, ::std::byte>)
+	{
 		return read_some_bytes_underflow_define(input, first, last);
+	}
 	else
+	{
 		return read_some_underflow_define(input, first, last);
+	}
 }
 
 /** @brief Attempts a complete contiguous read using its selected scalar progress operation.
@@ -475,9 +499,13 @@ template <typename Input, typename Unit>
 	{
 		next = ::fast_io::details::read_unbuffered_some_impl(input, first, last);
 		if (next == last)
+		{
 			return true;
+		}
 		if (next == first) [[unlikely]]
+		{
 			return false;
+		}
 	}
 }
 
@@ -487,7 +515,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void read_all_unbuffered_some_impl(
 	Input &input, Unit *first, Unit *last)
 {
 	if (!::fast_io::details::read_try_all_unbuffered_some_impl(input, first, last)) [[unlikely]]
+	{
 		::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+	}
 }
 
 template <typename instmtype>
@@ -502,11 +532,17 @@ inline constexpr void read_all_cold_impl(instmtype &insm, typename instmtype::in
 	{
 		read_all_underflow_define(insm, first, last);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_all_underflow_define<instmtype>)
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_read_all_bytes_underflow_define<instmtype>)
 	{
-		basic_io_scatter_t<char_type> sc{
+		read_all_bytes_underflow_define(insm, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last));
+	}
+	else if constexpr (sizeof(char_type) == 1u &&
+					   ::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<instmtype>)
+	{
+		io_scatter_t sc{
 			first, ::fast_io::details::input_pointer_range_size(first, last)};
-		scatter_read_all_underflow_define(insm, __builtin_addressof(sc), 1);
+		scatter_read_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_read_some_underflow_define<instmtype>)
 	{
@@ -537,62 +573,6 @@ inline constexpr void read_all_cold_impl(instmtype &insm, typename instmtype::in
 		else
 		{
 			::fast_io::details::read_all_unbuffered_some_impl(insm, first, last);
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_read_some_underflow_define<instmtype>)
-	{
-		if constexpr (::fast_io::operations::decay::defines::has_ibuffer_basic_operations<instmtype>)
-		{
-			for (;;)
-			{
-				::std::size_t const len{
-					::fast_io::details::input_pointer_range_size(first, last)};
-				basic_io_scatter_t<char_type> sc{first, len};
-				::std::size_t sz{::fast_io::scatter_status_one_size(
-					scatter_read_some_underflow_define(insm, __builtin_addressof(sc), 1), len)};
-				first = ::fast_io::details::input_pointer_advance(first, sz);
-				if (first == last)
-				{
-					return;
-				}
-				if (!sz)
-				{
-					::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-				}
-				auto curr{ibuffer_curr(insm)};
-				auto ed{ibuffer_end(insm)};
-				::std::size_t const bfddiff{
-					::fast_io::details::ibuffer_remaining_size(curr, ed)};
-				::std::size_t const itdiff{
-					::fast_io::details::input_pointer_range_size(first, last)};
-				if (itdiff <= bfddiff)
-				{
-					non_overlapped_copy_n(curr, static_cast<::std::size_t>(itdiff), first);
-					ibuffer_set_curr(
-						insm, ::fast_io::details::input_pointer_advance(curr, itdiff));
-					return;
-				}
-			}
-		}
-		else
-		{
-			for (;;)
-			{
-				::std::size_t const len{
-					::fast_io::details::input_pointer_range_size(first, last)};
-				basic_io_scatter_t<char_type> sc{first, len};
-				::std::size_t sz{::fast_io::scatter_status_one_size(
-					scatter_read_some_underflow_define(insm, __builtin_addressof(sc), 1), len)};
-				first = ::fast_io::details::input_pointer_advance(first, sz);
-				if (first == last)
-				{
-					return;
-				}
-				if (!sz)
-				{
-					::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-				}
-			}
 		}
 	}
 	else if constexpr ((::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
@@ -779,7 +759,7 @@ inline constexpr void read_all_bytes_cold_impl(instmtype &insm, ::std::byte *fir
 	else
 	{
 		static_assert(::fast_io::operations::decay::defines::bytes_readable<instmtype>,
-			"byte reads require a byte read provider or a compatible one-byte input cursor");
+					  "byte reads require a byte read provider or a compatible one-byte input cursor");
 	}
 }
 
@@ -909,7 +889,7 @@ inline constexpr void read_all_impl(instmtype &insm, typename instmtype::input_c
 		// the named observer, empty-interval observation, and failure order. Expose only this completion leaf:
 		// buffered misses and partial-progress state machines retain their existing cold-dispatch code shape.
 		if constexpr (!::fast_io::operations::decay::defines::has_ibuffer_basic_operations<instmtype> &&
-			::fast_io::operations::decay::defines::has_read_all_underflow_define<instmtype>)
+					  ::fast_io::operations::decay::defines::has_read_all_underflow_define<instmtype>)
 		{
 			read_all_underflow_define(insm, first, last);
 		}
@@ -1035,7 +1015,7 @@ inline constexpr void read_all_bytes_impl(instmtype &insm, ::std::byte *first, :
 		// Direct visibility changes no protocol decision, publication, or exception boundary. Keeping the
 		// buffered branch cold avoids importing its underflow-only provider into an otherwise hot buffer loop.
 		if constexpr (!::fast_io::operations::decay::defines::has_ibuffer_basic_operations<instmtype> &&
-			::fast_io::operations::decay::defines::has_read_all_bytes_underflow_define<instmtype>)
+					  ::fast_io::operations::decay::defines::has_read_all_bytes_underflow_define<instmtype>)
 		{
 			read_all_bytes_underflow_define(insm, first, last);
 		}

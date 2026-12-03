@@ -38,20 +38,24 @@ inline namespace io
 /** @brief Prints arguments to an explicit stream or the default output fallback. */
 #if defined(__HERBCEPTIONS__)
 template <typename T, typename... Args>
-	requires ((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<false, T, Args...>) &&
-		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
-		(!::fast_io::async::annotated_operand<Args> && ...))
+	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<false, T, Args...>) &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...))
 inline void print(T &&t, Args &&...args) throws
 {
 	if constexpr (::fast_io::details::has_sync_transcode_print<T>)
+	{
 		::fast_io::details::sync_print_transcode<false>(::std::forward<T>(t), ::std::forward<Args>(args)...);
+	}
 	else
+	{
 		::fast_io::details::print_checked_record<false>(::std::forward<T>(t), ::std::forward<Args>(args)...);
+	}
 }
 #endif
 
 template <typename T, typename... Args>
-	requires (
+	requires(
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<false, T, Args...> &&
 #endif
@@ -71,7 +75,7 @@ template <typename T, typename... Args>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void print(T &&t, Args &&...args)
+	inline constexpr void print(T &&t, Args &&...args)
 {
 	constexpr bool device_and_type_ok{
 		::fast_io::operations::defines::print_freestanding_okay_for_line<false, T, Args...>};
@@ -83,7 +87,7 @@ inline constexpr void print(T &&t, Args &&...args)
 		using normalized_output = ::std::remove_cvref_t<decltype(outref)>;
 		using char_type = typename normalized_output::output_char_type;
 		if constexpr (::fast_io::details::decay::print_fixed_public_run_available<
-						 normalized_output, char_type, decltype(args)...>())
+						  normalized_output, char_type, decltype(args)...>())
 		{
 			::fast_io::details::decay::print_fixed_public_run<false, normalized_output, char_type>(outref, args...);
 		}
@@ -140,9 +144,9 @@ inline constexpr void print(T &&t, Args &&...args)
 				else
 				{
 					// Report the default-output printable constraint failure.
-				// clang-format off
+					// clang-format off
 static_assert(type_ok, "some types are not printable for print on default C's stdout");
-				// clang-format on
+					// clang-format on
 				}
 			}
 		}
@@ -160,20 +164,24 @@ static_assert(device_and_type_ok, "some types are not printable for print");
 /** @brief Prints arguments followed by a newline with guarded output lifetime. */
 #if defined(__HERBCEPTIONS__)
 template <typename T, typename... Args>
-	requires ((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<true, T, Args...>) &&
-		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
-		(!::fast_io::async::annotated_operand<Args> && ...))
+	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<true, T, Args...>) &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...))
 inline void println(T &&t, Args &&...args) throws
 {
 	if constexpr (::fast_io::details::has_sync_transcode_print<T>)
+	{
 		::fast_io::details::sync_print_transcode<true>(::std::forward<T>(t), ::std::forward<Args>(args)...);
+	}
 	else
+	{
 		::fast_io::details::print_checked_record<true>(::std::forward<T>(t), ::std::forward<Args>(args)...);
+	}
 }
 #endif
 
 template <typename T, typename... Args>
-	requires (
+	requires(
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<true, T, Args...> &&
 #endif
@@ -184,7 +192,7 @@ template <typename T, typename... Args>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void println(T &&t, Args &&...args)
+	inline constexpr void println(T &&t, Args &&...args)
 {
 	constexpr bool device_and_type_ok{
 		::fast_io::operations::defines::print_freestanding_okay_for_line<true, T, Args...>};
@@ -196,7 +204,7 @@ inline constexpr void println(T &&t, Args &&...args)
 		using normalized_output = ::std::remove_cvref_t<decltype(outref)>;
 		using char_type = typename normalized_output::output_char_type;
 		if constexpr (::fast_io::details::decay::print_fixed_public_run_available<
-						 normalized_output, char_type, decltype(args)...>())
+						  normalized_output, char_type, decltype(args)...>())
 		{
 			::fast_io::details::decay::print_fixed_public_run<true, normalized_output, char_type>(outref, args...);
 		}
@@ -328,9 +336,9 @@ inline constexpr void perr(T &&t, Args &&...args)
 				else
 				{
 					// Report the native-error printable constraint failure.
-				// clang-format off
+					// clang-format off
 static_assert(type_ok, "some types are not printable for perr on native err");
-				// clang-format on
+					// clang-format on
 				}
 			}
 		}
@@ -405,9 +413,9 @@ inline constexpr void perrln(T &&t, Args &&...args)
 				else
 				{
 					// Report the native-error line-printable constraint failure.
-				// clang-format off
+					// clang-format off
 static_assert(type_ok, "some types are not printable for perrln on native err");
-				// clang-format on
+					// clang-format on
 				}
 			}
 		}
@@ -622,9 +630,9 @@ inline constexpr void debug_print(T &&t, Args &&...args)
 				else
 				{
 					// Report the native-debug printable constraint failure.
-				// clang-format off
+					// clang-format off
 static_assert(type_ok, "some types are not printable for debug_print on native out");
-				// clang-format on
+					// clang-format on
 				}
 			}
 		}
@@ -705,9 +713,9 @@ inline constexpr void debug_println(T &&t, Args &&...args)
 				else
 				{
 					// Report the native-debug line-printable constraint failure.
-				// clang-format off
+					// clang-format off
 static_assert(type_ok, "some types are not printable for debug_println on native out");
-				// clang-format on
+					// clang-format on
 				}
 			}
 		}
@@ -737,15 +745,15 @@ inline constexpr void debug_perrln(Args &&...args)
 }
 #endif
 
-#if defined(__clang__) && __clang_major__ == 23 && defined(__SSE4_1__) && \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&        \
+#if defined(__clang__) && __clang_major__ >= 23 && defined(__SSE4_1__) && \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&      \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 /*
-Clang 23 assigns the native uint64 decimal scalar controller a cost above its
-ordinary caller-inline threshold after the SSE parser is instantiated.  Keep
-only the library-owned terminal view spelling at the public scalar boundary:
-the named proxy still enters scan_single_impl, so cursor validation
-and parse errors have one implementation.  Signed targets (including
+Clang 23 and later assign the native uint64 decimal scalar controller a cost
+above their ordinary caller-inline threshold after the SSE parser is
+instantiated. Keep only the library-owned terminal view spelling at the public
+scalar boundary: the named proxy still enters scan_single_impl, so cursor
+validation and parse errors have one implementation. Signed targets (including
 the historical terminal '-' rule), padded views, custom sources, status CPOs,
 mutex streams, and multi-target packs remain on the general dispatcher.
 */
@@ -772,7 +780,7 @@ scan(::fast_io::basic_ibuffer_view<char_type> &in, T &value) FAST_IO_HERBCEPTION
 
 /** @brief Scans each field in order. Exhaustion before the next required field raises end_of_file. */
 template <typename input, typename... Args>
-	requires (!::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() && (!::fast_io::async::annotated_operand<Args> && ...))
+	requires(!::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() && (!::fast_io::async::annotated_operand<Args> && ...))
 inline constexpr void scan(input &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// Normalization observes the named input as an lvalue, including when the
@@ -802,7 +810,7 @@ static_assert(device_error, "freestanding environment must provide IO device");
 	}
 }
 
-#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) &&                  \
 	(__clang_major__ >= 24 || (__clang_major__ == 22 && !defined(__cpp_exceptions))) && \
 	!defined(__HERBCEPTIONS__) && !defined(__arm64ec__) && !defined(_ARM64EC)
 /** @brief Inlines the resident unsigned transaction for this specialization of the public scanner. */

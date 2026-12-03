@@ -408,9 +408,9 @@ template <::std::integral char_type, scalar_flags flags, typename T>
 		::std::is_integral_v<T> || ::std::is_floating_point_v<T> ||
 		::std::same_as<T, ::std::nullptr_t>)
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_status_transparent_leaf(
-	::fast_io::io_reserve_type_t<
-		char_type, scalar_manip_t<flags, T>>) noexcept
+	print_semantic_optional_scatter_status_transparent_leaf(
+		::fast_io::io_reserve_type_t<
+			char_type, scalar_manip_t<flags, T>>) noexcept
 {
 	// A scalar_manip_t with a fundamental payload has no user-associated namespace. Its reserve CPO is selected from
 	// fast_io and consumes the same named value whether adjacent optional scatters were flattened or compacted.
@@ -903,7 +903,7 @@ struct float_alias_type_traits<long double>
 	   the historical unknown-long-double default would narrow both components
 	   to binary64 before the floating unit can apply its explicit bridge. */
 	using alias_type = ::std::conditional_t<long_double_alias_is_ibm_double_double,
-		long double, ordinary_alias_type>;
+											long double, ordinary_alias_type>;
 };
 
 #if (defined(__SIZEOF_FLOAT16__) || defined(__FLOAT16__)) && defined(__STDCPP_FLOAT16_T__)
@@ -935,8 +935,8 @@ inline constexpr bool native_floating_requires_integer_capture{
 template <typename T>
 using floating_scalar_representation_t =
 	::std::conditional_t<sizeof(T) == sizeof(::std::uint_least16_t), ::std::uint_least16_t,
-		::std::conditional_t<sizeof(T) == sizeof(::std::uint_least32_t), ::std::uint_least32_t,
-			::std::uint_least64_t>>;
+						 ::std::conditional_t<sizeof(T) == sizeof(::std::uint_least32_t), ::std::uint_least32_t,
+											  ::std::uint_least64_t>>;
 
 inline constexpr ::fast_io::manipulators::scalar_flags
 compute_bool_scalar_flags_cache(::fast_io::manipulators::scalar_flags flags) noexcept
@@ -3116,7 +3116,7 @@ inline constexpr auto comma_decimal_get(scalar_type &value) noexcept
 									  false, true, manipulators::floating_format::decimal>,
 								  floating_precision::significant, rounding_policy>,
 							  allow_leading_plus>,
-					  scalar_type &>{value};
+						  scalar_type &>{value};
 }
 
 /// @brief Scans comma-radix optional-exponent decimal input with an explicit precision grid.
@@ -3188,7 +3188,7 @@ inline constexpr auto comma_fixed_get(scalar_type &value) noexcept
 									  false, true, manipulators::floating_format::fixed>,
 								  floating_precision::fractional, rounding_policy>,
 							  allow_leading_plus>,
-					  scalar_type &>{value};
+						  scalar_type &>{value};
 }
 
 /// @brief Scans comma-radix fixed syntax using an explicit precision grid.
@@ -3259,7 +3259,7 @@ inline constexpr auto comma_scientific_get(scalar_type &value) noexcept
 									  false, true, manipulators::floating_format::scientific>,
 								  floating_precision::fractional, rounding_policy>,
 							  allow_leading_plus>,
-					  scalar_type &>{value};
+						  scalar_type &>{value};
 }
 
 /// @brief Scans comma-radix mandatory-exponent syntax with an explicit precision grid.
@@ -3421,17 +3421,294 @@ inline char_type *print_reserve_hexadecimal_16_ssse3(char_type *first, T value) 
 	return first + 16u;
 }
 
+/*
+Formal Proof — Left-Aligned Branchless Power-of-Two SIMD Emission (Theorem I2)
+==============================================================================
+Let b = 2^s (s = 4 for base 16, s = 1 for base 2) and u in [0, 2^W).  For u* = u | 1,
+z = countl_zero(u*) in [0, W - 1] gives the exact leading zero digit count
+q = floor(z / s) in [0, W/s - 1] and exact output digit length L = W/s - q in [1, W/s]
+(at u = 0, u* = 1 yields q = W/s - 1 and L = 1).  Left-aligning u by q * s = z & ~(s - 1)
+bits places the L significant radix-2^s digits into the most significant L digit slots
+of the W-bit word and zeroes the remaining q trailing slots:
+  - For base 16 (s = 4): one SSSE3 pshufb nibble unpack writes W/4 ASCII digits into
+	first[0 .. W/4 - 1], all within cal_max_int_size<T, 16>() == W/4, and returns first + L.
+  - For base 2 (s = 1): byte-swapping u << z places bit (63 - i) into byte (i / 8),
+	bit (7 - (i % 8)).  Broadcasting each byte across 8 lanes via pshufb and comparing
+	(v & bit_mask) == bit_mask produces signed lane mask m in {0, -1}, whence '0' - m
+	yields '0' or '1' across all W lanes in 2 (AVX2) or 4 (SSSE3) vector stores within
+	cal_max_int_size<T, 2>() == W, returning first + L with zero data-dependent branches.
+Enabled exclusively when `allow_reserve_slack` certifies a full reserve buffer.
+*/
+template <bool uppercase, ::std::integral char_type, my_unsigned_integral T>
+	requires((sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u) &&
+			 sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+FAST_IO_GNU_ALWAYS_INLINE inline char_type *print_reserve_hexadecimal_branchless_ssse3(char_type *first, T value) noexcept
+{
+	using v16qi [[__gnu__::__vector_size__(16)]] = char;
+	using v8hi [[__gnu__::__vector_size__(16)]] = short;
+	using v2du [[__gnu__::__vector_size__(16)]] = unsigned long long;
+	constexpr char alpha_a{uppercase ? 65 : 97};
+	constexpr v16qi digit_lookup{48, 49, 50, 51, 52, 53, 54, 55,
+								 56, 57, alpha_a, static_cast<char>(alpha_a + 1),
+								 static_cast<char>(alpha_a + 2), static_cast<char>(alpha_a + 3),
+								 static_cast<char>(alpha_a + 4), static_cast<char>(alpha_a + 5)};
+	constexpr v16qi high_nibble_mask{15, 0, 15, 0, 15, 0, 15, 0,
+									 15, 0, 15, 0, 15, 0, 15, 0};
+	constexpr v16qi low_nibble_mask{0, 15, 0, 15, 0, 15, 0, 15,
+									0, 15, 0, 15, 0, 15, 0, 15};
+	if constexpr (sizeof(T) == 8u)
+	{
+		unsigned const shift_bits{static_cast<unsigned>(::std::countl_zero(
+									  static_cast<::std::uint_least64_t>(value) | UINT64_C(1))) &
+								  60u};
+		::std::uint_least64_t const aligned{static_cast<::std::uint_least64_t>(value) << shift_bits};
+		print_reserve_hexadecimal_16_ssse3<uppercase>(first, aligned);
+		return first + (16u - (shift_bits >> 2u));
+	}
+	else if constexpr (sizeof(T) == 4u)
+	{
+		unsigned const shift_bits{static_cast<unsigned>(::std::countl_zero(
+									  static_cast<::std::uint_least32_t>(value) | 1u)) &
+								  28u};
+		::std::uint_least32_t const aligned{static_cast<::std::uint_least32_t>(value) << shift_bits};
+		constexpr v16qi dup32{3, 3, 2, 2, 1, 1, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1};
+		v2du const source{static_cast<unsigned long long>(aligned), 0u};
+		auto const duplicated{__builtin_ia32_pshufb128(__builtin_bit_cast(v16qi, source), dup32)};
+		auto const shifted{__builtin_bit_cast(
+			v16qi, __builtin_ia32_psrlwi128(__builtin_bit_cast(v8hi, duplicated), 4))};
+		auto const nibbles{(shifted & high_nibble_mask) | (duplicated & low_nibble_mask)};
+		auto const digits{__builtin_ia32_pshufb128(digit_lookup, nibbles)};
+		__builtin_memcpy(first, __builtin_addressof(digits), 8u);
+		return first + (8u - (shift_bits >> 2u));
+	}
+	else
+	{
+		unsigned const clz32{static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least32_t>(static_cast<::std::uint_least16_t>(value)) | 1u))};
+		unsigned const shift_bits{(clz32 - 16u) & 12u};
+		::std::uint_least32_t const aligned{static_cast<::std::uint_least32_t>(value) << shift_bits};
+		constexpr v16qi dup16{1, 1, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+		v2du const source{static_cast<unsigned long long>(aligned), 0u};
+		auto const duplicated{__builtin_ia32_pshufb128(__builtin_bit_cast(v16qi, source), dup16)};
+		auto const shifted{__builtin_bit_cast(
+			v16qi, __builtin_ia32_psrlwi128(__builtin_bit_cast(v8hi, duplicated), 4))};
+		auto const nibbles{(shifted & high_nibble_mask) | (duplicated & low_nibble_mask)};
+		auto const digits{__builtin_ia32_pshufb128(digit_lookup, nibbles)};
+		__builtin_memcpy(first, __builtin_addressof(digits), 4u);
+		return first + (4u - (shift_bits >> 2u));
+	}
+}
+
+template <::std::integral char_type, my_unsigned_integral T>
+	requires((sizeof(T) == 4u || sizeof(T) == 8u) &&
+			 sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+FAST_IO_GNU_ALWAYS_INLINE inline char_type *print_reserve_binary_branchless_ssse3(char_type *first, T value) noexcept
+{
+	using v16qi [[__gnu__::__vector_size__(16)]] = char;
+	using v16qu [[__gnu__::__vector_size__(16)]] = unsigned char;
+	using v2du [[__gnu__::__vector_size__(16)]] = unsigned long long;
+	constexpr v16qu bit_select{128u, 64u, 32u, 16u, 8u, 4u, 2u, 1u,
+							   128u, 64u, 32u, 16u, 8u, 4u, 2u, 1u};
+	constexpr v16qu ascii_zero{48u, 48u, 48u, 48u, 48u, 48u, 48u, 48u,
+							   48u, 48u, 48u, 48u, 48u, 48u, 48u, 48u};
+	auto emit16 = [&](char_type *dst, v16qi src, v16qi shuf) noexcept {
+		auto const bcast{__builtin_bit_cast(v16qu, __builtin_ia32_pshufb128(src, shuf))};
+		auto const masked{(bcast & bit_select) == bit_select};
+		auto const out{ascii_zero - __builtin_bit_cast(v16qu, masked)};
+		__builtin_memcpy(dst, __builtin_addressof(out), 16u);
+	};
+	if constexpr (sizeof(T) == 8u)
+	{
+		unsigned const clz{static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least64_t>(value) | UINT64_C(1)))};
+		::std::uint_least64_t const be{::fast_io::byte_swap(static_cast<::std::uint_least64_t>(value) << clz)};
+		v16qi const src{__builtin_bit_cast(v16qi, v2du{be, 0u})};
+		emit16(first, src, v16qi{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1});
+		emit16(first + 16u, src, v16qi{2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3});
+		emit16(first + 32u, src, v16qi{4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5});
+		emit16(first + 48u, src, v16qi{6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7});
+		return first + (64u - clz);
+	}
+	else
+	{
+		unsigned const clz{static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least32_t>(value) | 1u))};
+		::std::uint_least32_t const be{::fast_io::byte_swap(static_cast<::std::uint_least32_t>(value) << clz)};
+		v16qi const src{__builtin_bit_cast(v16qi, v2du{be, 0u})};
+		emit16(first, src, v16qi{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1});
+		emit16(first + 16u, src, v16qi{2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3});
+		return first + (32u - clz);
+	}
+}
+
+#endif
+
+#if (defined(__clang__) || defined(__GNUC__)) &&                                      \
+	(defined(__ARM_NEON) || defined(__loongarch_sx) || defined(__VSX__) ||            \
+	 defined(__VEC__) || (defined(__riscv_vector) && defined(__riscv_v_intrinsic)) || \
+	 ((defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__)) && !defined(__SSSE3__)))
+/*
+Endian-neutral portable GNU-vector left-aligned hexadecimal and binary emitters
+for non-SSSE3 SIMD ISAs (ARM NEON/SVE, LoongArch LSX/LASX, Power VSX, s390x
+ZVector, RISC-V RVV, and baseline SSE2, on both little-endian and big-endian
+targets). Storing the big-endian representation of `value << shift` into bytes
+0..7 of `v16qu` maps lane `k` identically to byte `k` in memory regardless of
+host byte order; byte-wise unsigned shift/mask plus `zip1`/`punpcklbw`
+interleaving then expands nibbles or bits in O(1) without branches.
+*/
+template <bool uppercase, ::std::integral char_type, my_unsigned_integral T>
+	requires((sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u) &&
+			 sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+FAST_IO_GNU_ALWAYS_INLINE inline char_type *print_reserve_hexadecimal_branchless_vec128(char_type *first, T value) noexcept
+{
+	using v16qu [[__gnu__::__vector_size__(16)]] = unsigned char;
+	constexpr unsigned type_bits{static_cast<unsigned>(sizeof(T) * 8u)};
+	unsigned shift_bits{};
+	::std::uint_least64_t raw64{};
+	if constexpr (sizeof(T) == 8u)
+	{
+		shift_bits = static_cast<unsigned>(::std::countl_zero(
+						 static_cast<::std::uint_least64_t>(value) | UINT64_C(1))) &
+					 60u;
+		raw64 = static_cast<::std::uint_least64_t>(value) << shift_bits;
+	}
+	else if constexpr (sizeof(T) == 4u)
+	{
+		shift_bits = static_cast<unsigned>(::std::countl_zero(
+						 static_cast<::std::uint_least32_t>(value) | 1u)) &
+					 28u;
+		raw64 = static_cast<::std::uint_least64_t>(static_cast<::std::uint_least32_t>(value) << shift_bits) << 32u;
+	}
+	else
+	{
+		unsigned const clz32{static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least32_t>(static_cast<::std::uint_least16_t>(value)) | 1u))};
+		shift_bits = (clz32 - 16u) & 12u;
+		raw64 = static_cast<::std::uint_least64_t>(static_cast<::std::uint_least32_t>(value) << shift_bits) << 48u;
+	}
+	if constexpr (::std::endian::native == ::std::endian::little)
+	{
+		raw64 = ::fast_io::byte_swap(raw64);
+	}
+	else if constexpr (::std::endian::native != ::std::endian::big)
+	{
+		unsigned char be_bytes[8]{
+			static_cast<unsigned char>(raw64 >> 56u), static_cast<unsigned char>(raw64 >> 48u),
+			static_cast<unsigned char>(raw64 >> 40u), static_cast<unsigned char>(raw64 >> 32u),
+			static_cast<unsigned char>(raw64 >> 24u), static_cast<unsigned char>(raw64 >> 16u),
+			static_cast<unsigned char>(raw64 >> 8u), static_cast<unsigned char>(raw64)};
+		__builtin_memcpy(__builtin_addressof(raw64), be_bytes, 8u);
+	}
+	v16qu src{};
+	__builtin_memcpy(__builtin_addressof(src), __builtin_addressof(raw64), 8u);
+	v16qu const hi{src >> 4u};
+	v16qu const lo{src & static_cast<unsigned char>(15u)};
+#if defined(__clang__) || __GNUC__ >= 12
+	v16qu const nibbles{__builtin_shufflevector(hi, lo, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23)};
+#else
+	v16qu const nibbles{__builtin_shuffle(hi, lo, v16qu{0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23})};
+#endif
+	constexpr unsigned char alpha_delta{uppercase ? 7u : 39u};
+	auto const ge10{__builtin_bit_cast(v16qu, nibbles > static_cast<unsigned char>(9u))};
+	v16qu const digits{(nibbles + static_cast<unsigned char>(48u)) + (ge10 & alpha_delta)};
+	__builtin_memcpy(first, __builtin_addressof(digits), sizeof(T) * 2u);
+	return first + ((type_bits >> 2u) - (shift_bits >> 2u));
+}
+
+template <::std::integral char_type, my_unsigned_integral T>
+	requires((sizeof(T) == 4u || sizeof(T) == 8u) &&
+			 sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+FAST_IO_GNU_ALWAYS_INLINE inline char_type *print_reserve_binary_branchless_vec128(char_type *first, T value) noexcept
+{
+	using v16qu [[__gnu__::__vector_size__(16)]] = unsigned char;
+	constexpr v16qu bit_select{128u, 64u, 32u, 16u, 8u, 4u, 2u, 1u,
+							   128u, 64u, 32u, 16u, 8u, 4u, 2u, 1u};
+	constexpr v16qu ascii_zero{48u, 48u, 48u, 48u, 48u, 48u, 48u, 48u,
+							   48u, 48u, 48u, 48u, 48u, 48u, 48u, 48u};
+	unsigned clz{};
+	::std::uint_least64_t raw64{};
+	if constexpr (sizeof(T) == 8u)
+	{
+		clz = static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least64_t>(value) | UINT64_C(1)));
+		raw64 = static_cast<::std::uint_least64_t>(value) << clz;
+	}
+	else
+	{
+		clz = static_cast<unsigned>(::std::countl_zero(
+			static_cast<::std::uint_least32_t>(value) | 1u));
+		raw64 = static_cast<::std::uint_least64_t>(static_cast<::std::uint_least32_t>(value) << clz) << 32u;
+	}
+	if constexpr (::std::endian::native == ::std::endian::little)
+	{
+		raw64 = ::fast_io::byte_swap(raw64);
+	}
+	else if constexpr (::std::endian::native != ::std::endian::big)
+	{
+		unsigned char be_bytes[8]{
+			static_cast<unsigned char>(raw64 >> 56u), static_cast<unsigned char>(raw64 >> 48u),
+			static_cast<unsigned char>(raw64 >> 40u), static_cast<unsigned char>(raw64 >> 32u),
+			static_cast<unsigned char>(raw64 >> 24u), static_cast<unsigned char>(raw64 >> 16u),
+			static_cast<unsigned char>(raw64 >> 8u), static_cast<unsigned char>(raw64)};
+		__builtin_memcpy(__builtin_addressof(raw64), be_bytes, 8u);
+	}
+	v16qu src{};
+	__builtin_memcpy(__builtin_addressof(src), __builtin_addressof(raw64), 8u);
+	auto emit_pair = [&](char_type *dst, v16qu bcast) noexcept {
+		auto const masked{(bcast & bit_select) == bit_select};
+		v16qu const out{ascii_zero - __builtin_bit_cast(v16qu, masked)};
+		__builtin_memcpy(dst, __builtin_addressof(out), 16u);
+	};
+#if defined(__clang__) || __GNUC__ >= 12
+	emit_pair(first, __builtin_shufflevector(src, src, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1));
+	emit_pair(first + 16u, __builtin_shufflevector(src, src, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3));
+	if constexpr (sizeof(T) == 8u)
+	{
+		emit_pair(first + 32u, __builtin_shufflevector(src, src, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5));
+		emit_pair(first + 48u, __builtin_shufflevector(src, src, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7));
+	}
+#else
+	emit_pair(first, __builtin_shuffle(src, v16qu{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1}));
+	emit_pair(first + 16u, __builtin_shuffle(src, v16qu{2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
+	if constexpr (sizeof(T) == 8u)
+	{
+		emit_pair(first + 32u, __builtin_shuffle(src, v16qu{4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5}));
+		emit_pair(first + 48u, __builtin_shuffle(src, v16qu{6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7}));
+	}
+#endif
+	return first + ((sizeof(T) * 8u) - clz);
+}
 #endif
 
 
 template <::std::size_t base, bool uppercase = false, ::std::integral char_type,
-		  typename result_type = char_type *, my_unsigned_integral T>
+		  typename result_type = char_type *, bool allow_reserve_slack = false, my_unsigned_integral T>
 	requires(base == 2u || base == 4u || base == 8u || base == 16u || base == 32u)
 #if defined(__aarch64__) || defined(_M_ARM64)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T value) noexcept
+	inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T value) noexcept
 {
+#if (defined(__clang__) || defined(__GNUC__)) &&                                      \
+	(defined(__ARM_NEON) || defined(__loongarch_sx) || defined(__VSX__) ||            \
+	 defined(__VEC__) || (defined(__riscv_vector) && defined(__riscv_v_intrinsic)) || \
+	 ((defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__)) && !defined(__SSSE3__)))
+	if constexpr (allow_reserve_slack && ::std::same_as<result_type, char_type *> &&
+				  sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			if constexpr (base == 16u && (sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u))
+			{
+				return ::fast_io::details::print_reserve_hexadecimal_branchless_vec128<uppercase>(first, value);
+			}
+			else if constexpr (base == 2u && (sizeof(T) == 4u || sizeof(T) == 8u))
+			{
+				return ::fast_io::details::print_reserve_binary_branchless_vec128(first, value);
+			}
+		}
+	}
+#endif
 	/*
 	AArch64 uses bounded table compositions for common short binary, octal, and
 	hexadecimal ranges.  Each range check proves the leading width; every table
@@ -3782,6 +4059,21 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 	!defined(_M_ARM64EC) && defined(__SSSE3__) &&                        \
 	FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) &&                     \
 	FAST_IO_HAS_BUILTIN(__builtin_ia32_psrlwi128)
+	if constexpr (allow_reserve_slack && ::std::same_as<result_type, char_type *> &&
+				  sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			if constexpr (base == 16u && (sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u))
+			{
+				return ::fast_io::details::print_reserve_hexadecimal_branchless_ssse3<uppercase>(first, value);
+			}
+			else if constexpr (base == 2u && (sizeof(T) == 4u || sizeof(T) == 8u))
+			{
+				return ::fast_io::details::print_reserve_binary_branchless_ssse3(first, value);
+			}
+		}
+	}
 	if constexpr (base == 16u && sizeof(T) == sizeof(::std::uint_least64_t) &&
 				  sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
 	{
@@ -3818,6 +4110,21 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 	::std::size_t const length{(bit_length - 1u) / bits_per_digit + 1u};
 	char_type *const last{first + length};
 	char_type *iter{last};
+	auto const assume_iter_gt{[first](char_type *p, ::std::size_t need) constexpr noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+		if (!::std::is_constant_evaluated())
+		{
+			if (p < first || static_cast<::std::size_t>(p - first) <= need)
+			{
+				__builtin_unreachable();
+			}
+		}
+#else
+		(void)first;
+		(void)p;
+		(void)need;
+#endif
+	}};
 	if constexpr (base == 2u)
 	{
 		constexpr ::std::size_t digits_per_iteration{8u};
@@ -3840,6 +4147,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 #endif
 			while (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 4u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 4u);
 				::std::size_t const index0{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const index1{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -3859,6 +4167,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 2u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 2u);
 				::std::size_t const low_index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const high_index{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -3873,6 +4182,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << bits_per_iteration))
 			{
+				assume_iter_gt(iter, digits_per_iteration);
 				::std::size_t const index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				value >>= bits_per_iteration;
 				iter -= digits_per_iteration;
@@ -3884,6 +4194,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 			constexpr ::std::size_t tail_digits{4u};
 			constexpr T tail_mask{static_cast<T>(15u)};
 			constexpr auto const *tail_table{power_of_two_digits_table<char_type, base, tail_digits>.data()};
+			assume_iter_gt(iter, tail_digits);
 			::std::size_t const index{static_cast<::std::size_t>(value & tail_mask) * tail_digits};
 			value >>= 4u;
 			iter -= tail_digits;
@@ -3905,6 +4216,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 4u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 4u);
 				::std::size_t const index0{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const index1{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -3927,6 +4239,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 2u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 2u);
 				::std::size_t const low_index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const high_index{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -3941,6 +4254,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << bits_per_iteration))
 			{
+				assume_iter_gt(iter, digits_per_iteration);
 				::std::size_t const index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				value >>= bits_per_iteration;
 				iter -= digits_per_iteration;
@@ -3952,6 +4266,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 			constexpr ::std::size_t tail_digits{2u};
 			constexpr T tail_mask{static_cast<T>(15u)};
 			constexpr auto const *tail_table{power_of_two_digits_table<char_type, base, tail_digits>.data()};
+			assume_iter_gt(iter, tail_digits);
 			::std::size_t const index{static_cast<::std::size_t>(value & tail_mask) * tail_digits};
 			value >>= 4u;
 			iter -= tail_digits;
@@ -3984,6 +4299,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 #endif
 			while (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 4u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 4u);
 				::std::size_t const index0{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const index1{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -4006,6 +4322,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 2u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 2u);
 				::std::size_t const low_index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const high_index{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -4020,6 +4337,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << bits_per_iteration))
 			{
+				assume_iter_gt(iter, digits_per_iteration);
 				::std::size_t const index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				value >>= bits_per_iteration;
 				iter -= digits_per_iteration;
@@ -4033,6 +4351,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 				constexpr ::std::size_t tail_digits{3u};
 				constexpr T tail_mask{static_cast<T>(511u)};
 				constexpr auto const *tail_table{power_of_two_digits_table<char_type, base, tail_digits>.data()};
+				assume_iter_gt(iter, tail_digits);
 				::std::size_t const index{static_cast<::std::size_t>(value & tail_mask) * tail_digits};
 				value >>= 9u;
 				iter -= tail_digits;
@@ -4056,6 +4375,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 4u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 4u);
 				::std::size_t const index0{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const index1{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -4078,6 +4398,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 		{
 			if (value >= static_cast<T>(static_cast<T>(1u) << (bits_per_iteration * 2u)))
 			{
+				assume_iter_gt(iter, digits_per_iteration * 2u);
 				::std::size_t const low_index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				::std::size_t const high_index{
 					static_cast<::std::size_t>((value >> bits_per_iteration) & mask) * digits_per_iteration};
@@ -4108,6 +4429,7 @@ inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T
 			*/
 			if (value >= static_cast<T>(static_cast<T>(1u) << bits_per_iteration))
 			{
+				assume_iter_gt(iter, digits_per_iteration);
 				::std::size_t const index{static_cast<::std::size_t>(value & mask) * digits_per_iteration};
 				value >>= bits_per_iteration;
 				iter -= digits_per_iteration;
@@ -4156,8 +4478,8 @@ inline constexpr char_type *print_reserve_show_base_impl(char_type *iter)
 {
 	static_assert(2 <= base && base <= 36);
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>) &&
-		(base == 2u || base == 3u || base == 16u || (base == 8u && oct_c2y)))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>) &&
+				  (base == 2u || base == 3u || base == 16u || (base == 8u && oct_c2y)))
 	{
 		*iter = ::fast_io::char_literal_v<u8'0', char_type>;
 		++iter;
@@ -4505,13 +4827,75 @@ inline constexpr void print_reserve_integral_main_impl(char_type *iter, T t, ::s
 		else
 		{
 			constexpr auto tb{::fast_io::details::digits_table<char_type, base, uppercase>};
-			constexpr T pw{static_cast<T>(base * base)};
+			/*
+			Formal Proof — Generalized Radix-b JEAIII 6-Digit Fixed-Point Chunking (Theorem I3)
+			==================================================================================
+			For every radix b in [3, 36] and every 6-digit chunk x = d0*b^4 + d1*b^2 + d2 in [0, b^6)
+			with digit-pairs d0, d1, d2 in [0, b^2 - 1]:
+			Let K_b = floor(2^52 / b^4) + 1 and M = 2^52 - 1.  Write K_b * b^4 = 2^52 + R_b with
+			1 <= R_b <= b^4.  Since b <= 36 implies b^10 <= 36^10 = 3,656,158,440,062,976 < 2^52 =
+			4,503,599,627,370,496, every chunk x < b^6 satisfies:
+			  (1) K_b * x < (2^52 / b^4 + 1) * b^6 = 2^52 * b^2 + b^6 < 2^62.4 < 2^64 (no u64 overflow);
+			  (2) T0 = K_b * x = d0 * 2^52 + (d0 * R_b + K_b * (d1*b^2 + d2)), where the residual is at
+				  most 2^52 + (b^6 - b^4 + R_b - K_b) < 2^52 because b^6 < K_b; hence d0 = T0 >> 52;
+			  (3) F0 = T0 & M < 2^52 => T1 = F0 * b^2 < 2^63, and T1 = d1 * 2^52 + (d1*R_b + b^2*d0*R_b +
+				  b^2*K_b*d2) with residual <= 2^52 + b^4*R_b - b^2*K_b < 2^52; hence d1 = T1 >> 52;
+			  (4) F1 = T1 & M => T2 = F1 * b^2 = d2 * 2^52 + R_b * x, with 0 <= R_b * x < b^10 < 2^52;
+				  hence d2 = T2 >> 52.
+			This extracts three base-b digit pairs with three dependent multiplications and zero divisions.
+			*/
+			if constexpr (3u <= base && base <= 36u && sizeof(T) <= sizeof(::std::uint_least64_t) &&
+						  sizeof(::std::size_t) >= 4u &&
+						  ::std::numeric_limits<::std::uint_least64_t>::digits == 64)
+			{
+				constexpr ::std::uint_least64_t b2{static_cast<::std::uint_least64_t>(base * base)};
+				constexpr ::std::uint_least64_t b4{b2 * b2};
+				constexpr ::std::uint_least64_t b6{b4 * b2};
+				constexpr ::std::uint_least64_t k52{(UINT64_C(1) << 52u) / b4 + 1u};
+				constexpr ::std::uint_least64_t mask52{(UINT64_C(1) << 52u) - 1u};
+				while (len >= 6u)
+				{
+					::std::uint_least64_t chunk;
+					if constexpr (b6 <= static_cast<::std::uint_least64_t>(static_cast<T>(-1)))
+					{
+						chunk = static_cast<::std::uint_least64_t>(t % static_cast<T>(b6));
+						t /= static_cast<T>(b6);
+					}
+					else
+					{
+						chunk = static_cast<::std::uint_least64_t>(t);
+						t = 0u;
+					}
+					len -= 6u;
+					iter -= 6;
+					::std::uint_least64_t const t0{k52 * chunk};
+					::std::size_t const d0{static_cast<::std::size_t>(t0 >> 52u)};
+					::std::uint_least64_t const t1{(t0 & mask52) * b2};
+					::std::size_t const d1{static_cast<::std::size_t>(t1 >> 52u)};
+					::std::size_t const d2{static_cast<::std::size_t>(((t1 & mask52) * b2) >> 52u)};
+					non_overlapped_copy_n(tb + (d0 << 1u), 2u, iter);
+					non_overlapped_copy_n(tb + (d1 << 1u), 2u, iter + 2);
+					non_overlapped_copy_n(tb + (d2 << 1u), 2u, iter + 4);
+				}
+			}
+			constexpr ::std::uint_least64_t b2_tail{
+				static_cast<::std::uint_least64_t>(base) * static_cast<::std::uint_least64_t>(base)};
 			::std::size_t const len2{len >> static_cast<::std::size_t>(1u)};
 			for (::std::size_t i{}; i != len2; ++i)
 			{
-				auto const rem{t % pw};
-				t /= pw;
-				non_overlapped_copy_n(tb + (rem << 1), 2, iter -= 2);
+				::std::size_t rem;
+				if constexpr (sizeof(T) >= 8u || b2_tail <= static_cast<::std::uint_least64_t>(static_cast<T>(-1)))
+				{
+					constexpr T pw{static_cast<T>(base * base)};
+					rem = static_cast<::std::size_t>(t % pw);
+					t /= pw;
+				}
+				else
+				{
+					rem = static_cast<::std::size_t>(t);
+					t = 0u;
+				}
+				non_overlapped_copy_n(tb + (rem << 1u), 2u, iter -= 2);
 			}
 			if ((len & 1))
 			{
@@ -4528,12 +4912,13 @@ inline constexpr void print_reserve_integral_main_impl(char_type *iter, T t, ::s
 	}
 }
 
-template <bool full, ::std::size_t base, bool uppercase, ::std::integral char_type, my_unsigned_integral T>
+template <bool full, ::std::size_t base, bool uppercase, bool allow_reserve_slack = false,
+		  ::std::integral char_type, my_unsigned_integral T>
 inline constexpr char_type *print_reserve_integral_withfull_main_impl(char_type *first, T u)
 {
 	if constexpr (base <= 10 && uppercase)
 	{
-		return print_reserve_integral_withfull_main_impl<full, base, false>(first, u); // prevent duplications
+		return print_reserve_integral_withfull_main_impl<full, base, false, allow_reserve_slack>(first, u); // prevent duplications
 	}
 	else
 	{
@@ -4552,10 +4937,70 @@ inline constexpr char_type *print_reserve_integral_withfull_main_impl(char_type 
 		}
 		else
 		{
+			if constexpr (::std::numeric_limits<unsigned>::digits <= 16 && sizeof(T) > sizeof(unsigned))
+			{
+				if (!::std::is_constant_evaluated())
+				{
+					// Pure 16-bit byte-chunked radix division (`35 * 256 + 255 == 9215 < 2^15`) for 16-bit
+					// little-, big-, and PDP middle-endian targets without `mulsi3`/`muldi3`/`DImode` helpers.
+					constexpr unsigned b16{static_cast<unsigned>(base)};
+					constexpr unsigned nwords{static_cast<unsigned>(sizeof(T) / sizeof(unsigned))};
+					unsigned raw[nwords]{};
+					__builtin_memcpy(raw, __builtin_addressof(u), sizeof(T));
+					unsigned be[nwords]{};
+					for (unsigned k{}; k != nwords; ++k)
+					{
+						be[k] = (::std::endian::native != ::std::endian::little) ? raw[k] : raw[nwords - 1u - k];
+					}
+					unsigned top{};
+					while (top != nwords && be[top] == 0u)
+					{
+						++top;
+					}
+					if (top == nwords)
+					{
+						*first = char_literal_v<u8'0', char_type>;
+						return first + 1;
+					}
+					constexpr ::std::size_t buf_cap{sizeof(T) * 8u};
+					char_type tmp[buf_cap];
+					char_type *p{tmp + buf_cap};
+					while (top != nwords)
+					{
+						unsigned rem{};
+						for (unsigned k{top}; k != nwords; ++k)
+						{
+							unsigned const wk{be[k]};
+							unsigned const cur0{static_cast<unsigned>((rem << 8u) | (wk >> 8u))};
+							unsigned const q_hi{static_cast<unsigned>(cur0 / b16)};
+							rem = static_cast<unsigned>(cur0 % b16);
+							unsigned const cur1{static_cast<unsigned>((rem << 8u) | (wk & 0xffu))};
+							unsigned const q_lo{static_cast<unsigned>(cur1 / b16)};
+							rem = static_cast<unsigned>(cur1 % b16);
+							be[k] = static_cast<unsigned>((q_hi << 8u) | q_lo);
+						}
+						if (be[top] == 0u)
+						{
+							++top;
+						}
+						if constexpr (base <= 10u)
+						{
+							*--p = ::fast_io::char_literal_add<char_type>(rem);
+						}
+						else
+						{
+							constexpr auto tb{::fast_io::details::digits_table<char_type, base, uppercase>};
+							*--p = static_cast<char_type>(tb[(rem << 1u) + 1u]);
+						}
+					}
+					::std::size_t const len{static_cast<::std::size_t>((tmp + buf_cap) - p)};
+					return non_overlapped_copy_n(p, len, first);
+				}
+			}
 			if constexpr ((base == 2u || base == 4u || base == 8u || base == 16u || base == 32u) &&
 						  !need_seperate_print<T>)
 			{
-				return print_reserve_power_of_two_main<base, uppercase>(first, u);
+				return print_reserve_power_of_two_main<base, uppercase, char_type, char_type *, allow_reserve_slack>(first, u);
 			}
 			else if constexpr (base == 10 && (::std::numeric_limits<::std::uint_least32_t>::digits == 32u))
 			{
@@ -4679,20 +5124,33 @@ inline constexpr char_type *print_reserve_integral_define(char_type *first, int_
 			{
 				if constexpr (::fast_io::details::my_signed_integral<int_type>)
 				{
-					if (t < 0)
-					{
-						*first = char_literal_v<u8'-', char_type>;
-						++first;
-						constexpr unsigned_type zero{};
-						u = zero - u;
-					}
+					/*
+					Formal Proof — In-Bounds Branchless Sign Emission (Theorem I1):
+					Let L >= 1 be the total emitted length of `t`.  Every integer in every
+					radix b in [2, 36] emits at least one prefix/digit character starting
+					at the post-sign pointer `first' = first + [t < 0]`:
+					  - If t < 0: L >= 2, `first[0]` receives '-' and `first[1 .. L-1]`
+						receive the prefix and magnitude digits.
+					  - If t >= 0: L >= 1, `first[0]` tentatively receives '-', `first'`
+						equals `first`, and the subsequent prefix/digit writer unconditionally
+						overwrites `first[0]` with the leading character.
+					Thus only `first[0 .. L-1]` is ever touched (zero out-of-bounds slack),
+					while `u = (u ^ mask) - mask` computes |t| mod 2^W without signed overflow
+					or a data-dependent sign branch (~15-cycle mispredict eliminated on 50/50 signs).
+					*/
+					bool const negative{t < 0};
+					*first = char_literal_v<u8'-', char_type>;
+					first += static_cast<unsigned>(negative);
+					constexpr unsigned_type zero{};
+					unsigned_type const mask{static_cast<unsigned_type>(zero - static_cast<unsigned_type>(negative))};
+					u = static_cast<unsigned_type>((u ^ mask) - mask);
 				}
 			}
 			if constexpr (showbase && (base != 10))
 			{
 				first = print_reserve_show_base_impl<base, uppercase_showbase, oct_c2y>(first);
 			}
-			return print_reserve_integral_withfull_main_impl<full, base, uppercase>(first, u);
+			return print_reserve_integral_withfull_main_impl<full, base, uppercase, true>(first, u);
 		}
 	}
 }
@@ -5572,7 +6030,7 @@ inline constexpr char_type *print_reserve_define(
 	io_reserve_type_t<char_type, bool>, char_type *iter, bool value) noexcept
 {
 	*iter++ = value ? ::fast_io::char_literal_v<u8'1', char_type>
-				   : ::fast_io::char_literal_v<u8'0', char_type>;
+					: ::fast_io::char_literal_v<u8'0', char_type>;
 	return iter;
 }
 

@@ -100,29 +100,9 @@ pread_some_cold_impl(instmtype &insm, typename instmtype::input_char_type *first
 	{
 		return pread_some_underflow_define(insm, first, last, off);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype>)
-	{
-		::std::size_t const len{
-			::fast_io::details::input_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		auto status{scatter_pread_some_underflow_define(insm, __builtin_addressof(sc), 1, off)};
-		if (!status.position)
-		{
-			return ::fast_io::details::input_pointer_advance(
-				first, status.position_in_scatter);
-		}
-		return last;
-	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
 		pread_all_underflow_define(insm, first, last, off);
-		return last;
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype>)
-	{
-		basic_io_scatter_t<char_type> sc{
-			first, ::fast_io::details::input_pointer_range_size(first, last)};
-		scatter_pread_all_underflow_define(insm, __builtin_addressof(sc), 1, off);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
@@ -206,7 +186,8 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 		io_scatter_t sc{first, len};
 		auto const progress{::fast_io::scatter_status_one_size(
 			scatter_pread_some_bytes_underflow_define(
-				insm, __builtin_addressof(sc), 1, off), len)};
+				insm, __builtin_addressof(sc), 1, off),
+			len)};
 		return ::fast_io::details::input_pointer_advance(first, progress);
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
@@ -220,22 +201,6 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 		auto const result{::fast_io::details::pread_some_cold_impl(
 			insm, reinterpret_cast<char_type_ptr>(first), reinterpret_cast<char_type_ptr>(last), off)};
 		return reinterpret_cast<::std::byte *>(result);
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype>)
-	{
-		using char_type_ptr
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-			[[__gnu__::__may_alias__]]
-#endif
-			= char_type *;
-		::std::size_t const len{
-			::fast_io::details::input_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{reinterpret_cast<char_type_ptr>(first), len};
-		auto const progress{::fast_io::scatter_status_one_size(
-			scatter_pread_some_underflow_define(
-				insm, __builtin_addressof(sc), 1, off), len)};
-		return ::fast_io::details::input_pointer_advance(first, progress);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<instmtype>)
 	{
@@ -259,19 +224,6 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 			= char_type *;
 		pread_all_underflow_define(insm, reinterpret_cast<char_type_ptr>(first), reinterpret_cast<char_type_ptr>(last),
 								   off);
-		return last;
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype>)
-	{
-		using char_type_ptr
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-			[[__gnu__::__may_alias__]]
-#endif
-			= char_type *;
-		basic_io_scatter_t<char_type> sc{reinterpret_cast<char_type_ptr>(first),
-										 ::fast_io::details::input_pointer_range_size(first, last)};
-		scatter_pread_all_underflow_define(insm, __builtin_addressof(sc), 1, off);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
@@ -307,13 +259,6 @@ inline constexpr void pread_all_cold_impl(instmtype &insm, typename instmtype::i
 	{
 		pread_all_underflow_define(insm, first, last, off);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype>)
-	{
-		::std::size_t const len{
-			::fast_io::details::input_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		scatter_pread_all_underflow_define(insm, __builtin_addressof(sc), 1, off);
-	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
 		for (;;)
@@ -321,30 +266,6 @@ inline constexpr void pread_all_cold_impl(instmtype &insm, typename instmtype::i
 			auto nit{pread_some_underflow_define(insm, first, last, off)};
 			off = ::fast_io::fposoffadd_nonegative(
 				off, ::fast_io::details::input_pointer_distance(first, nit));
-			if (nit == last)
-			{
-				return;
-			}
-			if (nit == first)
-			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-			}
-			first = nit;
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype>)
-	{
-		for (;;)
-		{
-			::std::size_t const len{
-				::fast_io::details::input_pointer_range_size(first, last)};
-			basic_io_scatter_t<char_type> sc{first, len};
-			auto ret{scatter_pread_some_underflow_define(insm, __builtin_addressof(sc), 1, off)};
-			auto const progress{
-				::fast_io::scatter_status_one_size(ret, len)};
-			auto nit{
-				::fast_io::details::input_pointer_advance(first, progress)};
-			off = ::fast_io::fposoffadd_nonegative(off, progress);
 			if (nit == last)
 			{
 				return;
@@ -504,8 +425,8 @@ pread_some_impl(instmtype &insm, typename instmtype::input_char_type *first, typ
 				insm, first_bytes, reinterpret_cast<::std::byte *>(last), off)};
 			return ::fast_io::details::input_pointer_advance(
 				first, static_cast<::std::size_t>(
-					::fast_io::details::input_pointer_distance(
-						first_bytes, result)));
+						   ::fast_io::details::input_pointer_distance(
+							   first_bytes, result)));
 		}
 		return ::fast_io::details::pread_some_cold_impl(insm, first, last, off);
 	}

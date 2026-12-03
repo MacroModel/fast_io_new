@@ -252,8 +252,13 @@ namespace details
 {
 
 template <::std::integral char_type, typename T>
-inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(char_type const *first,
-															   char_type const *last, T &&t)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(char_type const *first,
+																				   char_type const *last, T &&t)
 {
 	using scanner_type = ::std::remove_cvref_t<T>;
 	// The tag is intentionally unqualified, but scanner overload resolution must see the normalized proxy's actual
@@ -298,12 +303,30 @@ inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(c
 	}
 	else if constexpr (::fast_io::contiguous_scannable<char_type, T>)
 	{
-		auto const result{scan_contiguous_define(io_reserve_type<char_type, scanner_type>, first, last, t)};
-		// Contiguous and context scanners have the same closed input interval. Checking both prevents capability order
-		// from deciding whether an escaped CPO iterator is accepted by this terminal-range API.
-		if (!::fast_io::details::scan_iterator_in_current_chunk(first, last, result.iter)) [[unlikely]]
+		if constexpr (::fast_io::terminal_prefix_context_scannable<char_type, T> &&
+					  ::fast_io::contiguous_scanner_result_in_range<char_type, T>)
 		{
-			return {first, ::fast_io::parse_code::invalid};
+			FAST_IO_IF_NOT_CONSTEVAL
+			{
+				if (first != last) [[likely]]
+				{
+					if (auto const *const next{scan_context_try_terminal_define(
+							io_reserve_type<char_type, scanner_type>, first, last, t)}) [[likely]]
+					{
+						return {next, ::fast_io::parse_code::ok};
+					}
+				}
+			}
+		}
+		auto const result{scan_contiguous_define(io_reserve_type<char_type, scanner_type>, first, last, t)};
+		if constexpr (!::fast_io::contiguous_scanner_result_in_range<char_type, T>)
+		{
+			// Contiguous and context scanners have the same closed input interval. Checking both prevents capability order
+			// from deciding whether an escaped CPO iterator is accepted by this terminal-range API.
+			if (!::fast_io::details::scan_iterator_in_current_chunk(first, last, result.iter)) [[unlikely]]
+			{
+				return {first, ::fast_io::parse_code::invalid};
+			}
 		}
 		return result;
 	}
@@ -360,35 +383,73 @@ inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(c
 	}
 }
 
+template <typename T>
+inline constexpr bool is_composite_semantic_scan_target_v = false;
+
+template <::std::integral char_type, typename T>
+inline constexpr bool composite_semantic_scan_target_admissible_v = false;
+
+template <::std::integral char_type, typename T>
+inline constexpr ::fast_io::parse_result<char_type const *>
+parse_by_scan_semantic_impl(char_type const *first, char_type const *last, T &&t);
+
 } // namespace details
 
 inline namespace io
 {
 
-/// @brief Parses one target from the caller's complete contiguous range and returns its cursor and parse code.
-/// @details Here the caller supplies the terminal boundary. Each invocation may provide a different range,
-///          so the pointer pair alone supplies no type-level upper bound. A successful result can leave a
-///          suffix at the returned cursor. A refillable stream separately carries parse state across windows.
-///          A conversion can additionally derive a static bound from the sources that produced its range.
+/// @brief Parses one target (or semantic scan target tree) from the caller's complete contiguous range.
+/// @details Formal semantics:
+///          - For a concrete leaf or non-semantic manipulator `t`, normalizes once via
+///            `io_scan_forward<char_type>(io_scan_alias(t))` and dispatches by capability priority
+///            `precise_reserve_scannable` -> `contiguous_scannable` -> `context_scannable` (+ EOF).
+///          - For a composite semantic scan node (`mnp::scan_pack`, `mnp::scan_cond`, or proxy-holding
+///            `mnp::pack` / `mnp::cond`), threads `[curr, last)` left-to-right across active children
+///            with monoid composition (`io_null` = identity `{curr, ok}`, `scan_pack` = Kleisli
+///            composition on `parse_result`, `scan_cond` = runtime branch selection) without erasing
+///            any child's leaf scanner protocol.
 /// @see bounded_to_scannable
 template <::std::integral char_type, typename T>
 #if __has_cpp_attribute(nodiscard)
 [[nodiscard("NEVER discard return pointer and parse code from parse_by_scan")]]
 #endif
-inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan(char_type const *first, char_type const *last,
-																					  T &&t)
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan(char_type const *first, char_type const *last,
+																			  T &&t)
 {
-	using mytype = decltype(io_scan_forward<char_type>(io_scan_alias(t)));
-	constexpr bool allscannable{::fast_io::precise_reserve_scannable<char_type, mytype> ||
-								::fast_io::contiguous_scannable<char_type, mytype> ||
-								::fast_io::context_scannable<char_type, mytype>};
-	if constexpr (allscannable)
+	if constexpr (::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>>)
 	{
-		return ::fast_io::details::parse_by_scan_impl(first, last, io_scan_forward<char_type>(io_scan_alias(t)));
+		constexpr bool semantic_ok{
+			::fast_io::details::composite_semantic_scan_target_admissible_v<char_type, T>};
+		if constexpr (semantic_ok)
+		{
+			return ::fast_io::details::parse_by_scan_semantic_impl<char_type>(
+				first, last, ::std::forward<T>(t));
+		}
+		else
+		{
+			static_assert(semantic_ok, "semantic scan target contains a non-scannable or value-copied element");
+			return {first, ::fast_io::parse_code::invalid};
+		}
 	}
 	else
 	{
-		static_assert(allscannable, "type not scannable. need context_scannable");
+		using mytype = decltype(io_scan_forward<char_type>(io_scan_alias(t)));
+		constexpr bool allscannable{::fast_io::precise_reserve_scannable<char_type, mytype> ||
+									::fast_io::contiguous_scannable<char_type, mytype> ||
+									::fast_io::context_scannable<char_type, mytype>};
+		if constexpr (allscannable)
+		{
+			return ::fast_io::details::parse_by_scan_impl(first, last, io_scan_forward<char_type>(io_scan_alias(t)));
+		}
+		else
+		{
+			static_assert(allscannable, "type not scannable. need context_scannable");
+		}
 	}
 }
 

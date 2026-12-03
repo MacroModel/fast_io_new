@@ -8,17 +8,25 @@ class basic_io_io_base
 {
 public:
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_read_some_underflow_def(::fast_io::basic_io_scatter_t<inchar_type> const *, ::std::size_t) = 0;
+	scatter_read_some_bytes_underflow_def(::fast_io::io_scatter_t const *, ::std::size_t) = 0;
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_pread_some_underflow_def(::fast_io::basic_io_scatter_t<inchar_type> const *, ::std::size_t,
-									 ::fast_io::intfpos_t) = 0;
+	scatter_pread_some_bytes_underflow_def(::fast_io::io_scatter_t const *, ::std::size_t,
+										   ::fast_io::intfpos_t) = 0;
+	inline virtual constexpr inchar_type *
+	read_some_underflow_def(inchar_type *, inchar_type *) = 0;
+	inline virtual constexpr inchar_type *
+	pread_some_underflow_def(inchar_type *, inchar_type *, ::fast_io::intfpos_t) = 0;
 	inline virtual constexpr ::fast_io::intfpos_t input_stream_seek_def(::fast_io::intfpos_t, ::fast_io::seekdir) = 0;
 
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_write_some_overflow_def(::fast_io::basic_io_scatter_t<outchar_type> const *, ::std::size_t) = 0;
+	scatter_write_some_bytes_overflow_def(::fast_io::io_scatter_t const *, ::std::size_t) = 0;
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_pwrite_some_overflow_def(::fast_io::basic_io_scatter_t<outchar_type> const *, ::std::size_t,
-									 ::fast_io::intfpos_t) = 0;
+	scatter_pwrite_some_bytes_overflow_def(::fast_io::io_scatter_t const *, ::std::size_t,
+										   ::fast_io::intfpos_t) = 0;
+	inline virtual constexpr outchar_type const *
+	write_some_overflow_def(outchar_type const *, outchar_type const *) = 0;
+	inline virtual constexpr outchar_type const *
+	pwrite_some_overflow_def(outchar_type const *, outchar_type const *, ::fast_io::intfpos_t) = 0;
 	inline virtual constexpr ::fast_io::intfpos_t output_stream_seek_def(::fast_io::intfpos_t, ::fast_io::seekdir) = 0;
 	inline virtual constexpr ~basic_io_io_base() = default;
 };
@@ -43,17 +51,17 @@ public:
 	{
 	}
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_read_some_underflow_def(::fast_io::basic_io_scatter_t<inchar_type> const *base, ::std::size_t n) override
+	scatter_read_some_bytes_underflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n) override
 	{
-		if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+		if constexpr (sizeof(inchar_type) == 1u &&
+					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::input_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
-						  ::fast_io::operations::decay::defines::readable<decaytype>)
+						  ::fast_io::operations::decay::defines::bytes_readable<decaytype>)
 			{
 				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
-				return ::fast_io::operations::decay::scatter_read_some_decay_dispatch(
+				return ::fast_io::operations::decay::scatter_read_some_bytes_decay_dispatch(
 					inref, base, n);
 			}
 			else
@@ -67,18 +75,18 @@ public:
 		}
 	}
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_pread_some_underflow_def(::fast_io::basic_io_scatter_t<inchar_type> const *base, ::std::size_t n,
-									 ::fast_io::intfpos_t off) override
+	scatter_pread_some_bytes_underflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n,
+										   ::fast_io::intfpos_t off) override
 	{
-		if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+		if constexpr (sizeof(inchar_type) == 1u &&
+					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::input_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
-						  ::fast_io::operations::decay::defines::preadable<decaytype>)
+						  ::fast_io::operations::decay::defines::bytes_preadable<decaytype>)
 			{
 				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
-				return ::fast_io::operations::decay::scatter_pread_some_decay_dispatch(
+				return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_dispatch(
 					inref, base, n, off);
 			}
 			else
@@ -91,13 +99,60 @@ public:
 			throw_posix_error(EINVAL);
 		}
 	}
+	inline virtual constexpr inchar_type *
+	read_some_underflow_def(inchar_type *first, inchar_type *last) override
+	{
+		if constexpr (sizeof(inchar_type) != 1u &&
+					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+		{
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(value))>;
+			if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
+						  ::fast_io::operations::decay::defines::readable<decaytype>)
+			{
+				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
+				return ::fast_io::operations::decay::read_some_decay_dispatch(
+					inref, first, last);
+			}
+			else
+			{
+				throw_posix_error(EINVAL);
+			}
+		}
+		else
+		{
+			throw_posix_error(EINVAL);
+		}
+	}
+	inline virtual constexpr inchar_type *
+	pread_some_underflow_def(inchar_type *first, inchar_type *last, ::fast_io::intfpos_t off) override
+	{
+		if constexpr (sizeof(inchar_type) != 1u &&
+					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+		{
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(value))>;
+			if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
+						  ::fast_io::operations::decay::defines::preadable<decaytype>)
+			{
+				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
+				return ::fast_io::operations::decay::pread_some_decay_dispatch(
+					inref, first, last, off);
+			}
+			else
+			{
+				throw_posix_error(EINVAL);
+			}
+		}
+		else
+		{
+			throw_posix_error(EINVAL);
+		}
+	}
 	inline virtual constexpr ::fast_io::intfpos_t input_stream_seek_def(::fast_io::intfpos_t off,
-																 ::fast_io::seekdir sdir) override
+																		::fast_io::seekdir sdir) override
 	{
 		if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::input_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
 						  ::fast_io::operations::decay::defines::input_stream_seek_dispatchable<decaytype>)
 			{
@@ -120,17 +175,17 @@ public:
 	}
 
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_write_some_overflow_def(::fast_io::basic_io_scatter_t<outchar_type> const *base, ::std::size_t n) override
+	scatter_write_some_bytes_overflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n) override
 	{
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+		if constexpr (sizeof(outchar_type) == 1u &&
+					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::output_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
-						  ::fast_io::operations::decay::defines::writable<decaytype>)
+						  ::fast_io::operations::decay::defines::bytes_writable<decaytype>)
 			{
 				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
-				return ::fast_io::operations::decay::scatter_write_some_decay_dispatch(
+				return ::fast_io::operations::decay::scatter_write_some_bytes_decay_dispatch(
 					outref, base, n);
 			}
 			else
@@ -144,18 +199,18 @@ public:
 		}
 	}
 	inline virtual constexpr ::fast_io::io_scatter_status_t
-	scatter_pwrite_some_overflow_def(::fast_io::basic_io_scatter_t<outchar_type> const *base, ::std::size_t n,
-									 ::fast_io::intfpos_t off) override
+	scatter_pwrite_some_bytes_overflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n,
+										   ::fast_io::intfpos_t off) override
 	{
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+		if constexpr (sizeof(outchar_type) == 1u &&
+					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::output_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
-						  ::fast_io::operations::decay::defines::pwritable<decaytype>)
+						  ::fast_io::operations::decay::defines::bytes_pwritable<decaytype>)
 			{
 				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
-				return ::fast_io::operations::decay::scatter_pwrite_some_decay_dispatch(
+				return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_dispatch(
 					outref, base, n, off);
 			}
 			else
@@ -168,13 +223,60 @@ public:
 			throw_posix_error(EINVAL);
 		}
 	}
+	inline virtual constexpr outchar_type const *
+	write_some_overflow_def(outchar_type const *first, outchar_type const *last) override
+	{
+		if constexpr (sizeof(outchar_type) != 1u &&
+					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+		{
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(value))>;
+			if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
+						  ::fast_io::operations::decay::defines::writable<decaytype>)
+			{
+				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
+				return ::fast_io::operations::decay::write_some_decay_dispatch(
+					outref, first, last);
+			}
+			else
+			{
+				throw_posix_error(EINVAL);
+			}
+		}
+		else
+		{
+			throw_posix_error(EINVAL);
+		}
+	}
+	inline virtual constexpr outchar_type const *
+	pwrite_some_overflow_def(outchar_type const *first, outchar_type const *last, ::fast_io::intfpos_t off) override
+	{
+		if constexpr (sizeof(outchar_type) != 1u &&
+					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+		{
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(value))>;
+			if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
+						  ::fast_io::operations::decay::defines::pwritable<decaytype>)
+			{
+				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
+				return ::fast_io::operations::decay::pwrite_some_decay_dispatch(
+					outref, first, last, off);
+			}
+			else
+			{
+				throw_posix_error(EINVAL);
+			}
+		}
+		else
+		{
+			throw_posix_error(EINVAL);
+		}
+	}
 	inline virtual constexpr ::fast_io::intfpos_t output_stream_seek_def(::fast_io::intfpos_t off,
-																  ::fast_io::seekdir sdir) override
+																		 ::fast_io::seekdir sdir) override
 	{
 		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
 		{
-			using decaytype = ::std::remove_cvref_t<decltype(
-				::fast_io::operations::output_stream_ref(value))>;
+			using decaytype = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(value))>;
 			if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
 						  ::fast_io::operations::decay::defines::output_stream_seek_dispatchable<decaytype>)
 			{
@@ -223,6 +325,7 @@ io_stream_ref_define(basic_general_io_io_observer<inchar_type, outchar_type> bio
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) == 1u)
 inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 	::fast_io::io_reserve_type_t<
 		outchar_type,
@@ -230,18 +333,19 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 			inchar_type, outchar_type>>) noexcept
 {
 	// Type erasure removes the underlying object's associated namespaces, and the exact observer owns no status-print
-	// overload. Its virtual scatter operation receives the same ordered nonempty descriptor sequence as ordinary active-
-	// record dispatch, so partial status, exceptions, primitive call boundaries, and line ownership remain identical.
+	// overload. Its virtual byte-scatter operation receives the same ordered nonempty descriptor sequence as ordinary
+	// active-record dispatch, so partial status, exceptions, primitive call boundaries, and line ownership remain identical.
 	return {};
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) == 1u)
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<
-		outchar_type,
-		::fast_io::basic_general_io_io_observer<
-			inchar_type, outchar_type>>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<
+			outchar_type,
+			::fast_io::basic_general_io_io_observer<
+				inchar_type, outchar_type>>) noexcept
 {
 	// The generic scanner already completes the virtual scatter prefix before a direct-only barrier and continues through
 	// the same handle pointer. Segmenting only at that boundary preserves virtual-call order, state, exception prefixes,
@@ -250,20 +354,40 @@ print_semantic_optional_scatter_barrier_plan_stream(
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(inchar_type) == 1u)
 inline constexpr ::fast_io::io_scatter_status_t
-scatter_read_some_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-								   ::fast_io::basic_io_scatter_t<inchar_type> const *pst, ::std::size_t n)
+scatter_read_some_bytes_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+										 ::fast_io::io_scatter_t const *pst, ::std::size_t n)
 {
-	return biob.handle->scatter_read_some_underflow_def(pst, n);
+	return biob.handle->scatter_read_some_bytes_underflow_def(pst, n);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(inchar_type) == 1u)
 inline constexpr ::fast_io::io_scatter_status_t
-scatter_pread_some_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-									::fast_io::basic_io_scatter_t<inchar_type> const *pst, ::std::size_t n,
-									intfpos_t off)
+scatter_pread_some_bytes_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+										  ::fast_io::io_scatter_t const *pst, ::std::size_t n,
+										  intfpos_t off)
 {
-	return biob.handle->scatter_pread_some_underflow_def(pst, n, off);
+	return biob.handle->scatter_pread_some_bytes_underflow_def(pst, n, off);
+}
+
+template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(inchar_type) != 1u)
+inline constexpr inchar_type *
+read_some_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+						   inchar_type *first, inchar_type *last)
+{
+	return biob.handle->read_some_underflow_def(first, last);
+}
+
+template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(inchar_type) != 1u)
+inline constexpr inchar_type *
+pread_some_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+							inchar_type *first, inchar_type *last, intfpos_t off)
+{
+	return biob.handle->pread_some_underflow_def(first, last, off);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
@@ -275,20 +399,40 @@ input_stream_seek_define(basic_general_io_io_observer<inchar_type, outchar_type>
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) == 1u)
 inline constexpr ::fast_io::io_scatter_status_t
-scatter_write_some_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-								   ::fast_io::basic_io_scatter_t<outchar_type> const *pst, ::std::size_t n)
+scatter_write_some_bytes_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+										 ::fast_io::io_scatter_t const *pst, ::std::size_t n)
 {
-	return biob.handle->scatter_write_some_overflow_def(pst, n);
+	return biob.handle->scatter_write_some_bytes_overflow_def(pst, n);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) == 1u)
 inline constexpr ::fast_io::io_scatter_status_t
-scatter_pwrite_some_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-									::fast_io::basic_io_scatter_t<outchar_type> const *pst, ::std::size_t n,
-									intfpos_t off)
+scatter_pwrite_some_bytes_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+										  ::fast_io::io_scatter_t const *pst, ::std::size_t n,
+										  intfpos_t off)
 {
-	return biob.handle->scatter_pwrite_some_overflow_def(pst, n, off);
+	return biob.handle->scatter_pwrite_some_bytes_overflow_def(pst, n, off);
+}
+
+template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) != 1u)
+inline constexpr outchar_type const *
+write_some_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+						   outchar_type const *first, outchar_type const *last)
+{
+	return biob.handle->write_some_overflow_def(first, last);
+}
+
+template <::std::integral inchar_type, ::std::integral outchar_type>
+	requires(sizeof(outchar_type) != 1u)
+inline constexpr outchar_type const *
+pwrite_some_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
+							outchar_type const *first, outchar_type const *last, intfpos_t off)
+{
+	return biob.handle->pwrite_some_overflow_def(first, last, off);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>

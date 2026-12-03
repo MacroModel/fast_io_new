@@ -17,9 +17,7 @@ struct scatter_plan_token
 };
 
 inline ::std::size_t typed_define_calls{};
-inline ::std::size_t byte_define_calls{};
 inline ::std::size_t wide_typed_define_calls{};
-inline ::std::size_t wide_byte_define_calls{};
 
 inline constexpr ::fast_io::reserve_scatters_size_result print_reserve_scatters_size(
 	::fast_io::io_reserve_type_t<char, scatter_plan_token>) noexcept
@@ -40,27 +38,14 @@ inline ::fast_io::basic_reserve_scatters_define_result<char> print_reserve_scatt
 	return {scatters, reserve};
 }
 
-inline ::fast_io::basic_reserve_scatters_bytes_define_result<char>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char, scatter_plan_token>, ::fast_io::io_scatter_t *scatters,
-	char *reserve, scatter_plan_token token) noexcept
-{
-	++byte_define_calls;
-	*scatters++ = {token.first.data(), token.first.size()};
-	*scatters++ = {"|", 1u};
-	*scatters++ = {token.second.data(), token.second.size()};
-	return {scatters, reserve};
-}
-
 inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
 	::fast_io::io_reserve_type_t<char, scatter_plan_token>) noexcept
 {
-	// Every invocation observes stable string literals. Retaining one plan while later tokens are materialized is safe.
 	return {};
 }
 
-static_assert(::fast_io::reserve_scatters_bytes_printable<char, scatter_plan_token>);
-static_assert(::fast_io::reserve_scatters_bytes_printable<
+static_assert(::fast_io::reserve_scatters_printable<char, scatter_plan_token>);
+static_assert(::fast_io::reserve_scatters_printable<
 			  char, ::fast_io::parameter<scatter_plan_token &>>);
 
 struct wide_scatter_plan_token
@@ -88,28 +73,14 @@ print_reserve_scatters_define(
 	return {scatters, reserve};
 }
 
-inline ::fast_io::basic_reserve_scatters_bytes_define_result<char16_t>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char16_t, wide_scatter_plan_token>,
-	::fast_io::io_scatter_t *scatters, char16_t *reserve,
-	wide_scatter_plan_token token) noexcept
-{
-	++wide_byte_define_calls;
-	// The native descriptor protocol is byte-oriented even though reserve storage and its cursor remain char16_t.
-	*scatters++ = {token.first.data(), token.first.size() * sizeof(char16_t)};
-	*scatters++ = {u"|", sizeof(char16_t)};
-	*scatters++ = {token.second.data(), token.second.size() * sizeof(char16_t)};
-	return {scatters, reserve};
-}
-
 inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
 	::fast_io::io_reserve_type_t<char16_t, wide_scatter_plan_token>) noexcept
 {
 	return {};
 }
 
-static_assert(::fast_io::reserve_scatters_bytes_printable<char16_t, wide_scatter_plan_token>);
-static_assert(::fast_io::reserve_scatters_bytes_printable<
+static_assert(::fast_io::reserve_scatters_printable<char16_t, wide_scatter_plan_token>);
+static_assert(::fast_io::reserve_scatters_printable<
 			  char16_t, ::fast_io::parameter<wide_scatter_plan_token &>>);
 
 struct native_self_token
@@ -133,26 +104,17 @@ print_reserve_scatters_define(
 	return {scatters, reserve};
 }
 
-inline constexpr ::fast_io::basic_reserve_scatters_bytes_define_result<char>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char, native_self_token>, ::fast_io::io_scatter_t *scatters,
-	char *reserve, native_self_token const &token) noexcept
-{
-	*scatters++ = {__builtin_addressof(token.value), 1u};
-	return {scatters, reserve};
-}
-
 inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
 	::fast_io::io_reserve_type_t<char, native_self_token>) noexcept
 {
 	return {};
 }
 
-static_assert(::fast_io::reserve_scatters_bytes_printable<char, native_self_token &>);
+static_assert(::fast_io::reserve_scatters_printable<char, native_self_token &>);
 static_assert(!::fast_io::copy_stable_borrowed_print_source<char, native_self_token>);
-static_assert(::fast_io::reserve_scatters_bytes_printable<
+static_assert(::fast_io::reserve_scatters_printable<
 			  char, ::fast_io::parameter<native_self_token &>>);
-static_assert(::fast_io::reserve_scatters_bytes_printable<
+static_assert(::fast_io::reserve_scatters_printable<
 			  char, ::fast_io::parameter<native_self_token const &>>);
 
 struct tracked_native_storage
@@ -163,50 +125,6 @@ struct tracked_native_storage
 inline tracked_native_storage tracked_native_pool[32u]{};
 inline ::std::size_t tracked_native_pool_position{};
 inline ::std::size_t tracked_native_typed_calls{};
-inline ::std::size_t tracked_native_byte_calls{};
-
-struct fallible_byte_refinement_token
-{
-	char value;
-};
-
-inline ::std::size_t fallible_byte_typed_calls{};
-inline ::std::size_t fallible_byte_calls{};
-
-inline constexpr ::fast_io::reserve_scatters_size_result print_reserve_scatters_size(
-	::fast_io::io_reserve_type_t<char, fallible_byte_refinement_token>) noexcept
-{
-	return {1u, 0u};
-}
-
-inline ::fast_io::basic_reserve_scatters_define_result<char> print_reserve_scatters_define(
-	::fast_io::io_reserve_type_t<char, fallible_byte_refinement_token>,
-	::fast_io::basic_io_scatter_t<char> *scatters, char *reserve,
-	fallible_byte_refinement_token &token) noexcept
-{
-	++fallible_byte_typed_calls;
-	*scatters++ = {__builtin_addressof(token.value), 1u};
-	return {scatters, reserve};
-}
-
-inline ::fast_io::basic_reserve_scatters_bytes_define_result<char>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char, fallible_byte_refinement_token>,
-	::fast_io::io_scatter_t *scatters, char *reserve,
-	fallible_byte_refinement_token &token)
-{
-	// Absence of noexcept is intentional. A retained multi-producer plan must not move this potential exception past
-	// earlier output merely because the destination supports byte descriptors.
-	++fallible_byte_calls;
-	*scatters++ = {__builtin_addressof(token.value), 1u};
-	return {scatters, reserve};
-}
-
-inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
-	::fast_io::io_reserve_type_t<char, fallible_byte_refinement_token>) noexcept
-{
-	return {};
-}
 
 struct typed_only_token
 {
@@ -238,19 +156,12 @@ inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
 }
 
 static_assert(::fast_io::reserve_scatters_printable<char, typed_only_token &>);
-static_assert(!::fast_io::reserve_scatters_bytes_printable<char, typed_only_token &>);
 static_assert(::fast_io::details::decay::
-				  print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
+				  print_retained_buffered_reserve_scatters_nothrow_v<
 					  char, scatter_plan_token>);
-static_assert(!::fast_io::details::decay::
-				   print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
-					   char, typed_only_token>);
-static_assert(!::fast_io::details::decay::
-				   print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
-					   char, fallible_byte_refinement_token>);
-static_assert(!::fast_io::details::decay::
-				   print_retained_buffered_reserve_scatters_exact_byte_prefix_nothrow<
-					   2u, char, scatter_plan_token, typed_only_token>());
+static_assert(::fast_io::details::decay::
+				  print_retained_buffered_reserve_scatters_nothrow_v<
+					  char, typed_only_token>);
 
 inline tracked_native_storage *acquire_tracked_native_storage(char value) noexcept
 {
@@ -305,24 +216,13 @@ inline ::fast_io::basic_reserve_scatters_define_result<char> print_reserve_scatt
 	return {scatters, reserve};
 }
 
-inline ::fast_io::basic_reserve_scatters_bytes_define_result<char>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char, rvalue_tracked_native_token>,
-	::fast_io::io_scatter_t *scatters, char *reserve,
-	rvalue_tracked_native_token &token) noexcept
-{
-	++tracked_native_byte_calls;
-	*scatters++ = {__builtin_addressof(token.storage->value), 1u};
-	return {scatters, reserve};
-}
-
 inline constexpr ::std::true_type print_borrowed_reserve_scatters_source(
 	::fast_io::io_reserve_type_t<char, rvalue_tracked_native_token>) noexcept
 {
 	return {};
 }
 
-static_assert(::fast_io::reserve_scatters_bytes_printable<
+static_assert(::fast_io::reserve_scatters_printable<
 			  char, rvalue_tracked_native_token &>);
 static_assert(::fast_io::borrowed_reserve_scatters_source<
 			  char, rvalue_tracked_native_token>);
@@ -357,13 +257,13 @@ inline void write_all_overflow_define(
 	sink.output->append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	typed_capture sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	typed_capture sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	for (::std::size_t i{}; i != count; ++i)
 	{
-		sink.output->append(scatters[i].base, scatters[i].len);
+		sink.output->append(static_cast<char const *>(scatters[i].base), scatters[i].len);
 	}
 }
 
@@ -394,14 +294,10 @@ inline void write_all_bytes_overflow_define(
 	sink.bytes->append(byte_first, byte_last);
 }
 
-// `writable` deliberately does not reinterpret a wide stream's byte CPO as a character-count CPO. The primitive print
-// dispatcher has the opposite, well-defined bridge: it converts the complete char16_t pointer range to bytes before
-// calling this sink. Destination admission must therefore compose the two unit-specific concepts at the strategy
-// boundary rather than changing either public concept's meaning.
 static_assert(!::fast_io::operations::decay::defines::writable<wide_byte_capture>);
 static_assert(::fast_io::operations::decay::defines::bytes_writable<wide_byte_capture>);
 static_assert(::fast_io::details::decay::print_freestanding_primitive_output_okay<
-	wide_byte_capture>);
+			  wide_byte_capture>);
 
 struct byte_scatter_only_capture
 {
@@ -483,7 +379,6 @@ inline void verify_wide_byte_units_and_forwarding()
 	::std::string observed_bytes;
 	wide_byte_capture sink{__builtin_addressof(observed_bytes)};
 	auto plan{make_wide_plan()};
-	// Passing an lvalue pack exercises the actual parameter<T&> forwarding route, not only raw-token recognition.
 	::fast_io::print(sink, plan);
 	::fast_io::println(sink, plan);
 	::std::u16string expected{wide_payload};
@@ -497,12 +392,12 @@ inline void verify_wide_byte_units_and_forwarding()
 	}
 }
 
-inline void verify_owned_and_const_native_byte_adapters()
+inline void verify_owned_and_const_native_adapters()
 {
 	::fast_io::parameter<native_self_token> owned{{'N'}};
-	::fast_io::io_scatter_t scatter;
+	::fast_io::basic_io_scatter_t<char> scatter;
 	char unused_reserve{};
-	auto result{print_reserve_scatters_bytes_define(
+	auto result{print_reserve_scatters_define(
 		::fast_io::io_reserve_type<char, decltype(owned)>, __builtin_addressof(scatter),
 		__builtin_addressof(unused_reserve), owned)};
 	if (result.scatters_pos_ptr != __builtin_addressof(scatter) + 1u ||
@@ -513,7 +408,7 @@ inline void verify_owned_and_const_native_byte_adapters()
 	}
 
 	::fast_io::parameter<native_self_token> const const_owned{{'C'}};
-	result = print_reserve_scatters_bytes_define(
+	result = print_reserve_scatters_define(
 		::fast_io::io_reserve_type<char, ::std::remove_cv_t<decltype(const_owned)>>,
 		__builtin_addressof(scatter), __builtin_addressof(unused_reserve), const_owned);
 	if (result.scatters_pos_ptr != __builtin_addressof(scatter) + 1u ||
@@ -527,11 +422,11 @@ inline void verify_owned_and_const_native_byte_adapters()
 inline void verify_rvalue_owner_outlives_descriptor_builders()
 {
 	tracked_native_pool_position = 0u;
-	tracked_native_byte_calls = 0u;
+	tracked_native_typed_calls = 0u;
 	::std::string byte_output;
 	::fast_io::print(byte_capture{__builtin_addressof(byte_output)},
 					 rvalue_tracked_native_token{'X'}, rvalue_tracked_native_token{'Y'});
-	if (byte_output != "XY" || tracked_native_byte_calls == 0u)
+	if (byte_output != "XY" || tracked_native_typed_calls == 0u)
 	{
 		fail();
 	}
@@ -552,8 +447,6 @@ inline void verify_c_file_path(output &out, ::FILE *fp)
 {
 	auto plan{make_plan()};
 	::std::string expected;
-	// Repetition makes optimization-sensitive descriptor lifetime and initialization failures deterministic without
-	// introducing threads. Alternating print and println also proves that the optional descriptor is accounted for.
 	for (::std::size_t i{}; i != 32u; ++i)
 	{
 		if ((i & 1u) == 0u)
@@ -592,7 +485,6 @@ inline ::FILE *open_temporary_file()
 inline void verify_mixed_prefix_uses_one_typed_representation()
 {
 	typed_define_calls = 0u;
-	byte_define_calls = 0u;
 	typed_only_calls = 0u;
 	::FILE *fp{open_temporary_file()};
 	{
@@ -609,14 +501,12 @@ inline void verify_mixed_prefix_uses_one_typed_representation()
 	char observed[7u]{};
 	if (::std::fread(observed, 1u, sizeof(observed), fp) != sizeof(observed) ||
 		::std::string_view{observed, sizeof(observed)} != "a|Abc|C" ||
-		typed_define_calls != 2u || byte_define_calls != 0u || typed_only_calls != 1u)
+		typed_define_calls != 2u || typed_only_calls != 1u)
 	{
 		fail();
 	}
 	::std::fclose(fp);
-	// Later exact-byte tests retain independent counter assertions.
 	typed_define_calls = 0u;
-	byte_define_calls = 0u;
 	typed_only_calls = 0u;
 }
 
@@ -625,14 +515,14 @@ inline void verify_typed_to_byte_cold_adapter_owns_its_descriptor_type()
 	constexpr ::std::size_t conversion_capacity{
 		::fast_io::details::scatter_byte_conversion_stack_capacity};
 	constexpr ::std::size_t descriptor_count{conversion_capacity + 3u};
-	::std::array<char, descriptor_count> payload{};
+	::std::array<char, descriptor_count> local_payload{};
 	::std::array<::fast_io::basic_io_scatter_t<char>, descriptor_count> typed_scatters{};
 	for (::std::size_t i{}; i != descriptor_count; ++i)
 	{
-		payload[i] = static_cast<char>('a' + i % 26u);
-		typed_scatters[i] = {__builtin_addressof(payload[i]), 1u};
+		local_payload[i] = static_cast<char>('a' + i % 26u);
+		typed_scatters[i] = {__builtin_addressof(local_payload[i]), 1u};
 	}
-	::std::string expected(payload.begin(), payload.end());
+	::std::string expected(local_payload.begin(), local_payload.end());
 
 	::std::string all_output;
 	::std::size_t all_calls{};
@@ -642,8 +532,6 @@ inline void verify_typed_to_byte_cold_adapter_owns_its_descriptor_type()
 		__builtin_addressof(some_calls)};
 	::fast_io::details::scatter_write_all_impl(
 		all_sink, typed_scatters.data(), typed_scatters.size());
-	// The extra three descriptors force a second bounded conversion batch. Both calls receive arrays whose actual
-	// element type is io_scatter_t; no layout reinterpretation participates in the test path.
 	if (all_output != expected || all_calls != 2u || some_calls != 0u)
 	{
 		fail();
@@ -663,31 +551,6 @@ inline void verify_typed_to_byte_cold_adapter_owns_its_descriptor_type()
 	{
 		fail();
 	}
-}
-
-inline void verify_fallible_byte_refinement_keeps_typed_exception_boundary()
-{
-	fallible_byte_typed_calls = 0u;
-	fallible_byte_calls = 0u;
-	::FILE *fp{open_temporary_file()};
-	{
-		::fast_io::c_io_observer_unlocked observer{fp};
-		auto plan{::fast_io::mnp::pack(
-			fallible_byte_refinement_token{'T'}, fallible_byte_refinement_token{'U'})};
-		::fast_io::print(observer, plan);
-	}
-	if (::std::fflush(fp) != 0 || ::std::fseek(fp, 0, SEEK_SET) != 0)
-	{
-		fail();
-	}
-	char observed[2]{};
-	if (::std::fread(observed, 1u, sizeof(observed), fp) != sizeof(observed) ||
-		observed[0] != 'T' || observed[1] != 'U' || fallible_byte_typed_calls != 2u ||
-		fallible_byte_calls != 0u)
-	{
-		fail();
-	}
-	::std::fclose(fp);
 }
 
 inline void verify_c_file_families()
@@ -725,19 +588,15 @@ inline void verify_c_file_families()
 int main()
 {
 	typed_define_calls = 0u;
-	byte_define_calls = 0u;
 	wide_typed_define_calls = 0u;
-	wide_byte_define_calls = 0u;
 	verify_mixed_prefix_uses_one_typed_representation();
 	verify_typed_to_byte_cold_adapter_owns_its_descriptor_type();
 	verify_byte_only_grouped_path();
 	verify_wide_byte_units_and_forwarding();
-	verify_owned_and_const_native_byte_adapters();
+	verify_owned_and_const_native_adapters();
 	verify_rvalue_owner_outlives_descriptor_builders();
-	verify_fallible_byte_refinement_keeps_typed_exception_boundary();
 	verify_c_file_families();
-	if (byte_define_calls == 0u || typed_define_calls != 0u || wide_byte_define_calls == 0u ||
-		wide_typed_define_calls != 0u)
+	if (typed_define_calls == 0u || wide_typed_define_calls == 0u)
 	{
 		fail();
 	}

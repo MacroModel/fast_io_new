@@ -151,21 +151,6 @@ inline void fill_scatter(scatter const *scatters, ::std::size_t count) noexcept
 }
 
 template <unsigned mask, bool buffered>
-inline ::fast_io::io_scatter_status_t scatter_read_some_underflow_define(input<mask, buffered> &stream,
-																		 ::fast_io::basic_io_scatter_t<char> const *scatters, ::std::size_t count)
-{
-	stream.observe();
-	fill_scatter(scatters, count);
-	return {count, 0u};
-}
-template <unsigned mask, bool buffered>
-inline void scatter_read_all_underflow_define(input<mask, buffered> &stream,
-											  ::fast_io::basic_io_scatter_t<char> const *scatters, ::std::size_t count)
-{
-	stream.observe();
-	fill_scatter(scatters, count);
-}
-template <unsigned mask, bool buffered>
 inline ::fast_io::io_scatter_status_t scatter_read_some_bytes_underflow_define(input<mask, buffered> &stream,
 																			   ::fast_io::io_scatter_t const *scatters, ::std::size_t count)
 {
@@ -197,7 +182,7 @@ inline void verify(::std::size_t capacity, bool empty, bool fail)
 	char output[3u]{};
 	::std::size_t const count{empty ? 0u : 3u};
 	bool const hit{buffered && count <= capacity};
-	constexpr bool native{(mask & (bytes ? (all ? 8u : 4u) : (all ? 2u : 1u))) != 0u};
+	constexpr bool native{(mask & (bytes ? (all ? 8u : 4u) : (all ? (2u | 8u) : (1u | 4u)))) != 0u};
 	::std::size_t const produced{hit || all || !native ? count : (empty ? 0u : 1u)};
 	bool caught{};
 	try

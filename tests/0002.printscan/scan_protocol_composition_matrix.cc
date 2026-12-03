@@ -845,17 +845,15 @@ static_assert(::fast_io::precise_reserve_scannable<char, separator_parameter>);
 static_assert(!::fast_io::precise_reserve_scannable_no_error<char, separator_parameter>);
 static_assert(::fast_io::scatter_printable<char, empty_scatter_producer>);
 static_assert(::fast_io::contiguous_scannable<
-	char, ::fast_io::parameter<empty_contiguous_target &>>);
+			  char, ::fast_io::parameter<empty_contiguous_target &>>);
 static_assert(::fast_io::context_scannable<
-	char, ::fast_io::parameter<empty_context_target &>>);
+			  char, ::fast_io::parameter<empty_context_target &>>);
 
 static_assert(::fast_io::operations::decay::defines::has_status_scan_define<
 			  exact_status_source, exact_status_argument &>);
 static_assert(!::fast_io::operations::decay::defines::has_status_scan_define<
 			  wrong_status_source, exact_status_argument &>);
 
-static_assert(::fast_io::iterative_scannable<char, iterative_only>);
-static_assert(::fast_io::iterative_contiguous_scannable<char, iterative_only>);
 static_assert(!::fast_io::precise_reserve_scannable<char, iterative_only>);
 static_assert(!::fast_io::contiguous_scannable<char, iterative_only>);
 static_assert(!::fast_io::context_scannable<char, iterative_only>);
@@ -962,13 +960,13 @@ inline void test_alias_and_forward_categories() FAST_IO_TEST_THROWS
 		::fast_io::inplace_to(target, "B");
 		assert(target.value == 'B');
 	}
-	#if __has_include(<stdio.h>)
+#if __has_include(<stdio.h>)
 	{
 		default_stdin_zero_proxy proxy;
 		::fast_io::details::scan_after_io_scan_forward(proxy);
 		assert(proxy.calls == 1u);
 	}
-	#endif
+#endif
 }
 
 inline void test_result_and_runtime_contracts() FAST_IO_TEST_THROWS
@@ -1038,7 +1036,7 @@ inline void test_eof_rewind()
 		(void)::fast_io::io::scan(input, target);
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error error)
+	catch throws(::std::error error)
 	{
 		rejected = error == ::std::parse_errc::invalid;
 	}
@@ -1074,13 +1072,16 @@ int main()
 	try
 	{
 #endif
-	test_parameter_protocols();
-	test_alias_and_forward_categories();
-	test_result_and_runtime_contracts();
-	test_eof_rewind();
-	test_empty_scatter_conversion_bridge();
+		test_parameter_protocols();
+		test_alias_and_forward_categories();
+		test_result_and_runtime_contracts();
+		test_eof_rewind();
+		test_empty_scatter_conversion_bridge();
 #if defined(__HERBCEPTIONS__)
 	}
-	catch throws (::std::error) { return 1; }
+	catch throws(::std::error)
+	{
+		return 1;
+	}
 #endif
 }

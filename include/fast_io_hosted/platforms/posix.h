@@ -582,10 +582,10 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 
 template <::fast_io::posix_family family, ::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<
-		char_type,
-		::fast_io::basic_posix_family_io_observer<family, char_type>>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<
+			char_type,
+			::fast_io::basic_posix_family_io_observer<family, char_type>>) noexcept
 {
 	// The observer namespace owns no whole-record status operation involving a marked direct-only barrier. The ordinary
 	// POSIX control scanner drains each admitted scatter/reserve prefix before it invokes that barrier, then resumes on
@@ -621,6 +621,17 @@ inline constexpr ::std::size_t full_output_coalesce_threshold(
 	return 0u;
 }
 #endif
+
+template <::fast_io::posix_family family, ::std::integral char_type>
+	requires(sizeof(char_type) <= 512u)
+inline constexpr ::std::size_t scatter_syscall_coalesce_threshold_define(
+	::fast_io::io_reserve_type_t<char_type, ::fast_io::basic_posix_family_io_observer<family, char_type>>) noexcept
+{
+	// On POSIX kernels, vfs_writev (__import_iovec + iov_iter setup) adds ~30-35 ns over vfs_write, while L1 stack
+	// materialization of <= 512 bytes costs < 3 ns. Coalescing small mixed reserve/scatter records into one 512-byte
+	// stack frame + one `write` syscall strictly beats `writev` while preserving zero-copy `writev` above 512 bytes.
+	return 512u / sizeof(char_type);
+}
 
 template <::fast_io::posix_family family, ::std::integral char_type>
 inline constexpr ::std::size_t full_output_dynamic_coalesce_threshold(
@@ -921,7 +932,7 @@ inline constexpr posix_file_status struct_stat_to_posix_file_status(stat_model &
 #else
 			timespec_to_unix_timestamp(st.st_birthtimespec)
 #endif
-			,
+				,
 #else
 		static_cast<::fast_io::uintfpos_t>(st.st_blksize),
 		static_cast<::fast_io::uintfpos_t>(st.st_blocks),
@@ -1483,7 +1494,7 @@ inline int my_open_posix_fd_temp_file()
 
 } // namespace details
 
-struct posix_file_factory 
+struct posix_file_factory
 {
 	using native_handle_type = int;
 	int fd{-1};

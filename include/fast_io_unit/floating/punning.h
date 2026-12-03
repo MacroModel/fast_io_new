@@ -43,8 +43,8 @@ struct iec559_traits<__float16>
 };
 #endif
 
-#if defined(__SIZEOF_FLOAT80__) &&                                                                                \
-	(!defined(__LDBL_MANT_DIG__) || !defined(__LDBL_MAX_EXP__) || !defined(__SIZEOF_LONG_DOUBLE__) ||             \
+#if defined(__SIZEOF_FLOAT80__) &&                                                                    \
+	(!defined(__LDBL_MANT_DIG__) || !defined(__LDBL_MAX_EXP__) || !defined(__SIZEOF_LONG_DOUBLE__) || \
 	 __LDBL_MANT_DIG__ != 64 || __LDBL_MAX_EXP__ != 16384 || __SIZEOF_LONG_DOUBLE__ != __SIZEOF_FLOAT80__)
 template <>
 struct iec559_traits<__float80>
@@ -351,7 +351,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_inf_literal_impl(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -414,7 +414,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_nan_literal_impl(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -477,7 +477,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_nan_ind_literal_impl(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -540,7 +540,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_nan_snan_literal_impl(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -679,8 +679,8 @@ inline constexpr bool fp_nan_is_signaling(mantissa_type mantissa) noexcept
 	return mantissa != 0 && high == fp_native_nan_high_bit_signals<mbits>;
 }
 
-#if defined(__SIZEOF_FLOAT80__) ||                                                                            \
-	(defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 &&                    \
+#if defined(__SIZEOF_FLOAT80__) ||                                                         \
+	(defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 && \
 	 __LDBL_MAX_EXP__ == 16384)
 template <typename flt>
 inline constexpr bool fp_floating_point_is_float80{
@@ -872,12 +872,12 @@ get_ibm_double_double_dyadic(flt value) noexcept
 	if (!high.significand)
 	{
 		return {static_cast<__uint128_t>(low.significand), low.exponent,
-			low.negative, true};
+				low.negative, true};
 	}
 	if (!low.significand)
 	{
 		return {static_cast<__uint128_t>(high.significand), high.exponent,
-			high.negative, true};
+				high.negative, true};
 	}
 	auto const common_exponent{high.exponent < low.exponent ? high.exponent : low.exponent};
 	auto const high_shift{static_cast<unsigned>(high.exponent - common_exponent)};
@@ -925,7 +925,7 @@ get_ibm_double_double_dyadic(flt value) noexcept
 		return {0u, 0, static_cast<bool>(high_bits >> 63u), true};
 	}
 	if (107u < ::fast_io::details::
-			ibm_double_double_u128_bit_width(magnitude))
+				   ibm_double_double_u128_bit_width(magnitude))
 	{
 		/* Wider sums need the full decimal expansion. */
 		return {};
@@ -936,8 +936,8 @@ get_ibm_double_double_dyadic(flt value) noexcept
 		++trailing;
 	}
 	return {magnitude,
-		static_cast<::std::int_least32_t>(common_exponent + static_cast<::std::int_least32_t>(trailing)),
-		negative, true};
+			static_cast<::std::int_least32_t>(common_exponent + static_cast<::std::int_least32_t>(trailing)),
+			negative, true};
 }
 
 template <typename flt>
@@ -985,7 +985,7 @@ ibm_double_double_has_sparse_significand(flt value) noexcept
 	{
 		auto const complete{significand << (53u - width)};
 		bits = (static_cast<::std::uint_least64_t>(top_exponent + 1023) << 52u) |
-			(complete & UINT64_C(0x000fffffffffffff));
+			   (complete & UINT64_C(0x000fffffffffffff));
 	}
 	else
 	{
@@ -1032,8 +1032,7 @@ fp_assign_ibm_double_double_significand(
 	if (!significand)
 	{
 		::fast_io::details::fp_assign_ibm_double_double_components(
-			value, ::fast_io::details::ibm_double_double_make_binary64(
-				0u, 0, negative), 0.0);
+			value, ::fast_io::details::ibm_double_double_make_binary64(0u, 0, negative), 0.0);
 		return true;
 	}
 	/*
@@ -1131,8 +1130,8 @@ fp_assign_ibm_double_double_significand(
 			high_significand, high_exponent, negative)};
 	auto const residual_negative{residual < 0};
 	auto const residual_magnitude{residual_negative
-		? static_cast<::std::uint_least64_t>(-residual)
-		: static_cast<::std::uint_least64_t>(residual)};
+									  ? static_cast<::std::uint_least64_t>(-residual)
+									  : static_cast<::std::uint_least64_t>(residual)};
 	auto const low{
 		::fast_io::details::ibm_double_double_make_binary64(
 			residual_magnitude, exponent,
@@ -1328,7 +1327,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_hex_0(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -1391,7 +1390,7 @@ template <bool comma = false, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_hex1d(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (comma)
 		{
@@ -1454,7 +1453,7 @@ template <bool comma = false, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_hex0d(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (comma)
 		{
@@ -1517,7 +1516,7 @@ template <bool uppercase, ::std::integral char_type>
 inline constexpr char_type *prsv_fp_hex0p0(char_type *iter) noexcept
 {
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -1588,7 +1587,7 @@ inline constexpr char_type *prsv_fp_dece0(char_type *iter) noexcept
 	typed literals avoids assuming that narrow `char` is ASCII.
 	*/
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>))
 	{
 		if constexpr (uppercase)
 		{
@@ -1664,12 +1663,12 @@ inline constexpr char_type *prsv_fp_dece0(char_type *iter) noexcept
 // baseline ISA.
 #if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
 	defined(__SSE4_1__) && defined(__SSSE3__) && defined(__GNUC__) && \
-	!defined(__clang__) && 14 <= __GNUC__ && \
+	!defined(__clang__) && 14 <= __GNUC__ &&                          \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 template <typename flt>
 using punning_sign_type = ::std::conditional_t<
 	::std::same_as<::std::remove_cv_t<flt>, float> ||
-	::std::same_as<::std::remove_cv_t<flt>, double>,
+		::std::same_as<::std::remove_cv_t<flt>, double>,
 	::std::uint_least32_t, bool>;
 #else
 template <typename>
@@ -1716,7 +1715,7 @@ inline constexpr punning_result<flt> get_punned_result(flt value) noexcept
 	if (high_exponent == 0x7ffu)
 	{
 		return {static_cast<__uint128_t>(high_fraction) << 53u,
-			0x7ffu, negative};
+				0x7ffu, negative};
 	}
 	auto const dyadic{
 		::fast_io::details::get_ibm_double_double_dyadic(value)};
@@ -1737,8 +1736,8 @@ inline constexpr punning_result<flt> get_punned_result(flt value) noexcept
 	{
 		auto const complete{dyadic.significand << (106u - width)};
 		return {complete - (static_cast<__uint128_t>(1u) << 105u),
-			static_cast<::std::uint_least32_t>(top_exponent + 1023),
-			dyadic.negative};
+				static_cast<::std::uint_least32_t>(top_exponent + 1023),
+				dyadic.negative};
 	}
 	auto const subnormal_shift{
 		static_cast<::std::int_least32_t>(dyadic.exponent + 1127)};
@@ -1747,7 +1746,7 @@ inline constexpr punning_result<flt> get_punned_result(flt value) noexcept
 		::fast_io::fast_terminate();
 	}
 	return {dyadic.significand << static_cast<unsigned>(subnormal_shift),
-		0u, dyadic.negative};
+			0u, dyadic.negative};
 }
 #endif
 
@@ -1761,8 +1760,8 @@ struct
 	::std::uint_least16_t exponent;
 };
 
-#if defined(__SIZEOF_FLOAT80__) ||                                                                            \
-	(defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 &&                    \
+#if defined(__SIZEOF_FLOAT80__) ||                                                         \
+	(defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 && \
 	 __LDBL_MAX_EXP__ == 16384)
 template <::std::size_t padding_size>
 struct
@@ -1786,12 +1785,94 @@ struct
 	::std::uint_least64_t mantissa;
 	::std::uint_least16_t exponent;
 };
+
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+struct
+#if __has_cpp_attribute(__gnu__::__packed__)
+	[[__gnu__::__packed__]]
+#endif
+	m68k_float80_storage
+{
+	::std::uint_least16_t exponent;
+	::std::uint_least16_t pad;
+	::std::uint_least64_t mantissa;
+};
+#endif
+
+/*
+Theorem X87-Canonicalize (Exact Dyadic Canonicalization of 80-Bit Extended Encodings):
+In 80-bit extended floating-point (`1` sign bit, `15`-bit biased exponent `E` with bias `16383`,
+explicit integer bit `J = m >> 63`, and `63`-bit fraction `f = m & (2^63 - 1)`), canonical IEEE
+encodings satisfy `J == (E != 0)` (with Motorola 68881 additionally permitting `J == 0` when
+`E == 0x7fff`). When `J != (E != 0)`:
+  1. `E == 0x7fff, J == 0` (x87 Pseudo-Infinity / Pseudo-NaN, Intel SDM Vol. 1 Table 8-10):
+	 Classified by hardware as an Invalid Operand (never infinity); mapped to canonical
+	 signaling NaN `(f' = (f & ~(2^62)) ? (f & ~(2^62)) : 1, E' = 0x7fff, s)`.
+  2. `E == 0, J == 1` (x87 Pseudo-Denormal):
+	 Hardware evaluates `(-1)^s * (1 + f * 2^-63) * 2^(1 - 16383)`, which is bit-for-bit
+	 equal to the canonical normal number `(f' = f, E' = 1, s)`.
+  3. `1 <= E < 0x7fff, J == 0` (8087/x87 Unnormal & Pseudo-Zero):
+	 Exact dyadic value is `(-1)^s * (f * 2^-63) * 2^(E - 16383)`:
+	 - If `f == 0` (Pseudo-Zero): exact value is `(-1)^s * 0`, mapped to `(0, 0, s)`.
+	 - If `f != 0`: let `k = countl_zero(f) in [1, 63]` so `(f << k)` has bit 63 set:
+	   * If `E > k`: `(f << k) * 2^-63 * 2^((E - k) - 16383)` is canonical normal
+		 `(f' = (f << k) & (2^63 - 1), E' = E - k, s)`.
+	   * If `E <= k`: `(f << (E - 1)) * 2^-63 * 2^(1 - 16383)` has bit 63 equal to `0`
+		 (`E - 1 < k`) and is canonical subnormal `(f' = f << (E - 1), E' = 0, s)`.
+All four noncanonical classes sit behind a single `[[unlikely]]` `J != (E != 0)` guard,
+adding zero branches to the canonical path beyond one predicted-not-taken jump.
+*/
+template <typename flt>
+[[nodiscard]] inline constexpr punning_result<flt>
+canonicalize_x87_binary80_noncanonical(
+	::std::uint_least64_t raw_mantissa, ::std::uint_least32_t raw_exp, bool sign) noexcept
+{
+	constexpr ::std::uint_least64_t frac_mask{(::std::uint_least64_t{1u} << 63u) - 1u};
+	::std::uint_least64_t const frac{raw_mantissa & frac_mask};
+	if (raw_exp == 0x7fffu)
+	{
+		constexpr ::std::uint_least64_t qnan_bit{::std::uint_least64_t{1u} << 62u};
+		::std::uint_least64_t const payload{frac & ~qnan_bit};
+		return {payload ? payload : ::std::uint_least64_t{1u}, 0x7fffu, sign};
+	}
+	if (raw_exp == 0u)
+	{
+		return {frac, 1u, sign};
+	}
+	if (frac == 0u)
+	{
+		return {0u, 0u, sign};
+	}
+	auto const lz{static_cast<::std::uint_least32_t>(::std::countl_zero(frac))};
+	if (raw_exp > lz)
+	{
+		return {(frac << lz) & frac_mask, raw_exp - lz, sign};
+	}
+	return {frac << (raw_exp - 1u), 0u, sign};
+}
+
+template <typename flt, bool is_m68k = false>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr punning_result<flt>
+decode_binary80_fields(::std::uint_least64_t raw_mantissa, ::std::uint_least16_t raw_sign_exp) noexcept
+{
+	constexpr ::std::uint_least64_t explicit_integer_bit{::std::uint_least64_t{1u} << 63u};
+	::std::uint_least32_t const raw_exp{static_cast<::std::uint_least32_t>(raw_sign_exp & 0x7fffu)};
+	bool const sign{static_cast<bool>((raw_sign_exp >> 15u) & 1u)};
+	if (((raw_mantissa >> 63u) != static_cast<::std::uint_least64_t>(raw_exp != 0u)) &&
+		!(is_m68k && raw_exp == 0x7fffu)) [[unlikely]]
+	{
+		return canonicalize_x87_binary80_noncanonical<flt>(raw_mantissa, raw_exp, sign);
+	}
+	return {raw_mantissa & static_cast<::std::uint_least64_t>(explicit_integer_bit - 1u), raw_exp, sign};
+}
 #endif
 
 /// @brief Decomposes a native floating scalar through its ordinary by-value ABI.
 /// @details Keeping the parameter by value lets ordinary callers retain the floating-point register class.  An upper
 /// CPO extracts fields from the owning object for representation-sensitive exceptional ABIs before reaching this API.
 template <typename flt>
+	requires(!fp_floating_point_is_float80<::std::remove_cvref_t<flt>> &&
+			 !fp_floating_point_is_ibm_double_double<::std::remove_cvref_t<flt>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -1827,11 +1908,11 @@ inline constexpr punning_result<flt> get_punned_result(flt f) noexcept
 			static_cast<bool>((unwrap >> total_bits) & 1u)};
 }
 
-#if (defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 &&                    \
-	 __LDBL_MAX_EXP__ == 16384) &&                                                                             \
+#if (defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 && \
+	 __LDBL_MAX_EXP__ == 16384) &&                                                         \
 	(!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 template <typename flt>
-	requires(::std::same_as<::std::remove_cv_t<flt>, long double> &&
+	requires(::std::same_as<::std::remove_cvref_t<flt>, long double> &&
 			 ::std::numeric_limits<long double>::digits == 64 &&
 			 ::std::numeric_limits<long double>::max_exponent == 16384)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
@@ -1839,78 +1920,120 @@ template <typename flt>
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr punning_result<flt> get_punned_result(flt f) noexcept
+inline constexpr punning_result<::std::remove_cvref_t<flt>> get_punned_result(flt const &f) noexcept
 {
-	static_assert(sizeof(flt) >= sizeof(::std::uint_least64_t) + sizeof(::std::uint_least16_t));
-	using storage_type = float80_storage<sizeof(flt) - sizeof(::std::uint_least64_t) - sizeof(::std::uint_least16_t)>;
-	// Native MSVC's C++20 feature macro is the audited capability fallback for
-	// `__builtin_bit_cast` when `__has_builtin` is unavailable.  Both selected
-	// operations copy the complete object representation into the same storage;
-	// the frontend branch changes neither the binary80 fields nor padding bytes.
-	auto unwrap =
+	using clean_flt = ::std::remove_cvref_t<flt>;
+	static_assert(sizeof(clean_flt) >= sizeof(::std::uint_least64_t) + sizeof(::std::uint_least16_t));
+	using storage_type = float80_storage<sizeof(clean_flt) - sizeof(::std::uint_least64_t) - sizeof(::std::uint_least16_t)>;
+	if (::std::is_constant_evaluated())
+	{
+		auto const unwrap{
 #if FAST_IO_HAS_BUILTIN(__builtin_bit_cast)
-		__builtin_bit_cast(storage_type, f)
+			__builtin_bit_cast(storage_type, f)
 #elif defined(_MSC_VER) && __cpp_lib_bit_cast >= 201806L
-		__builtin_bit_cast(storage_type, f)
+			__builtin_bit_cast(storage_type, f)
 #else
-		bit_cast<storage_type>(f)
+			bit_cast<storage_type>(f)
 #endif
-		;
-	constexpr ::std::uint_least64_t explicit_integer_bit{::std::uint_least64_t{1} << 63u};
-	return {unwrap.mantissa & static_cast<::std::uint_least64_t>(explicit_integer_bit - 1u),
-			static_cast<::std::uint_least32_t>(unwrap.exponent & 0x7fffu),
-			static_cast<bool>((unwrap.exponent >> 15u) & 1u)};
+		};
+		return decode_binary80_fields<clean_flt>(unwrap.mantissa, unwrap.exponent);
+	}
+	else
+	{
+		::std::uint_least64_t mantissa{};
+		::std::uint_least16_t exponent{};
+		__builtin_memcpy(__builtin_addressof(mantissa), __builtin_addressof(f), 8u);
+		__builtin_memcpy(__builtin_addressof(exponent), reinterpret_cast<char const *>(__builtin_addressof(f)) + 8u, 2u);
+		return decode_binary80_fields<clean_flt>(mantissa, exponent);
+	}
 }
-#endif
-
-#if defined(__SIZEOF_FLOAT80__) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-template <>
+#elif (defined(__LDBL_MANT_DIG__) && defined(__LDBL_MAX_EXP__) && __LDBL_MANT_DIG__ == 64 && \
+	   __LDBL_MAX_EXP__ == 16384) &&                                                         \
+	defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+template <typename flt>
+	requires(::std::same_as<::std::remove_cvref_t<flt>, long double> &&
+			 sizeof(long double) == 12u &&
+			 ::std::numeric_limits<long double>::digits == 64 &&
+			 ::std::numeric_limits<long double>::max_exponent == 16384)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr punning_result<__float80> get_punned_result<__float80>(__float80 f) noexcept
+inline constexpr punning_result<::std::remove_cvref_t<flt>> get_punned_result(flt const &f) noexcept
 {
-	static_assert(sizeof(__float80) >= sizeof(::std::uint_least64_t) + sizeof(::std::uint_least16_t));
-	using storage_type = float80_storage<sizeof(__float80) - sizeof(::std::uint_least64_t) - sizeof(::std::uint_least16_t)>;
-	// This repeats the long-double capability boundary deliberately: native MSVC
-	// may omit `__has_builtin` while providing the C++20 bit-cast intrinsic.
-	// Every branch preserves all bytes before the common binary80 field decode,
-	// so compiler selection cannot affect sign, exponent or significand semantics.
-	auto unwrap =
+	using clean_flt = ::std::remove_cvref_t<flt>;
+	auto const unwrap{
 #if FAST_IO_HAS_BUILTIN(__builtin_bit_cast)
-		__builtin_bit_cast(storage_type, f)
-#elif defined(_MSC_VER) && __cpp_lib_bit_cast >= 201806L
-		__builtin_bit_cast(storage_type, f)
+		__builtin_bit_cast(m68k_float80_storage, f)
 #else
-		bit_cast<storage_type>(f)
+		bit_cast<m68k_float80_storage>(f)
 #endif
-		;
-	constexpr ::std::uint_least64_t explicit_integer_bit{::std::uint_least64_t{1} << 63u};
-	return {unwrap.mantissa & static_cast<::std::uint_least64_t>(explicit_integer_bit - 1u),
-			static_cast<::std::uint_least32_t>(unwrap.exponent & 0x7fffu),
-			static_cast<bool>((unwrap.exponent >> 15u) & 1u)};
+	};
+	return decode_binary80_fields<clean_flt, true>(unwrap.mantissa, unwrap.exponent);
 }
 #endif
 
+#if defined(__SIZEOF_FLOAT80__) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+template <typename flt>
+	requires(::std::same_as<::std::remove_cvref_t<flt>, __float80>)
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline constexpr punning_result<__float80> get_punned_result(flt const &f) noexcept
+{
+	static_assert(sizeof(__float80) >= sizeof(::std::uint_least64_t) + sizeof(::std::uint_least16_t));
+	using storage_type = float80_storage<sizeof(__float80) - sizeof(::std::uint_least64_t) - sizeof(::std::uint_least16_t)>;
+	if (::std::is_constant_evaluated())
+	{
+		auto const unwrap{
+#if FAST_IO_HAS_BUILTIN(__builtin_bit_cast)
+			__builtin_bit_cast(storage_type, f)
+#elif defined(_MSC_VER) && __cpp_lib_bit_cast >= 201806L
+			__builtin_bit_cast(storage_type, f)
+#else
+			bit_cast<storage_type>(f)
+#endif
+		};
+		return decode_binary80_fields<__float80>(unwrap.mantissa, unwrap.exponent);
+	}
+	else
+	{
+		::std::uint_least64_t mantissa{};
+		::std::uint_least16_t exponent{};
+		__builtin_memcpy(__builtin_addressof(mantissa), __builtin_addressof(f), 8u);
+		__builtin_memcpy(__builtin_addressof(exponent), reinterpret_cast<char const *>(__builtin_addressof(f)) + 8u, 2u);
+		return decode_binary80_fields<__float80>(mantissa, exponent);
+	}
+}
+#endif
+
+/*
+Theorem FP-Sign (In-Bounds Branchless Sign Placement):
+Every finite or non-finite floating-point representation in every supported
+grammar (decimal, fixed, scientific, general, hexfloat, exact_decimal, json_float,
+zero, inf, nan) emits at least one payload code unit `L >= 1`. Therefore `iter[0]`
+always lies strictly inside the exact logical output interval `[iter, iter + L)`
+even under zero-slack `exact_bounds` (`precise_reserve` / `to_chars`).
+Unconditionally storing `'-'` at `iter[0]` and advancing by `static_cast<unsigned>(sign)`
+eliminates the 50/50 data-dependent sign branch misprediction while letting
+positive outputs overwrite `iter[0]` with their leading character.
+*/
 template <bool showpos, ::std::integral char_type>
-inline constexpr char_type *print_rsv_fp_sign_impl(char_type *iter, bool sign) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsv_fp_sign_impl(char_type *iter, bool sign) noexcept
 {
 	if constexpr (showpos)
 	{
 		*iter = sign ? char_literal_v<u8'-', char_type> : char_literal_v<u8'+', char_type>;
-		++iter;
+		return iter + 1u;
 	}
 	else
 	{
-		if (sign)
-		{
-			*iter = char_literal_v<u8'-', char_type>;
-			++iter;
-		}
+		*iter = char_literal_v<u8'-', char_type>;
+		return iter + static_cast<unsigned>(sign);
 	}
-	return iter;
 }
 
 template <::std::integral char_type, my_unsigned_integral U>

@@ -21,14 +21,20 @@ inline constexpr void transcode_drain_empty(Ref &ref)
 	::fast_io::transcode_to_value_t<Ref> unit;
 	auto result = [&] {
 		if constexpr (Phase == ::fast_io::transcode_phase::finish)
+		{
 			return transcode_finish_decay_dispatch(ref, &unit, &unit);
+		}
 		else
+		{
 			return transcode_sync_flush_decay_dispatch(ref, &unit, &unit);
+		}
 	}();
 	if (result.to_next != &unit || result.status != ::fast_io::transcode_drain_status::complete) [[unlikely]]
+	{
 		::fast_io::throw_transcode_stream_error(::fast_io::transcode_stream_errc::protocol_violation);
+	}
 }
-}
+} // namespace fast_io::operations::decay
 
 namespace fast_io::details
 {
@@ -355,12 +361,18 @@ inline basic_transcode_source<unit_type> prepare_transcode_source(
 			// A typed-only reader publishes whole live objects. Copy only the returned prefix into byte storage.
 			using Char = typename input_ref::input_char_type;
 			Char objects[64];
-			::fast_io::conditional_secure_clear_guard<Char, secure_clear> wipe{objects, 64};
+			[[maybe_unused]] ::fast_io::conditional_secure_clear_guard<Char, secure_clear> wipe{objects, 64};
 			auto n{static_cast<::std::size_t>(scratch.buffer_capacity_end - scratch.buffer_begin) / sizeof(Char)};
-			if (n > 64) { n = 64; }
+			if (n > 64)
+			{
+				n = 64;
+			}
 			auto *last{::fast_io::operations::decay::read_some_decay_dispatch(inref, objects, objects + n)};
 			auto range{::fast_io::details::validate_transcode_closed_range_offsets(objects, objects + n, last)};
-			if (!range.valid) { ::fast_io::throw_transcode_stream_error(::fast_io::transcode_stream_errc::protocol_violation); }
+			if (!range.valid)
+			{
+				::fast_io::throw_transcode_stream_error(::fast_io::transcode_stream_errc::protocol_violation);
+			}
 			auto bytes{range.current_offset * sizeof(Char)};
 			::fast_io::freestanding::my_memcpy(scratch.buffer_begin, objects, bytes);
 			next = scratch.buffer_begin + bytes;
@@ -487,14 +499,20 @@ inline basic_transcode_destination<unit_type> prepare_transcode_destination(
  */
 template <bool Secure, typename Ref, typename Char>
 inline void publish_transcode_object_bytes(Ref &ref, basic_transcode_source_remainder<Char> &carry,
-										 ::std::byte const *first, ::std::byte const *last)
+										   ::std::byte const *first, ::std::byte const *last)
 {
 	if (carry.size)
 	{
-		while (first != last && carry.size != sizeof(Char)) { carry.storage[carry.size++] = *first++; }
-		if (carry.size != sizeof(Char)) { return; }
+		while (first != last && carry.size != sizeof(Char))
+		{
+			carry.storage[carry.size++] = *first++;
+		}
+		if (carry.size != sizeof(Char))
+		{
+			return;
+		}
 		Char unit;
-		::fast_io::conditional_secure_clear_guard<Char, Secure> wipe{&unit, 1};
+		[[maybe_unused]] ::fast_io::conditional_secure_clear_guard<Char, Secure> wipe{&unit, 1};
 		::fast_io::freestanding::my_memcpy(&unit, carry.storage, sizeof(Char));
 		::fast_io::operations::decay::write_all_decay_dispatch(ref, &unit, &unit + 1);
 		carry.size = 0;
@@ -508,7 +526,10 @@ inline void publish_transcode_object_bytes(Ref &ref, basic_transcode_source_rema
 			auto const space{area.end_offset - area.current_offset};
 			if (space)
 			{
-				if (n > space) { n = space; }
+				if (n > space)
+				{
+					n = space;
+				}
 				::fast_io::freestanding::my_memcpy(area.current, first, n * sizeof(Char));
 				obuffer_set_curr(ref, area.current + n);
 				first += n * sizeof(Char);
@@ -516,13 +537,19 @@ inline void publish_transcode_object_bytes(Ref &ref, basic_transcode_source_rema
 			}
 		}
 		Char objects[64];
-		::fast_io::conditional_secure_clear_guard<Char, Secure> wipe{objects, 64};
-		if (n > 64) { n = 64; }
+		[[maybe_unused]] ::fast_io::conditional_secure_clear_guard<Char, Secure> wipe{objects, 64};
+		if (n > 64)
+		{
+			n = 64;
+		}
 		::fast_io::freestanding::my_memcpy(objects, first, n * sizeof(Char));
 		::fast_io::operations::decay::write_all_decay_dispatch(ref, objects, objects + n);
 		first += n * sizeof(Char);
 	}
-	while (first != last) { carry.storage[carry.size++] = *first++; }
+	while (first != last)
+	{
+		carry.storage[carry.size++] = *first++;
+	}
 }
 
 /** @brief Validates and commits exactly the engine-produced destination prefix. */

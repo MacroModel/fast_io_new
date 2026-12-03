@@ -70,14 +70,25 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 		return {n, 0};
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype> ||
+					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
 						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
-		// A bounded materialized prefix preserves native typed positional scatter and exact one-byte status units. The
-		// outlined adapter also keeps its descriptor workspace out of callers of this dispatch function.
-		return ::fast_io::details::scatter_pwrite_some_bytes_via_typed_cold_impl(outsm, pscatters, n, off);
+		for (::std::size_t i{}; i != n; ++i)
+		{
+			auto [baseb, len] = pscatters[i];
+			auto const *base{static_cast<char_type const *>(baseb)};
+			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
+			auto written{::fast_io::details::pwrite_some_impl(outsm, range.first, range.last, off)};
+			::std::ptrdiff_t const dfsz{
+				::fast_io::details::output_pointer_distance(range.first, written)};
+			::std::size_t const sz{static_cast<::std::size_t>(dfsz)};
+			if (sz != len)
+			{
+				return {i, sz};
+			}
+			off = ::fast_io::fposoffadd_nonegative(off, dfsz);
+		}
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
@@ -96,9 +107,7 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 	else if constexpr (sizeof(char_type) == 1 &&
 					   ::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
@@ -220,14 +229,17 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 		}
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype> ||
+					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
 						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
-		// One-byte width proves identical offset and extent units; the adapter completes consecutive materialized chunks
-		// and advances their checked positional origin without descriptor type punning.
-		::fast_io::details::scatter_pwrite_all_bytes_via_typed_cold_impl(outsm, pscatters, n, off);
+		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
+		{
+			auto [basep, len] = *i;
+			auto const *base{static_cast<char_type const *>(basep)};
+			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
+			::fast_io::details::pwrite_all_impl(outsm, range.first, range.last, off);
+			off = ::fast_io::fposoffadd_nonegative(off, len);
+		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
@@ -245,9 +257,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 	else if constexpr (sizeof(char_type) == 1 &&
 					   ::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);

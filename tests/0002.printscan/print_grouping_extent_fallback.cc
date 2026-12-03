@@ -69,8 +69,8 @@ inline constexpr native_scatter_sink output_stream_ref_define(native_scatter_sin
 	return sink;
 }
 
-inline void scatter_write_all_overflow_define(native_scatter_sink sink,
-											  ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t count) noexcept
+inline void scatter_write_all_bytes_overflow_define(native_scatter_sink sink,
+													::fast_io::io_scatter_t const *, ::std::size_t count) noexcept
 {
 	++*sink.scatter_calls;
 	*sink.last_count = count;

@@ -21,10 +21,23 @@ namespace manipulators
 template <typename... Args>
 struct pack_t;
 
+/// @brief Forward declaration of the heterogeneous semantic scan target pack.
+/// @details Preserves target lvalue references and scan-aliased proxies so `scan`, `parse_by_scan`,
+///          and `inplace_to` flatten the sequence into their native batch/window planners without
+///          erasing target capabilities.
+template <typename... Args>
+struct scan_pack_t;
+
 /// @brief Forward declaration of the run-time conditional semantic print node.
 /// @details The complete type stores both normalized arms and selects exactly one when formatted.
 template <typename T1, typename T2>
 struct condition;
+
+/// @brief Forward declaration of the run-time conditional semantic scan target node.
+/// @details Retains two candidate target graphs (preserving lvalue target bindings) and selects
+///          exactly one active target branch at scan/conversion time.
+template <typename T1, typename T2>
+struct scan_condition;
 
 /// @brief Forward declaration of the scalar padding-placement policy.
 /// @details The complete enumeration is defined by the scalar manipulator layer.

@@ -159,13 +159,18 @@ scatter_pwrite_some_cold_impl(outstmtype &outsm,
 							  ::std::size_t n, ::fast_io::intfpos_t off)
 {
 	using char_type = typename outstmtype::output_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>)
+	if constexpr (sizeof(char_type) == 1u &&
+				  (::fast_io::operations::decay::defines::has_scatter_pwrite_some_bytes_overflow_define<outstmtype> ||
+				   ::fast_io::operations::decay::defines::has_scatter_pwrite_all_bytes_overflow_define<outstmtype>))
 	{
-		// Like non-positional scatter "some", this is one native attempt over one legal prefix. Passing off here is
-		// essential: positional output must neither depend on nor mutate the stream's current file position.
-		::std::size_t const count{
-			::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
-		return scatter_pwrite_some_overflow_define(outsm, pscatters, count, off);
+		return ::fast_io::details::scatter_pwrite_some_typed_at_byte_offset_cold_impl(
+			outsm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_bytes_overflow_define<outstmtype>)
+	{
+		::fast_io::details::scatter_pwrite_all_typed_at_byte_offset_cold_impl(
+			outsm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>)
 	{
@@ -188,8 +193,7 @@ scatter_pwrite_some_cold_impl(outstmtype &outsm,
 		}
 		return {n, 0};
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype> ||
-					   ::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype>)
 	{
 		// Do not dispatch typed descriptors to scatter_pwrite_all_bytes_cold_impl: for wide character types that would
 		// reinterpret character counts as byte counts. The typed helper preserves both descriptor and offset units.
@@ -257,65 +261,16 @@ scatter_pwrite_all_cold_impl(outstmtype &outsm,
 							 basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters,
 							 ::std::size_t n, ::fast_io::intfpos_t off)
 {
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype>)
+	using char_type = typename outstmtype::output_char_type;
+	if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_bytes_overflow_define<outstmtype> ||
+				  (sizeof(char_type) == 1u &&
+				   ::fast_io::operations::decay::defines::has_scatter_pwrite_some_bytes_overflow_define<outstmtype>))
 	{
-		using char_type = typename outstmtype::output_char_type;
-		constexpr ::std::size_t maximum{
-			::fast_io::details::scatter_write_maximum_count_or_unlimited<char_type, outstmtype>()};
-		// Every overflow all-call completes its consecutive batch. fposoffadd_scatters therefore advances off by
-		// exactly that batch before the descriptor pointer moves, so each byte/character is written at the same logical
-		// position as in one unbounded call. SIZE_MAX disables batching; a finite maximum is nonzero by concept, hence
-		// both n and the unprocessed descriptor suffix decrease monotonically.
-		while (maximum < n)
-		{
-			scatter_pwrite_all_overflow_define(outsm, pscatters, maximum, off);
-			off = ::fast_io::fposoffadd_scatters(off, pscatters, {maximum, 0u});
-			pscatters += maximum;
-			n -= maximum;
-		}
-		scatter_pwrite_all_overflow_define(outsm, pscatters, n, off);
+		::fast_io::details::scatter_pwrite_all_typed_at_byte_offset_cold_impl(
+			outsm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype>)
-	{
-		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
-		{
-			auto [base, len] = *i;
-			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			::fast_io::details::pwrite_all_impl(outsm, range.first, range.last, off);
-			off = ::fast_io::fposoffadd_nonegative(off, len);
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>)
-	{
-		for (;;)
-		{
-			auto ret{::fast_io::details::scatter_pwrite_some_impl(outsm, pscatters, n, off)};
-			::std::size_t retpos{ret.position};
-			if (retpos == n)
-			{
-				return;
-			}
-			off = ::fast_io::fposoffadd_scatters(off, pscatters, ret);
-			::std::size_t pisc{ret.position_in_scatter};
-			if (pisc)
-			{
-				auto pi = pscatters[ret.position];
-				auto const range{
-					::fast_io::details::scatter_to_scalar_range(
-						pi.base, pi.len)};
-				::fast_io::details::pwrite_all_impl(
-					outsm,
-					::fast_io::details::output_pointer_advance(
-						range.first, pisc),
-					range.last, off);
-				off = ::fast_io::fposoffadd_nonegative(off, pi.len - pisc);
-				++retpos;
-			}
-			pscatters += retpos;
-			n -= retpos;
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
+					   ::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>)
 	{
 		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
 		{
@@ -338,7 +293,6 @@ if constexpr ((::fast_io::operations::decay::defines::has_pwrite_all_bytes_overf
 	 * The implementation of synthesizing pwrite through write+seek is missing
 	 */
 	{
-		using char_type = typename outstmtype::output_char_type;
 		// Normal return from the byte all-primitive is the completion proof. The helper retains byte coordinates after
 		// this single typed-to-byte origin conversion and advances each following descriptor by its checked byte extent.
 		::fast_io::details::scatter_pwrite_all_typed_at_byte_offset_cold_impl(

@@ -139,10 +139,8 @@ using ::fast_io::read_some_bytes_underflow_define;
 #ifdef _WIN32
 using ::fast_io::read_all_bytes_underflow_define;
 #endif
-// using ::fast_io::scatter_read_some_bytes_underflow_define;
+using ::fast_io::scatter_read_some_bytes_underflow_define;
 // using ::fast_io::scatter_read_all_bytes_underflow_define;
-using ::fast_io::scatter_read_some_underflow_define;
-//  using ::fast_io::scatter_read_all_underflow_define;
 // using ::fast_io::ibuffer_underflow_never_define;
 using ::fast_io::pread_some_bytes_underflow_define;
 // using ::fast_io::pread_all_bytes_underflow_define;
@@ -150,8 +148,6 @@ using ::fast_io::scatter_pread_some_bytes_underflow_define;
 // using ::fast_io::scatter_pread_all_bytes_underflow_define;
 using ::fast_io::pread_some_underflow_define;
 using ::fast_io::pread_all_underflow_define;
-using ::fast_io::scatter_pread_some_underflow_define;
-using ::fast_io::scatter_pread_all_underflow_define;
 using ::fast_io::ibuffer_minimum_size_define;
 using ::fast_io::ibuffer_minimum_size_underflow_all_prepare_define;
 // using ::fast_io::input_stream_mutex_ref_define;
@@ -169,10 +165,10 @@ using ::fast_io::write_some_overflow_define;
 using ::fast_io::write_all_overflow_define;
 using ::fast_io::write_some_bytes_overflow_define;
 using ::fast_io::write_all_bytes_overflow_define;
-// using ::fast_io::scatter_write_some_bytes_overflow_define;
-// using ::fast_io::scatter_write_all_bytes_overflow_define;
-using ::fast_io::scatter_write_some_overflow_define;
-using ::fast_io::scatter_write_all_overflow_define;
+using ::fast_io::scatter_write_some_bytes_overflow_define;
+#ifdef _WIN32
+using ::fast_io::scatter_write_all_bytes_overflow_define;
+#endif
 // using ::fast_io::obuffer_overflow_never_define;
 // using ::fast_io::output_stream_char_put_overflow_define;
 using ::fast_io::pwrite_some_bytes_overflow_define;
@@ -181,8 +177,6 @@ using ::fast_io::scatter_pwrite_some_bytes_overflow_define;
 // using ::fast_io::scatter_pwrite_all_bytes_overflow_define;
 using ::fast_io::pwrite_some_overflow_define;
 using ::fast_io::pwrite_all_overflow_define;
-using ::fast_io::scatter_pwrite_some_overflow_define;
-using ::fast_io::scatter_pwrite_all_overflow_define;
 // using ::fast_io::obuffer_is_line_buffering_define;
 using ::fast_io::input_stream_require_secure_clear_define;
 // using ::fast_io::output_stream_require_secure_clear_define;

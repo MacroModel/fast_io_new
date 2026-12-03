@@ -21,8 +21,8 @@ struct only_scatter_write_all
 	capture_state *state;
 };
 
-inline void scatter_write_all_overflow_define(only_scatter_write_all sink,
-											  fast_io::basic_io_scatter_t<char> const *scatter, std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(only_scatter_write_all sink,
+													fast_io::io_scatter_t const *scatter, std::size_t count)
 {
 	++sink.state->calls;
 	sink.state->descriptors += count;
@@ -38,15 +38,15 @@ struct only_scatter_read_all
 	capture_state *state;
 };
 
-inline void scatter_read_all_underflow_define(only_scatter_read_all source,
-											 fast_io::basic_io_scatter_t<char> const *scatter, std::size_t count)
+inline void scatter_read_all_bytes_underflow_define(only_scatter_read_all source,
+													fast_io::io_scatter_t const *scatter, std::size_t count)
 {
 	++source.state->calls;
 	source.state->descriptors += count;
 	for (std::size_t i{}; i != count; ++i)
 	{
 		source.state->elements += scatter[i].len;
-		auto *base{const_cast<char *>(scatter[i].base)};
+		auto *base{static_cast<char *>(const_cast<void *>(scatter[i].base))};
 		for (std::size_t j{}; j != scatter[i].len; ++j)
 		{
 			base[j] = 'r';
@@ -60,16 +60,16 @@ struct only_scatter_pwrite_all
 	capture_state *state;
 };
 
-inline void scatter_pwrite_all_overflow_define(only_scatter_pwrite_all sink,
-											   fast_io::basic_io_scatter_t<wchar_t> const *scatter, std::size_t count,
-											   fast_io::intfpos_t offset)
+inline void scatter_pwrite_all_bytes_overflow_define(only_scatter_pwrite_all sink,
+													 fast_io::io_scatter_t const *scatter, std::size_t count,
+													 fast_io::intfpos_t offset)
 {
 	++sink.state->calls;
 	sink.state->offset = offset;
 	sink.state->descriptors += count;
 	for (std::size_t i{}; i != count; ++i)
 	{
-		sink.state->elements += scatter[i].len;
+		sink.state->elements += scatter[i].len / sizeof(wchar_t);
 	}
 }
 
@@ -79,18 +79,19 @@ struct only_scatter_pread_all
 	capture_state *state;
 };
 
-inline void scatter_pread_all_underflow_define(only_scatter_pread_all source,
-											  fast_io::basic_io_scatter_t<wchar_t> const *scatter, std::size_t count,
-											  fast_io::intfpos_t offset)
+inline void scatter_pread_all_bytes_underflow_define(only_scatter_pread_all source,
+													 fast_io::io_scatter_t const *scatter, std::size_t count,
+													 fast_io::intfpos_t offset)
 {
 	++source.state->calls;
 	source.state->offset = offset;
 	source.state->descriptors += count;
 	for (std::size_t i{}; i != count; ++i)
 	{
-		source.state->elements += scatter[i].len;
-		auto *base{const_cast<wchar_t *>(scatter[i].base)};
-		for (std::size_t j{}; j != scatter[i].len; ++j)
+		std::size_t const elems{scatter[i].len / sizeof(wchar_t)};
+		source.state->elements += elems;
+		auto *base{static_cast<wchar_t *>(const_cast<void *>(scatter[i].base))};
+		for (std::size_t j{}; j != elems; ++j)
 		{
 			base[j] = L'r';
 		}
@@ -102,10 +103,16 @@ struct bad_output_results
 	using output_char_type = char;
 };
 
-inline int write_some_overflow_define(bad_output_results, char const *, char const *) { return 0; }
-inline int write_all_overflow_define(bad_output_results, char const *, char const *) { return 0; }
-inline void scatter_write_some_overflow_define(bad_output_results, fast_io::basic_io_scatter_t<char> const *,
-												  std::size_t)
+inline int write_some_overflow_define(bad_output_results, char const *, char const *)
+{
+	return 0;
+}
+inline int write_all_overflow_define(bad_output_results, char const *, char const *)
+{
+	return 0;
+}
+inline void scatter_write_some_bytes_overflow_define(bad_output_results, fast_io::io_scatter_t const *,
+													 std::size_t)
 {}
 
 struct bad_input_results
@@ -113,45 +120,58 @@ struct bad_input_results
 	using input_char_type = char;
 };
 
-inline int read_some_underflow_define(bad_input_results, char *, char *) { return 0; }
-inline int read_all_underflow_define(bad_input_results, char *, char *) { return 0; }
-inline void scatter_read_some_underflow_define(bad_input_results, fast_io::basic_io_scatter_t<char> const *,
-												 std::size_t)
+inline int read_some_underflow_define(bad_input_results, char *, char *)
+{
+	return 0;
+}
+inline int read_all_underflow_define(bad_input_results, char *, char *)
+{
+	return 0;
+}
+inline void scatter_read_some_bytes_underflow_define(bad_input_results, fast_io::io_scatter_t const *,
+													 std::size_t)
 {}
 
 struct exact_bool_line_buffer_query
 {};
 
-inline bool obuffer_is_line_buffering_define(exact_bool_line_buffer_query) noexcept { return false; }
+inline bool obuffer_is_line_buffering_define(exact_bool_line_buffer_query) noexcept
+{
+	return false;
+}
 
 struct integer_line_buffer_query
 {};
 
-inline int obuffer_is_line_buffering_define(integer_line_buffer_query) noexcept { return 0; }
+inline int obuffer_is_line_buffering_define(integer_line_buffer_query) noexcept
+{
+	return 0;
+}
 
 struct void_line_buffer_query
 {};
 
-inline void obuffer_is_line_buffering_define(void_line_buffer_query) noexcept {}
+inline void obuffer_is_line_buffering_define(void_line_buffer_query) noexcept
+{}
 
 using namespace fast_io::operations::decay::defines;
 
-static_assert(has_scatter_write_all_overflow_define<only_scatter_write_all>);
-static_assert(!has_scatter_write_some_overflow_define<only_scatter_write_all>);
-static_assert(has_scatter_read_all_underflow_define<only_scatter_read_all>);
-static_assert(!has_scatter_read_some_underflow_define<only_scatter_read_all>);
-static_assert(has_scatter_pwrite_all_overflow_define<only_scatter_pwrite_all>);
-static_assert(!has_scatter_pwrite_some_overflow_define<only_scatter_pwrite_all>);
-static_assert(has_scatter_pread_all_underflow_define<only_scatter_pread_all>);
-static_assert(!has_scatter_pread_some_underflow_define<only_scatter_pread_all>);
+static_assert(has_scatter_write_all_bytes_overflow_define<only_scatter_write_all>);
+static_assert(!has_scatter_write_some_bytes_overflow_define<only_scatter_write_all>);
+static_assert(has_scatter_read_all_bytes_underflow_define<only_scatter_read_all>);
+static_assert(!has_scatter_read_some_bytes_underflow_define<only_scatter_read_all>);
+static_assert(has_scatter_pwrite_all_bytes_overflow_define<only_scatter_pwrite_all>);
+static_assert(!has_scatter_pwrite_some_bytes_overflow_define<only_scatter_pwrite_all>);
+static_assert(has_scatter_pread_all_bytes_underflow_define<only_scatter_pread_all>);
+static_assert(!has_scatter_pread_some_bytes_underflow_define<only_scatter_pread_all>);
 
 // Recognition must reject a callable expression when its result cannot satisfy the selected decay protocol.
 static_assert(!has_write_some_overflow_define<bad_output_results>);
 static_assert(!has_write_all_overflow_define<bad_output_results>);
-static_assert(!has_scatter_write_some_overflow_define<bad_output_results>);
+static_assert(!has_scatter_write_some_bytes_overflow_define<bad_output_results>);
 static_assert(!has_read_some_underflow_define<bad_input_results>);
 static_assert(!has_read_all_underflow_define<bad_input_results>);
-static_assert(!has_scatter_read_some_underflow_define<bad_input_results>);
+static_assert(!has_scatter_read_some_bytes_underflow_define<bad_input_results>);
 
 // The query is a run-time bool protocol. Merely finding an identically named callable must not opt a stream into the
 // defensive cursor policy used by line-buffer-aware write paths.
@@ -186,6 +206,8 @@ int main()
 												 wide_out.data() + wide_out.size(), 7);
 	fast_io::operations::decay::pread_all_decay(only_scatter_pread_all{&pread_state}, wide_in.data(),
 												wide_in.data() + wide_in.size(), 9);
-	assert(pwrite_state.calls == 1u && pwrite_state.offset == 7 && pwrite_state.elements == wide_out.size());
-	assert(pread_state.calls == 1u && pread_state.offset == 9 && pread_state.elements == wide_in.size());
+	assert(pwrite_state.calls == 1u && pwrite_state.offset == static_cast<fast_io::intfpos_t>(7 * sizeof(wchar_t)) &&
+		   pwrite_state.elements == wide_out.size());
+	assert(pread_state.calls == 1u && pread_state.offset == static_cast<fast_io::intfpos_t>(9 * sizeof(wchar_t)) &&
+		   pread_state.elements == wide_in.size());
 }

@@ -332,7 +332,7 @@ scan_hexfloat_special_invalid_prefix_may_extend(
 		return false;
 	}
 	auto exact_prefix = [first, size](char8_t const *word,
-									::std::size_t word_size) constexpr noexcept {
+									  ::std::size_t word_size) constexpr noexcept {
 		if (word_size <= size)
 		{
 			return false;
@@ -447,8 +447,9 @@ struct scan_hexfloat_x87_storage
 	::std::uint_least64_t low{};
 
 	constexpr scan_hexfloat_x87_storage(::std::uint_least64_t lower = 0u,
-										 ::std::uint_least64_t upper = 0u) noexcept
-		: high(upper), low(lower) {}
+										::std::uint_least64_t upper = 0u) noexcept
+		: high(upper), low(lower)
+	{}
 
 	constexpr void append(::std::size_t, ::std::size_t count, ::std::uint_least64_t packed) noexcept
 	{
@@ -583,7 +584,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scan_hexfloat_store_digits(
 	else
 	{
 		state.stored = static_cast<storage_type>((state.stored << (count * 4u)) |
-												static_cast<storage_type>(packed));
+												 static_cast<storage_type>(packed));
 	}
 	state.stored_hex_digits += count;
 }
@@ -1056,7 +1057,7 @@ template <::fast_io::details::my_unsigned_integral storage_type>
 [[nodiscard]] inline constexpr storage_type scan_hexfloat_low_mask(::std::int_least64_t bits) noexcept
 {
 	constexpr auto storage_bits{static_cast<::std::int_least64_t>(sizeof(storage_type) *
-																 ::std::numeric_limits<unsigned char>::digits)};
+																  ::std::numeric_limits<unsigned char>::digits)};
 	if (bits <= 0)
 	{
 		return {};
@@ -1111,7 +1112,7 @@ template <::fast_io::manipulators::floating_rounding rounding, typename storage_
 		}
 	}
 	constexpr auto storage_bits{static_cast<::std::int_least64_t>(sizeof(storage_type) *
-																 ::std::numeric_limits<unsigned char>::digits)};
+																  ::std::numeric_limits<unsigned char>::digits)};
 	auto const stored_bits{::fast_io::details::scan_hexfloat_bit_width(stored)};
 	if (shift <= 0)
 	{
@@ -1210,10 +1211,9 @@ inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ieee_result(T &value
 	2^(-969-(106-1))=2^-1074.  The ordinary IEEE expression 1-bias=-1022
 	would incorrectly invent 53 additional full-precision binades.
 	*/
-	constexpr auto min_exponent{[]() constexpr noexcept
-	{
+	constexpr auto min_exponent{[]() constexpr noexcept {
 		if constexpr (::fast_io::details::
-			fp_floating_point_is_ibm_double_double<T>)
+						  fp_floating_point_is_ibm_double_double<T>)
 		{
 			return static_cast<::std::int_least64_t>(
 				::std::numeric_limits<T>::min_exponent - 1);
@@ -1259,10 +1259,10 @@ inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ieee_result(T &value
 				::fast_io::details::scan_hexfloat_round_shift<rounding>(
 					stored, remaining_bits, truncated_nonzero, negative,
 					total_bits - static_cast<::std::int_least64_t>(
-						precision_bits))};
+									 precision_bits))};
 			auto target_exponent{exponent2};
 			if (significand == static_cast<storage_type>(
-					storage_type{1} << precision_bits))
+								   storage_type{1} << precision_bits))
 			{
 				significand >>= 1u;
 				if (target_exponent == max_exponent)
@@ -1274,7 +1274,7 @@ inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ieee_result(T &value
 			if (!::fast_io::details::fp_assign_ibm_double_double_significand(
 					value, static_cast<__uint128_t>(significand),
 					static_cast<::std::int_least32_t>(target_exponent -
-						static_cast<::std::int_least64_t>(mbits)),
+													  static_cast<::std::int_least64_t>(mbits)),
 					negative))
 			{
 				return ::fast_io::parse_code::overflow;
@@ -1643,7 +1643,7 @@ len-digit representation of mantissa, including required leading zeroes.
 */
 template <bool uppercase, ::std::integral char_type, my_unsigned_integral mantissa_type>
 inline constexpr void print_rsvhexfloat_mantissa_fixed_impl(char_type *last, mantissa_type mantissa,
-	::std::size_t len) noexcept
+															::std::size_t len) noexcept
 {
 	if constexpr (need_seperate_print<mantissa_type>)
 	{
@@ -1782,12 +1782,12 @@ template <::fast_io::manipulators::floating_rounding rounding>
 /// @details A nibble beyond the retained precision is the guard. Any later nonzero nibble
 /// supplies the sticky bit, including when a two-word significand crosses the word boundary.
 template <::std::size_t total_hex_digits, ::std::size_t exponent_digits, bool uppercase, bool uppercase_e,
-          bool comma, ::fast_io::manipulators::floating_precision precision_mode,
-          ::std::integral char_type, typename Digits, typename Round>
+		  bool comma, ::fast_io::manipulators::floating_precision precision_mode,
+		  ::std::integral char_type, typename Digits, typename Round>
 inline constexpr char_type *print_hexfloat_digits(char_type *iter, bool normal, ::std::int_least32_t e2,
-                                                   ::std::size_t total_precision, Digits hex_digit_at, Round round_up) noexcept
+												  ::std::size_t total_precision, Digits hex_digit_at, Round round_up) noexcept
 {
-    constexpr bool preserve_trailing_zero{floating_precision_preserves_trailing_zero<precision_mode>};
+	constexpr bool preserve_trailing_zero{floating_precision_preserves_trailing_zero<precision_mode>};
 	char8_t digits[total_hex_digits + 1u]{};
 	auto const retained_digits{total_precision < total_hex_digits ? total_precision : total_hex_digits};
 	for (::std::size_t index{}; index != retained_digits; ++index)
@@ -1882,7 +1882,7 @@ inline constexpr char_type *print_hexfloat_digits(char_type *iter, bool normal, 
 /// With at least that many places every discarded bit is zero for every rounding mode.
 template <typename trait, bool uppercase, bool uppercase_e, bool comma, ::std::integral char_type>
 inline constexpr char_type *print_exact_hex_fraction(char_type *iter, bool normal,
-	typename trait::mantissa_type aligned, ::std::int_least32_t exponent, ::std::size_t precision) noexcept
+													 typename trait::mantissa_type aligned, ::std::int_least32_t exponent, ::std::size_t precision) noexcept
 {
 	constexpr ::std::size_t fraction_digits{(trait::mbits + 3u) / 4u};
 	*iter++ = normal ? char_literal_v<u8'1', char_type> : char_literal_v<u8'0', char_type>;
@@ -1898,11 +1898,11 @@ inline constexpr char_type *print_exact_hex_fraction(char_type *iter, bool norma
 /// @details The floating parameter intentionally remains by value, matching the scalar entry above.  A frontend/type
 /// exception is normalized to integer fields by the upper CPO instead of changing this general low-level ABI.
 template <bool showbase, bool showbase_uppercase, bool showpos, bool uppercase, bool uppercase_e, bool comma,
-          ::fast_io::manipulators::floating_rounding rounding =
-              ::fast_io::manipulators::floating_rounding::nearest_to_even,
-          ::fast_io::manipulators::floating_precision precision_mode =
-              ::fast_io::manipulators::floating_precision::significant,
-          bool nan_show_sign = true, bool nan_show_type = false, typename flt, ::std::integral char_type>
+		  ::fast_io::manipulators::floating_rounding rounding =
+			  ::fast_io::manipulators::floating_rounding::nearest_to_even,
+		  ::fast_io::manipulators::floating_precision precision_mode =
+			  ::fast_io::manipulators::floating_precision::significant,
+		  bool nan_show_sign = true, bool nan_show_type = false, typename flt, ::std::integral char_type>
 inline constexpr char_type *print_rsvhexfloat_precision_define_impl(char_type *iter, flt f,
 																	::std::size_t precision) noexcept
 {
@@ -2314,7 +2314,7 @@ scan_hexfloat_context_assign(
 									   : state.significand_state.fractional_hex_digits * 4};
 	auto const exponent{::fast_io::details::scan_hexfloat_context_exponent(state)};
 	auto const binary_exponent{exponent < int64_min + fractional_exponent ? int64_min
-																		   : exponent - fractional_exponent};
+																		  : exponent - fractional_exponent};
 	return ::fast_io::details::scan_hexfloat_assign_result<flags.rounding>(
 		value, state.negative, state.significand_state, binary_exponent);
 }
@@ -2428,10 +2428,10 @@ scan_hexfloat_context_special_define(
 /// @details A chunk boundary returns partial even when the current prefix is a valid token.
 /// Numeric completion and special-token replay each publish exactly once at a delimiter or EOF.
 template <::std::size_t stored_hex_digits_limit, ::fast_io::manipulators::scalar_flags flags,
-          ::std::integral char_type, typename storage_type, typename Finish, typename Special>
+		  ::std::integral char_type, typename storage_type, typename Finish, typename Special>
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
 scan_hexfloat_context_feed(scan_hexfloat_context<char_type, storage_type> &state, char_type const *first,
-                           char_type const *end, Finish finish, Special special) noexcept
+						   char_type const *end, Finish finish, Special special) noexcept
 {
 	constexpr auto plus{::fast_io::char_literal_v<u8'+', char_type>};
 	constexpr auto minus{::fast_io::char_literal_v<u8'-', char_type>};
@@ -2661,11 +2661,7 @@ scan_hexfloat_context_numeric_define(
 	::fast_io::details::scan_hexfloat_context<char_type, storage_type> &state,
 	char_type const *first, char_type const *end, T &value) noexcept
 {
-	return scan_hexfloat_context_feed<scan_hexfloat_value_digit_capacity<T>, flags>(state, first, end,
-        [&] { return scan_hexfloat_context_assign<T, flags>(state, value); },
-        [&](char_type const *begin, char_type const *last) {
-            return scan_hexfloat_context_special_define<char_type, flags, T>(state, begin, last, value);
-        });
+	return scan_hexfloat_context_feed<scan_hexfloat_value_digit_capacity<T>, flags>(state, first, end, [&] { return scan_hexfloat_context_assign<T, flags>(state, value); }, [&](char_type const *begin, char_type const *last) { return scan_hexfloat_context_special_define<char_type, flags, T>(state, begin, last, value); });
 }
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
@@ -2851,6 +2847,232 @@ comma_hexfloat0x_get(scalar_type &t) noexcept
 
 } // namespace manipulators
 
+namespace details
+{
+template <typename T>
+concept scan_hexfloat_has_iec559_traits =
+	requires {
+		typename ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mantissa_type;
+		{ ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits } -> ::std::convertible_to<::std::size_t>;
+	} &&
+	((::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits +
+	  ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits + 1u) ==
+	 (sizeof(::std::remove_cvref_t<T>) * 8u));
+
+/**
+ * Theorem HexFloat-Direct (SWAR Nibble Packing & Direct Exact Mantissa Assembly for Hexfloat Input):
+ * For an IEEE binary format with `mbits <= 52` (`_Float16`, `__bf16`, `float`, `double`), any normal
+ * canonical hexadecimal token `[+-][0x](0|1).h_1...h_k p[+-]E` with `k <= floor(mbits / 4)` (`13` for
+ * binary64) has `4k <= mbits`, so every fractional nibble maps injectively into the target mantissa
+ * field `(frac << (mbits - 4*k))` with zero discarded bits, making all ten rounding modes identical.
+ * Packing up to 15 fractional hex digits via SWAR `scan_hexfloat_ascii8_pack` and wiring the parser
+ * into both `scan_contiguous_define` (`parse_by_scan`) and `scan_context_current_chunk_define` (`scan`)
+ * eliminates `scan_hexfloat_context` construction and byte-at-a-time state transitions.
+ */
+template <bool allow_eof, ::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
+[[nodiscard]] inline ::fast_io::parse_result<Char const *>
+scan_hexfloat_try_short_ascii(Char const *begin, Char const *end, T &target) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	auto const *first{begin};
+	if constexpr (!flags.noskipws)
+	{
+		if (first != end && *first == ::fast_io::char_literal_v<u8' ', Char>)
+		{
+			++first;
+		}
+		if (first != end && static_cast<unsigned char>(*first) <= u8' ') [[unlikely]]
+		{
+			first = ::fast_io::details::find_space_common_impl<false, true>(first, end);
+		}
+	}
+	if (first == end) [[unlikely]]
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	bool const negative{*first == ::fast_io::char_literal_v<u8'-', Char>};
+	if (negative || (flags.allow_leading_plus && *first == ::fast_io::char_literal_v<u8'+', Char>))
+	{
+		++first;
+	}
+	if constexpr (flags.showbase)
+	{
+		if (end - first < 2 || first[0] != ::fast_io::char_literal_v<u8'0', Char> ||
+			(first[1] != ::fast_io::char_literal_v<u8'x', Char> &&
+			 first[1] != ::fast_io::char_literal_v<u8'X', Char>))
+		{
+			return {nullptr, ::fast_io::parse_code::partial};
+		}
+		first += 2;
+	}
+	if (first == end)
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	auto d0{static_cast<unsigned char>(*first)};
+	if (::fast_io::details::char_digit_to_literal<16u, Char>(d0)) [[unlikely]]
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	++first;
+	::std::uint_least64_t stored{d0};
+	unsigned sig_digits{d0 != 0u ? 1u : 0u};
+	unsigned frac_digits{};
+	constexpr auto dot{::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), Char>};
+	if (first != end && *first == dot)
+	{
+		++first;
+		if constexpr ((::std::endian::native == ::std::endian::little ||
+					   ::std::endian::native == ::std::endian::big) &&
+					  sizeof(::std::size_t) >= 8u)
+		{
+			for (unsigned block{}; block != 2u && static_cast<::std::size_t>(end - first) >= 8u && sig_digits + 8u <= 16u; ++block)
+			{
+				::std::uint_least64_t val;
+				::fast_io::freestanding::my_memcpy(__builtin_addressof(val), first, 8u);
+				if constexpr (::std::endian::native != ::std::endian::little)
+				{
+					val = ::fast_io::little_endian(val);
+				}
+				constexpr ::std::uint_least64_t fb1{UINT64_C(0x3939393939393939)};
+				constexpr ::std::uint_least64_t fb2{UINT64_C(0x1919191919191919)};
+				auto const inv{((((val + UINT64_C(0x4646464646464646)) | (val - UINT64_C(0x3030303030303030))) &
+								 ((val + fb1) | (val - UINT64_C(0x4040404040404040))) &
+								 ((val + fb2) | (val - UINT64_C(0x6060606060606060)))) |
+								~(((val + UINT64_C(0x3f3f3f3f3f3f3f3f)) | (val - UINT64_C(0x4040404040404040))) &
+								  ((val + UINT64_C(0x1f1f1f1f1f1f1f1f)) | (val - UINT64_C(0x6060606060606060))))) &
+							   UINT64_C(0x8080808080808080)};
+				if (inv == 0u)
+				{
+					::std::uint_least64_t nibs{}, packed{};
+					::fast_io::details::scan_hexfloat_ascii8_pack(val, nibs, packed);
+					stored = (stored << 32u) | packed;
+					frac_digits += 8u;
+					sig_digits = stored ? (16u - static_cast<unsigned>(::std::countl_zero(stored)) / 4u) : 0u;
+					first += 8u;
+				}
+				else
+				{
+					unsigned const valid_bytes{static_cast<unsigned>(::std::countr_zero(inv)) >> 3u};
+					if (valid_bytes != 0u)
+					{
+						if (sig_digits + valid_bytes > 15u)
+						{
+							return {nullptr, ::fast_io::parse_code::partial};
+						}
+						unsigned const valid_bits{valid_bytes * 8u};
+						val <<= (64u - valid_bits);
+						val |= (UINT64_C(0x3030303030303030) >> valid_bits);
+						::std::uint_least64_t nibs{}, packed{};
+						::fast_io::details::scan_hexfloat_ascii8_pack(val, nibs, packed);
+						stored = (stored << (valid_bytes * 4u)) | packed;
+						frac_digits += valid_bytes;
+						sig_digits = stored ? (16u - static_cast<unsigned>(::std::countl_zero(stored)) / 4u) : 0u;
+						first += valid_bytes;
+					}
+					break;
+				}
+			}
+		}
+		for (; first != end && sig_digits < 15u; ++first)
+		{
+			auto ch{static_cast<unsigned char>(*first)};
+			if (::fast_io::details::char_digit_to_literal<16u, Char>(ch))
+			{
+				break;
+			}
+			stored = (stored << 4u) | ch;
+			++frac_digits;
+			if (stored != 0u)
+			{
+				++sig_digits;
+			}
+		}
+	}
+	if (first == end || (*first != ::fast_io::char_literal_v<u8'p', Char> &&
+						 *first != ::fast_io::char_literal_v<u8'P', Char>))
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	++first;
+	if (first == end)
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	bool const exp_neg{*first == ::fast_io::char_literal_v<u8'-', Char>};
+	if (exp_neg || *first == ::fast_io::char_literal_v<u8'+', Char>)
+	{
+		++first;
+	}
+	if (first == end)
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	unsigned const ed0{static_cast<unsigned>(static_cast<unsigned char>(*first)) - u8'0'};
+	if (ed0 > 9u)
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	::std::int_least64_t exp_val{static_cast<::std::int_least64_t>(ed0)};
+	++first;
+	for (unsigned k{}; k != 6u && first != end; ++k, ++first)
+	{
+		unsigned const ed{static_cast<unsigned>(static_cast<unsigned char>(*first)) - u8'0'};
+		if (ed > 9u)
+		{
+			break;
+		}
+		exp_val = exp_val * 10 + static_cast<::std::int_least64_t>(ed);
+	}
+	if ((!allow_eof && first == end) ||
+		(first != end && (static_cast<unsigned>(static_cast<unsigned char>(*first)) - u8'0' <= 9u)))
+	{
+		return {nullptr, ::fast_io::parse_code::partial};
+	}
+	if (exp_neg)
+	{
+		exp_val = -exp_val;
+	}
+	if (stored == 0u) [[unlikely]]
+	{
+		target = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+		return {first, ::fast_io::parse_code::ok};
+	}
+	constexpr ::std::int_least64_t bias{
+		static_cast<::std::int_least64_t>((1u << (trait::ebits - 1u)) - 1u)};
+	if (d0 == 1u && frac_digits * 4u <= trait::mbits && (1 - bias) <= exp_val && exp_val <= bias) [[likely]]
+	{
+		unsigned const frac_bits{frac_digits * 4u};
+		auto const frac_mask{(UINT64_C(1) << frac_bits) - 1u};
+		auto bits{static_cast<mantissa_type>(
+			(static_cast<mantissa_type>(stored & frac_mask) << (trait::mbits - frac_bits)) |
+			(static_cast<mantissa_type>(static_cast<::std::uint_least64_t>(exp_val + bias)) << trait::mbits))};
+		if (negative)
+		{
+			bits |= static_cast<mantissa_type>(mantissa_type{1u} << (trait::mbits + trait::ebits));
+		}
+		::fast_io::details::fp_assign_bits(target, bits);
+		return {first, ::fast_io::parse_code::ok};
+	}
+	T parsed{};
+	auto const code{::fast_io::details::scan_hexfloat_assign_ieee_result<no_cvref_t, ::std::uint_least64_t, flags.rounding>(
+		parsed, negative, stored, sig_digits, static_cast<::std::int_least64_t>(sig_digits),
+		false, exp_val - static_cast<::std::int_least64_t>(frac_digits) * 4)};
+	if (code == ::fast_io::parse_code::ok)
+	{
+		target = parsed;
+		return {first, code};
+	}
+	if constexpr (allow_eof)
+	{
+		return {first, code};
+	}
+	return {nullptr, ::fast_io::parse_code::partial};
+}
+} // namespace details
+
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  ::fast_io::details::my_floating_point T>
 	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat)
@@ -2864,6 +3086,26 @@ scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::sca
 					   char_type const *begin, char_type const *end,
 					   ::fast_io::manipulators::scalar_manip_t<flags, T &> value) noexcept
 {
+#if !defined(__OPTIMIZE_SIZE__)
+	if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type> &&
+				  ::fast_io::details::scan_hexfloat_has_iec559_traits<T>)
+	{
+		if constexpr (::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u &&
+					  sizeof(typename ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mantissa_type) ==
+						  sizeof(::std::remove_cvref_t<T>))
+		{
+			if (!::std::is_constant_evaluated())
+			{
+				auto const fast{::fast_io::details::scan_hexfloat_try_short_ascii<true, char_type, flags>(
+					begin, end, value.reference)};
+				if (fast.iter != nullptr) [[likely]]
+				{
+					return fast;
+				}
+			}
+		}
+	}
+#endif
 	if constexpr (!flags.noskipws)
 	{
 		begin = ::fast_io::details::find_space_common_impl<false, true>(begin, end);
@@ -2873,6 +3115,65 @@ scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::sca
 		}
 	}
 	return ::fast_io::details::scan_hexfloat_contiguous_define_impl<char_type, flags>(begin, end, value.reference);
+}
+
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags,
+		  ::fast_io::details::my_floating_point T>
+	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat &&
+			 sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char> &&
+			 ::fast_io::details::scan_hexfloat_has_iec559_traits<T> &&
+			 ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u &&
+			 sizeof(typename ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mantissa_type) ==
+				 sizeof(::std::remove_cvref_t<T>))
+inline constexpr ::std::size_t scan_context_current_chunk_minimum_size(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>) noexcept
+{
+	return 1u;
+}
+
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags,
+		  ::fast_io::details::my_floating_point T>
+	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat &&
+			 sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char> &&
+			 ::fast_io::details::scan_hexfloat_has_iec559_traits<T> &&
+			 ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u &&
+			 sizeof(typename ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mantissa_type) ==
+				 sizeof(::std::remove_cvref_t<T>))
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline constexpr ::fast_io::parse_result<Char const *>
+scan_context_current_chunk_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>,
+	Char const *begin, Char const *end, manipulators::scalar_manip_t<flags, T &> target) noexcept
+{
+	if (!::std::is_constant_evaluated())
+	{
+		T parsed{};
+		auto const fast{::fast_io::details::scan_hexfloat_try_short_ascii<false, Char, flags>(begin, end, parsed)};
+		if (fast.iter != nullptr && fast.code == ::fast_io::parse_code::ok) [[likely]]
+		{
+			target.reference = parsed;
+			return fast;
+		}
+	}
+	return {begin, ::fast_io::parse_code::partial};
+}
+
+template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags,
+		  ::fast_io::details::my_floating_point T>
+	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat &&
+			 sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char> &&
+			 ::fast_io::details::scan_hexfloat_has_iec559_traits<T> &&
+			 ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u &&
+			 sizeof(typename ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mantissa_type) ==
+				 sizeof(::std::remove_cvref_t<T>))
+inline constexpr ::std::true_type scan_context_current_chunk_result_in_range(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>) noexcept
+{
+	return {};
 }
 
 /**

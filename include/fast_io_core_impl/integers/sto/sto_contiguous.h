@@ -55,10 +55,10 @@ inline constexpr char8_t sto_other_execution_digit_lookup(
 	for (char8_t digit{}; digit != base; ++digit)
 	{
 		char8_t const lower_literal{digit < 10u
-								 ? static_cast<char8_t>(u8'0' + digit)
-								 : static_cast<char8_t>(u8'a' + (digit - 10u))};
+										? static_cast<char8_t>(u8'0' + digit)
+										: static_cast<char8_t>(u8'a' + (digit - 10u))};
 		if (ch == static_cast<unsigned_char_type>(
-				  ::fast_io::arithmetic_char_literal<char_type>(lower_literal)))
+					  ::fast_io::arithmetic_char_literal<char_type>(lower_literal)))
 		{
 			return digit;
 		}
@@ -397,10 +397,10 @@ inline ::std::uint_least32_t detect_length(char unsigned const *buffer) noexcept
 }
 
 template <bool char_execharset>
-	// Overflow digit skipping is an error-only continuation.  Marking it cold
-	// changes section/outlining policy, never the digits consumed.  No retained
-	// isolated A/B selects the attribute; implementations without it use ordinary
-	// placement as the semantic fallback, and no unmeasured-frontend gain is claimed.
+// Overflow digit skipping is an error-only continuation.  Marking it cold
+// changes section/outlining policy, never the digits consumed.  No retained
+// isolated A/B selects the attribute; implementations without it use ordinary
+// placement as the semantic fallback, and no unmeasured-frontend gain is claimed.
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
@@ -424,10 +424,10 @@ inline ::std::size_t sse_skip_overflow_digits(char unsigned const *buffer,
 }
 
 template <bool char_execharset, bool less_than_64_bits>
-	// This is the normal full-block decimal entry, so the hot attribute is the
-	// complement of the overflow-only helper above.  It changes placement only;
-	// the unsupported-attribute fallback is the same ordinary inline function.
-	// The policy remains conservative pending an isolated native layout A/B.
+// This is the normal full-block decimal entry, so the hot attribute is the
+// complement of the overflow-only helper above.  It changes placement only;
+// the unsupported-attribute fallback is the same ordinary inline function.
+// The policy remains conservative pending an isolated native layout A/B.
 #if __has_cpp_attribute(__gnu__::__hot__)
 [[__gnu__::__hot__]]
 #endif
@@ -647,10 +647,10 @@ sse_parse_terminal_padding_tail(char unsigned const *buffer,
 #endif
 
 template <char8_t base, ::std::integral char_type>
-	// skip_digits is reached after overflow or a caller-proved continuation.  The
-	// cold request affects layout only and an unsupported frontend executes the
-	// identical loop with ordinary placement.  No isolated native result is
-	// retained, so this legacy hint makes no performance claim.
+// skip_digits is reached after overflow or a caller-proved continuation.  The
+// cold request affects layout only and an unsupported frontend executes the
+// identical loop with ordinary placement.  No isolated native result is
+// retained, so this legacy hint makes no performance claim.
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
@@ -662,12 +662,63 @@ inline constexpr char_type const *skip_digits(char_type const *first, char_type 
 	return first;
 }
 
+template <char8_t base, my_unsigned_integral T, typename UCh>
+inline constexpr T sto_mul_base_add(T res, UCh ch) noexcept
+{
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16 && sizeof(T) > sizeof(unsigned))
+	{
+		// Avoid 16-bit GCC (`pdp11-aout`) `mulsi3`/`muldi3` splitter defects and `DImode` shift traps
+		// by operating directly on 16-bit words (`255 * 36 + 35 == 9215 < 2^15`).
+		constexpr unsigned b16{static_cast<unsigned>(base)};
+		constexpr unsigned nwords{static_cast<unsigned>(sizeof(T) / sizeof(unsigned))};
+		if (!::std::is_constant_evaluated())
+		{
+			unsigned nw[nwords]{};
+			__builtin_memcpy(nw, __builtin_addressof(res), sizeof(T));
+			unsigned carry{static_cast<unsigned>(ch)};
+			for (unsigned w{}; w != nwords; ++w)
+			{
+				unsigned const idx{(::std::endian::native != ::std::endian::little) ? (nwords - 1u - w) : w};
+				unsigned const wi{nw[idx]};
+				unsigned const p0{static_cast<unsigned>((wi & 0xffu) * b16 + carry)};
+				unsigned const p1{static_cast<unsigned>((wi >> 8u) * b16 + (p0 >> 8u))};
+				nw[idx] = static_cast<unsigned>((p0 & 0xffu) | ((p1 & 0xffu) << 8u));
+				carry = p1 >> 8u;
+			}
+			__builtin_memcpy(__builtin_addressof(res), nw, sizeof(T));
+			return res;
+		}
+		unsigned nw[nwords]{};
+		unsigned carry{static_cast<unsigned>(ch)};
+		T cur{res};
+		for (unsigned w{}; w != nwords; ++w)
+		{
+			unsigned const wi{static_cast<unsigned>(cur)};
+			cur >>= 16u;
+			unsigned const p0{static_cast<unsigned>((wi & 0xffu) * b16 + carry)};
+			unsigned const p1{static_cast<unsigned>((wi >> 8u) * b16 + (p0 >> 8u))};
+			nw[w] = static_cast<unsigned>((p0 & 0xffu) | ((p1 & 0xffu) << 8u));
+			carry = p1 >> 8u;
+		}
+		T out{};
+		for (unsigned w{nwords}; w != 0u; --w)
+		{
+			out = static_cast<T>((out << 16u) | static_cast<T>(nw[w - 1u]));
+		}
+		return out;
+	}
+	else
+	{
+		return static_cast<T>(res * static_cast<T>(base) + static_cast<T>(ch));
+	}
+}
+
 template <char8_t base, ::std::integral char_type, my_unsigned_integral T>
-	// The overflow checker is a thin continuation shared by scalar/SWAR entries.
-	// Force-inlining changes only its call boundary; the ordinary-inline fallback
-	// performs the same recurrence and pointer scan.  This is a conservative
-	// legacy layout policy pending native compiler revalidation, with no numeric
-	// claim for an unmeasured frontend.
+// The overflow checker is a thin continuation shared by scalar/SWAR entries.
+// Force-inlining changes only its call boundary; the ordinary-inline fallback
+// performs the same recurrence and pointer scan.  This is a conservative
+// legacy layout policy pending native compiler revalidation, with no numeric
+// claim for an unmeasured frontend.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -678,7 +729,6 @@ scan_int_contiguous_none_simd_space_part_check_overflow_impl(char_type const *fi
 {
 	using unsigned_char_type = ::std::make_unsigned_t<char_type>;
 	using unsigned_type = my_make_unsigned_t<::std::remove_cvref_t<T>>;
-	constexpr unsigned_char_type base_char_type{base};
 	constexpr unsigned_type risky_uint_max{static_cast<unsigned_type>(-1)};
 	constexpr unsigned_type risky_value{risky_uint_max / base};
 	constexpr unsigned_char_type risky_digit(risky_uint_max % base);
@@ -704,8 +754,7 @@ scan_int_contiguous_none_simd_space_part_check_overflow_impl(char_type const *fi
 				overflow = res > risky_value || (risky_value == res && ch > risky_digit);
 				if (!overflow)
 				{
-					res *= base_char_type;
-					res = static_cast<T>(res + ch);
+					res = sto_mul_base_add<base>(res, ch);
 				}
 				++first;
 				if (first != last && char_is_digit<base, char_type>(static_cast<unsigned_char_type>(*first)))
@@ -781,16 +830,23 @@ inline constexpr char_type const *scan_ascii_hex_digits_scalar(char_type const *
 		{
 			break;
 		}
-		res = static_cast<T>((static_cast<unsigned_type>(res) << 4u) | static_cast<unsigned_type>(digit));
+		if constexpr (::std::numeric_limits<unsigned>::digits <= 16 && sizeof(unsigned_type) > sizeof(unsigned))
+		{
+			res = static_cast<T>(::fast_io::details::sto_mul_base_add<16u>(static_cast<unsigned_type>(res), digit));
+		}
+		else
+		{
+			res = static_cast<T>((static_cast<unsigned_type>(res) << 4u) | static_cast<unsigned_type>(digit));
+		}
 	}
 	return first;
 }
 
 template <::std::integral char_type, my_unsigned_integral T>
-	// This wrapper selects the same bounded hexadecimal core with or without a
-	// force-inline attribute.  Attribute-disabled compilers retain ordinary inline
-	// semantics; no retained isolated wrapper A/B exists, so this is a conservative
-	// call-boundary policy rather than a cross-compiler throughput claim.
+// This wrapper selects the same bounded hexadecimal core with or without a
+// force-inline attribute.  Attribute-disabled compilers retain ordinary inline
+// semantics; no retained isolated wrapper A/B exists, so this is a conservative
+// call-boundary policy rather than a cross-compiler throughput claim.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -809,7 +865,9 @@ scan_int_contiguous_ascii_hex_space_part_define_impl(char_type const *first, cha
 	}
 	auto first_phase_last{first + mn_val};
 	T res{out};
-	if constexpr (::std::numeric_limits<::std::uint_least64_t>::digits == 64u && 8u <= max_size)
+	if constexpr ((::std::endian::native == ::std::endian::little ||
+				   ::std::endian::native == ::std::endian::big) &&
+				  ::std::numeric_limits<::std::uint_least64_t>::digits == 64u && 8u <= max_size)
 	{
 		while (static_cast<::std::size_t>(first_phase_last - first) >= sizeof(::std::uint_least64_t)) [[likely]]
 		{
@@ -874,7 +932,7 @@ versions admitted by the feature gate inherit the proved arithmetic without a
 native throughput claim; unsupported compilers and targets cannot form this
 helper and stay on the scalar parser.
 */
-#if (defined(__aarch64__) || defined(__arm64__)) &&                     \
+#if (defined(__aarch64__) || defined(__arm64__)) &&                       \
 	(defined(__clang__) || (defined(__GNUC__) && !defined(__clang__))) && \
 	defined(__ARM_NEON)
 template <::std::integral char_type>
@@ -1023,6 +1081,8 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 	*/
 	constexpr bool isebcdic{::fast_io::details::is_ebcdic<char_type>};
 	if constexpr (::fast_io::details::is_ascii<char_type> &&
+				  (::std::endian::native == ::std::endian::little ||
+				   ::std::endian::native == ::std::endian::big) &&
 				  (::std::numeric_limits<::std::uint_least64_t>::digits == 64u))
 	{
 		if constexpr (sizeof(::std::uint_least32_t) < sizeof(::std::size_t))
@@ -1110,7 +1170,7 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 							For D = sum(d_i * 2^(8*i)) and
 							P = 0x8040201008040201, byte seven of D*P is
 
-							    sum(d_i * 2^(7-i)),  0 <= i < 8,
+								sum(d_i * 2^(7-i)),  0 <= i < 8,
 
 							which is exactly the value of the eight input bits in source order.
 							There is no carry into that byte: for every lower convolution byte k,
@@ -1181,7 +1241,7 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 										((word >> 16u) & 0x000000FFu))};
 									auto const next{first + 4u};
 									if (next != last && char_is_digit<10u, char_type>(
-													   static_cast<unsigned_char_type>(*next))) [[unlikely]]
+															static_cast<unsigned_char_type>(*next))) [[unlikely]]
 									{
 										return {skip_digits<10u>(next + 1u, last), parse_code::overflow};
 									}
@@ -1267,7 +1327,7 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 					}
 				}
 				else if constexpr (sizeof(char_type) == sizeof(char16_t) &&
-							   ::std::endian::native == ::std::endian::little)
+								   ::std::endian::native == ::std::endian::little)
 				{
 					/*
 					The packed char16_t reduction is deliberately little-endian-only.
@@ -1494,10 +1554,59 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 	// without breaking the multiply/add dependency chain.
 	// The pragmas affect layout only.  An isolated current-version native A/B
 	// is required before assigning a numeric gain to either unroll factor.
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(FAST_IO_ENABLE_ATOI_BT)
+	if constexpr (11u <= base && sizeof(char_type) == sizeof(char8_t) &&
+				  ::fast_io::details::is_ascii<char_type> &&
+				  ::std::numeric_limits<unsigned>::digits > 16)
+	{
+		constexpr T base_sq{static_cast<T>(static_cast<unsigned>(base) * static_cast<unsigned>(base))};
+		bool pair_stopped{};
+		while (static_cast<::std::size_t>(first_phase_last - first) >= 2u) [[likely]]
+		{
+			auto const d0{::fast_io::details::sto_ascii_digit_table_lookup<char_type>(
+				static_cast<unsigned_char_type>(first[0]))};
+			if (base <= d0) [[unlikely]]
+			{
+				pair_stopped = true;
+				break;
+			}
+			auto const d1{::fast_io::details::sto_ascii_digit_table_lookup<char_type>(
+				static_cast<unsigned_char_type>(first[1]))};
+			if (base <= d1) [[unlikely]]
+			{
+				res = sto_mul_base_add<base>(res, static_cast<unsigned_char_type>(d0));
+				++first;
+				pair_stopped = true;
+				break;
+			}
+			unsigned pair_val;
+			if constexpr (base == 36u)
+			{
+				pair_val = ::fast_io::details::big_table::shared_atoi_bt_tables.base36_pair[static_cast<::std::size_t>(d0) * 36u + static_cast<::std::size_t>(d1)];
+			}
+			else
+			{
+				pair_val = static_cast<unsigned>(d0) * static_cast<unsigned>(base) + static_cast<unsigned>(d1);
+			}
+			res = static_cast<T>(res * base_sq + static_cast<T>(pair_val));
+			first += 2;
+		}
+		if (!pair_stopped && first != first_phase_last)
+		{
+			unsigned_char_type ch{static_cast<unsigned_char_type>(*first)};
+			if (!char_digit_to_literal<base, char_type>(ch))
+			{
+				res = sto_mul_base_add<base>(res, ch);
+				++first;
+			}
+		}
+	}
+	else
+#endif
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
-	if constexpr (11u <= base)
+		if constexpr (11u <= base)
 	{
 #pragma clang loop unroll_count(4)
 		for (; first != first_phase_last; ++first) [[likely]]
@@ -1507,14 +1616,13 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 			{
 				break;
 			}
-			res *= base_char_type;
-			res = static_cast<T>(res + ch);
+			res = sto_mul_base_add<base>(res, ch);
 		}
 	}
 	else
 #endif
 	{
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 #pragma clang loop unroll_count(2)
@@ -1526,8 +1634,7 @@ runtime_scan_int_contiguous_none_simd_space_part_define_impl(char_type const *fi
 			{
 				break;
 			}
-			res *= base_char_type;
-			res = static_cast<T>(res + ch);
+			res = sto_mul_base_add<base>(res, ch);
 		}
 	}
 
@@ -1653,10 +1760,10 @@ scan_int_contiguous_x86_parse_four_digits(char_type const *first,
 /** @brief Admits eight ASCII octets that fit exactly in a loadable word with known byte order. */
 template <typename Char>
 concept swar_decimal_byte_character = ::std::integral<Char> && sizeof(Char) == 1u &&
-	::std::numeric_limits<unsigned char>::digits == 8 &&
-	::std::numeric_limits<::std::uint_least64_t>::digits == 64 && sizeof(::std::uint_least64_t) == 8u &&
-	(::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big) &&
-	::fast_io::details::is_ascii<Char>;
+									  ::std::numeric_limits<unsigned char>::digits == 8 &&
+									  ::std::numeric_limits<::std::uint_least64_t>::digits == 64 && sizeof(::std::uint_least64_t) == 8u &&
+									  (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big) &&
+									  ::fast_io::details::is_ascii<Char>;
 
 /**
  * @brief Reduces eight zero-based decimal lanes with the earliest digit in the low byte.
@@ -1672,7 +1779,7 @@ scan_swar_decimal_lanes(::std::uint_least64_t chunk, ::std::uint_least64_t &valu
 	   exactly for values [10, 15]. The combined mask is therefore equivalent to
 	   the two-predicate decimal proof while requiring one fewer live constant. */
 	if (((chunk | (chunk + UINT64_C(0x0606060606060606))) &
-		  UINT64_C(0xf0f0f0f0f0f0f0f0)) != 0u) [[unlikely]]
+		 UINT64_C(0xf0f0f0f0f0f0f0f0)) != 0u) [[unlikely]]
 	{
 		return false;
 	}
@@ -1810,7 +1917,7 @@ scan_int_contiguous_x86_parse_eight_decimal_selected(
 namespace io_buffer
 {
 
-#if (defined(__GNUC__) || defined(__clang__)) && \
+#if (defined(__GNUC__) || defined(__clang__)) &&                     \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 /** @brief Reuses the native decimal window leaf once the caller proves eight readable bytes. */
@@ -2031,11 +2138,11 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 	}
 	Acc value{};
 	auto const *limit{first + safe_digits};
-#if ('0' == 0x30) && (((defined(__GNUC__) || defined(__clang__)) && \
-	 (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-	 !(defined(__arm64ec__) || defined(_M_ARM64EC))) || \
-	(defined(__aarch64__) && defined(__ARM_FEATURE_UNALIGNED) && \
-	 !(defined(__arm64ec__) || defined(_M_ARM64EC))))
+#if ('0' == 0x30) && (((defined(__GNUC__) || defined(__clang__)) &&                     \
+					   (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+					   !(defined(__arm64ec__) || defined(_M_ARM64EC))) ||               \
+					  (defined(__aarch64__) && defined(__ARM_FEATURE_UNALIGNED) &&      \
+					   !(defined(__arm64ec__) || defined(_M_ARM64EC))))
 	if constexpr (safe_digits >= 16u && swar_decimal_byte_character<char>)
 	{
 		FAST_IO_IF_NOT_CONSTEVAL
@@ -2043,7 +2150,7 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 			while (limit - first >= 8)
 			{
 				::std::uint_least64_t block{};
-#if (defined(__GNUC__) || defined(__clang__)) && \
+#if (defined(__GNUC__) || defined(__clang__)) &&                     \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 				bool const parsed{scan_int_contiguous_x86_parse_eight_decimal_selected(first, block)};
@@ -2060,9 +2167,40 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 		}
 	}
 #endif
-	while (first != limit && digit(*first) <= 9u)
+#if defined(FAST_IO_ENABLE_ATOI_BT)
+	bool bounded_pair_stopped{};
+	if constexpr (::fast_io::details::is_ascii<char> && ::std::numeric_limits<unsigned>::digits > 16)
 	{
-		value = value * 10u + digit(*first++);
+		FAST_IO_IF_NOT_CONSTEVAL
+		{
+			while (limit - first >= 2)
+			{
+				auto const d0{digit(first[0])};
+				if (d0 > 9u)
+				{
+					bounded_pair_stopped = true;
+					break;
+				}
+				unsigned const pair_val{::fast_io::details::big_table::shared_atoi_bt_tables.dec_pair[static_cast<::std::size_t>(d0) * 256u + static_cast<unsigned char>(first[1])]};
+				if (pair_val > 99u)
+				{
+					value = value * 10u + d0;
+					++first;
+					bounded_pair_stopped = true;
+					break;
+				}
+				value = value * 100u + pair_val;
+				first += 2;
+			}
+		}
+	}
+	if (!bounded_pair_stopped)
+#endif
+	{
+		while (first != limit && digit(*first) <= 9u)
+		{
+			value = value * 10u + digit(*first++);
+		}
 	}
 	if (first == limit)
 	{
@@ -2111,9 +2249,9 @@ and ineligible lengths retain the scalar/shared scanners.
 */
 #ifdef FAST_IO_STO_X86_SSE41
 template <::std::integral char_type, my_integral T>
-	// All three helpers below consume the family-level placement and evidence
-	// policy above.  Force-inlining changes the call boundary only; an unavailable
-	// attribute leaves the same helper ordinarily inline.
+// All three helpers below consume the family-level placement and evidence
+// policy above.  Force-inlining changes the call boundary only; an unavailable
+// attribute leaves the same helper ordinarily inline.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -2227,8 +2365,105 @@ scan_int_contiguous_x86_sse_hex8_space_part_define_impl(
 }
 
 template <::std::integral char_type, my_integral T>
-	// Same force-inline capability policy, ordinary-inline fallback, and
-	// unmeasured-frontend caveat as the hexadecimal/octal family comment above.
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline bool
+try_scan_int_contiguous_x86_sse_hex8_delimited(
+	char_type const *first, T &t, bool sign,
+	parse_result<char_type const *> &out) noexcept
+{
+	// Requires at least 9 readable code units starting at `first`.
+	// Succeeds for every 1..8 hex-digit token regardless of what follows a shorter delimiter (`digits < 8`),
+	// and requires a non-hex delimiter at `first[8]` only when all 8 lanes are hex digits.
+	using unsigned_char_type = ::std::make_unsigned_t<char_type>;
+#if !defined(_MSC_VER) || defined(__clang__)
+	using namespace fast_io::intrinsics;
+	x86_64_v16qu chunk{};
+	__builtin_memcpy(__builtin_addressof(chunk), first, sizeof(::std::uint_least64_t));
+	x86_64_v16qu const lower{chunk | x86_64_v16qu{0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+												  0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20}};
+	x86_64_v16qs const schunk{(x86_64_v16qs)chunk};
+	x86_64_v16qs const slower{(x86_64_v16qs)lower};
+	x86_64_v16qs const digit_mask{
+		(schunk > x86_64_v16qs{0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f,
+							   0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f}) &
+		(x86_64_v16qs{0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a,
+					  0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a} > schunk)};
+	x86_64_v16qs const alpha_mask{
+		(slower > x86_64_v16qs{0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60,
+							   0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60}) &
+		(x86_64_v16qs{0x67, 0x67, 0x67, 0x67, 0x67, 0x67, 0x67, 0x67,
+					  0x67, 0x67, 0x67, 0x67, 0x67, 0x67, 0x67, 0x67} > slower)};
+	::std::uint_least16_t const valid_mask{static_cast<::std::uint_least16_t>(
+		__builtin_ia32_pmovmskb128((x86_64_v16qi)(digit_mask | alpha_mask)))};
+	auto const digits{static_cast<::std::uint_least32_t>(::std::countr_one(valid_mask))};
+	if (digits == 8u &&
+		char_is_digit<16u, char_type>(static_cast<unsigned_char_type>(first[8u]))) [[unlikely]]
+	{
+		return false;
+	}
+	if (digits == 0u) [[unlikely]]
+	{
+		out = {first, parse_code::invalid};
+		return true;
+	}
+	x86_64_v16qu const digit_values{
+		chunk - x86_64_v16qu{0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
+							 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30}};
+	x86_64_v16qu const alpha_values{
+		lower - x86_64_v16qu{0x57, 0x57, 0x57, 0x57, 0x57, 0x57, 0x57, 0x57,
+							 0x57, 0x57, 0x57, 0x57, 0x57, 0x57, 0x57, 0x57}};
+	x86_64_v16qu values{(digit_values & (x86_64_v16qu)digit_mask) |
+						(alpha_values & ~(x86_64_v16qu)digit_mask)};
+	x86_64_v16qs const prefix_mask{
+		x86_64_v16qs{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15} <
+		(x86_64_v16qs{} + static_cast<signed char>(digits))};
+	values &= (x86_64_v16qu)prefix_mask;
+	values = (x86_64_v16qu)__builtin_ia32_pmaddubsw128(
+		(x86_64_v16qi)values, x86_64_v16qi{16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1});
+	values = (x86_64_v16qu)__builtin_ia32_packuswb128((x86_64_v8hi)values, (x86_64_v8hi)values);
+	::std::uint_least32_t res;
+	__builtin_memcpy(__builtin_addressof(res), __builtin_addressof(values), sizeof(res));
+	res = ::fast_io::byte_swap(res);
+	if (digits != 8u)
+	{
+		res >>= static_cast<unsigned>((8u - digits) << 2u);
+	}
+	using unsigned_type = my_make_unsigned_t<::std::remove_cvref_t<T>>;
+	auto const res_u{static_cast<unsigned_type>(res)};
+	if constexpr (my_signed_integral<T>)
+	{
+		constexpr unsigned_type umax{static_cast<unsigned_type>(-1)};
+		constexpr unsigned_type imax{umax >> 1};
+		if (res_u > (static_cast<unsigned_type>(imax) + sign)) [[unlikely]]
+		{
+			out = {first + digits, parse_code::overflow};
+			return true;
+		}
+		t = sign ? static_cast<T>(static_cast<unsigned_type>(0) - res_u) : static_cast<T>(res_u);
+	}
+	else
+	{
+		t = static_cast<T>(res_u);
+	}
+	out = {first + digits, parse_code::ok};
+	return true;
+#else
+	if (char_is_digit<16u, char_type>(static_cast<unsigned_char_type>(first[8u])))
+	{
+		return false;
+	}
+	out = scan_int_contiguous_x86_sse_hex8_space_part_define_impl(first, t, sign);
+	return true;
+#endif
+}
+
+template <::std::integral char_type, my_integral T>
+// Same force-inline capability policy, ordinary-inline fallback, and
+// unmeasured-frontend caveat as the hexadecimal/octal family comment above.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -2348,8 +2583,8 @@ scan_int_contiguous_x86_sse_hex16_space_part_define_impl(
 }
 
 template <::std::integral char_type, my_integral T>
-	// Same force-inline capability policy, ordinary-inline fallback, and
-	// unmeasured-frontend caveat as the hexadecimal/octal family comment above.
+// Same force-inline capability policy, ordinary-inline fallback, and
+// unmeasured-frontend caveat as the hexadecimal/octal family comment above.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -2554,7 +2789,7 @@ microarchitecture dispatch.
 */
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && \
 	!defined(__CUDACC__) && __GNUC__ == 15 && defined(__AVX__) &&             \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&          \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC)) && ('A' == 0x41)
 [[gnu::optimize("no-tree-loop-vectorize")]]
 #endif
@@ -2722,15 +2957,15 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__CUDACC__)
 					&& __GNUC__ <= 14
 #endif
-				   )) &&
+					)) &&
 				  sizeof(char_type) == sizeof(char8_t) &&
 				  ::fast_io::details::is_ascii<char_type>)
 	{
 		auto const decimal_remaining{static_cast<::std::size_t>(last - first)};
 		if (8u < decimal_remaining)
 		{
-#if (defined(__clang__) && __clang_major__ >= 20) ||                                      \
-	(defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) &&            \
+#if (defined(__clang__) && __clang_major__ >= 20) ||                           \
+	(defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && \
 	 !defined(__CUDACC__) && __GNUC__ <= 14)
 			if constexpr (sizeof(unsigned_type) == sizeof(::std::uint_least32_t))
 			{
@@ -3105,7 +3340,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			// block benefit from Clang's existing expansion and stay unchanged.
 			// The pragma changes unrolling only; current-version isolated native A/B
 			// evidence is required before assigning a numeric gain to this factor.
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 			if constexpr (base == 3u || base == 4u)
@@ -3175,7 +3410,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 				// remain after the four-digit SWAR conversion.
 				// The two-way Clang AVX2 unroll is layout policy only; the loop bounds
 				// and digit/overflow semantics remain unchanged.
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 #pragma clang loop unroll_count(2)
@@ -3274,7 +3509,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 				// already validated SIMD prefix.  No isolated native A/B measurement
 				// currently supports a speedup claim for this factor; it remains a
 				// code-layout policy pending revalidation.
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 				if constexpr (16u <= base)
@@ -3328,36 +3563,36 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 		constexpr ::std::size_t default_inline_limit{inline_nonoverflowing_alnum
 														 ? ::fast_io::details::max_int_size_result<unsigned_type, base> - 1u
 														 : 8u};
-	/*
-	Clang AArch64 extends selected bounded short scans to at most nine input
-	digits.  For the selected bases B <= 10, so the temporary is below 10^9 and
-	cannot overflow uint64_t; the destination range is still checked after the
-	loop.  The limit changes only where the same validation and radix recurrence
-	are performed.  Native M4 and cross-target assembly retained the policy;
-	traditional-core conclusions remain static rather than native.
-	*/
+		/*
+		Clang AArch64 extends selected bounded short scans to at most nine input
+		digits.  For the selected bases B <= 10, so the temporary is below 10^9 and
+		cannot overflow uint64_t; the destination range is still checked after the
+		loop.  The limit changes only where the same validation and radix recurrence
+		are performed.  Native M4 and cross-target assembly retained the policy;
+		traditional-core conclusions remain static rather than native.
+		*/
 #if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__clang__)
 		constexpr ::std::size_t inline_limit{
 			base == 2u || (5u <= base && base <= 10u) ? 9u : default_inline_limit};
 #else
 		constexpr ::std::size_t inline_limit{default_inline_limit};
 #endif
-	/*
-	Targets admitted by this x86-64 macro guard have bounded base-8/base-16 short
-	forms after first_digit has already been validated.  Every unrolled step
-	validates its next digit before committing the accumulator; unsigned shifts
-	or multiplies therefore reproduce the scalar radix recurrence.  The one- to
-	four-digit early returns fit even signed 64-bit T because 16^4-1 < 2^63;
-	later bounded paths retain the shared signed range check.  Other architectures
-	use the equivalent generic short loop.
+		/*
+		Targets admitted by this x86-64 macro guard have bounded base-8/base-16 short
+		forms after first_digit has already been validated.  Every unrolled step
+		validates its next digit before committing the accumulator; unsigned shifts
+		or multiplies therefore reproduce the scalar radix recurrence.  The one- to
+		four-digit early returns fit even signed 64-bit T because 16^4-1 < 2^63;
+		later bounded paths retain the shared signed range check.  Other architectures
+		use the equivalent generic short loop.
 
-	No retained artifact isolates a positive native A/B for this expanded base-8/
-	base-16 layout.  It is a conservative legacy code-generation policy pending
-	native revalidation, and admitted but unmeasured targets inherit no numeric
-	performance claim.  The native-x86 guard excludes ARM64EC even though these
-	scalar operations require no x86 ISA instruction; the generic bounded short
-	loop below is the exact fallback.
-	*/
+		No retained artifact isolates a positive native A/B for this expanded base-8/
+		base-16 layout.  It is a conservative legacy code-generation policy pending
+		native revalidation, and admitted but unmeasured targets inherit no numeric
+		performance claim.  The native-x86 guard excludes ARM64EC even though these
+		scalar operations require no x86 ISA instruction; the generic bounded short
+		loop below is the exact fallback.
+		*/
 #if (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		if constexpr ((base == 8u || base == 16u) && sizeof(unsigned_type) == sizeof(::std::uint_least64_t))
@@ -3510,43 +3745,57 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			}
 		}
 #endif
-	/*
-	On targets admitted by this x86-64 macro guard, inspecting the code unit at
-	inline_limit can prove that a longer range actually terminates there.
-	Truncating last is then exact, because that code unit is known not to be a
-	digit.  SSE4.1 may reduce an eight-hex-digit unsigned prefix.  The admitted
-	non-Clang GNU-compatible branch deliberately keeps signed hexadecimal on the
-	scalar graph: native GCC 15 affected points and assembly showed the former SSE
-	layout regressed, while the unsigned specialization remains eligible.  Other
-	GCC versions and compatible frontends inherit that policy without a native
-	performance claim and require revalidation.
-	*/
+		/*
+		On targets admitted by this x86-64 macro guard, inspecting the code unit at
+		inline_limit can prove that a longer range actually terminates there.
+		Truncating last is then exact, because that code unit is known not to be a
+		digit.  SSE4.1 may reduce an eight-hex-digit unsigned prefix.  The admitted
+		non-Clang GNU-compatible branch deliberately keeps signed hexadecimal on the
+		scalar graph: native GCC 15 affected points and assembly showed the former SSE
+		layout regressed, while the unsigned specialization remains eligible.  Other
+		GCC versions and compatible frontends inherit that policy without a native
+		performance claim and require revalidation.
+		*/
 #if (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		{
+#ifdef FAST_IO_STO_X86_SSE41
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__CUDACC__)
+			constexpr bool use_sse_hex8{my_unsigned_integral<T>};
+#else
+			constexpr bool use_sse_hex8{true};
+#endif
+			if constexpr (use_sse_hex8 && base == 16u &&
+						  sizeof(unsigned_type) >= sizeof(::std::uint_least32_t))
+			{
+				if (8u < static_cast<::std::size_t>(last - first)) [[likely]]
+				{
+					parse_result<char_type const *> hex_out;
+					if (::fast_io::details::try_scan_int_contiguous_x86_sse_hex8_delimited(
+							first, t, sign, hex_out)) [[likely]]
+					{
+						return hex_out;
+					}
+				}
+			}
+#endif
 			if (inline_limit < static_cast<::std::size_t>(last - first) &&
 				!char_is_digit<base, char_type>(static_cast<unsigned_char_type>(first[inline_limit])))
 			{
-#ifdef FAST_IO_STO_X86_SSE41
-#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__CUDACC__)
-				constexpr bool use_sse_hex8{my_unsigned_integral<T>};
-#else
-				constexpr bool use_sse_hex8{true};
-#endif
-				if constexpr (use_sse_hex8 && base == 16u &&
-							  sizeof(unsigned_type) == sizeof(::std::uint_least64_t))
-				{
-					return ::fast_io::details::scan_int_contiguous_x86_sse_hex8_space_part_define_impl(
-						first, t, sign);
-				}
-#endif
 				last = first + inline_limit;
 			}
 		}
 #endif
 		if (static_cast<::std::size_t>(last - first) <= inline_limit) [[likely]]
 		{
-			::std::uint_least64_t short_value{static_cast<::std::uint_least64_t>(first_digit)};
+			// On 16/32-bit targets (`sizeof(size_t) <= 4`) with `inline_limit <= 8` and `base <= 16`,
+			// the maximum 8-digit value is `16^8 - 1 = 2^32 - 1`, which fits in `uint_least32_t` without
+			// overflow and avoids emulated 64-bit `__muldi3` calls (and PDP-11 GCC `DImode` defects).
+			using short_accumulator_type = ::std::conditional_t<
+				(sizeof(::std::size_t) <= 4u && sizeof(unsigned_type) <= sizeof(::std::uint_least32_t) &&
+				 inline_limit <= 8u),
+				::std::uint_least32_t, ::std::uint_least64_t>;
+			short_accumulator_type short_value{static_cast<short_accumulator_type>(first_digit)};
 			auto short_iter{first + 1};
 			/*
 			x86 spells the bounded octal recurrence as explicit groups.  Each digit is
@@ -3697,6 +3946,19 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 					{
 						short_value = (short_value << 4u) | digit;
 					}
+					else if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+					{
+						// Decompose into 8/16-bit products so 16-bit GCC (`pdp11-aout`) does not fold `x * base` into
+						// its defective `mulsi3` register-pair (`R2:R3`) constant-multiply splitter (`255 * 15 <= 3825`).
+						constexpr unsigned b16{static_cast<unsigned>(base)};
+						unsigned const lo{static_cast<unsigned>(short_value)};
+						unsigned const hi{static_cast<unsigned>(short_value >> 16u)};
+						::std::uint_least32_t const lob{
+							static_cast<::std::uint_least32_t>(static_cast<unsigned>((lo & 0xffu) * b16)) +
+							(static_cast<::std::uint_least32_t>(static_cast<unsigned>((lo >> 8u) * b16)) << 8u)};
+						short_value = (static_cast<::std::uint_least32_t>(static_cast<unsigned>(hi * b16)) << 16u) +
+									  lob + digit;
+					}
 					else
 					{
 						short_value = short_value * base + digit;
@@ -3707,39 +3969,99 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			else
 #endif
 			{
-				// The Clang AVX2 two-way factor changes only loop layout.  Do not
-				// infer a current-version speedup without the isolated A/B retest.
-#if defined(__clang__) && defined(__AVX2__) && \
+#if defined(FAST_IO_ENABLE_ATOI_BT)
+				bool short_atoibt_handled{};
+				if constexpr (base == 10u && sizeof(char_type) == sizeof(char8_t) &&
+							  ::fast_io::details::is_ascii<char_type> &&
+							  ::std::numeric_limits<unsigned>::digits > 16)
+				{
+					FAST_IO_IF_NOT_CONSTEVAL
+					{
+						short_atoibt_handled = true;
+						bool pair_stopped{};
+						while (static_cast<::std::size_t>(last - short_iter) >= 2u)
+						{
+							unsigned const d0{static_cast<unsigned>(static_cast<unsigned_char_type>(short_iter[0])) -
+											  static_cast<unsigned>(u8'0')};
+							if (d0 > 9u) [[unlikely]]
+							{
+								pair_stopped = true;
+								break;
+							}
+							unsigned const pair_val{::fast_io::details::big_table::shared_atoi_bt_tables.dec_pair[static_cast<::std::size_t>(d0) * 256u +
+																												  static_cast<unsigned>(static_cast<unsigned_char_type>(short_iter[1]))]};
+							if (pair_val > 99u) [[unlikely]]
+							{
+								short_value = short_value * 10u + d0;
+								++short_iter;
+								pair_stopped = true;
+								break;
+							}
+							short_value = short_value * 100u + pair_val;
+							short_iter += 2;
+						}
+						if (!pair_stopped && short_iter != last)
+						{
+							unsigned const d0{static_cast<unsigned>(static_cast<unsigned_char_type>(*short_iter)) -
+											  static_cast<unsigned>(u8'0')};
+							if (d0 <= 9u)
+							{
+								short_value = short_value * 10u + d0;
+								++short_iter;
+							}
+						}
+					}
+				}
+				if (!short_atoibt_handled)
+#endif
+				{
+					// The Clang AVX2 two-way factor changes only loop layout.  Do not
+					// infer a current-version speedup without the isolated A/B retest.
+#if defined(__clang__) && defined(__AVX2__) &&                       \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 #pragma clang loop unroll_count(2)
 #endif
-				for (; short_iter != last; ++short_iter)
-				{
-					unsigned_char_type digit{static_cast<unsigned_char_type>(*short_iter)};
-					if (char_digit_to_literal<base, char_type>(digit)) [[unlikely]]
+					for (; short_iter != last; ++short_iter)
 					{
-						break;
-					}
-					if constexpr (base == 2u)
-					{
-						short_value = (short_value << 1u) | digit;
-					}
-					else if constexpr (base == 4u)
-					{
-						short_value = (short_value << 2u) | digit;
-					}
-					else if constexpr (base == 8u)
-					{
-						short_value = (short_value << 3u) | digit;
-					}
-					else if constexpr (base == 16u)
-					{
-						short_value = (short_value << 4u) | digit;
-					}
-					else
-					{
-						short_value = short_value * base + digit;
+						unsigned_char_type digit{static_cast<unsigned_char_type>(*short_iter)};
+						if (char_digit_to_literal<base, char_type>(digit)) [[unlikely]]
+						{
+							break;
+						}
+						if constexpr (base == 2u)
+						{
+							short_value = (short_value << 1u) | digit;
+						}
+						else if constexpr (base == 4u)
+						{
+							short_value = (short_value << 2u) | digit;
+						}
+						else if constexpr (base == 8u)
+						{
+							short_value = (short_value << 3u) | digit;
+						}
+						else if constexpr (base == 16u)
+						{
+							short_value = (short_value << 4u) | digit;
+						}
+						else if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+						{
+							// Decompose into 8/16-bit products so 16-bit GCC (`pdp11-aout`) does not fold `x * base` into
+							// its defective `mulsi3` register-pair (`R2:R3`) constant-multiply splitter (`255 * 15 <= 3825`).
+							constexpr unsigned b16{static_cast<unsigned>(base)};
+							unsigned const lo{static_cast<unsigned>(short_value)};
+							unsigned const hi{static_cast<unsigned>(short_value >> 16u)};
+							::std::uint_least32_t const lob{
+								static_cast<::std::uint_least32_t>(static_cast<unsigned>((lo & 0xffu) * b16)) +
+								(static_cast<::std::uint_least32_t>(static_cast<unsigned>((lo >> 8u) * b16)) << 8u)};
+							short_value = (static_cast<::std::uint_least32_t>(static_cast<unsigned>(hi * b16)) << 16u) +
+										  lob + digit;
+						}
+						else
+						{
+							short_value = short_value * base + digit;
+						}
 					}
 				}
 			}
@@ -3747,7 +4069,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			if constexpr (my_signed_integral<T>)
 			{
 				constexpr unsigned_type imax{umax >> 1};
-				if (short_value > static_cast<::std::uint_least64_t>(imax) + sign) [[unlikely]]
+				if (short_value > static_cast<short_accumulator_type>(imax) + static_cast<short_accumulator_type>(sign)) [[unlikely]]
 				{
 					return {short_iter, parse_code::overflow};
 				}
@@ -3762,7 +4084,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			}
 			else
 			{
-				if (short_value > static_cast<::std::uint_least64_t>(umax)) [[unlikely]]
+				if (short_value > static_cast<short_accumulator_type>(umax)) [[unlikely]]
 				{
 					return {short_iter, parse_code::overflow};
 				}
@@ -3770,16 +4092,16 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			}
 			return {short_iter, parse_code::ok};
 		}
-	/*
-	For at least sixteen remaining octal or hexadecimal digits, SSE4.1 validates
-	and reduces one safe full block, then preserves the existing overflow and
-	end-pointer checks.  The threshold proves the vector load is in range.  The
-	scalar x86 hexadecimal arm below remains a semantically identical fallback
-	for shorter or non-SSE configurations.  This call site consumes the scoped
-	i9-14900HX GCC 13--16 retention result, single-host limitation, unmeasured-
-	target caveat, and shared-scalar fallback documented at the helper family;
-	it adds no wider performance claim.
-	*/
+		/*
+		For at least sixteen remaining octal or hexadecimal digits, SSE4.1 validates
+		and reduces one safe full block, then preserves the existing overflow and
+		end-pointer checks.  The threshold proves the vector load is in range.  The
+		scalar x86 hexadecimal arm below remains a semantically identical fallback
+		for shorter or non-SSE configurations.  This call site consumes the scoped
+		i9-14900HX GCC 13--16 retention result, single-host limitation, unmeasured-
+		target caveat, and shared-scalar fallback documented at the helper family;
+		it adds no wider performance claim.
+		*/
 #ifdef FAST_IO_STO_X86_SSE41
 		if constexpr (base == 8u && sizeof(unsigned_type) == sizeof(::std::uint_least64_t))
 		{
@@ -3798,19 +4120,19 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 			}
 		}
 #endif
-	/*
-	Targets admitted by this x86-64 macro guard retain an explicitly bounded
-	scalar hexadecimal fallback.  Its shift-by-four recurrence is exact after
-	char_digit_to_literal validates each nibble; other targets reach the common
-	scanner with the same contract.  On the retained i9-14900HX GCC 15 signed-
-	u64 hexadecimal study, withholding the former SSE graph reduced the fixed-
-	base core from 2916 to 2372 bytes and improved affected points by about
-	2.9x--3.3x; the unsigned specialization remained unchanged.  This is one
-	compiler/host/range result, not an ISA-wide guarantee.  Other admitted
-	frontends and cores inherit only the semantic fallback policy and no numeric
-	performance claim. ARM64EC is excluded by the native-x86 guard and uses the
-	shared fallback.
-	*/
+		/*
+		Targets admitted by this x86-64 macro guard retain an explicitly bounded
+		scalar hexadecimal fallback.  Its shift-by-four recurrence is exact after
+		char_digit_to_literal validates each nibble; other targets reach the common
+		scanner with the same contract.  On the retained i9-14900HX GCC 15 signed-
+		u64 hexadecimal study, withholding the former SSE graph reduced the fixed-
+		base core from 2916 to 2372 bytes and improved affected points by about
+		2.9x--3.3x; the unsigned specialization remained unchanged.  This is one
+		compiler/host/range result, not an ISA-wide guarantee.  Other admitted
+		frontends and cores inherit only the semantic fallback policy and no numeric
+		performance claim. ARM64EC is excluded by the native-x86 guard and uses the
+		shared fallback.
+		*/
 #if (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		if constexpr (base == 16u && sizeof(unsigned_type) == sizeof(::std::uint_least64_t))
@@ -3876,7 +4198,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 	*/
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && !defined(__CUDACC__) && \
 	__GNUC__ >= 15 &&                                                                                 \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&                                  \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	// GCC's generic overflow graph is expensive for nine-digit uint32_t
 	// decimal input.  Keep this after the existing short-input returns so the
@@ -3921,7 +4243,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 	and admitted frontend versions inherit the semantically proved route without
 	a native performance claim.
 	*/
-#if (defined(__aarch64__) || defined(__arm64__)) &&                     \
+#if (defined(__aarch64__) || defined(__arm64__)) &&                       \
 	(defined(__clang__) || (defined(__GNUC__) && !defined(__clang__))) && \
 	defined(__ARM_NEON)
 	if constexpr (base == 10u && my_unsigned_integral<T> &&
@@ -4134,7 +4456,7 @@ scan_int_contiguous_none_space_part_define_impl(char_type const *first, char_typ
 ///          recreating a large stack-protected caller; one shared leaf keeps the bounded recurrence hot. Clang retains
 ///          its own profitable placement because the no-inline policy is restricted to measured GCC x86 releases.
 template <::std::integral char_type, my_unsigned_integral T>
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14 && \
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14 &&    \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 [[gnu::noinline]]
@@ -4155,7 +4477,7 @@ scan_int_contiguous_unsigned_decimal_runtime_dispatch(
 	return result;
 }
 
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16 &&  \
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16 &&    \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 /// @brief Parses the exact sixteen- through nineteen-digit decimal domain for GCC 16 and later.
@@ -4344,7 +4666,7 @@ scan_int_contiguous_unsigned_decimal_bounded_dispatch(
 }
 #endif
 
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14 &&  \
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14 &&    \
 	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 /// @brief Gives GCC an exact 8+4 prefix for twelve- through fifteen-digit decimal ranges.
@@ -4489,7 +4811,7 @@ scan_decimal_short_tail(char_type const *first, char_type const *last, T value, 
 		{
 			break;
 		}
-		value = static_cast<T>(value * 10u + digit);
+		value = sto_mul_base_add<10u>(value, digit);
 	}
 	target = value;
 	return {first, parse_code::ok};
@@ -4518,13 +4840,20 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 	using unsigned_type [[maybe_unused]] = my_make_unsigned_t<::std::remove_cvref_t<T>>;
 	if constexpr (!noskipws)
 	{
-		if constexpr (Maximum <= 8u)
+		if (first != last && ::fast_io::char_category::is_c_space(*first))
 		{
-			first = ::fast_io::details::find_space_common_iterator_generic_impl<false, true>(first, last);
-		}
-		else
-		{
-			first = ::fast_io::details::find_space_common_impl<false, true>(first, last);
+			++first;
+			if (first != last && ::fast_io::char_category::is_c_space(*first)) [[unlikely]]
+			{
+				if constexpr (Maximum <= 8u)
+				{
+					first = ::fast_io::details::find_space_common_iterator_generic_impl<false, true>(first, last);
+				}
+				else
+				{
+					first = ::fast_io::details::find_space_common_impl<false, true>(first, last);
+				}
+			}
 		}
 		if (first == last)
 		{
@@ -4542,7 +4871,12 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 		return {first, parse_code::invalid};
 	}
 	auto const second{first + 1u};
-	if (*first == char_literal_v<u8'0', char_type>) [[unlikely]]
+	if constexpr (Maximum == 1u)
+	{
+		t = (*first == char_literal_v<u8'0', char_type>) ? T{} : static_cast<T>(first_digit);
+		return {second, parse_code::ok};
+	}
+	else if (*first == char_literal_v<u8'0', char_type>) [[unlikely]]
 	{
 		if (second == last ||
 			!char_is_digit<10u, char_type>(
@@ -4553,7 +4887,7 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 		}
 		return {second, parse_code::invalid};
 	}
-	if constexpr (Maximum <= 8u)
+	else if constexpr (Maximum <= 8u)
 	{
 		if constexpr (Maximum <= static_cast<::std::size_t>(::std::numeric_limits<T>::digits10))
 		{
@@ -4575,26 +4909,26 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 	else
 	{
 #if ((defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && \
-		  !defined(__CUDACC__) && __GNUC__ == 15) ||                                \
-		 (defined(__clang__) && __clang_major__ == 23)) &&                          \
-		!defined(__SSE4_1__) &&                                                     \
-		(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&            \
-		!(defined(__arm64ec__) || defined(_M_ARM64EC))
-		if constexpr (sizeof(unsigned_type) == sizeof(::std::uint_least64_t) &&
+	  !defined(__CUDACC__) && __GNUC__ >= 11) ||                                \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&                          \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&            \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
+		if constexpr ((::std::endian::native == ::std::endian::little) &&
+					  (sizeof(unsigned_type) == sizeof(::std::uint_least64_t) ||
+					   sizeof(unsigned_type) == sizeof(::std::uint_least32_t)) &&
 					  sizeof(char_type) == sizeof(char8_t) &&
 					  ::fast_io::details::is_ascii<char_type>)
 		{
 			FAST_IO_IF_NOT_CONSTEVAL
 			{
 				/*
-				The measured GCC and Clang baseline x86 targets cannot form the SSE4.1
-				reduction above and outline the general radix/SWAR graph for every
-				terminal decimal token.
-				The first nineteen uint64 digits cannot overflow, so accumulate that
-				prefix without a per-digit range branch, then validate the twentieth
-				digit against the exact unsigned maximum.  This remains local to the
-				default unsigned-decimal CPO; other bases and grammar flags retain the
-				shared scanner. Constant evaluation continues through the portable path.
+				Inline 8-byte SWAR reduction for 32-bit (digits10 = 9) and 64-bit
+				(digits10 = 19) unsigned decimal tokens across both baseline x86-64 and
+				SIMD-enabled (-march=native) targets. Previously `!defined(__SSE4_1__)`
+				disabled this inline fast path under -march=native, forcing every
+				multi-token stream (`last - first > 19`) into an outlined runtime call.
+				The first `digits10` digits cannot overflow `unsigned_type`; the
+				`(digits10 + 1)`-th digit is validated against the exact maximum.
 				*/
 				constexpr ::std::uint_least64_t zeroes{UINT64_C(0x3030303030303030)};
 				constexpr ::std::uint_least64_t high_bits{UINT64_C(0x8080808080808080)};
@@ -4604,11 +4938,13 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 					UINT64_C(100) + (UINT64_C(1000000) << 32u)};
 				constexpr ::std::uint_least64_t quad_multiplier{
 					UINT64_C(1) + (UINT64_C(10000) << 32u)};
+				constexpr ::std::size_t max_safe_digits{
+					static_cast<::std::size_t>(::std::numeric_limits<unsigned_type>::digits10)};
 
 				unsigned_type value{};
 				auto iter{first};
 				auto const distance{static_cast<::std::size_t>(last - first)};
-				auto const safe_digits{distance < 19u ? distance : 19u};
+				auto const safe_digits{distance < max_safe_digits ? distance : max_safe_digits};
 				auto const safe_last{first + safe_digits};
 				while (static_cast<::std::size_t>(safe_last - iter) >= 8u) [[likely]]
 				{
@@ -4645,13 +4981,20 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 					word = (((word & pair_mask) * pair_multiplier) +
 							(((word >> 16u) & pair_mask) * quad_multiplier)) >>
 						   32u;
-					value = static_cast<unsigned_type>(value * UINT64_C(100000000) + word);
+					if constexpr (sizeof(unsigned_type) == sizeof(::std::uint_least64_t))
+					{
+						value = static_cast<unsigned_type>(value * UINT64_C(100000000) + word);
+					}
+					else
+					{
+						value = static_cast<unsigned_type>(word);
+					}
 					iter += 8u;
 				}
 				for (; iter != safe_last; ++iter)
 				{
 					auto digit{static_cast<unsigned_char_type>(*iter)};
-					if (char_digit_to_literal<10u, char_type>(digit)) [[unlikely]]
+					if (char_digit_to_literal<10u, char_type>(digit)) [[likely]]
 					{
 						t = static_cast<T>(value);
 						return {iter, parse_code::ok};
@@ -4728,7 +5071,7 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 				first, last, t);
 		}
 #if (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-		!(defined(__arm64ec__) || defined(_M_ARM64EC))
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		if (scalar_recurrence_limit < remaining && remaining <= 19u)
 		{
 			/* The grouped leaf validates its complete first block. Performing the
@@ -4754,8 +5097,8 @@ scan_int_contiguous_unsigned_decimal_define_impl(
 		}
 
 		auto const short_last{remaining <= scalar_recurrence_limit
-							  ? last
-							  : first + scalar_recurrence_limit};
+								  ? last
+								  : first + scalar_recurrence_limit};
 		return scan_decimal_short_tail(second, short_last, static_cast<T>(first_digit), t);
 	}
 }
@@ -4773,7 +5116,7 @@ scan_int_contiguous_unsigned_decimal_define_impl(
  */
 template <::std::integral Char, my_integral T>
 FAST_IO_GNU_ALWAYS_INLINE inline bool try_scan_known_short_decimal(Char const *first, ::std::size_t size,
-														 T &target) noexcept
+																   T &target) noexcept
 {
 	::std::uint_least64_t word;
 	::std::uint_least64_t ascii_zeroes;
@@ -4807,8 +5150,8 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool try_scan_known_short_decimal(Char const *f
 	auto const quads{(pairs * 100u + (pairs >> 16u)) & UINT64_C(0x0000ffff0000ffff)};
 	auto const high{static_cast<::std::uint_least32_t>(quads)};
 	// Six digits leave the final pair in the low lane of the upper word.
-	target = static_cast<T>(size == 8u ? high * 10000u + (quads >> 32u) :
-							size == 6u ? high * 100u + (pairs >> 32u) : high);
+	target = static_cast<T>(size == 8u ? high * 10000u + (quads >> 32u) : size == 6u ? high * 100u + (pairs >> 32u)
+																					 : high);
 	return true;
 }
 #endif
@@ -4818,7 +5161,7 @@ template <char8_t base, bool noskipws, bool shbase, bool skipzero, bool oct_c2y,
 		  bool allow_leading_plus = false,
 		  ::std::integral char_type, details::my_integral T>
 inline constexpr parse_result<char_type const *> scan_int_contiguous_define_impl(char_type const *first,
-																	 char_type const *last, T &t) noexcept
+																				 char_type const *last, T &t) noexcept
 {
 #if __has_builtin(__builtin_constant_p)
 	if constexpr (base == 10u && sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type> &&
@@ -4841,7 +5184,14 @@ inline constexpr parse_result<char_type const *> scan_int_contiguous_define_impl
 #endif
 	if constexpr (!noskipws)
 	{
-		first = ::fast_io::details::find_space_common_impl<false, true>(first, last);
+		if (first != last && ::fast_io::char_category::is_c_space(*first))
+		{
+			++first;
+			if (first != last && ::fast_io::char_category::is_c_space(*first)) [[unlikely]]
+			{
+				first = ::fast_io::details::find_space_common_impl<false, true>(first, last);
+			}
+		}
 		if (first == last)
 		{
 			return {first, parse_code::end_of_file};
@@ -4910,8 +5260,8 @@ scan_int_contiguous_signed_decimal_define_impl(
 	auto const original_first{first};
 	constexpr bool bounded{Maximum <= 8u};
 	if constexpr (bounded || (sizeof(char_type) == sizeof(char8_t) &&
-				  ::fast_io::details::is_ascii<char_type> &&
-				  sizeof(T) == sizeof(::std::int_least64_t)))
+							  ::fast_io::details::is_ascii<char_type> &&
+							  sizeof(T) == sizeof(::std::int_least64_t)))
 	{
 		if constexpr (!noskipws)
 		{
@@ -5042,12 +5392,12 @@ scan_int_contiguous_padding_define_impl(
 						char_literal_v<u8'1', char_type>)};
 				// A nonzero leading decimal digit already selects the unsigned grammar.
 				// The same padded leaf also handles shorter proved uint32_t tails.
-#if defined(__linux__) && !defined(__HERBCEPTIONS__) && \
+#if defined(__linux__) && !defined(__HERBCEPTIONS__) &&                                                          \
 	((defined(__clang__) && (__clang_major__ >= 24 || (__clang_major__ == 22 && !defined(__cpp_exceptions)))) || \
 	 (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 16 && !defined(__cpp_exceptions)))
 				constexpr bool short_tail{::std::same_as<char_type, char> &&
-					::std::same_as<T, unsigned> && ::std::numeric_limits<unsigned>::digits == 32 &&
-					!noskipws && !allow_leading_plus};
+										  ::std::same_as<T, unsigned> && ::std::numeric_limits<unsigned>::digits == 32 &&
+										  !noskipws && !allow_leading_plus};
 #else
 				constexpr bool short_tail{};
 #endif
@@ -5408,11 +5758,11 @@ inline constexpr parse_result<char_type const *> sc_int_ctx_zero_phase(scan_inte
 }
 
 template <char8_t base, bool oct_c2y, ::std::integral char_type, typename State, my_integral T>
-	// This context-phase wrapper copies a bounded digit suffix and then calls the
-	// same contiguous parser.  Force-inlining affects only that phase boundary;
-	// unsupported compilers retain ordinary inline semantics.  No retained native
-	// A/B isolates the attribute, so it is a conservative legacy layout policy
-	// pending revalidation and carries no cross-frontend speed claim.
+// This context-phase wrapper copies a bounded digit suffix and then calls the
+// same contiguous parser.  Force-inlining affects only that phase boundary;
+// unsupported compilers retain ordinary inline semantics.  No retained native
+// A/B isolates the attribute, so it is a conservative legacy layout policy
+// pending revalidation and carries no cross-frontend speed claim.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -5628,10 +5978,10 @@ inline constexpr parse_result<char_type const *> scan_context_define_parse_impl(
 }
 
 template <char8_t base, bool noskipws, bool shbase, bool skipzero, bool oct_c2y, typename State, my_integral T>
-	// EOF handling is a terminal/error-only phase.  The cold attribute changes
-	// section placement only; an unsupported frontend executes the identical
-	// switch with ordinary placement.  No isolated native A/B is retained, so the
-	// hint is a conservative legacy policy without an unmeasured-frontend claim.
+// EOF handling is a terminal/error-only phase.  The cold attribute changes
+// section placement only; an unsupported frontend executes the identical
+// switch with ordinary placement.  No isolated native A/B is retained, so the
+// hint is a conservative legacy policy without an unmeasured-frontend claim.
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
@@ -5849,9 +6199,9 @@ scan_context_type(io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_m
 }
 
 #if (defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-	!(defined(__arm64ec__) || defined(_M_ARM64EC)) &&                    \
-	((defined(__clang__) && __clang_major__ >= 18) ||                    \
-	 (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14))
+	!(defined(__arm64ec__) || defined(_M_ARM64EC)) &&                \
+	((defined(__clang__) && __clang_major__ >= 17) ||                \
+	 (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11))
 /*
 Select the compact default-decimal graph at the customization-point boundary.
 This overload is more constrained than the general scalar CPO below, so an
@@ -5864,7 +6214,8 @@ template <::std::integral char_type, manipulators::scalar_flags flags,
 			 !flags.allow_leading_plus &&
 			 sizeof(char_type) == sizeof(char8_t) &&
 			 ::fast_io::details::is_ascii<char_type> &&
-			 sizeof(T) == sizeof(::std::uint_least64_t))
+			 (sizeof(T) == sizeof(::std::uint_least64_t) ||
+			  sizeof(T) == sizeof(::std::uint_least32_t)))
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
@@ -5907,14 +6258,500 @@ scan_contiguous_define(
 }
 #endif
 
+namespace details
+{
+/*
+Theorem (Zero-Carry SWAR Radix Validation & Exact Safe-Extent Integer Scanning):
+Let B in [2, 36] be the compile-time radix and T be a two's-complement or unsigned
+integer type of width W in {8, 16, 32, 64, 128} bits with unsigned carrier U.
+1. Safe Digit Bound D_safe(B, T):
+   Define L_pos = U_max (unsigned T) or (U_max >> 1) (signed T), and D_safe as the
+   unique largest integer D >= 0 such that B^D - 1 <= L_pos. Any non-leading-zero
+   base-B numeral of length 1 <= k <= D_safe represents a value V <= B^D_safe - 1 <= L_pos
+   and therefore never overflows U or T under either sign. Furthermore, a numeral of
+   length D_safe + 1 with prefix value V_prefix and final digit d_last fits T iff
+   V_prefix < Q_lim or (V_prefix == Q_lim and d_last <= R_lim), where
+   (Q_lim, R_lim) = (L(sign) / B, L(sign) % B) are compile-time constants.
+2. Zero-Carry 8-Lane Hexadecimal SWAR Predicate (B = 16):
+   For any 8-byte word w, let w7 = w & 0x7f7f..., wl = w7 | 0x2020.... Since bit 7
+   of every byte in w7 and wl is zero, per-byte additions with constants <= 0x50
+   never exceed 127 + 80 = 207 < 256 and never propagate carries across byte lanes:
+	 dec_ok = ~(w7 + 0x4646...) & (w7 + 0x5050...)   (bit 7 == 1 iff byte in ['0','9'])
+	 hex_ok = ~(wl + 0x1919...) & (wl + 0x1f1f...)   (bit 7 == 1 iff byte in ['A','F'] U ['a','f'])
+	 invalid = (~(dec_ok | hex_ok) | w) & 0x8080...
+   Bit 7 of lane j in `invalid` is 1 iff original byte j in [0, 255] is not an ASCII
+   hexadecimal digit. Valid ASCII hex bytes map branchlessly to 4-bit nibbles via
+   (w & 0x0f0f...) + (((w & 0x4040...) >> 6) * 9), and right-aligning k <= 8 lanes
+   followed by byte-reversal packs all k nibbles into exact numerical bit order.
+*/
+template <char8_t base, my_integral T>
+consteval ::std::size_t max_safe_radix_digits() noexcept
+{
+	using unsigned_type = ::fast_io::details::my_make_unsigned_t<::std::remove_cvref_t<T>>;
+	constexpr unsigned_type limit{
+		::fast_io::details::my_signed_integral<T>
+			? (static_cast<unsigned_type>(-1) >> 1u)
+			: static_cast<unsigned_type>(-1)};
+	constexpr unsigned_type b_val{static_cast<unsigned_type>(base)};
+	constexpr unsigned_type threshold{(limit - (b_val - 1u)) / b_val};
+	unsigned_type cur_max{};
+	::std::size_t digits{};
+	while (cur_max <= threshold)
+	{
+		cur_max = static_cast<unsigned_type>(cur_max * b_val + (b_val - 1u));
+		++digits;
+	}
+	return digits;
+}
+
+template <my_integral T, typename UnsignedType>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline constexpr void commit_scanned_signed_or_unsigned(
+	T &out_ref, UnsignedType value, [[maybe_unused]] bool sign) noexcept
+{
+	if constexpr (::fast_io::details::my_signed_integral<T>)
+	{
+		out_ref = static_cast<T>(sign ? (static_cast<UnsignedType>(0u) - value) : value);
+	}
+	else
+	{
+		out_ref = static_cast<T>(value);
+	}
+}
+
+#if (defined(__GNUC__) || defined(__clang__))
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#endif
+inline ::std::uint_least32_t pack_swar_hex_nibbles_le(::std::uint_least64_t nibbles) noexcept
+{
+	auto const rev{::fast_io::big_endian(nibbles)};
+	auto const pairs{(rev | (rev >> 4u)) & UINT64_C(0x00ff00ff00ff00ff)};
+	auto const quads{(pairs | (pairs >> 8u)) & UINT64_C(0x0000ffff0000ffff)};
+	return static_cast<::std::uint_least32_t>(quads | (quads >> 16u));
+}
+#endif
+
+template <manipulators::scalar_flags flags, bool allow_eof = false, ::std::integral char_type, my_integral T>
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline parse_result<char_type const *>
+	try_scan_int_delimited_fast_ascii(
+		char_type const *begin, char_type const *end, T &out_ref) noexcept
+{
+#if (defined(__GNUC__) || defined(__clang__))
+	if constexpr ((::std::endian::native == ::std::endian::little) &&
+				  (sizeof(::std::size_t) >= 8u) &&
+				  !flags.noskipws && !flags.showbase && !flags.full && !flags.allow_leading_plus &&
+				  !::std::same_as<::std::remove_cvref_t<T>, bool> &&
+				  (2u <= flags.base && flags.base <= 36u) &&
+				  sizeof(char_type) == sizeof(char8_t) &&
+				  ::fast_io::details::is_ascii<char_type>)
+	{
+		using unsigned_char_type = ::std::make_unsigned_t<char_type>;
+		using unsigned_type = ::fast_io::details::my_make_unsigned_t<::std::remove_cvref_t<T>>;
+		auto first{begin};
+		if (first != end && ::fast_io::char_category::is_c_space(*first))
+		{
+			++first;
+			if (first != end && ::fast_io::char_category::is_c_space(*first)) [[unlikely]]
+			{
+				first = ::fast_io::details::find_space_common_impl<false, true>(first, end);
+			}
+		}
+		if (first == end)
+		{
+			return {nullptr, parse_code::partial};
+		}
+		bool sign{};
+		if constexpr (::fast_io::details::my_signed_integral<T>)
+		{
+			if (*first == char_literal_v<u8'-', char_type>)
+			{
+				sign = true;
+				++first;
+				if (first == end)
+				{
+					return {nullptr, parse_code::partial};
+				}
+			}
+		}
+		auto first_digit{static_cast<unsigned_char_type>(*first)};
+		if (!::fast_io::details::char_digit_to_literal<flags.base, char_type>(first_digit)) [[likely]]
+		{
+			auto const second{first + 1u};
+			if (second == end)
+			{
+				if constexpr (allow_eof)
+				{
+					commit_scanned_signed_or_unsigned(out_ref, static_cast<unsigned_type>(first_digit), sign);
+					return {second, parse_code::ok};
+				}
+				else
+				{
+					return {nullptr, parse_code::partial};
+				}
+			}
+			if (first_digit == 0u) [[unlikely]]
+			{
+				if (!::fast_io::details::char_is_digit<flags.base, char_type>(
+						static_cast<unsigned_char_type>(*second))) [[likely]]
+				{
+					out_ref = 0;
+					return {second, parse_code::ok};
+				}
+				return {nullptr, parse_code::partial};
+			}
+			if (!::fast_io::details::char_is_digit<flags.base, char_type>(
+					static_cast<unsigned_char_type>(*second)))
+			{
+				commit_scanned_signed_or_unsigned(out_ref, static_cast<unsigned_type>(first_digit), sign);
+				return {second, parse_code::ok};
+			}
+			if constexpr (flags.base == 16u)
+			{
+				constexpr ::std::size_t max_nibbles{sizeof(unsigned_type) * 2u};
+				auto const avail{static_cast<::std::size_t>(end - first)};
+				auto const avail_extent{allow_eof ? avail : (avail - 1u)};
+				auto const max_delimited{avail_extent < max_nibbles ? avail_extent : max_nibbles};
+				auto const safe_last{first + max_delimited};
+				unsigned_type value{};
+				auto iter{first};
+				while (static_cast<::std::size_t>(safe_last - iter) >= 8u)
+				{
+					::std::uint_least64_t word;
+					__builtin_memcpy(__builtin_addressof(word), iter, sizeof(word));
+					auto const w7{word & UINT64_C(0x7f7f7f7f7f7f7f7f)};
+					auto const wl{w7 | UINT64_C(0x2020202020202020)};
+					auto const dec_ok{(~(w7 + UINT64_C(0x4646464646464646)) & (w7 + UINT64_C(0x5050505050505050)))};
+					auto const hex_ok{(~(wl + UINT64_C(0x1919191919191919)) & (wl + UINT64_C(0x1f1f1f1f1f1f1f1f)))};
+					auto const invalid{(~(dec_ok | hex_ok) | word) & UINT64_C(0x8080808080808080)};
+					auto nibbles{(word & UINT64_C(0x0f0f0f0f0f0f0f0f)) +
+								 (((word & UINT64_C(0x4040404040404040)) >> 6u) * 9u)};
+					if (invalid != 0u) [[likely]]
+					{
+						auto const valid_bits{
+							static_cast<unsigned>(::std::countr_zero(invalid)) &
+							static_cast<unsigned>(-8)};
+						if (valid_bits != 0u) [[likely]]
+						{
+							nibbles <<= 64u - valid_bits;
+							auto const oct{pack_swar_hex_nibbles_le(nibbles)};
+							auto const digits{valid_bits >> 3u};
+							if constexpr (sizeof(unsigned_type) > sizeof(::std::uint_least32_t))
+							{
+								value = static_cast<unsigned_type>((value << (digits * 4u)) | static_cast<unsigned_type>(oct));
+							}
+							else
+							{
+								value = static_cast<unsigned_type>(oct);
+							}
+							iter += digits;
+						}
+						if constexpr (::fast_io::details::my_signed_integral<T>)
+						{
+							constexpr unsigned_type imax{static_cast<unsigned_type>(-1) >> 1u};
+							if (value > static_cast<unsigned_type>(imax + static_cast<unsigned_type>(sign))) [[unlikely]]
+							{
+								return {nullptr, parse_code::partial};
+							}
+						}
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+					auto const oct{pack_swar_hex_nibbles_le(nibbles)};
+					if constexpr (sizeof(unsigned_type) > sizeof(::std::uint_least32_t))
+					{
+						value = static_cast<unsigned_type>((value << 32u) | static_cast<unsigned_type>(oct));
+					}
+					else
+					{
+						value = static_cast<unsigned_type>(oct);
+					}
+					iter += 8u;
+				}
+				for (; iter != safe_last; ++iter)
+				{
+					auto digit{static_cast<unsigned_char_type>(*iter)};
+					if (::fast_io::details::char_digit_to_literal<16u, char_type>(digit)) [[likely]]
+					{
+						if constexpr (::fast_io::details::my_signed_integral<T>)
+						{
+							constexpr unsigned_type imax{static_cast<unsigned_type>(-1) >> 1u};
+							if (value > static_cast<unsigned_type>(imax + static_cast<unsigned_type>(sign))) [[unlikely]]
+							{
+								return {nullptr, parse_code::partial};
+							}
+						}
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+					value = static_cast<unsigned_type>((value << 4u) | static_cast<unsigned_type>(digit));
+				}
+				if constexpr (allow_eof)
+				{
+					if (iter == end)
+					{
+						if constexpr (::fast_io::details::my_signed_integral<T>)
+						{
+							constexpr unsigned_type imax{static_cast<unsigned_type>(-1) >> 1u};
+							if (value > static_cast<unsigned_type>(imax + static_cast<unsigned_type>(sign))) [[unlikely]]
+							{
+								return {nullptr, parse_code::partial};
+							}
+						}
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+				}
+				if (iter != end &&
+					!::fast_io::details::char_is_digit<16u, char_type>(static_cast<unsigned_char_type>(*iter))) [[likely]]
+				{
+					if constexpr (::fast_io::details::my_signed_integral<T>)
+					{
+						constexpr unsigned_type imax{static_cast<unsigned_type>(-1) >> 1u};
+						if (value > static_cast<unsigned_type>(imax + static_cast<unsigned_type>(sign))) [[unlikely]]
+						{
+							return {nullptr, parse_code::partial};
+						}
+					}
+					commit_scanned_signed_or_unsigned(out_ref, value, sign);
+					return {iter, parse_code::ok};
+				}
+			}
+			else
+			{
+				constexpr ::std::size_t max_safe_digits{max_safe_radix_digits<flags.base, T>()};
+				constexpr unsigned_type b_val{static_cast<unsigned_type>(flags.base)};
+				unsigned_type value{};
+				auto iter{first};
+				auto const avail{static_cast<::std::size_t>(end - first)};
+				auto const avail_extent{allow_eof ? avail : (avail - 1u)};
+				auto const max_delimited{avail_extent < max_safe_digits ? avail_extent : max_safe_digits};
+				auto const safe_last{first + max_delimited};
+				if constexpr (flags.base == 10u)
+				{
+					constexpr ::std::uint_least64_t zeroes{UINT64_C(0x3030303030303030)};
+					constexpr ::std::uint_least64_t high_bits{UINT64_C(0x8080808080808080)};
+					constexpr ::std::uint_least64_t upper_bias{UINT64_C(0x4646464646464646)};
+					constexpr ::std::uint_least64_t pair_mask{UINT64_C(0x000000FF000000FF)};
+					constexpr ::std::uint_least64_t pair_multiplier{
+						UINT64_C(100) + (UINT64_C(1000000) << 32u)};
+					constexpr ::std::uint_least64_t quad_multiplier{
+						UINT64_C(1) + (UINT64_C(10000) << 32u)};
+					if constexpr (max_safe_digits >= 8u)
+					{
+						if (static_cast<::std::size_t>(safe_last - iter) >= 8u) [[likely]]
+						{
+							::std::uint_least64_t word;
+							__builtin_memcpy(__builtin_addressof(word), iter, sizeof(word));
+							auto const invalid{((word + upper_bias) | (word - zeroes)) & high_bits};
+							if (invalid != 0u) [[likely]]
+							{
+								auto const valid_bits{
+									static_cast<unsigned>(::std::countr_zero(invalid)) &
+									static_cast<unsigned>(-8)};
+								word <<= 64u - valid_bits;
+								word |= zeroes >> valid_bits;
+								word -= zeroes;
+								word = word * 10u + (word >> 8u);
+								word = (((word & pair_mask) * pair_multiplier) +
+										(((word >> 16u) & pair_mask) * quad_multiplier)) >>
+									   32u;
+								auto const digits{valid_bits >> 3u};
+								value = static_cast<unsigned_type>(word);
+								iter += digits;
+								commit_scanned_signed_or_unsigned(out_ref, value, sign);
+								return {iter, parse_code::ok};
+							}
+							word -= zeroes;
+							word = word * 10u + (word >> 8u);
+							word = (((word & pair_mask) * pair_multiplier) +
+									(((word >> 16u) & pair_mask) * quad_multiplier)) >>
+								   32u;
+							value = static_cast<unsigned_type>(word);
+							iter += 8u;
+						}
+						while (static_cast<::std::size_t>(safe_last - iter) >= 8u)
+						{
+							::std::uint_least64_t word;
+							__builtin_memcpy(__builtin_addressof(word), iter, sizeof(word));
+							auto const invalid{((word + upper_bias) | (word - zeroes)) & high_bits};
+							if (invalid != 0u) [[likely]]
+							{
+								auto const valid_bits{
+									static_cast<unsigned>(::std::countr_zero(invalid)) &
+									static_cast<unsigned>(-8)};
+								if (valid_bits != 0u) [[likely]]
+								{
+									word <<= 64u - valid_bits;
+									word |= zeroes >> valid_bits;
+									word -= zeroes;
+									word = word * 10u + (word >> 8u);
+									word = (((word & pair_mask) * pair_multiplier) +
+											(((word >> 16u) & pair_mask) * quad_multiplier)) >>
+										   32u;
+									auto const digits{valid_bits >> 3u};
+									value = static_cast<unsigned_type>(
+										value * static_cast<unsigned_type>(
+													::fast_io::details::pow_table_n<
+														10u, ::std::uint_least64_t, 8u>
+														.index_unchecked(digits)) +
+										static_cast<unsigned_type>(word));
+									iter += digits;
+								}
+								commit_scanned_signed_or_unsigned(out_ref, value, sign);
+								return {iter, parse_code::ok};
+							}
+							word -= zeroes;
+							word = word * 10u + (word >> 8u);
+							word = (((word & pair_mask) * pair_multiplier) +
+									(((word >> 16u) & pair_mask) * quad_multiplier)) >>
+								   32u;
+							if constexpr (sizeof(unsigned_type) >= sizeof(::std::uint_least64_t))
+							{
+								value = static_cast<unsigned_type>(
+									value * static_cast<unsigned_type>(UINT64_C(100000000)) +
+									static_cast<unsigned_type>(word));
+							}
+							else
+							{
+								value = static_cast<unsigned_type>(word);
+							}
+							iter += 8u;
+						}
+					}
+				}
+#if defined(__SSE4_1__) &&                                            \
+	((defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	 !(defined(__arm64ec__) || defined(_M_ARM64EC)))
+				else if constexpr (5u <= flags.base && flags.base <= 36u && max_safe_digits >= 8u)
+				{
+					constexpr unsigned_type base_eighth{
+						static_cast<unsigned_type>(flags.base) * static_cast<unsigned_type>(flags.base) *
+						static_cast<unsigned_type>(flags.base) * static_cast<unsigned_type>(flags.base) *
+						static_cast<unsigned_type>(flags.base) * static_cast<unsigned_type>(flags.base) *
+						static_cast<unsigned_type>(flags.base) * static_cast<unsigned_type>(flags.base)};
+					while (static_cast<::std::size_t>(safe_last - iter) >= 8u)
+					{
+						::std::uint_least64_t block{};
+						if (!::fast_io::details::scan_int_contiguous_x86_sse_parse_eight<flags.base>(iter, block))
+						{
+							break;
+						}
+						if constexpr (sizeof(unsigned_type) >= sizeof(::std::uint_least64_t))
+						{
+							value = static_cast<unsigned_type>(value * base_eighth + static_cast<unsigned_type>(block));
+						}
+						else
+						{
+							value = static_cast<unsigned_type>(block);
+						}
+						iter += 8u;
+					}
+				}
+#endif
+				for (; iter != safe_last; ++iter)
+				{
+					auto digit{static_cast<unsigned_char_type>(*iter)};
+					if (::fast_io::details::char_digit_to_literal<flags.base, char_type>(digit)) [[likely]]
+					{
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+					value = static_cast<unsigned_type>(value * b_val + static_cast<unsigned_type>(digit));
+				}
+				if constexpr (allow_eof)
+				{
+					if (iter == end)
+					{
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+				}
+				if (iter != end)
+				{
+					auto next_ch{static_cast<unsigned_char_type>(*iter)};
+					if (::fast_io::details::char_digit_to_literal<flags.base, char_type>(next_ch)) [[likely]]
+					{
+						commit_scanned_signed_or_unsigned(out_ref, value, sign);
+						return {iter, parse_code::ok};
+					}
+					auto const after_next{iter + 1u};
+					bool const delimited_after{
+						(allow_eof && after_next == end) ||
+						(after_next != end &&
+						 !::fast_io::details::char_is_digit<flags.base, char_type>(
+							 static_cast<unsigned_char_type>(*after_next)))};
+					if (delimited_after) [[likely]]
+					{
+						if constexpr (::fast_io::details::my_signed_integral<T>)
+						{
+							constexpr unsigned_type pos_lim{static_cast<unsigned_type>(-1) >> 1u};
+							constexpr unsigned_type neg_lim{pos_lim + 1u};
+							constexpr unsigned_type q_pos{pos_lim / b_val};
+							constexpr unsigned_type q_neg{neg_lim / b_val};
+							constexpr unsigned r_pos{static_cast<unsigned>(pos_lim % b_val)};
+							constexpr unsigned r_neg{static_cast<unsigned>(neg_lim % b_val)};
+							auto const q_lim{sign ? q_neg : q_pos};
+							auto const r_lim{sign ? r_neg : r_pos};
+							if (value < q_lim || (value == q_lim && static_cast<unsigned>(next_ch) <= r_lim)) [[likely]]
+							{
+								value = static_cast<unsigned_type>(value * b_val + static_cast<unsigned_type>(next_ch));
+								commit_scanned_signed_or_unsigned(out_ref, value, sign);
+								return {after_next, parse_code::ok};
+							}
+						}
+						else
+						{
+							constexpr unsigned_type umax{static_cast<unsigned_type>(-1)};
+							constexpr unsigned_type q_lim{umax / b_val};
+							constexpr unsigned r_lim{static_cast<unsigned>(umax % b_val)};
+							if (value < q_lim || (value == q_lim && static_cast<unsigned>(next_ch) <= r_lim)) [[likely]]
+							{
+								value = static_cast<unsigned_type>(value * b_val + static_cast<unsigned_type>(next_ch));
+								commit_scanned_signed_or_unsigned(out_ref, value, sign);
+								return {after_next, parse_code::ok};
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+#endif
+	return {nullptr, parse_code::partial};
+}
+} // namespace details
+
 template <::std::integral char_type, manipulators::scalar_flags flags, details::my_integral T>
-inline constexpr parse_result<char_type const *>
-scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, T &>>,
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr parse_result<char_type const *>
+	scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::scalar_manip_t<flags, T &>>,
 						   char_type const *begin, char_type const *end,
 						   ::fast_io::manipulators::scalar_manip_t<flags, T &> t) noexcept
 {
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		if (auto const fast_res{details::try_scan_int_delimited_fast_ascii<flags, true>(begin, end, t.reference)};
+			fast_res.iter != nullptr) [[likely]]
+		{
+			return fast_res;
+		}
+	}
 	return details::scan_int_contiguous_define_impl<flags.base, flags.noskipws, flags.showbase, flags.full,
-												flags.modern_octal, flags.allow_leading_plus>(
+													flags.modern_octal, flags.allow_leading_plus>(
 		begin, end, t.reference);
 }
 
@@ -5924,8 +6761,8 @@ scan_contiguous_define(io_reserve_type_t<char_type, ::fast_io::manipulators::sca
 ///          redundant leading zeroes and partial consumption up to a delimiter.
 template <::std::integral char_type, manipulators::scalar_flags flags, details::my_integral T,
 		  ::std::size_t Maximum>
-	requires (flags.base == 10u && !flags.showbase && !flags.full && !flags.allow_leading_plus &&
-			  !::std::same_as<T, bool> && Maximum <= 8u)
+	requires(flags.base == 10u && !flags.showbase && !flags.full && !flags.allow_leading_plus &&
+			 !::std::same_as<T, bool> && Maximum <= 8u)
 inline constexpr parse_result<char_type const *>
 to_scan_bounded_define(
 	io_reserve_type_t<char_type, manipulators::scalar_manip_t<flags, T &>>,
@@ -6015,7 +6852,7 @@ inline constexpr ::std::true_type to_terminal_contiguous_staging_preferred(
 }
 
 template <::std::integral char_type, manipulators::scalar_flags flags,
-			  details::my_integral T>
+		  details::my_integral T>
 inline constexpr ::std::size_t scan_context_current_chunk_minimum_size(
 	io_reserve_type_t<
 		char_type,
@@ -6059,84 +6896,27 @@ scan_context_current_chunk_integer_fallback(
 
 template <::std::integral char_type, manipulators::scalar_flags flags,
 		  details::my_integral T>
-inline constexpr parse_result<char_type const *>
-scan_context_current_chunk_define(
-	io_reserve_type_t<
-		char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, T &>>,
-	char_type const *begin, char_type const *end,
-	::fast_io::manipulators::scalar_manip_t<flags, T &> target) noexcept
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr parse_result<char_type const *>
+	scan_context_current_chunk_define(
+		io_reserve_type_t<
+			char_type,
+			::fast_io::manipulators::scalar_manip_t<flags, T &>>,
+		char_type const *begin, char_type const *end,
+		::fast_io::manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
-#if (defined(__GNUC__) || defined(__clang__)) &&                      \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-	!(defined(__arm64ec__) || defined(_M_ARM64EC))
-	// A buffered input's `end` is the physical chunk end, not the token end. Detect the overwhelmingly common bounded
-	// unsigned decimal before that large span selects the long-range parser; seeing the delimiter proves both completion
-	// and the returned iterator range, while nine leading digits fall through without publishing target state.
-	if constexpr (flags.base == 10u && !flags.noskipws && !flags.showbase &&
-				  !flags.full && !flags.allow_leading_plus &&
-				  ::fast_io::details::my_unsigned_integral<T> &&
-				  sizeof(T) == sizeof(::std::uint_least64_t) &&
-				  sizeof(char_type) == sizeof(char8_t) &&
-				  ::fast_io::details::is_ascii<char_type>)
+	FAST_IO_IF_NOT_CONSTEVAL
 	{
-		auto first{::fast_io::details::find_space_common_impl<false, true>(begin, end)};
-		if (first != end)
+		if (auto const fast_res{details::try_scan_int_delimited_fast_ascii<flags>(begin, end, target.reference)};
+			fast_res.iter != nullptr) [[likely]]
 		{
-			using unsigned_char_type = ::std::make_unsigned_t<char_type>;
-			auto digit{static_cast<unsigned_char_type>(*first)};
-			if (!::fast_io::details::char_digit_to_literal<10u, char_type>(digit))
-			{
-				if (digit == 0u)
-				{
-					auto const iter{first + 1u};
-					if (iter != end)
-					{
-						auto next_digit{static_cast<unsigned_char_type>(*iter)};
-						if (::fast_io::details::char_digit_to_literal<10u, char_type>(next_digit)) [[likely]]
-						{
-							target.reference = 0u;
-							return {iter, parse_code::ok};
-						}
-					}
-					return ::fast_io::scan_context_current_chunk_integer_fallback(begin, end, target);
-				}
-				if (static_cast<::std::size_t>(end - first) >= 4u)
-				{
-					::std::uint_least64_t four_digit_value;
-					if (::fast_io::details::scan_int_contiguous_x86_parse_four_digits<10u>(
-							first, four_digit_value)) [[likely]]
-					{
-						auto value{static_cast<T>(four_digit_value)};
-						auto iter{first + 4u};
-						for (unsigned digits{4u}; digits != 9u && iter != end; ++digits, ++iter)
-						{
-							digit = static_cast<unsigned_char_type>(*iter);
-							if (::fast_io::details::char_digit_to_literal<10u, char_type>(digit)) [[likely]]
-							{
-								target.reference = value;
-								return {iter, parse_code::ok};
-							}
-							value = static_cast<T>(value * 10u + digit);
-						}
-					}
-				}
-				auto value{static_cast<T>(digit)};
-				auto iter{first + 1u};
-				for (unsigned digits{1u}; digits != 9u && iter != end; ++digits, ++iter)
-				{
-					digit = static_cast<unsigned_char_type>(*iter);
-					if (::fast_io::details::char_digit_to_literal<10u, char_type>(digit)) [[likely]]
-					{
-						target.reference = value;
-						return {iter, parse_code::ok};
-					}
-					value = static_cast<T>(value * 10u + digit);
-				}
-			}
+			return fast_res;
 		}
 	}
-#endif
 	return ::fast_io::scan_context_current_chunk_integer_fallback(begin, end, target);
 }
 
@@ -6209,20 +6989,28 @@ inline constexpr auto scan_numeric_bool(bool &destination, Call call) noexcept
 	auto result{call(io_reserve_type<Char, target_type>, target_type{value})};
 	auto &code{[](auto &r) -> parse_code & {
 		if constexpr (::std::same_as<::std::remove_cvref_t<decltype(r)>, parse_code>)
+		{
 			return r;
+		}
 		else
+		{
 			return r.code;
+		}
 	}(result)};
 	if (code == parse_code::ok)
 	{
 		if (value > 1u)
+		{
 			code = parse_code::overflow;
+		}
 		else
+		{
 			destination = value != 0u;
+		}
 	}
 	return result;
 }
-}
+} // namespace details
 
 template <::std::integral Char, manipulators::scalar_flags Flags>
 inline constexpr auto scan_context_type(io_reserve_type_t<Char, manipulators::scalar_manip_t<Flags, bool &>>) noexcept
@@ -6394,7 +7182,7 @@ scan_small_terminal_unsigned(char const *first, char const *last, unsigned &targ
 				front ^= UINT32_C(0x30303030);
 				back ^= UINT32_C(0x30303030);
 				auto const digits{(static_cast<::std::uint_least64_t>(back) << 32u) |
-					(static_cast<::std::uint_least64_t>(front) << (8u * (8u - static_cast<unsigned>(length))))};
+								  (static_cast<::std::uint_least64_t>(front) << (8u * (8u - static_cast<unsigned>(length))))};
 				::std::uint_least64_t value;
 				if (!scan_swar_decimal_lanes(digits, value)) [[unlikely]]
 				{
@@ -6450,4 +7238,16 @@ scan_small_terminal_unsigned(char const *first, char const *last, unsigned &targ
 	target = static_cast<unsigned>(value);
 	return last;
 }
+
+template <::fast_io::manipulators::scalar_flags flags, typename Int>
+	requires(decimal_scan_integer<::std::remove_cv_t<Int>> &&
+			 ::std::same_as<Int, ::std::remove_cv_t<Int>> &&
+			 !flags.full)
+struct scalar_manip_integer_window_traits<::fast_io::manipulators::scalar_manip_t<flags, Int &>>
+{
+	inline static constexpr bool available{true};
+	using value_type = Int;
+	using proxy_type = ::fast_io::manipulators::scalar_manip_t<flags, Int &>;
+};
+
 } // namespace fast_io::details::io_buffer

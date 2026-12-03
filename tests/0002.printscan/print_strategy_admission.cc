@@ -34,14 +34,14 @@ inline void write_all_overflow_define(native_scatter_sink sink, char const *firs
 	}
 }
 
-inline void scatter_write_all_overflow_define(
-	native_scatter_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	native_scatter_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_writes;
 	for (::std::size_t i{}; i != count; ++i)
 	{
-		write_all_overflow_define(sink, scatters[i].base, scatters[i].base + scatters[i].len);
+		write_all_overflow_define(sink, static_cast<char const *>(scatters[i].base), static_cast<char const *>(scatters[i].base) + scatters[i].len);
 	}
 }
 
@@ -75,7 +75,8 @@ inline void print_define(
 struct nontrivial_actual
 {
 	char value{};
-	~nontrivial_actual() {}
+	~nontrivial_actual()
+	{}
 };
 
 inline void print_define(
@@ -315,8 +316,7 @@ inline constexpr char *print_staged_define(
 
 using dummy_pack = ::fast_io::manipulators::pack_t<dummy_only>;
 using actual_pack = ::fast_io::manipulators::pack_t<actual_only>;
-using wrapped_nontrivial = decltype(
-	::fast_io::io_print_forward<char>(::std::declval<nontrivial_actual &>()));
+using wrapped_nontrivial = decltype(::fast_io::io_print_forward<char>(::std::declval<nontrivial_actual &>()));
 
 static_assert(::fast_io::printable<char, dummy_only>);
 static_assert(!::fast_io::details::direct_printable_to<char, native_scatter_sink, dummy_only>);
@@ -324,20 +324,20 @@ static_assert(!::fast_io::printable<char, actual_only>);
 static_assert(::fast_io::details::direct_printable_to<char, native_scatter_sink, actual_only>);
 static_assert(::fast_io::details::direct_printable_to<char, native_scatter_sink, wrapped_nontrivial>);
 static_assert(!::fast_io::operations::decay::defines::print_freestanding_okay<
-	native_scatter_sink, dummy_only>);
+			  native_scatter_sink, dummy_only>);
 static_assert(::fast_io::operations::decay::defines::print_freestanding_okay<
-	native_scatter_sink, actual_only>);
+			  native_scatter_sink, actual_only>);
 static_assert(!::fast_io::operations::decay::defines::print_freestanding_okay<
-	native_scatter_sink, dummy_pack>);
+			  native_scatter_sink, dummy_pack>);
 static_assert(::fast_io::operations::decay::defines::print_freestanding_okay<
-	native_scatter_sink, actual_pack>);
+			  native_scatter_sink, actual_pack>);
 static_assert(::fast_io::operations::decay::print_semantic_staged_group<
-	char, staged_value, staged_value>::available);
+			  char, staged_value, staged_value>::available);
 static_assert(::fast_io::staged_printable<char, const_only_staged_value>);
 static_assert(::fast_io::operations::decay::print_semantic_staged_group<
-	char, const_only_staged_value, const_only_staged_value>::available);
+			  char, const_only_staged_value, const_only_staged_value>::available);
 static_assert(!::fast_io::operations::decay::print_semantic_staged_group<
-	char, oversized_staged_value, oversized_staged_value>::available);
+			  char, oversized_staged_value, oversized_staged_value>::available);
 
 } // namespace print_strategy_test
 
@@ -356,8 +356,8 @@ int main()
 	::std::size_t reserve_define_calls{};
 	::std::size_t scatter_define_calls{};
 	::fast_io::print(sink, dual_protocol{__builtin_addressof(reserve_size_calls),
-										__builtin_addressof(reserve_define_calls),
-										__builtin_addressof(scatter_define_calls)});
+										 __builtin_addressof(reserve_define_calls),
+										 __builtin_addressof(scatter_define_calls)});
 	assert(reserve_size_calls == 0u && reserve_define_calls == 0u);
 	assert(scatter_define_calls == 1u && state.buffer[2] == 'S');
 

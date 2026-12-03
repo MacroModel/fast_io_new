@@ -1,6 +1,9 @@
 #pragma once
 #include "hexfloat.h"
 #include "roundtrip.h"
+#if defined(__SIZEOF_INT128__)
+#include "wide_ryu_cache.h"
+#endif
 
 namespace fast_io
 {
@@ -92,7 +95,7 @@ struct scan_decfloat_layout_supported_impl<T, true>
 #endif
 	};
 	inline static constexpr bool value{x87_binary80 || implicit_integer_bit ||
-		ibm_double_double};
+									   ibm_double_double};
 };
 
 template <typename T>
@@ -343,8 +346,9 @@ capacities below are therefore proved rather than empirical parser limits.
 */
 template <typename T>
 inline constexpr ::std::size_t scan_decfloat_exact_digit_capacity{
-	::fast_io::details::fp_floating_point_is_ibm_double_double<::std::remove_cvref_t<T>> ? 1400u : ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits >= 15u ? 12000u : ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits >= 11u ? 768u
-																															   : 128u};
+	::fast_io::details::fp_floating_point_is_ibm_double_double<::std::remove_cvref_t<T>> ? 1400u : ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits >= 15u ? 12000u
+																							   : ::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits >= 11u   ? 768u
+																																											 : 128u};
 
 template <typename T>
 struct scan_decfloat_significand_state
@@ -380,7 +384,7 @@ struct scan_decfloat_precision_state : scan_decfloat_significand_state<T>
 
 template <typename T, bool use_precision>
 using scan_decfloat_input_state = ::std::conditional_t<use_precision, scan_decfloat_precision_state<T>,
-	scan_decfloat_significand_state<T>>;
+													   scan_decfloat_significand_state<T>>;
 
 template <::std::integral char_type>
 struct scan_decfloat_fast_result
@@ -507,6 +511,16 @@ struct scan_decfloat_uint128
 [[nodiscard]] inline constexpr ::std::int_least32_t
 scan_decfloat_binary_power(::std::int_least32_t exponent) noexcept
 {
+#if defined(FAST_IO_ENABLE_ATOF_BT_F32) || defined(FAST_IO_ENABLE_ATOF_BT_F64) ||         \
+	defined(FAST_IO_ENABLE_ATOF_BT_NARROW_FLT) || defined(FAST_IO_ENABLE_ATOF_BT_WIDE) || \
+	defined(FAST_IO_ENABLE_DA_BT_PRECISION)
+	if (::fast_io::details::shared_pow10_128_bt_cache_type::minimum_exponent <= exponent &&
+		exponent <= ::fast_io::details::shared_pow10_128_bt_cache_type::maximum_exponent) [[likely]]
+	{
+		return ::fast_io::details::shared_pow10_128_bt_cache.binary_powers[static_cast<::std::size_t>(
+			exponent - ::fast_io::details::shared_pow10_128_bt_cache_type::minimum_exponent)];
+	}
+#endif
 	return static_cast<::std::int_least32_t>((((152170 + 65536) * exponent) >> 16) + 63);
 }
 
@@ -760,7 +774,7 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T, bool 
 template <::fast_io::manipulators::floating_rounding rounding, typename T>
 #endif
 [[nodiscard]] inline constexpr bool scan_decfloat_try_x87_cached(T &value, bool negative,
-	::std::uint_least64_t coefficient, ::std::int_least64_t exponent) noexcept
+																 ::std::uint_least64_t coefficient, ::std::int_least64_t exponent) noexcept
 {
 	static_assert(::fast_io::details::fp_floating_point_is_float80<T>);
 	using word = ::std::uint_least64_t;
@@ -804,10 +818,10 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T>
 			auto const upper_left{word{multiplier_high} * cache_middle};
 			auto const lower_right{word{multiplier_low} * cache_high};
 			auto const low_sum{word{static_cast<narrow>(upper_left)} + static_cast<narrow>(lower_right) +
-				::fast_io::intrinsics::umulh(multiplier_low, cache_middle) +
-				::fast_io::intrinsics::umulh(multiplier_high, cache_low)};
+							   ::fast_io::intrinsics::umulh(multiplier_low, cache_middle) +
+							   ::fast_io::intrinsics::umulh(multiplier_high, cache_low)};
 			auto high{word{multiplier_high} * cache_high + (upper_left >> 32u) + (lower_right >> 32u) +
-				(low_sum >> 32u)};
+					  (low_sum >> 32u)};
 			auto residue{static_cast<narrow>(low_sum)};
 			constexpr word top_bit{word{1u} << 63u};
 			constexpr narrow half{narrow{1u} << 31u};
@@ -883,7 +897,7 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T>
 	if constexpr (scan_decfloat_nearest_rounding<rounding>)
 	{
 		increment = residue > half || (residue == half &&
-			scan_decfloat_nearest_tie_round_up<rounding>(negative, product.high << 1u));
+									   scan_decfloat_nearest_tie_round_up<rounding>(negative, product.high << 1u));
 	}
 	else
 	{
@@ -962,6 +976,65 @@ template <typename T, ::fast_io::manipulators::floating_rounding rounding =
 		auto const leading_zeroes{static_cast<::std::int_least32_t>(::std::countl_zero(significand))};
 		significand <<= static_cast<unsigned>(leading_zeroes);
 		auto const cache{::fast_io::details::compute_pow10_float64_scan(exponent32)};
+#if defined(FAST_IO_ENABLE_ATOF_BT_F32) || defined(FAST_IO_ENABLE_ATOF_BT_NARROW_FLT)
+		/*
+		Theorem ATOF-BT-SingleMul64 (Single-UMULH 64-Bit Fast Path for mbits <= 23):
+		Let `significand in [2^63, 2^64)` and `ph = umulh(significand, cache.hi)`.
+		Because the omitted cross term `umulh(significand, cache.lo)`, the low half of
+		`significand * cache.hi`, and the 1-ULP cache truncation error together contribute
+		strictly less than 3 units of `2^0` to `product.high`, whereas for `mbits <= 23`
+		the guard-bit radix sits at `sh = ub + 64 - mbits - 3 >= 38` (`2^38` units),
+		any `ph` whose low `sh` bits `tail = ph & ((1ULL << sh) - 1)` satisfy
+		`4 < tail < (1ULL << sh) - 4` cannot change `ub = ph >> 63` (since `2^sh | 2^63`),
+		cannot change `mantissa = ph >> sh`, cannot lie on a tie (`is_tie == false`),
+		and has a strictly positive fractional remainder (`has_tail == true`) across all
+		10 rounding modes, resolving >99.99999999% of normal inputs in one 64x64 multiply.
+		*/
+		if constexpr ((::fast_io::details::big_table::atof_bt_f32 && mantissa_explicit_bits == 23) ||
+					  (::fast_io::details::big_table::atof_bt_narrow_flt && mantissa_explicit_bits < 23))
+		{
+			auto const ph{::fast_io::intrinsics::umulh(significand, cache.hi)};
+			auto const ub{static_cast<::std::int_least32_t>(ph >> 63u)};
+			auto const sh{static_cast<unsigned>(ub + 64 - mantissa_explicit_bits - 3)};
+			auto const sh_mask{(::std::uint_least64_t{1u} << sh) - 1u};
+			auto const tail{ph & sh_mask};
+			auto p2{static_cast<::std::int_least32_t>(
+				::fast_io::details::scan_decfloat_binary_power(exponent32) + ub - leading_zeroes - minimum_exponent)};
+			if (p2 > 0 && tail > 4u && tail < (sh_mask - 4u)) [[likely]]
+			{
+				auto m{ph >> sh};
+				if constexpr (::fast_io::details::scan_decfloat_nearest_rounding<rounding>)
+				{
+					m = (m + (m & 1u)) >> 1u;
+				}
+				else
+				{
+					m = ::fast_io::details::scan_decfloat_round_mantissa<rounding>(negative, m, true, false);
+				}
+				if (m >= (::std::uint_least64_t{1u} << (mantissa_explicit_bits + 1))) [[unlikely]]
+				{
+					m = ::std::uint_least64_t{1u} << mantissa_explicit_bits;
+					++p2;
+				}
+				m &= ~(::std::uint_least64_t{1u} << mantissa_explicit_bits);
+				if (p2 >= infinite_power) [[unlikely]]
+				{
+					if constexpr (!::fast_io::details::scan_decfloat_nearest_rounding<rounding>)
+					{
+						if (!::fast_io::details::scan_decfloat_directed_round_up<rounding>(negative))
+						{
+							answer = {.mantissa = max_finite_mantissa, .power2 = infinite_power - 1};
+							return true;
+						}
+					}
+					answer = {.mantissa = 0, .power2 = infinite_power};
+					return true;
+				}
+				answer = {.mantissa = m, .power2 = p2};
+				return true;
+			}
+		}
+#endif
 		auto const product{::fast_io::details::scan_decfloat_mul_64x128_high(significand, cache)};
 		auto const upperbit{static_cast<::std::int_least32_t>(product.high >> 63u)};
 		auto const shift{upperbit + 64 - mantissa_explicit_bits - 3};
@@ -1123,7 +1196,7 @@ scan_decfloat_adjusted_exponent(scan_decfloat_significand_state<T> const &state,
  */
 template <::fast_io::manipulators::floating_rounding rounding, typename T>
 [[nodiscard]] inline constexpr bool scan_decfloat_try_x87_long(T &value, bool negative,
-	scan_decfloat_significand_state<T> const &state, ::std::int_least64_t decimal_exponent) noexcept
+															   scan_decfloat_significand_state<T> const &state, ::std::int_least64_t decimal_exponent) noexcept
 {
 	using word = ::std::uint_least64_t;
 	constexpr auto prefix_size{scan_decfloat_uint64_significand_digit_limit};
@@ -1186,8 +1259,7 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T>
 	{
 		return false;
 	}
-	bool const up{scan_decfloat_nearest_rounding<rounding> ? (product.low & half) != 0u :
-		scan_decfloat_directed_round_up<rounding>(negative)};
+	bool const up{scan_decfloat_nearest_rounding<rounding> ? (product.low & half) != 0u : scan_decfloat_directed_round_up<rounding>(negative)};
 	if (up && !++product.high)
 	{
 		product.high = half;
@@ -1197,11 +1269,11 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T>
 	return true;
 }
 
-	// The exact midpoint comparator needs arbitrary-precision multiplication but
-	// not a native 128-bit scalar.  Keep its limb layer available on every target:
-	// intrinsics::umul supplies the complete 64-by-64 product as two words, and
-	// the explicit carry recurrence below is mathematically identical to adding
-	// the incoming carry to a native-u128 product.
+// The exact midpoint comparator needs arbitrary-precision multiplication but
+// not a native 128-bit scalar.  Keep its limb layer available on every target:
+// intrinsics::umul supplies the complete 64-by-64 product as two words, and
+// the explicit carry recurrence below is mathematically identical to adding
+// the incoming carry to a native-u128 product.
 /*
 12000 decimal digits occupy at most
 
@@ -1246,2056 +1318,1957 @@ inline constexpr void scan_decfloat_bigint_copy(scan_decfloat_bigint<limb_capaci
 	{
 		out.limb[index] = in.limb[index];
 	}
-	}
+}
 
-	template <::std::size_t limb_capacity>
-	inline constexpr void scan_decfloat_bigint_normalize(scan_decfloat_bigint<limb_capacity> &value) noexcept
+template <::std::size_t limb_capacity>
+inline constexpr void scan_decfloat_bigint_normalize(scan_decfloat_bigint<limb_capacity> &value) noexcept
+{
+	for (; value.size && value.limb[value.size - 1u] == 0u; --value.size)
 	{
-		for (; value.size && value.limb[value.size - 1u] == 0u; --value.size)
-		{
-		}
 	}
+}
 
-	template <::std::size_t limb_capacity>
-	inline constexpr void scan_decfloat_bigint_set_u64(scan_decfloat_bigint<limb_capacity> &value,
-													   ::std::uint_least64_t word) noexcept
+template <::std::size_t limb_capacity>
+inline constexpr void scan_decfloat_bigint_set_u64(scan_decfloat_bigint<limb_capacity> &value,
+												   ::std::uint_least64_t word) noexcept
+{
+	value.limb[0] = word;
+	value.size = word == 0u ? 0u : 1u;
+}
+
+// Let B=2^64 and x*y=p_low+B*p_high.  For an incoming carry c<B,
+// (p_low+c) mod B is the next limb and p_high+[p_low+c>=B] is the next
+// carry.  Moreover x*y+c <= (B-1)^2+(B-1)=B^2-B, so that high-word
+// addition cannot overflow.  This proves exact equivalence to the former
+// native-u128 multiply-add recurrence.
+[[nodiscard]] inline constexpr ::std::uint_least64_t
+scan_decfloat_bigint_mul_add_carry(::std::uint_least64_t left,
+								   ::std::uint_least64_t right,
+								   ::std::uint_least64_t &carry) noexcept
+{
+	::std::uint_least64_t product_high{};
+	auto product_low{::fast_io::intrinsics::umul(left, right, product_high)};
+	auto const low_before_carry{product_low};
+	product_low = static_cast<::std::uint_least64_t>(product_low + carry);
+	product_high = static_cast<::std::uint_least64_t>(
+		product_high + static_cast<::std::uint_least64_t>(product_low < low_before_carry));
+	carry = product_high;
+	return product_low;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_small(scan_decfloat_bigint<limb_capacity> &value,
+																   ::std::uint_least32_t multiplier) noexcept
+{
+	::std::uint_least64_t carry{};
+	for (::std::size_t index{}; index != value.size; ++index)
 	{
-		value.limb[0] = word;
-		value.size = word == 0u ? 0u : 1u;
+		value.limb[index] = ::fast_io::details::scan_decfloat_bigint_mul_add_carry(
+			value.limb[index], static_cast<::std::uint_least64_t>(multiplier), carry);
 	}
-
-	// Let B=2^64 and x*y=p_low+B*p_high.  For an incoming carry c<B,
-	// (p_low+c) mod B is the next limb and p_high+[p_low+c>=B] is the next
-	// carry.  Moreover x*y+c <= (B-1)^2+(B-1)=B^2-B, so that high-word
-	// addition cannot overflow.  This proves exact equivalence to the former
-	// native-u128 multiply-add recurrence.
-	[[nodiscard]] inline constexpr ::std::uint_least64_t
-	scan_decfloat_bigint_mul_add_carry(::std::uint_least64_t left,
-									 ::std::uint_least64_t right,
-									 ::std::uint_least64_t &carry) noexcept
+	if (carry)
 	{
-		::std::uint_least64_t product_high{};
-		auto product_low{::fast_io::intrinsics::umul(left, right, product_high)};
-		auto const low_before_carry{product_low};
-		product_low = static_cast<::std::uint_least64_t>(product_low + carry);
-		product_high = static_cast<::std::uint_least64_t>(
-			product_high + static_cast<::std::uint_least64_t>(product_low < low_before_carry));
-		carry = product_high;
-		return product_low;
+		if (value.size == limb_capacity)
+		{
+			return false;
+		}
+		value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
+		++value.size;
 	}
+	return true;
+}
 
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_small(scan_decfloat_bigint<limb_capacity> &value,
-																	   ::std::uint_least32_t multiplier) noexcept
-	{
-		::std::uint_least64_t carry{};
-		for (::std::size_t index{}; index != value.size; ++index)
-		{
-			value.limb[index] = ::fast_io::details::scan_decfloat_bigint_mul_add_carry(
-				value.limb[index], static_cast<::std::uint_least64_t>(multiplier), carry);
-		}
-		if (carry)
-		{
-			if (value.size == limb_capacity)
-			{
-				return false;
-			}
-			value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
-			++value.size;
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_u64(scan_decfloat_bigint<limb_capacity> &value,
-																	 ::std::uint_least64_t multiplier) noexcept
-	{
-		if (!multiplier || !value.size)
-		{
-			::fast_io::details::scan_decfloat_bigint_clear(value);
-			return true;
-		}
-		::std::uint_least64_t carry{};
-		for (::std::size_t index{}; index != value.size; ++index)
-		{
-			value.limb[index] = ::fast_io::details::scan_decfloat_bigint_mul_add_carry(
-				value.limb[index], multiplier, carry);
-		}
-		if (carry)
-		{
-			if (value.size == limb_capacity)
-			{
-				return false;
-			}
-			value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
-			++value.size;
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_add_small(scan_decfloat_bigint<limb_capacity> &value,
-																	   ::std::uint_least32_t addend) noexcept
-	{
-		if (!value.size)
-		{
-			::fast_io::details::scan_decfloat_bigint_set_u64(value, addend);
-			return true;
-		}
-		auto const first_before_add{value.limb[0]};
-		value.limb[0] = static_cast<::std::uint_least64_t>(first_before_add + addend);
-		bool carry{value.limb[0] < first_before_add};
-		for (::std::size_t index{1u}; carry && index != value.size; ++index)
-		{
-			++value.limb[index];
-			carry = value.limb[index] == 0u;
-		}
-		if (carry)
-		{
-			if (value.size == limb_capacity)
-			{
-				return false;
-			}
-			value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
-			++value.size;
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_add_u64(scan_decfloat_bigint<limb_capacity> &value,
-																	 ::std::uint_least64_t addend) noexcept
-	{
-		if (!addend)
-		{
-			return true;
-		}
-		if (!value.size)
-		{
-			::fast_io::details::scan_decfloat_bigint_set_u64(value, addend);
-			return true;
-		}
-		auto const first_before_add{value.limb[0]};
-		value.limb[0] = static_cast<::std::uint_least64_t>(first_before_add + addend);
-		bool carry{value.limb[0] < first_before_add};
-		for (::std::size_t index{1u}; carry && index != value.size; ++index)
-		{
-			++value.limb[index];
-			carry = value.limb[index] == 0u;
-		}
-		if (carry)
-		{
-			if (value.size == limb_capacity)
-			{
-				return false;
-			}
-			value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
-			++value.size;
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity, typename T>
-	inline constexpr bool scan_decfloat_bigint_from_digits(scan_decfloat_bigint<limb_capacity> &value,
-														   scan_decfloat_significand_state<T> const &state) noexcept
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_u64(scan_decfloat_bigint<limb_capacity> &value,
+																 ::std::uint_least64_t multiplier) noexcept
+{
+	if (!multiplier || !value.size)
 	{
 		::fast_io::details::scan_decfloat_bigint_clear(value);
-		constexpr ::std::uint_least64_t chunk_digits{19u};
-		constexpr ::std::uint_least64_t chunk_power{10000000000000000000ull};
-		::std::uint_least64_t chunk{};
-		::std::uint_least64_t count{};
-		for (::std::size_t index{}; index != state.exact_stored_digits; ++index)
+		return true;
+	}
+	::std::uint_least64_t carry{};
+	for (::std::size_t index{}; index != value.size; ++index)
+	{
+		value.limb[index] = ::fast_io::details::scan_decfloat_bigint_mul_add_carry(
+			value.limb[index], multiplier, carry);
+	}
+	if (carry)
+	{
+		if (value.size == limb_capacity)
 		{
-			chunk = chunk * 10u + static_cast<::std::uint_least64_t>(state.exact_digits[index]);
-			++count;
-			if (count == chunk_digits)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_mul_u64(value, chunk_power) ||
-					!::fast_io::details::scan_decfloat_bigint_add_u64(value, chunk))
-				{
-					return false;
-				}
-				chunk = 0;
-				count = 0;
-			}
+			return false;
 		}
-		if (count)
+		value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
+		++value.size;
+	}
+	return true;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_add_small(scan_decfloat_bigint<limb_capacity> &value,
+																   ::std::uint_least32_t addend) noexcept
+{
+	if (!value.size)
+	{
+		::fast_io::details::scan_decfloat_bigint_set_u64(value, addend);
+		return true;
+	}
+	auto const first_before_add{value.limb[0]};
+	value.limb[0] = static_cast<::std::uint_least64_t>(first_before_add + addend);
+	bool carry{value.limb[0] < first_before_add};
+	for (::std::size_t index{1u}; carry && index != value.size; ++index)
+	{
+		++value.limb[index];
+		carry = value.limb[index] == 0u;
+	}
+	if (carry)
+	{
+		if (value.size == limb_capacity)
 		{
-			if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
-					value, ::fast_io::details::print_rsv_fp_pow10_0_to_19_table[count]) ||
+			return false;
+		}
+		value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
+		++value.size;
+	}
+	return true;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_add_u64(scan_decfloat_bigint<limb_capacity> &value,
+																 ::std::uint_least64_t addend) noexcept
+{
+	if (!addend)
+	{
+		return true;
+	}
+	if (!value.size)
+	{
+		::fast_io::details::scan_decfloat_bigint_set_u64(value, addend);
+		return true;
+	}
+	auto const first_before_add{value.limb[0]};
+	value.limb[0] = static_cast<::std::uint_least64_t>(first_before_add + addend);
+	bool carry{value.limb[0] < first_before_add};
+	for (::std::size_t index{1u}; carry && index != value.size; ++index)
+	{
+		++value.limb[index];
+		carry = value.limb[index] == 0u;
+	}
+	if (carry)
+	{
+		if (value.size == limb_capacity)
+		{
+			return false;
+		}
+		value.limb[value.size] = static_cast<::std::uint_least64_t>(carry);
+		++value.size;
+	}
+	return true;
+}
+
+template <::std::size_t limb_capacity, typename T>
+inline constexpr bool scan_decfloat_bigint_from_digits(scan_decfloat_bigint<limb_capacity> &value,
+													   scan_decfloat_significand_state<T> const &state) noexcept
+{
+	::fast_io::details::scan_decfloat_bigint_clear(value);
+	constexpr ::std::uint_least64_t chunk_digits{19u};
+	constexpr ::std::uint_least64_t chunk_power{10000000000000000000ull};
+	::std::uint_least64_t chunk{};
+	::std::uint_least64_t count{};
+	for (::std::size_t index{}; index != state.exact_stored_digits; ++index)
+	{
+		chunk = chunk * 10u + static_cast<::std::uint_least64_t>(state.exact_digits[index]);
+		++count;
+		if (count == chunk_digits)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_mul_u64(value, chunk_power) ||
 				!::fast_io::details::scan_decfloat_bigint_add_u64(value, chunk))
 			{
 				return false;
 			}
+			chunk = 0;
+			count = 0;
 		}
-		return true;
 	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr ::std::size_t
-	scan_decfloat_bigint_bit_width(scan_decfloat_bigint<limb_capacity> const &value) noexcept
+	if (count)
 	{
-		if (!value.size)
-		{
-			return 0u;
-		}
-		return (value.size - 1u) * 64u +
-			   static_cast<::std::size_t>(::std::bit_width(value.limb[value.size - 1u]));
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_get_bit(scan_decfloat_bigint<limb_capacity> const &value,
-																	 ::std::size_t bit) noexcept
-	{
-		auto const limb_index{bit / 64u};
-		if (limb_index >= value.size)
+		if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
+				value, ::fast_io::details::print_rsv_fp_pow10_0_to_19_table[count]) ||
+			!::fast_io::details::scan_decfloat_bigint_add_u64(value, chunk))
 		{
 			return false;
 		}
-		return ((value.limb[limb_index] >> (bit % 64u)) & 1u) != 0u;
 	}
+	return true;
+}
 
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool
-	scan_decfloat_bigint_any_bits_below(
-		scan_decfloat_bigint<limb_capacity> const &value,
-		::std::size_t bit_limit) noexcept
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr ::std::size_t
+scan_decfloat_bigint_bit_width(scan_decfloat_bigint<limb_capacity> const &value) noexcept
+{
+	if (!value.size)
 	{
-		auto const whole_limbs{bit_limit / 64u};
-		auto const checked_limbs{
-			whole_limbs < value.size ? whole_limbs : value.size};
-		for (::std::size_t index{}; index != checked_limbs; ++index)
-		{
-			if (value.limb[index] != 0u)
-			{
-				return true;
-			}
-		}
-		auto const remaining_bits{bit_limit % 64u};
-		if (remaining_bits && whole_limbs < value.size)
-		{
-			auto const mask{
-				(::std::uint_least64_t{1u} << remaining_bits) - 1u};
-			return (value.limb[whole_limbs] & mask) != 0u;
-		}
+		return 0u;
+	}
+	return (value.size - 1u) * 64u +
+		   static_cast<::std::size_t>(::std::bit_width(value.limb[value.size - 1u]));
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_get_bit(scan_decfloat_bigint<limb_capacity> const &value,
+																 ::std::size_t bit) noexcept
+{
+	auto const limb_index{bit / 64u};
+	if (limb_index >= value.size)
+	{
 		return false;
 	}
+	return ((value.limb[limb_index] >> (bit % 64u)) & 1u) != 0u;
+}
 
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr int scan_decfloat_bigint_compare(scan_decfloat_bigint<limb_capacity> const &left,
-																	scan_decfloat_bigint<limb_capacity> const &right) noexcept
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool
+scan_decfloat_bigint_any_bits_below(
+	scan_decfloat_bigint<limb_capacity> const &value,
+	::std::size_t bit_limit) noexcept
+{
+	auto const whole_limbs{bit_limit / 64u};
+	auto const checked_limbs{
+		whole_limbs < value.size ? whole_limbs : value.size};
+	for (::std::size_t index{}; index != checked_limbs; ++index)
 	{
-		if (left.size != right.size)
-		{
-			return left.size < right.size ? -1 : 1;
-		}
-		for (auto index{left.size}; index != 0u;)
-		{
-			--index;
-			if (left.limb[index] != right.limb[index])
-			{
-				return left.limb[index] < right.limb[index] ? -1 : 1;
-			}
-		}
-		return 0;
-	}
-
-	template <::std::size_t limb_capacity>
-	inline constexpr void scan_decfloat_bigint_sub_assign(scan_decfloat_bigint<limb_capacity> &left,
-														  scan_decfloat_bigint<limb_capacity> const &right) noexcept
-	{
-		::std::uint_least64_t borrow{};
-		for (::std::size_t index{}; index != left.size; ++index)
-		{
-			auto const subtrahend{index < right.size ? right.limb[index] : ::std::uint_least64_t{}};
-			auto const old{left.limb[index]};
-			auto const with_borrow{static_cast<::std::uint_least64_t>(subtrahend + borrow)};
-			left.limb[index] = static_cast<::std::uint_least64_t>(old - with_borrow);
-			borrow = old < with_borrow || (borrow && with_borrow == 0u);
-		}
-		::fast_io::details::scan_decfloat_bigint_normalize(left);
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shl1_add_bit(scan_decfloat_bigint<limb_capacity> &value,
-																		  bool bit) noexcept
-	{
-		::std::uint_least64_t carry{static_cast<::std::uint_least64_t>(bit)};
-		for (::std::size_t index{}; index != value.size; ++index)
-		{
-			auto const next_carry{value.limb[index] >> 63u};
-			value.limb[index] = static_cast<::std::uint_least64_t>((value.limb[index] << 1u) | carry);
-			carry = next_carry;
-		}
-		if (carry)
-		{
-			if (value.size == limb_capacity)
-			{
-				return false;
-			}
-			value.limb[value.size] = carry;
-			++value.size;
-		}
-		else if (bit && !value.size)
-		{
-			value.limb[0] = 1u;
-			value.size = 1u;
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shift_left(scan_decfloat_bigint<limb_capacity> &out,
-																		scan_decfloat_bigint<limb_capacity> const &in,
-																		::std::size_t shift) noexcept
-	{
-		::fast_io::details::scan_decfloat_bigint_clear(out);
-		if (!in.size)
+		if (value.limb[index] != 0u)
 		{
 			return true;
 		}
-		auto const limb_shift{shift / 64u};
-		auto const bit_shift{shift % 64u};
-		if (in.size + limb_shift + (bit_shift != 0u) >
-			limb_capacity)
+	}
+	auto const remaining_bits{bit_limit % 64u};
+	if (remaining_bits && whole_limbs < value.size)
+	{
+		auto const mask{
+			(::std::uint_least64_t{1u} << remaining_bits) - 1u};
+		return (value.limb[whole_limbs] & mask) != 0u;
+	}
+	return false;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr int scan_decfloat_bigint_compare(scan_decfloat_bigint<limb_capacity> const &left,
+																scan_decfloat_bigint<limb_capacity> const &right) noexcept
+{
+	if (left.size != right.size)
+	{
+		return left.size < right.size ? -1 : 1;
+	}
+	for (auto index{left.size}; index != 0u;)
+	{
+		--index;
+		if (left.limb[index] != right.limb[index])
+		{
+			return left.limb[index] < right.limb[index] ? -1 : 1;
+		}
+	}
+	return 0;
+}
+
+template <::std::size_t limb_capacity>
+inline constexpr void scan_decfloat_bigint_sub_assign(scan_decfloat_bigint<limb_capacity> &left,
+													  scan_decfloat_bigint<limb_capacity> const &right) noexcept
+{
+	::std::uint_least64_t borrow{};
+	for (::std::size_t index{}; index != left.size; ++index)
+	{
+		auto const subtrahend{index < right.size ? right.limb[index] : ::std::uint_least64_t{}};
+		auto const old{left.limb[index]};
+		auto const with_borrow{static_cast<::std::uint_least64_t>(subtrahend + borrow)};
+		left.limb[index] = static_cast<::std::uint_least64_t>(old - with_borrow);
+		borrow = old < with_borrow || (borrow && with_borrow == 0u);
+	}
+	::fast_io::details::scan_decfloat_bigint_normalize(left);
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shl1_add_bit(scan_decfloat_bigint<limb_capacity> &value,
+																	  bool bit) noexcept
+{
+	::std::uint_least64_t carry{static_cast<::std::uint_least64_t>(bit)};
+	for (::std::size_t index{}; index != value.size; ++index)
+	{
+		auto const next_carry{value.limb[index] >> 63u};
+		value.limb[index] = static_cast<::std::uint_least64_t>((value.limb[index] << 1u) | carry);
+		carry = next_carry;
+	}
+	if (carry)
+	{
+		if (value.size == limb_capacity)
 		{
 			return false;
 		}
-		for (::std::size_t index{}; index != limb_shift; ++index)
-		{
-			out.limb[index] = 0u;
-		}
-		::std::uint_least64_t carry{};
-		for (::std::size_t index{}; index != in.size; ++index)
-		{
-			auto const word{in.limb[index]};
-			out.limb[index + limb_shift] = static_cast<::std::uint_least64_t>((word << bit_shift) | carry);
-			carry = bit_shift == 0u ? 0u : static_cast<::std::uint_least64_t>(word >> (64u - bit_shift));
-		}
-		out.size = in.size + limb_shift;
-		if (carry)
-		{
-			out.limb[out.size] = carry;
-			++out.size;
-		}
-		::fast_io::details::scan_decfloat_bigint_normalize(out);
+		value.limb[value.size] = carry;
+		++value.size;
+	}
+	else if (bit && !value.size)
+	{
+		value.limb[0] = 1u;
+		value.size = 1u;
+	}
+	return true;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shift_left(scan_decfloat_bigint<limb_capacity> &out,
+																	scan_decfloat_bigint<limb_capacity> const &in,
+																	::std::size_t shift) noexcept
+{
+	::fast_io::details::scan_decfloat_bigint_clear(out);
+	if (!in.size)
+	{
 		return true;
 	}
-
-	template <::std::size_t limb_capacity>
-	inline constexpr void
-	scan_decfloat_bigint_shift_right_one_inplace(scan_decfloat_bigint<limb_capacity> &value) noexcept
+	auto const limb_shift{shift / 64u};
+	auto const bit_shift{shift % 64u};
+	if (in.size + limb_shift + (bit_shift != 0u) >
+		limb_capacity)
 	{
-		::std::uint_least64_t carry{};
+		return false;
+	}
+	for (::std::size_t index{}; index != limb_shift; ++index)
+	{
+		out.limb[index] = 0u;
+	}
+	::std::uint_least64_t carry{};
+	for (::std::size_t index{}; index != in.size; ++index)
+	{
+		auto const word{in.limb[index]};
+		out.limb[index + limb_shift] = static_cast<::std::uint_least64_t>((word << bit_shift) | carry);
+		carry = bit_shift == 0u ? 0u : static_cast<::std::uint_least64_t>(word >> (64u - bit_shift));
+	}
+	out.size = in.size + limb_shift;
+	if (carry)
+	{
+		out.limb[out.size] = carry;
+		++out.size;
+	}
+	::fast_io::details::scan_decfloat_bigint_normalize(out);
+	return true;
+}
+
+template <::std::size_t limb_capacity>
+inline constexpr void
+scan_decfloat_bigint_shift_right_one_inplace(scan_decfloat_bigint<limb_capacity> &value) noexcept
+{
+	::std::uint_least64_t carry{};
+	for (auto index{value.size}; index != 0u;)
+	{
+		--index;
+		auto const word{value.limb[index]};
+		value.limb[index] = static_cast<::std::uint_least64_t>(
+			(word >> 1u) | (carry << 63u));
+		carry = word & 1u;
+	}
+	::fast_io::details::scan_decfloat_bigint_normalize(value);
+}
+
+template <::std::size_t limb_capacity>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shift_left_inplace(scan_decfloat_bigint<limb_capacity> &value,
+																			::std::size_t shift) noexcept
+{
+	if (!value.size || !shift)
+	{
+		return true;
+	}
+	auto const limb_shift{shift / 64u};
+	auto const bit_shift{shift % 64u};
+	if (value.size + limb_shift + (bit_shift != 0u) >
+		limb_capacity)
+	{
+		return false;
+	}
+	if (limb_shift)
+	{
 		for (auto index{value.size}; index != 0u;)
 		{
 			--index;
+			value.limb[index + limb_shift] = value.limb[index];
+		}
+		for (::std::size_t index{}; index != limb_shift; ++index)
+		{
+			value.limb[index] = 0u;
+		}
+		value.size += limb_shift;
+	}
+	if (bit_shift)
+	{
+		::std::uint_least64_t carry{};
+		for (::std::size_t index{limb_shift}; index != value.size; ++index)
+		{
 			auto const word{value.limb[index]};
-			value.limb[index] = static_cast<::std::uint_least64_t>(
-				(word >> 1u) | (carry << 63u));
-			carry = word & 1u;
+			value.limb[index] = static_cast<::std::uint_least64_t>((word << bit_shift) | carry);
+			carry = static_cast<::std::uint_least64_t>(word >> (64u - bit_shift));
 		}
-		::fast_io::details::scan_decfloat_bigint_normalize(value);
-	}
-
-	template <::std::size_t limb_capacity>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-	[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-	[[msvc::forceinline]]
-#endif
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_shift_left_inplace(scan_decfloat_bigint<limb_capacity> &value,
-																				::std::size_t shift) noexcept
-	{
-		if (!value.size || !shift)
+		if (carry)
 		{
-			return true;
-		}
-		auto const limb_shift{shift / 64u};
-		auto const bit_shift{shift % 64u};
-		if (value.size + limb_shift + (bit_shift != 0u) >
-			limb_capacity)
-		{
-			return false;
-		}
-		if (limb_shift)
-		{
-			for (auto index{value.size}; index != 0u;)
-			{
-				--index;
-				value.limb[index + limb_shift] = value.limb[index];
-			}
-			for (::std::size_t index{}; index != limb_shift; ++index)
-			{
-				value.limb[index] = 0u;
-			}
-			value.size += limb_shift;
-		}
-		if (bit_shift)
-		{
-			::std::uint_least64_t carry{};
-			for (::std::size_t index{limb_shift}; index != value.size; ++index)
-			{
-				auto const word{value.limb[index]};
-				value.limb[index] = static_cast<::std::uint_least64_t>((word << bit_shift) | carry);
-				carry = static_cast<::std::uint_least64_t>(word >> (64u - bit_shift));
-			}
-			if (carry)
-			{
-				value.limb[value.size] = carry;
-				++value.size;
-			}
-		}
-		::fast_io::details::scan_decfloat_bigint_normalize(value);
-		return true;
-	}
-
-	inline constexpr auto scan_decfloat_generate_pow5_0_to_27_table() noexcept
-	{
-		::fast_io::freestanding::array<::std::uint_least64_t, 28u> table{};
-		table.index_unchecked(0u) = 1u;
-		for (::std::size_t index{1u}; index != 28u; ++index)
-		{
-			table.index_unchecked(index) =
-				static_cast<::std::uint_least64_t>(table.index_unchecked(index - 1u) * 5u);
-		}
-		return table;
-	}
-
-	// 5^27 = 7,450,580,596,923,828,125 < 2^63, so every multiplication in
-	// this constant-initialization recurrence is representable in uint_least64_t.
-	// Generation preserves the exact chunk constants without a handwritten table.
-	inline constexpr auto scan_decfloat_pow5_0_to_27_table{
-		::fast_io::details::scan_decfloat_generate_pow5_0_to_27_table()};
-
-	// As in Dragonbox, d^-1*m mod 2^64 is the exact quotient precisely
-	// when it does not exceed floor((2^64-1)/d). This same limit proves
-	// that multiplying a coefficient by d cannot overflow.
-	inline constexpr dragonbox_mod5_table_type<::std::uint_least64_t, uint64x2, 28u>
-		scan_decfloat_mod5_table{};
-
-	template <typename T>
-	[[nodiscard]] inline constexpr bool
-	scan_decfloat_try_exact_dyadic(T &value, bool negative,
-								  ::std::uint_least64_t significand,
-								  ::std::int_least64_t decimal_exponent) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
-		{
-			/*
-			The bit construction below targets the at-most-64-bit IEEE field
-			model used by the cached converter.  Wide native formats retain their
-			existing exact-bigint path; declining this optional shortcut changes
-			neither their accepted grammar nor their rounding result.
-			*/
-			return false;
-		}
-		else
-		{
-			using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-			constexpr auto precision_bits{
-				static_cast<unsigned>(trait::mbits + 1u)};
-			constexpr auto exponent_bias{
-				static_cast<::std::int_least32_t>(
-					(static_cast<::std::uint_least32_t>(1u)
-					 << (trait::ebits - 1u)) -
-					1u)};
-			constexpr auto minimum_normal_exponent{
-				static_cast<::std::int_least32_t>(1 - exponent_bias)};
-			constexpr auto maximum_normal_exponent{exponent_bias};
-
-			/*
-			M*10^e = (M*5^e)*2^e for e>=0 and
-			M*10^-k = (M/5^k)*2^-k exactly when 5^k divides M.  Since
-			5^27 fits in uint64_t and 5^28 does not, an unsigned 64-bit M
-			can satisfy the negative divisibility case only for k<=27.
-			The positive multiplication guard proves that its coefficient is
-			also represented exactly.  No floating instruction or ambient
-			rounding mode participates in either reduction.
-			*/
-			if (decimal_exponent < -27 || 27 < decimal_exponent)
-			{
-				return false;
-			}
-			::std::uint_least64_t coefficient{significand};
-			auto binary_exponent{static_cast<::std::int_least32_t>(
-				decimal_exponent)};
-			if constexpr (scan_decfloat_binary64_like<T>)
-			{
-				auto const scale{static_cast<::std::size_t>(
-					decimal_exponent < 0 ? -decimal_exponent : decimal_exponent)};
-				auto const mod5{scan_decfloat_mod5_table.values[scale]};
-				if (decimal_exponent < 0)
-				{
-					coefficient = static_cast<::std::uint_least64_t>(
-						static_cast<::std::uintmax_t>(coefficient) * static_cast<::std::uintmax_t>(mod5.hi));
-				}
-				if (mod5.lo < coefficient)
-				{
-					return false;
-				}
-				if (decimal_exponent > 0)
-				{
-					coefficient *= scan_decfloat_pow5_0_to_27_table[scale];
-				}
-			}
-			else
-			{
-				if (decimal_exponent < 0)
-				{
-					auto const power5{
-						::fast_io::details::scan_decfloat_pow5_0_to_27_table[
-							static_cast<::std::size_t>(-decimal_exponent)]};
-					if (coefficient % power5 != 0u)
-					{
-						/*
-						An uncancelled factor 5 remains in the denominator, so the
-						rational is not dyadic and cannot be materialized by an
-						exact binary shift.  The cached/exact rounding pipeline must
-						decide between adjacent target values.
-						*/
-						return false;
-					}
-					coefficient /= power5;
-				}
-				else
-				{
-					auto const power5{
-						::fast_io::details::scan_decfloat_pow5_0_to_27_table[
-							static_cast<::std::size_t>(decimal_exponent)]};
-					constexpr auto uint64_max{
-						(::std::numeric_limits<::std::uint_least64_t>::max)()};
-					if (coefficient > uint64_max / power5)
-					{
-						/*
-						The exact coefficient does not fit the shortcut's carrier.
-						Falling through preserves it in the existing 64x128 cached
-						product rather than accepting a wrapped integer.
-						*/
-						return false;
-					}
-					coefficient *= power5;
-				}
-			}
-
-			if (coefficient == 0u)
-			{
-				/*
-				The caller normally handles zero before conversion.  Keeping the
-				helper total avoids applying count-zero operations outside their
-				nonzero domain without creating a second signed-zero policy.
-				*/
-				return false;
-			}
-			auto const trailing_zeroes{
-				static_cast<unsigned>(::std::countr_zero(coefficient))};
-			coefficient >>= trailing_zeroes;
-			binary_exponent += static_cast<::std::int_least32_t>(
-				trailing_zeroes);
-			auto const coefficient_bits{static_cast<unsigned>(
-				::std::numeric_limits<::std::uint_least64_t>::digits -
-				::std::countl_zero(coefficient))};
-			if (precision_bits < coefficient_bits)
-			{
-				/*
-				After removing every factor two, an odd coefficient wider than
-				the target precision cannot be represented exactly at any binary
-				exponent.  All rounding policies therefore continue through the
-				normal cached converter.
-				*/
-				return false;
-			}
-
-			auto const leading_exponent{
-				static_cast<::std::int_least32_t>(
-					binary_exponent +
-					static_cast<::std::int_least32_t>(coefficient_bits) - 1)};
-			::fast_io::details::scan_decfloat_adjusted_mantissa adjusted;
-			if (minimum_normal_exponent <= leading_exponent &&
-				leading_exponent <= maximum_normal_exponent)
-			{
-				/*
-				Shifting the odd coefficient to precision_bits places its leading
-				one in the implicit-bit position and appends only zero bits.
-				Removing that implicit bit and adding the IEEE bias therefore
-				encodes coefficient*2^binary_exponent exactly.
-				*/
-				auto const normalized{
-					coefficient << (precision_bits - coefficient_bits)};
-				auto const implicit_bit{
-					::std::uint_least64_t{1u} << trait::mbits};
-				adjusted.mantissa = normalized & (implicit_bit - 1u);
-				adjusted.power2 = leading_exponent + exponent_bias;
-			}
-			else if (leading_exponent < minimum_normal_exponent)
-			{
-				constexpr auto subnormal_unit_exponent{
-					static_cast<::std::int_least32_t>(
-						minimum_normal_exponent -
-						static_cast<::std::int_least32_t>(trait::mbits))};
-				auto const subnormal_shift{
-					static_cast<::std::int_least32_t>(
-						binary_exponent - subnormal_unit_exponent)};
-				if (subnormal_shift < 0 ||
-					static_cast<unsigned>(subnormal_shift) >=
-						::std::numeric_limits<::std::uint_least64_t>::digits ||
-					trait::mbits <
-						coefficient_bits +
-							static_cast<unsigned>(subnormal_shift))
-				{
-					/*
-					A negative shift leaves a fractional subnormal quantum; an
-					oversized shift leaves the finite subnormal field.  In both
-					cases the exact dyadic is not a target value, so rounding
-					must remain in the general path.
-					*/
-					return false;
-				}
-				adjusted.mantissa =
-					coefficient << static_cast<unsigned>(subnormal_shift);
-				adjusted.power2 = 0;
-			}
-			else
-			{
-				/*
-				The exact dyadic lies above the largest finite binade.  Its
-				infinity-versus-max-finite result depends on the requested
-				rounding policy, which the general converter already implements.
-				*/
-				return false;
-			}
-			::fast_io::details::scan_decfloat_to_float(
-				negative, adjusted, value);
-			return true;
+			value.limb[value.size] = carry;
+			++value.size;
 		}
 	}
+	::fast_io::details::scan_decfloat_bigint_normalize(value);
+	return true;
+}
 
-	inline constexpr ::std::uint_least64_t
-		scan_decfloat_pow5_anchor_chunk_count{32u};
-	inline constexpr ::std::uint_least64_t
-		scan_decfloat_pow5_anchor_exponent{
-			27u * scan_decfloat_pow5_anchor_chunk_count};
-
-	template <::std::size_t limb_capacity>
-	inline constexpr ::std::uint_least64_t
-		scan_decfloat_pow5_anchor_maximum_exponent{
-			limb_capacity >= 640u ? 5095u : 1075u};
-
-	// Give each anchor its own constant evaluation. A frontend emulating 64x64
-	// multiplication can exceed its default step budget if all six binary128
-	// anchors are generated in a single evaluation.
-	template <::std::size_t limb_capacity, ::std::size_t index>
-	inline constexpr scan_decfloat_bigint<limb_capacity> scan_decfloat_pow5_anchor = []() constexpr {
-		scan_decfloat_bigint<limb_capacity> value{};
-		if constexpr (index == 0u)
-		{
-			scan_decfloat_bigint_set_u64(value, 1u);
-		}
-		else
-		{
-			scan_decfloat_bigint_copy(value, scan_decfloat_pow5_anchor<limb_capacity, index - 1u>);
-			for (::std::size_t chunk{}; chunk != scan_decfloat_pow5_anchor_chunk_count; ++chunk)
-			{
-				(void)scan_decfloat_bigint_mul_u64(value, scan_decfloat_pow5_0_to_27_table[27u]);
-			}
-		}
-		return value;
-	}();
-
-	template <::std::size_t limb_capacity>
-	struct scan_decfloat_pow5_anchor_table
+inline constexpr auto scan_decfloat_generate_pow5_0_to_27_table() noexcept
+{
+	::fast_io::freestanding::array<::std::uint_least64_t, 28u> table{};
+	table.index_unchecked(0u) = 1u;
+	for (::std::size_t index{1u}; index != 28u; ++index)
 	{
-		inline static constexpr ::std::size_t extent{
-			static_cast<::std::size_t>(
-				scan_decfloat_pow5_anchor_maximum_exponent<limb_capacity> /
-				scan_decfloat_pow5_anchor_exponent) +
-			1u};
-		scan_decfloat_bigint<limb_capacity> values[extent];
+		table.index_unchecked(index) =
+			static_cast<::std::uint_least64_t>(table.index_unchecked(index - 1u) * 5u);
+	}
+	return table;
+}
 
-		template <::std::size_t... indices>
-		constexpr scan_decfloat_pow5_anchor_table(::std::index_sequence<indices...>) noexcept
-			: values{scan_decfloat_pow5_anchor<limb_capacity, indices>...}
-		{}
+// 5^27 = 7,450,580,596,923,828,125 < 2^63, so every multiplication in
+// this constant-initialization recurrence is representable in uint_least64_t.
+// Generation preserves the exact chunk constants without a handwritten table.
+inline constexpr auto scan_decfloat_pow5_0_to_27_table{
+	::fast_io::details::scan_decfloat_generate_pow5_0_to_27_table()};
 
-		constexpr scan_decfloat_pow5_anchor_table() noexcept
-			: scan_decfloat_pow5_anchor_table(::std::make_index_sequence<extent>{})
-		{}
-	};
+// As in Dragonbox, d^-1*m mod 2^64 is the exact quotient precisely
+// when it does not exceed floor((2^64-1)/d). This same limit proves
+// that multiplying a coefficient by d cannot overflow.
+inline constexpr dragonbox_mod5_table_type<::std::uint_least64_t, uint64x2, 28u>
+	scan_decfloat_mod5_table{};
 
-	template <::std::size_t limb_capacity>
-	inline constexpr scan_decfloat_pow5_anchor_table<limb_capacity>
-		scan_decfloat_pow5_anchor_table_instance{};
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_pow5(scan_decfloat_bigint<limb_capacity> &value,
-																	  ::std::uint_least64_t exponent) noexcept
+template <typename T>
+[[nodiscard]] inline constexpr bool
+scan_decfloat_try_exact_dyadic(T &value, bool negative,
+							   ::std::uint_least64_t significand,
+							   ::std::int_least64_t decimal_exponent) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
 	{
 		/*
-		A short decimal coefficient occupies one limb, but binary80/binary128
-		can request nearly five thousand powers of five.  Starting from that
-		coefficient and multiplying by 5^27 makes every early pass revisit an
-		ever-growing accumulator.  The constexpr anchors store every 864th
-		power; copying the nearest lower anchor, multiplying it once by the
-		coefficient, and finishing at most 31 chunks removes most of that
-		quadratic growth.  Six wide anchors occupy 30 KiB, and constexpr storage
-		avoids a first-call initialization spike.  Multi-limb decimal prefixes
-		retain the general exact recurrence.
+		The bit construction below targets the at-most-64-bit IEEE field
+		model used by the cached converter.  Wide native formats retain their
+		existing exact-bigint path; declining this optional shortcut changes
+		neither their accepted grammar nor their rounding result.
 		*/
-		if (!::std::is_constant_evaluated() && value.size <= 1u &&
-			exponent >= ::fast_io::details::scan_decfloat_pow5_anchor_exponent)
+		return false;
+	}
+	else
+	{
+		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+		constexpr auto precision_bits{
+			static_cast<unsigned>(trait::mbits + 1u)};
+		constexpr auto exponent_bias{
+			static_cast<::std::int_least32_t>(
+				(static_cast<::std::uint_least32_t>(1u)
+				 << (trait::ebits - 1u)) -
+				1u)};
+		constexpr auto minimum_normal_exponent{
+			static_cast<::std::int_least32_t>(1 - exponent_bias)};
+		constexpr auto maximum_normal_exponent{exponent_bias};
+
+		/*
+		M*10^e = (M*5^e)*2^e for e>=0 and
+		M*10^-k = (M/5^k)*2^-k exactly when 5^k divides M.  Since
+		5^27 fits in uint64_t and 5^28 does not, an unsigned 64-bit M
+		can satisfy the negative divisibility case only for k<=27.
+		The positive multiplication guard proves that its coefficient is
+		also represented exactly.  No floating instruction or ambient
+		rounding mode participates in either reduction.
+		*/
+		if (decimal_exponent < -27 || 27 < decimal_exponent)
 		{
-			using table_type =
-				::fast_io::details::scan_decfloat_pow5_anchor_table<limb_capacity>;
-			auto const anchor_index_wide{
-				exponent /
-				::fast_io::details::scan_decfloat_pow5_anchor_exponent};
-			if (anchor_index_wide <
-				static_cast<::std::uint_least64_t>(table_type::extent))
-			{
-				// Compare in the exponent's full domain before narrowing. This ordering is required on 32-bit targets:
-				// truncating an adversarial quotient first could make an out-of-range exponent name a valid anchor.
-				auto const anchor_index{
-					static_cast<::std::size_t>(anchor_index_wide)};
-				auto const coefficient{
-					value.size ? value.limb[0u] : ::std::uint_least64_t{}};
-				::fast_io::details::scan_decfloat_bigint_copy(
-					value,
-					::fast_io::details::
-						scan_decfloat_pow5_anchor_table_instance<limb_capacity>
-							.values[anchor_index]);
-				if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
-						value, coefficient))
-				{
-					return false;
-				}
-				exponent %=
-					::fast_io::details::scan_decfloat_pow5_anchor_exponent;
-			}
+			return false;
 		}
-		constexpr ::std::uint_least64_t chunk{27u};
-		for (; exponent >= chunk; exponent -= chunk)
+		::std::uint_least64_t coefficient{significand};
+		auto binary_exponent{static_cast<::std::int_least32_t>(
+			decimal_exponent)};
+		auto const scale{static_cast<::std::size_t>(
+			decimal_exponent < 0 ? -decimal_exponent : decimal_exponent)};
+		auto const mod5{scan_decfloat_mod5_table.values[scale]};
+		if (decimal_exponent < 0)
 		{
-			if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
-					value, ::fast_io::details::scan_decfloat_pow5_0_to_27_table[chunk]))
+			coefficient = static_cast<::std::uint_least64_t>(
+				static_cast<::std::uintmax_t>(coefficient) * static_cast<::std::uintmax_t>(mod5.hi));
+		}
+		if (mod5.lo < coefficient)
+		{
+			return false;
+		}
+		if (decimal_exponent > 0)
+		{
+			coefficient *= scan_decfloat_pow5_0_to_27_table[scale];
+		}
+
+		if (coefficient == 0u)
+		{
+			/*
+			The caller normally handles zero before conversion.  Keeping the
+			helper total avoids applying count-zero operations outside their
+			nonzero domain without creating a second signed-zero policy.
+			*/
+			return false;
+		}
+		auto const trailing_zeroes{
+			static_cast<unsigned>(::std::countr_zero(coefficient))};
+		coefficient >>= trailing_zeroes;
+		binary_exponent += static_cast<::std::int_least32_t>(
+			trailing_zeroes);
+		auto const coefficient_bits{static_cast<unsigned>(
+			::std::numeric_limits<::std::uint_least64_t>::digits -
+			::std::countl_zero(coefficient))};
+		if (precision_bits < coefficient_bits)
+		{
+			/*
+			After removing every factor two, an odd coefficient wider than
+			the target precision cannot be represented exactly at any binary
+			exponent.  All rounding policies therefore continue through the
+			normal cached converter.
+			*/
+			return false;
+		}
+
+		auto const leading_exponent{
+			static_cast<::std::int_least32_t>(
+				binary_exponent +
+				static_cast<::std::int_least32_t>(coefficient_bits) - 1)};
+		::fast_io::details::scan_decfloat_adjusted_mantissa adjusted;
+		if (minimum_normal_exponent <= leading_exponent &&
+			leading_exponent <= maximum_normal_exponent)
+		{
+			/*
+			Shifting the odd coefficient to precision_bits places its leading
+			one in the implicit-bit position and appends only zero bits.
+			Removing that implicit bit and adding the IEEE bias therefore
+			encodes coefficient*2^binary_exponent exactly.
+			*/
+			auto const normalized{
+				coefficient << (precision_bits - coefficient_bits)};
+			auto const implicit_bit{
+				::std::uint_least64_t{1u} << trait::mbits};
+			adjusted.mantissa = normalized & (implicit_bit - 1u);
+			adjusted.power2 = leading_exponent + exponent_bias;
+		}
+		else if (leading_exponent < minimum_normal_exponent)
+		{
+			constexpr auto subnormal_unit_exponent{
+				static_cast<::std::int_least32_t>(
+					minimum_normal_exponent -
+					static_cast<::std::int_least32_t>(trait::mbits))};
+			auto const subnormal_shift{
+				static_cast<::std::int_least32_t>(
+					binary_exponent - subnormal_unit_exponent)};
+			if (subnormal_shift < 0 ||
+				static_cast<unsigned>(subnormal_shift) >=
+					::std::numeric_limits<::std::uint_least64_t>::digits ||
+				trait::mbits <
+					coefficient_bits +
+						static_cast<unsigned>(subnormal_shift))
 			{
+				/*
+				A negative shift leaves a fractional subnormal quantum; an
+				oversized shift leaves the finite subnormal field.  In both
+				cases the exact dyadic is not a target value, so rounding
+				must remain in the general path.
+				*/
 				return false;
 			}
-		}
-		if (exponent != 0)
-		{
-			// The loop exit invariant is `0 < exponent < chunk`, and chunk is 27. The explicit conversion therefore
-			// preserves the complete index on every supported size_t width and documents the table-bound proof.
-			auto const tail_index{static_cast<::std::size_t>(exponent)};
-			if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
-					value, ::fast_io::details::scan_decfloat_pow5_0_to_27_table[tail_index]))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_bigint_pow5(scan_decfloat_bigint<limb_capacity> &value,
-																  ::std::uint_least64_t exponent) noexcept
-	{
-		::fast_io::details::scan_decfloat_bigint_set_u64(value, 1u);
-		return ::fast_io::details::scan_decfloat_bigint_mul_pow5(value, exponent);
-	}
-
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr ::std::int_least64_t
-	scan_decfloat_bigint_floor_log2_ratio(scan_decfloat_bigint<limb_capacity> const &numerator,
-										  scan_decfloat_bigint<limb_capacity> const &denominator) noexcept
-	{
-		auto const numerator_bits{::fast_io::details::scan_decfloat_bigint_bit_width(numerator)};
-		auto const denominator_bits{::fast_io::details::scan_decfloat_bigint_bit_width(denominator)};
-		auto exponent{static_cast<::std::int_least64_t>(numerator_bits) -
-					  static_cast<::std::int_least64_t>(denominator_bits)};
-		::fast_io::details::scan_decfloat_bigint<limb_capacity> shifted;
-		if (exponent >= 0)
-		{
-			(void)::fast_io::details::scan_decfloat_bigint_shift_left(
-				shifted, denominator, static_cast<::std::size_t>(exponent));
-			if (::fast_io::details::scan_decfloat_bigint_compare(numerator, shifted) < 0)
-			{
-				--exponent;
-			}
+			adjusted.mantissa =
+				coefficient << static_cast<unsigned>(subnormal_shift);
+			adjusted.power2 = 0;
 		}
 		else
 		{
-			(void)::fast_io::details::scan_decfloat_bigint_shift_left(
-				shifted, numerator, static_cast<::std::size_t>(-exponent));
-			if (::fast_io::details::scan_decfloat_bigint_compare(shifted, denominator) < 0)
-			{
-				--exponent;
-			}
+			/*
+			The exact dyadic lies above the largest finite binade.  Its
+			infinity-versus-max-finite result depends on the requested
+			rounding policy, which the general converter already implements.
+			*/
+			return false;
 		}
-		return exponent;
+		::fast_io::details::scan_decfloat_to_float(
+			negative, adjusted, value);
+		return true;
 	}
+}
 
-	/*
-	Exact division returns at most p target significand bits.  Binary128 and
-	IBM double-double need the native 128-bit carrier.  For binary80 a 64-bit
-	carrier holds the complete quotient.  If rounding a normal result produces
-	2^64, the resulting zero indicates a carry into the next binade.
-	*/
-#if defined(__SIZEOF_INT128__)
-	using scan_decfloat_quotient_type = __uint128_t;
-#else
-	using scan_decfloat_quotient_type = ::std::uint_least64_t;
-#endif
-	inline constexpr ::std::size_t scan_decfloat_quotient_bits{
-		::std::numeric_limits<scan_decfloat_quotient_type>::digits};
+inline constexpr ::std::uint_least64_t
+	scan_decfloat_pow5_anchor_chunk_count{32u};
+inline constexpr ::std::uint_least64_t
+	scan_decfloat_pow5_anchor_exponent{
+		27u * scan_decfloat_pow5_anchor_chunk_count};
 
-	struct scan_decfloat_bigint_div_result
+template <::std::size_t limb_capacity>
+inline constexpr ::std::uint_least64_t
+	scan_decfloat_pow5_anchor_maximum_exponent{
+		limb_capacity >= 640u ? 5095u : 1075u};
+
+// Give each anchor its own constant evaluation. A frontend emulating 64x64
+// multiplication can exceed its default step budget if all six binary128
+// anchors are generated in a single evaluation.
+template <::std::size_t limb_capacity, ::std::size_t index>
+inline constexpr scan_decfloat_bigint<limb_capacity> scan_decfloat_pow5_anchor = []() constexpr {
+	scan_decfloat_bigint<limb_capacity> value{};
+	if constexpr (index == 0u)
 	{
-		scan_decfloat_quotient_type quotient{};
-		int twice_remainder_compare{};
-		bool remainder_nonzero{};
-		bool quotient_overflow{};
-	};
-
-#if defined(__SIZEOF_INT128__)
-	/**
-	 * @brief Divides a scaled nonnegative numerator by a nonzero denominator one radix-2^64 digit at a time.
-	 * @details Both operands have one spare limb. Shifting them together until the divisor's high bit is set
-	 * preserves the quotient and the ordering of twice the remainder against the divisor. Before each digit
-	 * the high n words of the active n+1 word window represent a remainder smaller than the divisor.
-	 * Dividing its leading pair by the high divisor word yields an upper estimate, capped at B-1 for B=2^64.
-	 * Normalization bounds the estimate error by two. Testing the next divisor word removes every excess
-	 * except a possible one. A borrow after the full subtraction detects that last case and a single
-	 * add-back yields the exact remainder. Each iteration appends one exact digit to the quotient.
-	 * @param dividend Scratch numerator with initialized low limbs and one spare word.
-	 * @param divisor Scratch positive divisor with initialized low limbs and one spare word.
-	 * @return Low quotient bits, overflow status, midpoint comparison and an exact nonzero-remainder flag.
-	 */
-	template <::std::size_t capacity>
-	[[nodiscard]] inline constexpr scan_decfloat_bigint_div_result
-	scan_decfloat_divide_words(scan_decfloat_bigint<capacity> &dividend, scan_decfloat_bigint<capacity> &divisor) noexcept
+		scan_decfloat_bigint_set_u64(value, 1u);
+	}
+	else
 	{
-		using word = ::std::uint_least64_t;
-		using full = scan_decfloat_quotient_type;
-		auto const n{divisor.size};
-		auto const length{dividend.size};
-		scan_decfloat_bigint_div_result result{};
-		if (length >= n)
+		scan_decfloat_bigint_copy(value, scan_decfloat_pow5_anchor<limb_capacity, index - 1u>);
+		for (::std::size_t chunk{}; chunk != scan_decfloat_pow5_anchor_chunk_count; ++chunk)
 		{
-			if (n == 1u)
+			(void)scan_decfloat_bigint_mul_u64(value, scan_decfloat_pow5_0_to_27_table[27u]);
+		}
+	}
+	return value;
+}();
+
+template <::std::size_t limb_capacity>
+struct scan_decfloat_pow5_anchor_table
+{
+	inline static constexpr ::std::size_t extent{
+		static_cast<::std::size_t>(
+			scan_decfloat_pow5_anchor_maximum_exponent<limb_capacity> /
+			scan_decfloat_pow5_anchor_exponent) +
+		1u};
+	scan_decfloat_bigint<limb_capacity> values[extent];
+
+	template <::std::size_t... indices>
+	constexpr scan_decfloat_pow5_anchor_table(::std::index_sequence<indices...>) noexcept
+		: values{scan_decfloat_pow5_anchor<limb_capacity, indices>...}
+	{}
+
+	constexpr scan_decfloat_pow5_anchor_table() noexcept
+		: scan_decfloat_pow5_anchor_table(::std::make_index_sequence<extent>{})
+	{}
+};
+
+template <::std::size_t limb_capacity>
+inline constexpr scan_decfloat_pow5_anchor_table<limb_capacity>
+	scan_decfloat_pow5_anchor_table_instance{};
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_mul_pow5(scan_decfloat_bigint<limb_capacity> &value,
+																  ::std::uint_least64_t exponent) noexcept
+{
+	/*
+	A short decimal coefficient occupies one limb, but binary80/binary128
+	can request nearly five thousand powers of five.  Starting from that
+	coefficient and multiplying by 5^27 makes every early pass revisit an
+	ever-growing accumulator.  The constexpr anchors store every 864th
+	power; copying the nearest lower anchor, multiplying it once by the
+	coefficient, and finishing at most 31 chunks removes most of that
+	quadratic growth.  Six wide anchors occupy 30 KiB, and constexpr storage
+	avoids a first-call initialization spike.  Multi-limb decimal prefixes
+	retain the general exact recurrence.
+	*/
+	if (!::std::is_constant_evaluated() && value.size <= 1u &&
+		exponent >= ::fast_io::details::scan_decfloat_pow5_anchor_exponent)
+	{
+		using table_type =
+			::fast_io::details::scan_decfloat_pow5_anchor_table<limb_capacity>;
+		auto const anchor_index_wide{
+			exponent /
+			::fast_io::details::scan_decfloat_pow5_anchor_exponent};
+		if (anchor_index_wide <
+			static_cast<::std::uint_least64_t>(table_type::extent))
+		{
+			// Compare in the exponent's full domain before narrowing. This ordering is required on 32-bit targets:
+			// truncating an adversarial quotient first could make an out-of-range exponent name a valid anchor.
+			auto const anchor_index{
+				static_cast<::std::size_t>(anchor_index_wide)};
+			auto const coefficient{
+				value.size ? value.limb[0u] : ::std::uint_least64_t{}};
+			::fast_io::details::scan_decfloat_bigint_copy(
+				value,
+				::fast_io::details::
+					scan_decfloat_pow5_anchor_table_instance<limb_capacity>
+						.values[anchor_index]);
+			if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
+					value, coefficient))
 			{
-				// A one-word divisor needs only the remainder from the preceding digit.
-				word rest{};
-				for (auto i{length}; i--;)
-				{
-					auto const part{::fast_io::intrinsics::udivbigbysmalltosmalldefault(rest, dividend.limb[i], divisor.limb[0])};
-					rest = part.remainder;
-					if (i < 2u)
-					{
-						result.quotient |= static_cast<full>(part.quotient) << (i * 64u);
-					}
-					else if (part.quotient)
-					{
-						result.quotient_overflow = true;
-					}
-				}
-				auto const other{divisor.limb[0] - rest};
-				result.twice_remainder_compare = (rest > other) - (rest < other);
-				result.remainder_nonzero = rest != 0u;
-				return result;
+				return false;
 			}
-			auto const shift{static_cast<unsigned>(::std::countl_zero(divisor.limb[n - 1u]))};
-			dividend.limb[length] = 0u;
-			if (shift)
+			exponent %=
+				::fast_io::details::scan_decfloat_pow5_anchor_exponent;
+		}
+	}
+	constexpr ::std::uint_least64_t chunk{27u};
+	for (; exponent >= chunk; exponent -= chunk)
+	{
+		if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
+				value, ::fast_io::details::scan_decfloat_pow5_0_to_27_table[chunk]))
+		{
+			return false;
+		}
+	}
+	if (exponent != 0)
+	{
+		// The loop exit invariant is `0 < exponent < chunk`, and chunk is 27. The explicit conversion therefore
+		// preserves the complete index on every supported size_t width and documents the table-bound proof.
+		auto const tail_index{static_cast<::std::size_t>(exponent)};
+		if (!::fast_io::details::scan_decfloat_bigint_mul_u64(
+				value, ::fast_io::details::scan_decfloat_pow5_0_to_27_table[tail_index]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_bigint_pow5(scan_decfloat_bigint<limb_capacity> &value,
+															  ::std::uint_least64_t exponent) noexcept
+{
+	::fast_io::details::scan_decfloat_bigint_set_u64(value, 1u);
+	return ::fast_io::details::scan_decfloat_bigint_mul_pow5(value, exponent);
+}
+
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr ::std::int_least64_t
+scan_decfloat_bigint_floor_log2_ratio(scan_decfloat_bigint<limb_capacity> const &numerator,
+									  scan_decfloat_bigint<limb_capacity> const &denominator) noexcept
+{
+	auto const numerator_bits{::fast_io::details::scan_decfloat_bigint_bit_width(numerator)};
+	auto const denominator_bits{::fast_io::details::scan_decfloat_bigint_bit_width(denominator)};
+	auto exponent{static_cast<::std::int_least64_t>(numerator_bits) -
+				  static_cast<::std::int_least64_t>(denominator_bits)};
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> shifted;
+	if (exponent >= 0)
+	{
+		(void)::fast_io::details::scan_decfloat_bigint_shift_left(
+			shifted, denominator, static_cast<::std::size_t>(exponent));
+		if (::fast_io::details::scan_decfloat_bigint_compare(numerator, shifted) < 0)
+		{
+			--exponent;
+		}
+	}
+	else
+	{
+		(void)::fast_io::details::scan_decfloat_bigint_shift_left(
+			shifted, numerator, static_cast<::std::size_t>(-exponent));
+		if (::fast_io::details::scan_decfloat_bigint_compare(shifted, denominator) < 0)
+		{
+			--exponent;
+		}
+	}
+	return exponent;
+}
+
+/*
+Exact division returns at most p target significand bits.  Binary128 and
+IBM double-double need the native 128-bit carrier.  For binary80 a 64-bit
+carrier holds the complete quotient.  If rounding a normal result produces
+2^64, the resulting zero indicates a carry into the next binade.
+*/
+#if defined(__SIZEOF_INT128__)
+using scan_decfloat_quotient_type = __uint128_t;
+#else
+using scan_decfloat_quotient_type = ::std::uint_least64_t;
+#endif
+inline constexpr ::std::size_t scan_decfloat_quotient_bits{
+	::std::numeric_limits<scan_decfloat_quotient_type>::digits};
+
+struct scan_decfloat_bigint_div_result
+{
+	scan_decfloat_quotient_type quotient{};
+	int twice_remainder_compare{};
+	bool remainder_nonzero{};
+	bool quotient_overflow{};
+};
+
+#if defined(__SIZEOF_INT128__)
+/**
+ * @brief Divides a scaled nonnegative numerator by a nonzero denominator one radix-2^64 digit at a time.
+ * @details Both operands have one spare limb. Shifting them together until the divisor's high bit is set
+ * preserves the quotient and the ordering of twice the remainder against the divisor. Before each digit
+ * the high n words of the active n+1 word window represent a remainder smaller than the divisor.
+ * Dividing its leading pair by the high divisor word yields an upper estimate, capped at B-1 for B=2^64.
+ * Normalization bounds the estimate error by two. Testing the next divisor word removes every excess
+ * except a possible one. A borrow after the full subtraction detects that last case and a single
+ * add-back yields the exact remainder. Each iteration appends one exact digit to the quotient.
+ * @param dividend Scratch numerator with initialized low limbs and one spare word.
+ * @param divisor Scratch positive divisor with initialized low limbs and one spare word.
+ * @return Low quotient bits, overflow status, midpoint comparison and an exact nonzero-remainder flag.
+ */
+template <::std::size_t capacity>
+[[nodiscard]] inline constexpr scan_decfloat_bigint_div_result
+scan_decfloat_divide_words(scan_decfloat_bigint<capacity> &dividend, scan_decfloat_bigint<capacity> &divisor) noexcept
+{
+	using word = ::std::uint_least64_t;
+	using full = scan_decfloat_quotient_type;
+	auto const n{divisor.size};
+	auto const length{dividend.size};
+	scan_decfloat_bigint_div_result result{};
+	if (length >= n)
+	{
+		if (n == 1u)
+		{
+			// A one-word divisor needs only the remainder from the preceding digit.
+			word rest{};
+			for (auto i{length}; i--;)
 			{
-				// The divisor's width stays n. The extra dividend word absorbs its top carry.
-				(void)scan_decfloat_bigint_shift_left_inplace(divisor, shift);
-				(void)scan_decfloat_bigint_shift_left_inplace(dividend, shift);
-			}
-			auto const v1{divisor.limb[n - 1u]}, v0{divisor.limb[n - 2u]};
-			for (auto windows{length - n + 1u}; windows--;)
-			{
-				auto *u{dividend.limb + windows};
-				auto const top{u[n]}, second{u[n - 1u]};
-				word digit, rest;
-				bool rest_carry{};
-				if (top == v1)
+				auto const part{::fast_io::intrinsics::udivbigbysmalltosmalldefault(rest, dividend.limb[i], divisor.limb[0])};
+				rest = part.remainder;
+				if (i < 2u)
 				{
-					// The trial digit would reach B. Saturating it adds v1 to the trial remainder.
-					digit = (::std::numeric_limits<word>::max)();
-					rest = second + v1;
-					rest_carry = rest < second;
+					result.quotient |= static_cast<full>(part.quotient) << (i * 64u);
 				}
-				else
-				{
-					auto const part{::fast_io::intrinsics::udivbigbysmalltosmalldefault(top, second, v1)};
-					digit = part.quotient;
-					rest = part.remainder;
-				}
-				while (!rest_carry && static_cast<full>(digit) * v0 > ((static_cast<full>(rest) << 64u) | u[n - 2u]))
-				{
-					--digit;
-					rest += v1;
-					rest_carry = rest < v1;
-				}
-				word borrow{};
-				for (::std::size_t i{}; i != n; ++i)
-				{
-					auto const product{static_cast<full>(digit) * divisor.limb[i] + borrow};
-					auto const low{static_cast<word>(product)}, old{u[i]};
-					u[i] = old - low;
-					borrow = static_cast<word>(product >> 64u) + (old < low);
-				}
-				if (top < borrow)
-				{
-					// The low n words represent a negative residual modulo B^n.
-					--digit;
-					bool carry{};
-					for (::std::size_t i{}; i != n; ++i)
-					{
-						u[i] = ::fast_io::intrinsics::addc(u[i], divisor.limb[i], carry, carry);
-					}
-				}
-				if (windows < 2u)
-				{
-					result.quotient |= static_cast<full>(digit) << (windows * 64u);
-				}
-				else if (digit)
+				else if (part.quotient)
 				{
 					result.quotient_overflow = true;
 				}
 			}
-			dividend.size = n;
-			scan_decfloat_bigint_normalize(dividend);
+			auto const other{divisor.limb[0] - rest};
+			result.twice_remainder_compare = (rest > other) - (rest < other);
+			result.remainder_nonzero = rest != 0u;
+			return result;
 		}
-		result.remainder_nonzero = dividend.size != 0u;
-		// The spare limb holds a carry from doubling even for a high-bit remainder.
-		(void)scan_decfloat_bigint_shl1_add_bit(dividend, false);
-		result.twice_remainder_compare = scan_decfloat_bigint_compare(dividend, divisor);
-		return result;
+		auto const shift{static_cast<unsigned>(::std::countl_zero(divisor.limb[n - 1u]))};
+		dividend.limb[length] = 0u;
+		if (shift)
+		{
+			// The divisor's width stays n. The extra dividend word absorbs its top carry.
+			(void)scan_decfloat_bigint_shift_left_inplace(divisor, shift);
+			(void)scan_decfloat_bigint_shift_left_inplace(dividend, shift);
+		}
+		auto const v1{divisor.limb[n - 1u]}, v0{divisor.limb[n - 2u]};
+		for (auto windows{length - n + 1u}; windows--;)
+		{
+			auto *u{dividend.limb + windows};
+			auto const top{u[n]}, second{u[n - 1u]};
+			word digit, rest;
+			bool rest_carry{};
+			if (top == v1)
+			{
+				// The trial digit would reach B. Saturating it adds v1 to the trial remainder.
+				digit = (::std::numeric_limits<word>::max)();
+				rest = second + v1;
+				rest_carry = rest < second;
+			}
+			else
+			{
+				auto const part{::fast_io::intrinsics::udivbigbysmalltosmalldefault(top, second, v1)};
+				digit = part.quotient;
+				rest = part.remainder;
+			}
+			while (!rest_carry && static_cast<full>(digit) * v0 > ((static_cast<full>(rest) << 64u) | u[n - 2u]))
+			{
+				--digit;
+				rest += v1;
+				rest_carry = rest < v1;
+			}
+			word borrow{};
+			for (::std::size_t i{}; i != n; ++i)
+			{
+				auto const product{static_cast<full>(digit) * divisor.limb[i] + borrow};
+				auto const low{static_cast<word>(product)}, old{u[i]};
+				u[i] = old - low;
+				borrow = static_cast<word>(product >> 64u) + (old < low);
+			}
+			if (top < borrow)
+			{
+				// The low n words represent a negative residual modulo B^n.
+				--digit;
+				bool carry{};
+				for (::std::size_t i{}; i != n; ++i)
+				{
+					u[i] = ::fast_io::intrinsics::addc(u[i], divisor.limb[i], carry, carry);
+				}
+			}
+			if (windows < 2u)
+			{
+				result.quotient |= static_cast<full>(digit) << (windows * 64u);
+			}
+			else if (digit)
+			{
+				result.quotient_overflow = true;
+			}
+		}
+		dividend.size = n;
+		scan_decfloat_bigint_normalize(dividend);
 	}
+	result.remainder_nonzero = dividend.size != 0u;
+	// The spare limb holds a carry from doubling even for a high-bit remainder.
+	(void)scan_decfloat_bigint_shl1_add_bit(dividend, false);
+	result.twice_remainder_compare = scan_decfloat_bigint_compare(dividend, divisor);
+	return result;
+}
 #endif
 
-	template <::std::size_t limb_capacity>
-	[[nodiscard]] inline constexpr scan_decfloat_bigint_div_result
-	scan_decfloat_bigint_div_shifted_to_quotient(
-		scan_decfloat_bigint<limb_capacity> const &numerator,
-		scan_decfloat_bigint<limb_capacity> const &denominator,
-		::std::int_least64_t binary_shift) noexcept
+template <::std::size_t limb_capacity>
+[[nodiscard]] inline constexpr scan_decfloat_bigint_div_result
+scan_decfloat_bigint_div_shifted_to_quotient(
+	scan_decfloat_bigint<limb_capacity> const &numerator,
+	scan_decfloat_bigint<limb_capacity> const &denominator,
+	::std::int_least64_t binary_shift) noexcept
+{
+	/*
+	The quotient requested by assign_big has only p or p+1 significant
+	bits, but the old restoring division visited every bit of the scaled
+	dividend.  That is about 16,000 iterations for a finite binary128 value
+	near either decimal exponent limit.
+
+	Materialize the power-of-two scale on one side, align the divisor once,
+	then extract only the actual quotient bits.  Each subtraction leaves the
+	exact remainder, so the final midpoint comparison and every directed
+	rounding policy remain unchanged.  The loop is bounded by the quotient
+	width (at most 114 useful bits for binary128), independently of the
+	decimal exponent.
+	*/
+	if (denominator.size == 1u && denominator.limb[0] == 1u)
 	{
 		/*
-		The quotient requested by assign_big has only p or p+1 significant
-		bits, but the old restoring division visited every bit of the scaled
-		dividend.  That is about 16,000 iterations for a finite binary128 value
-		near either decimal exponent limit.
-
-		Materialize the power-of-two scale on one side, align the divisor once,
-		then extract only the actual quotient bits.  Each subtraction leaves the
-		exact remainder, so the final midpoint comparison and every directed
-		rounding policy remain unchanged.  The loop is bounded by the quotient
-		width (at most 114 useful bits for binary128), independently of the
-		decimal exponent.
+		Positive decimal exponents leave the exact denominator equal to
+		one.  After scale selection their effective divisor is normally a
+		large power of two.  Extracting the quotient and classifying the
+		discarded low bits is exact and touches each relevant limb once;
+		constructing and repeatedly shifting a 5,000-digit aligned divisor
+		would be pure overhead.
 		*/
-		if (denominator.size == 1u && denominator.limb[0] == 1u)
+		auto const numerator_bits{
+			::fast_io::details::scan_decfloat_bigint_bit_width(numerator)};
+		scan_decfloat_quotient_type quotient{};
+		bool quotient_overflow{};
+		if (binary_shift >= 0)
 		{
-			/*
-			Positive decimal exponents leave the exact denominator equal to
-			one.  After scale selection their effective divisor is normally a
-			large power of two.  Extracting the quotient and classifying the
-			discarded low bits is exact and touches each relevant limb once;
-			constructing and repeatedly shifting a 5,000-digit aligned divisor
-			would be pure overhead.
-			*/
-			auto const numerator_bits{
-				::fast_io::details::scan_decfloat_bigint_bit_width(numerator)};
-			scan_decfloat_quotient_type quotient{};
-			bool quotient_overflow{};
-			if (binary_shift >= 0)
-			{
-				// A fitting nonzero result uses at most one carrier's worth of source words.
-				auto const left_shift{static_cast<::std::uint_least64_t>(binary_shift)};
-				if (numerator_bits > ::fast_io::details::scan_decfloat_quotient_bits ||
-					(numerator_bits && left_shift > ::fast_io::details::scan_decfloat_quotient_bits - numerator_bits))
-				{
-					quotient_overflow = true;
-				}
-				else if (numerator_bits)
-				{
-					quotient = numerator.limb[0];
-#if defined(__SIZEOF_INT128__)
-					if (numerator.size > 1u)
-					{
-						quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[1]) << 64u;
-					}
-#endif
-					quotient <<= left_shift;
-				}
-				return {.quotient = quotient,
-						.twice_remainder_compare = -1,
-						.remainder_nonzero = false,
-						.quotient_overflow = quotient_overflow};
-			}
-
-			// Unsigned subtraction also represents the magnitude of the most negative shift.
-			auto const magnitude{::std::uint_least64_t{} - static_cast<::std::uint_least64_t>(binary_shift)};
-			if (magnitude > numerator_bits)
-			{
-				// N < 2^(magnitude-1), hence the quotient is zero and the residual is below half.
-				return {.twice_remainder_compare = -1, .remainder_nonzero = numerator_bits != 0u};
-			}
-			auto const right_shift{static_cast<::std::size_t>(magnitude)};
-			auto const quotient_width{numerator_bits - right_shift};
-			if (quotient_width > scan_decfloat_quotient_bits)
+			// A fitting nonzero result uses at most one carrier's worth of source words.
+			auto const left_shift{static_cast<::std::uint_least64_t>(binary_shift)};
+			if (numerator_bits > ::fast_io::details::scan_decfloat_quotient_bits ||
+				(numerator_bits && left_shift > ::fast_io::details::scan_decfloat_quotient_bits - numerator_bits))
 			{
 				quotient_overflow = true;
 			}
-			else if (quotient_width)
+			else if (numerator_bits)
 			{
-				// The result is the carrier-width bit window starting at right_shift in N.
-				auto const first{right_shift / 64u};
-				auto const offset{static_cast<unsigned>(right_shift % 64u)};
-				quotient = numerator.limb[first];
+				quotient = numerator.limb[0];
 #if defined(__SIZEOF_INT128__)
-				if (first + 1u < numerator.size)
+				if (numerator.size > 1u)
 				{
-					quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[first + 1u]) << 64u;
+					quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[1]) << 64u;
 				}
 #endif
-				quotient >>= offset;
-				// An unaligned window may take its top bits from one additional source limb.
-				auto const next{first + scan_decfloat_quotient_bits / 64u};
-				if (offset && next < numerator.size)
-				{
-					quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[next]) <<
-						(scan_decfloat_quotient_bits - offset);
-				}
-			}
-			bool const remainder_nonzero{
-				::fast_io::details::scan_decfloat_bigint_any_bits_below(
-					numerator, right_shift)};
-			int twice_remainder_compare{-1};
-			if (right_shift &&
-				::fast_io::details::scan_decfloat_bigint_get_bit(
-					numerator, right_shift - 1u))
-			{
-				twice_remainder_compare =
-					::fast_io::details::scan_decfloat_bigint_any_bits_below(
-						numerator, right_shift - 1u)
-						? 1
-						: 0;
+				quotient <<= left_shift;
 			}
 			return {.quotient = quotient,
-					.twice_remainder_compare = twice_remainder_compare,
-					.remainder_nonzero = remainder_nonzero,
+					.twice_remainder_compare = -1,
+					.remainder_nonzero = false,
 					.quotient_overflow = quotient_overflow};
 		}
 
-		::fast_io::details::scan_decfloat_bigint<limb_capacity> remainder;
-		::fast_io::details::scan_decfloat_bigint<limb_capacity> divisor;
-		if (binary_shift > 0)
+		// Unsigned subtraction also represents the magnitude of the most negative shift.
+		auto const magnitude{::std::uint_least64_t{} - static_cast<::std::uint_least64_t>(binary_shift)};
+		if (magnitude > numerator_bits)
 		{
-			if (!::fast_io::details::scan_decfloat_bigint_shift_left(
-					remainder, numerator, static_cast<::std::size_t>(binary_shift)))
+			// N < 2^(magnitude-1), hence the quotient is zero and the residual is below half.
+			return {.twice_remainder_compare = -1, .remainder_nonzero = numerator_bits != 0u};
+		}
+		auto const right_shift{static_cast<::std::size_t>(magnitude)};
+		auto const quotient_width{numerator_bits - right_shift};
+		if (quotient_width > scan_decfloat_quotient_bits)
+		{
+			quotient_overflow = true;
+		}
+		else if (quotient_width)
+		{
+			// The result is the carrier-width bit window starting at right_shift in N.
+			auto const first{right_shift / 64u};
+			auto const offset{static_cast<unsigned>(right_shift % 64u)};
+			quotient = numerator.limb[first];
+#if defined(__SIZEOF_INT128__)
+			if (first + 1u < numerator.size)
 			{
-				return {.quotient_overflow = true};
+				quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[first + 1u]) << 64u;
+			}
+#endif
+			quotient >>= offset;
+			// An unaligned window may take its top bits from one additional source limb.
+			auto const next{first + scan_decfloat_quotient_bits / 64u};
+			if (offset && next < numerator.size)
+			{
+				quotient |= static_cast<scan_decfloat_quotient_type>(numerator.limb[next]) << (scan_decfloat_quotient_bits - offset);
 			}
 		}
-		else
+		bool const remainder_nonzero{
+			::fast_io::details::scan_decfloat_bigint_any_bits_below(
+				numerator, right_shift)};
+		int twice_remainder_compare{-1};
+		if (right_shift &&
+			::fast_io::details::scan_decfloat_bigint_get_bit(
+				numerator, right_shift - 1u))
 		{
-			::fast_io::details::scan_decfloat_bigint_copy(remainder, numerator);
+			twice_remainder_compare =
+				::fast_io::details::scan_decfloat_bigint_any_bits_below(
+					numerator, right_shift - 1u)
+					? 1
+					: 0;
 		}
-		if (binary_shift < 0)
+		return {.quotient = quotient,
+				.twice_remainder_compare = twice_remainder_compare,
+				.remainder_nonzero = remainder_nonzero,
+				.quotient_overflow = quotient_overflow};
+	}
+
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> remainder;
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> divisor;
+	if (binary_shift > 0)
+	{
+		if (!::fast_io::details::scan_decfloat_bigint_shift_left(
+				remainder, numerator, static_cast<::std::size_t>(binary_shift)))
 		{
-			if (!::fast_io::details::scan_decfloat_bigint_shift_left(
-					divisor, denominator, static_cast<::std::size_t>(-binary_shift)))
-			{
-				return {.quotient_overflow = true};
-			}
+			return {.quotient_overflow = true};
 		}
-		else
+	}
+	else
+	{
+		::fast_io::details::scan_decfloat_bigint_copy(remainder, numerator);
+	}
+	if (binary_shift < 0)
+	{
+		if (!::fast_io::details::scan_decfloat_bigint_shift_left(
+				divisor, denominator, static_cast<::std::size_t>(-binary_shift)))
 		{
-			::fast_io::details::scan_decfloat_bigint_copy(divisor, denominator);
+			return {.quotient_overflow = true};
 		}
+	}
+	else
+	{
+		::fast_io::details::scan_decfloat_bigint_copy(divisor, denominator);
+	}
 
 #if defined(__SIZEOF_INT128__)
-		// Two initialized limbs fit the quotient carrier exactly. The scaled operands
-		// already include binary_shift, so Euclidean division gives the same quotient
-		// and remainder as the aligned subtraction below. Comparing R with D - R
-		// orders 2R against D without overflowing, including an exact midpoint.
-		if (remainder.size <= 2u && divisor.size && divisor.size <= 2u)
-		{
-			auto const dividend_low{remainder.size ? remainder.limb[0] : 0u};
-			auto const dividend_high{remainder.size == 2u ? remainder.limb[1] : 0u};
-			auto const divisor_high{divisor.size == 2u ? divisor.limb[1] : 0u};
-			auto const parts{::fast_io::intrinsics::udivmod(dividend_low, dividend_high, divisor.limb[0], divisor_high)};
-			auto const join = [](::std::uint_least64_t low, ::std::uint_least64_t high) constexpr noexcept {
-				return (static_cast<scan_decfloat_quotient_type>(high) << 64u) | low;
-			};
-			auto const residue{join(parts.remainderlow, parts.remainderhigh)};
-			auto const complement{join(divisor.limb[0], divisor_high) - residue};
-			return {.quotient = join(parts.quotientlow, parts.quotienthigh),
-					.twice_remainder_compare = (residue > complement) - (residue < complement),
-					.remainder_nonzero = residue != 0u};
-		}
+	// Two initialized limbs fit the quotient carrier exactly. The scaled operands
+	// already include binary_shift, so Euclidean division gives the same quotient
+	// and remainder as the aligned subtraction below. Comparing R with D - R
+	// orders 2R against D without overflowing, including an exact midpoint.
+	if (remainder.size <= 2u && divisor.size && divisor.size <= 2u)
+	{
+		auto const dividend_low{remainder.size ? remainder.limb[0] : 0u};
+		auto const dividend_high{remainder.size == 2u ? remainder.limb[1] : 0u};
+		auto const divisor_high{divisor.size == 2u ? divisor.limb[1] : 0u};
+		auto const parts{::fast_io::intrinsics::udivmod(dividend_low, dividend_high, divisor.limb[0], divisor_high)};
+		auto const join = [](::std::uint_least64_t low, ::std::uint_least64_t high) constexpr noexcept {
+			return (static_cast<scan_decfloat_quotient_type>(high) << 64u) | low;
+		};
+		auto const residue{join(parts.remainderlow, parts.remainderhigh)};
+		auto const complement{join(divisor.limb[0], divisor_high) - residue};
+		return {.quotient = join(parts.quotientlow, parts.quotienthigh),
+				.twice_remainder_compare = (residue > complement) - (residue < complement),
+				.remainder_nonzero = residue != 0u};
+	}
 
-		// Normalized word division needs one scratch limb above each occupied range.
-		if (remainder.size < limb_capacity && divisor.size && divisor.size < limb_capacity)
-		{
-			return scan_decfloat_divide_words(remainder, divisor);
-		}
+	// Normalized word division needs one scratch limb above each occupied range.
+	if (remainder.size < limb_capacity && divisor.size && divisor.size < limb_capacity)
+	{
+		return scan_decfloat_divide_words(remainder, divisor);
+	}
 #endif
 
-		scan_decfloat_quotient_type quotient{};
-		bool quotient_overflow{};
-		auto const remainder_bits{
-			::fast_io::details::scan_decfloat_bigint_bit_width(remainder)};
-		auto const divisor_bits{
-			::fast_io::details::scan_decfloat_bigint_bit_width(divisor)};
-		::fast_io::details::scan_decfloat_bigint<limb_capacity> aligned_divisor;
-		if (remainder_bits >= divisor_bits && divisor_bits != 0u)
+	scan_decfloat_quotient_type quotient{};
+	bool quotient_overflow{};
+	auto const remainder_bits{
+		::fast_io::details::scan_decfloat_bigint_bit_width(remainder)};
+	auto const divisor_bits{
+		::fast_io::details::scan_decfloat_bigint_bit_width(divisor)};
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> aligned_divisor;
+	if (remainder_bits >= divisor_bits && divisor_bits != 0u)
+	{
+		auto quotient_bit{remainder_bits - divisor_bits};
+		if (!::fast_io::details::scan_decfloat_bigint_shift_left(
+				aligned_divisor, divisor, quotient_bit))
 		{
-			auto quotient_bit{remainder_bits - divisor_bits};
-			if (!::fast_io::details::scan_decfloat_bigint_shift_left(
-					aligned_divisor, divisor, quotient_bit))
+			return {.quotient_overflow = true};
+		}
+		bool quotient_nonzero_possible{true};
+		if (::fast_io::details::scan_decfloat_bigint_compare(
+				aligned_divisor, remainder) > 0)
+		{
+			if (quotient_bit == 0u)
 			{
-				return {.quotient_overflow = true};
+				quotient_nonzero_possible = false;
 			}
-			bool quotient_nonzero_possible{true};
-			if (::fast_io::details::scan_decfloat_bigint_compare(
-					aligned_divisor, remainder) > 0)
+			else
 			{
-				if (quotient_bit == 0u)
-				{
-					quotient_nonzero_possible = false;
-				}
-				else
-				{
-					--quotient_bit;
-					::fast_io::details::scan_decfloat_bigint_shift_right_one_inplace(
-						aligned_divisor);
-				}
-			}
-			for (; quotient_nonzero_possible;)
-			{
-				if (::fast_io::details::scan_decfloat_bigint_compare(
-						remainder, aligned_divisor) >= 0)
-				{
-					::fast_io::details::scan_decfloat_bigint_sub_assign(
-						remainder, aligned_divisor);
-					if (quotient_bit < ::fast_io::details::scan_decfloat_quotient_bits)
-					{
-						quotient |= static_cast<scan_decfloat_quotient_type>(1u)
-									<< quotient_bit;
-					}
-					else
-					{
-						quotient_overflow = true;
-					}
-				}
-				if (quotient_bit == 0u)
-				{
-					break;
-				}
 				--quotient_bit;
 				::fast_io::details::scan_decfloat_bigint_shift_right_one_inplace(
 					aligned_divisor);
 			}
 		}
-		::fast_io::details::scan_decfloat_bigint_copy(aligned_divisor, remainder);
-		(void)::fast_io::details::scan_decfloat_bigint_shl1_add_bit(aligned_divisor, false);
-		return {.quotient = quotient,
-				.twice_remainder_compare =
-					::fast_io::details::scan_decfloat_bigint_compare(aligned_divisor, divisor),
-				.remainder_nonzero = remainder.size != 0u,
-				.quotient_overflow = quotient_overflow};
+		for (; quotient_nonzero_possible;)
+		{
+			if (::fast_io::details::scan_decfloat_bigint_compare(
+					remainder, aligned_divisor) >= 0)
+			{
+				::fast_io::details::scan_decfloat_bigint_sub_assign(
+					remainder, aligned_divisor);
+				if (quotient_bit < ::fast_io::details::scan_decfloat_quotient_bits)
+				{
+					quotient |= static_cast<scan_decfloat_quotient_type>(1u)
+								<< quotient_bit;
+				}
+				else
+				{
+					quotient_overflow = true;
+				}
+			}
+			if (quotient_bit == 0u)
+			{
+				break;
+			}
+			--quotient_bit;
+			::fast_io::details::scan_decfloat_bigint_shift_right_one_inplace(
+				aligned_divisor);
+		}
 	}
+	::fast_io::details::scan_decfloat_bigint_copy(aligned_divisor, remainder);
+	(void)::fast_io::details::scan_decfloat_bigint_shl1_add_bit(aligned_divisor, false);
+	return {.quotient = quotient,
+			.twice_remainder_compare =
+				::fast_io::details::scan_decfloat_bigint_compare(aligned_divisor, divisor),
+			.remainder_nonzero = remainder.size != 0u,
+			.quotient_overflow = quotient_overflow};
+}
 
-	template <::fast_io::manipulators::floating_rounding rounding>
-	[[nodiscard]] inline constexpr bool scan_decfloat_big_round_up(
-		bool negative, scan_decfloat_quotient_type quotient,
-		int twice_remainder_compare,
-		bool remainder_nonzero,
-		bool tail_nonzero) noexcept
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] inline constexpr bool scan_decfloat_big_round_up(
+	bool negative, scan_decfloat_quotient_type quotient,
+	int twice_remainder_compare,
+	bool remainder_nonzero,
+	bool tail_nonzero) noexcept
+{
+	if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding>)
 	{
-		if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding>)
+		/*
+		For the retained lower endpoint let the scaled magnitude be q+r/d,
+		0<=r<d.  Comparing 2r with d orders that endpoint against q+1/2.
+		The type-dependent prefix contains the complete terminating decimal
+		expansion of every binary midpoint.  Hence, if 2r<d, no omitted suffix
+		can reach the midpoint: any first differing midpoint digit was already
+		retained.  If 2r=d, a nonzero suffix is strictly above equality; if it
+		is zero, the input is the exact tie.  Finally 2r>d is already above.
+		Consequently every nearest policy returns q below the midpoint and q+1
+		above it.  Only exact equality may consult the policy's tie rule.
+		Treating every inexact nearest-to-odd input as "make q odd" would instead
+		implement round-to-odd jamming and can select the farther neighbour.
+		*/
+		if (twice_remainder_compare < 0)
+		{
+			return false;
+		}
+		if (twice_remainder_compare > 0 || tail_nonzero)
+		{
+			return true;
+		}
+		if (!remainder_nonzero)
+		{
+			return false;
+		}
+		return ::fast_io::details::floating_rounding_nearest_tie_round_up<rounding>(
+			negative, static_cast<::std::uint_least64_t>(quotient) << 1u);
+	}
+	else
+	{
+		return (remainder_nonzero || tail_nonzero) &&
+			   ::fast_io::details::floating_rounding_directed_round_up<rounding>(negative);
+	}
+}
+
+template <typename T>
+[[nodiscard]] inline constexpr ::std::uint_least64_t
+scan_decfloat_adjusted_significand(scan_decfloat_adjusted_mantissa adjusted) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	if (adjusted.power2 == 0)
+	{
+		return adjusted.mantissa;
+	}
+	return adjusted.mantissa | (::std::uint_least64_t{1u} << trait::mbits);
+}
+
+struct scan_decfloat_extended_mantissa
+{
+	::std::uint_least64_t mantissa{};
+	::std::int_least64_t power2{};
+};
+
+template <typename T>
+[[nodiscard]] inline constexpr scan_decfloat_extended_mantissa
+scan_decfloat_adjusted_to_extended(scan_decfloat_adjusted_mantissa adjusted) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	constexpr auto bias{static_cast<::std::int_least64_t>(trait::mbits) -
+						static_cast<::std::int_least64_t>(
+							::fast_io::details::scan_decfloat_minimum_exponent<no_cvref_t>())};
+	::fast_io::details::scan_decfloat_extended_mantissa extended;
+	if (adjusted.power2 == 0)
+	{
+		extended.mantissa = adjusted.mantissa;
+		extended.power2 = 1 - bias;
+	}
+	else
+	{
+		extended.mantissa =
+			::fast_io::details::scan_decfloat_adjusted_significand<no_cvref_t>(adjusted);
+		extended.power2 = static_cast<::std::int_least64_t>(adjusted.power2) - bias;
+	}
+	return extended;
+}
+
+template <typename T>
+[[nodiscard]] inline constexpr scan_decfloat_extended_mantissa
+scan_decfloat_adjusted_to_extended_halfway(scan_decfloat_adjusted_mantissa adjusted) noexcept
+{
+	auto extended{
+		::fast_io::details::scan_decfloat_adjusted_to_extended<T>(adjusted)};
+	extended.mantissa = static_cast<::std::uint_least64_t>((extended.mantissa << 1u) | 1u);
+	--extended.power2;
+	return extended;
+}
+
+template <typename T>
+[[nodiscard]] inline constexpr bool
+scan_decfloat_compare_exact_to_extended(
+	scan_decfloat_significand_state<T> const &state,
+	::std::int_least64_t decimal_exponent,
+	scan_decfloat_extended_mantissa boundary,
+	int &order) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
+	{
+		return false;
+	}
+	else
+	{
+		::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> real_digits;
+		if (!::fast_io::details::scan_decfloat_bigint_from_digits(real_digits, state))
+		{
+			return false;
+		}
+		::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> theor_digits;
+		::fast_io::details::scan_decfloat_bigint_set_u64(
+			theor_digits, boundary.mantissa);
+		if (decimal_exponent < 0)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
+					theor_digits,
+					static_cast<::std::uint_least64_t>(-decimal_exponent)))
+			{
+				return false;
+			}
+		}
+		else if (decimal_exponent > 0)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
+					real_digits,
+					static_cast<::std::uint_least64_t>(decimal_exponent)))
+			{
+				return false;
+			}
+		}
+		auto const pow2_exponent{boundary.power2 - decimal_exponent};
+		if (pow2_exponent > 0)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_shift_left_inplace(
+					theor_digits, static_cast<::std::size_t>(pow2_exponent)))
+			{
+				return false;
+			}
+		}
+		else if (pow2_exponent < 0)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_shift_left_inplace(
+					real_digits, static_cast<::std::size_t>(-pow2_exponent)))
+			{
+				return false;
+			}
+		}
+		order = ::fast_io::details::scan_decfloat_bigint_compare(
+			real_digits, theor_digits);
+		if (order == 0 && state.exact_truncated_nonzero)
 		{
 			/*
-			For the retained lower endpoint let the scaled magnitude be q+r/d,
-			0<=r<d.  Comparing 2r with d orders that endpoint against q+1/2.
-			The type-dependent prefix contains the complete terminating decimal
-			expansion of every binary midpoint.  Hence, if 2r<d, no omitted suffix
-			can reach the midpoint: any first differing midpoint digit was already
-			retained.  If 2r=d, a nonzero suffix is strictly above equality; if it
-			is zero, the input is the exact tie.  Finally 2r>d is already above.
-			Consequently every nearest policy returns q below the midpoint and q+1
-			above it.  Only exact equality may consult the policy's tie rule.
-			Treating every inexact nearest-to-odd input as "make q odd" would instead
-			implement round-to-odd jamming and can select the farther neighbour.
+			The stored decimal is the lower endpoint of the omitted suffix.
+			A nonzero omitted digit makes the complete input strictly larger.
+			The exact-digit capacity theorem guarantees that a terminating
+			binary boundary cannot first differ beyond this prefix.
 			*/
-			if (twice_remainder_compare < 0)
-			{
-				return false;
-			}
-			if (twice_remainder_compare > 0 || tail_nonzero)
-			{
-				return true;
-			}
-			if (!remainder_nonzero)
-			{
-				return false;
-			}
-			return ::fast_io::details::floating_rounding_nearest_tie_round_up<rounding>(
-				negative, static_cast<::std::uint_least64_t>(quotient) << 1u);
+			order = 1;
 		}
-		else
-		{
-			return (remainder_nonzero || tail_nonzero) &&
-				   ::fast_io::details::floating_rounding_directed_round_up<rounding>(negative);
-		}
-	}
-
-	template <typename T>
-	[[nodiscard]] inline constexpr ::std::uint_least64_t
-	scan_decfloat_adjusted_significand(scan_decfloat_adjusted_mantissa adjusted) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-		if (adjusted.power2 == 0)
-		{
-			return adjusted.mantissa;
-		}
-		return adjusted.mantissa | (::std::uint_least64_t{1u} << trait::mbits);
-	}
-
-	struct scan_decfloat_extended_mantissa
-	{
-		::std::uint_least64_t mantissa{};
-		::std::int_least64_t power2{};
-	};
-
-	template <typename T>
-	[[nodiscard]] inline constexpr scan_decfloat_extended_mantissa
-	scan_decfloat_adjusted_to_extended(scan_decfloat_adjusted_mantissa adjusted) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-		constexpr auto bias{static_cast<::std::int_least64_t>(trait::mbits) -
-							static_cast<::std::int_least64_t>(
-								::fast_io::details::scan_decfloat_minimum_exponent<no_cvref_t>())};
-		::fast_io::details::scan_decfloat_extended_mantissa extended;
-		if (adjusted.power2 == 0)
-		{
-			extended.mantissa = adjusted.mantissa;
-			extended.power2 = 1 - bias;
-		}
-		else
-		{
-			extended.mantissa =
-				::fast_io::details::scan_decfloat_adjusted_significand<no_cvref_t>(adjusted);
-			extended.power2 = static_cast<::std::int_least64_t>(adjusted.power2) - bias;
-		}
-		return extended;
-	}
-
-	template <typename T>
-	[[nodiscard]] inline constexpr scan_decfloat_extended_mantissa
-	scan_decfloat_adjusted_to_extended_halfway(scan_decfloat_adjusted_mantissa adjusted) noexcept
-	{
-		auto extended{
-			::fast_io::details::scan_decfloat_adjusted_to_extended<T>(adjusted)};
-		extended.mantissa = static_cast<::std::uint_least64_t>((extended.mantissa << 1u) | 1u);
-		--extended.power2;
-		return extended;
-	}
-
-	template <typename T>
-	[[nodiscard]] inline constexpr bool
-	scan_decfloat_compare_exact_to_extended(
-		scan_decfloat_significand_state<T> const &state,
-		::std::int_least64_t decimal_exponent,
-		scan_decfloat_extended_mantissa boundary,
-		int &order) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
-		{
-			return false;
-		}
-		else
-		{
-			::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> real_digits;
-			if (!::fast_io::details::scan_decfloat_bigint_from_digits(real_digits, state))
-			{
-				return false;
-			}
-			::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> theor_digits;
-			::fast_io::details::scan_decfloat_bigint_set_u64(
-				theor_digits, boundary.mantissa);
-			if (decimal_exponent < 0)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
-						theor_digits,
-						static_cast<::std::uint_least64_t>(-decimal_exponent)))
-				{
-					return false;
-				}
-			}
-			else if (decimal_exponent > 0)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
-						real_digits,
-						static_cast<::std::uint_least64_t>(decimal_exponent)))
-				{
-					return false;
-				}
-			}
-			auto const pow2_exponent{boundary.power2 - decimal_exponent};
-			if (pow2_exponent > 0)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_shift_left_inplace(
-						theor_digits, static_cast<::std::size_t>(pow2_exponent)))
-				{
-					return false;
-				}
-			}
-			else if (pow2_exponent < 0)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_shift_left_inplace(
-						real_digits, static_cast<::std::size_t>(-pow2_exponent)))
-				{
-					return false;
-				}
-			}
-			order = ::fast_io::details::scan_decfloat_bigint_compare(
-				real_digits, theor_digits);
-			if (order == 0 && state.exact_truncated_nonzero)
-			{
-				/*
-				The stored decimal is the lower endpoint of the omitted suffix.
-				A nonzero omitted digit makes the complete input strictly larger.
-				The exact-digit capacity theorem guarantees that a terminating
-				binary boundary cannot first differ beyond this prefix.
-				*/
-				order = 1;
-			}
-			return true;
-		}
-	}
-
-	template <typename T, ::fast_io::manipulators::floating_rounding rounding>
-	[[nodiscard]] inline constexpr bool
-	scan_decfloat_try_interval_compare(T &value, bool negative,
-									   scan_decfloat_significand_state<T> const &state,
-									   ::std::int_least64_t decimal_exponent,
-									   scan_decfloat_adjusted_mantissa lower,
-									   scan_decfloat_adjusted_mantissa upper,
-									   ::fast_io::parse_code &code) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
-		{
-			return false;
-		}
-		else
-		{
-			int order{};
-			::fast_io::details::scan_decfloat_adjusted_mantissa selected;
-			if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding>)
-			{
-				auto const halfway{
-					::fast_io::details::scan_decfloat_adjusted_to_extended_halfway<no_cvref_t>(
-						lower)};
-				if (!::fast_io::details::scan_decfloat_compare_exact_to_extended(
-						state, decimal_exponent, halfway, order))
-				{
-					return false;
-				}
-				auto const lower_significand{
-					::fast_io::details::scan_decfloat_adjusted_significand<no_cvref_t>(
-						lower)};
-				bool const select_upper{
-					order > 0 ||
-					(order == 0 &&
-					 ::fast_io::details::floating_rounding_nearest_tie_round_up<rounding>(
-						 negative,
-						 static_cast<::std::uint_least64_t>(
-							 (lower_significand << 1u) | 1u)))};
-				selected = select_upper ? upper : lower;
-			}
-			else
-			{
-				bool const round_up{
-					::fast_io::details::floating_rounding_directed_round_up<rounding>(
-						negative)};
-				auto const boundary{
-					::fast_io::details::scan_decfloat_adjusted_to_extended<no_cvref_t>(
-						round_up ? lower : upper)};
-				if (!::fast_io::details::scan_decfloat_compare_exact_to_extended(
-						state, decimal_exponent, boundary, order))
-				{
-					return false;
-				}
-				/*
-				For magnitude-up rounding, lower is the first representable
-				value not below the decimal interval's lower endpoint; it remains
-				the answer through exact equality.  For magnitude-down rounding,
-				upper is the last representable value not above the interval's
-				upper endpoint and wins from exact equality onward.
-				*/
-				selected = round_up ? (order > 0 ? upper : lower)
-									: (order >= 0 ? upper : lower);
-			}
-			::fast_io::details::scan_decfloat_to_float(negative, selected, value);
-			code = ((state.significand != 0 && selected.mantissa == 0 && selected.power2 == 0) ||
-					selected.power2 == ::fast_io::details::scan_decfloat_infinite_power<no_cvref_t>())
-					   ? ::fast_io::parse_code::overflow
-					   : ::fast_io::parse_code::ok;
-			return true;
-		}
-	}
-
-	template <typename T>
-	inline constexpr void scan_decfloat_assign_min_subnormal(T &value, bool negative) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-		using mantissa_type = typename trait::mantissa_type;
-		constexpr auto mbits{trait::mbits};
-		constexpr auto ebits{trait::ebits};
-		if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
-		{
-			::fast_io::details::fp_assign_float80_bits(value, 1u, 0u, negative);
-		}
-		else if constexpr (
-			::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
-		{
-#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-			(void)::fast_io::details::fp_assign_ibm_double_double_significand(
-				value, 1u, -1074, negative);
-#endif
-		}
-		else
-		{
-			mantissa_type bits{1u};
-			if (negative)
-			{
-				bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
-			}
-			::fast_io::details::fp_assign_bits(value, bits);
-		}
-	}
-
-	template <typename T>
-	inline constexpr void scan_decfloat_assign_max_finite(T &value, bool negative) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-		using mantissa_type = typename trait::mantissa_type;
-		constexpr auto mbits{trait::mbits};
-		constexpr auto ebits{trait::ebits};
-		if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
-		{
-			::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(~::std::uint_least64_t{}),
-													   (static_cast<::std::uint_least32_t>(1u) << ebits) - 2u,
-													   negative);
-		}
-		else if constexpr (
-			::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
-		{
-			value = negative
-				? -(::std::numeric_limits<no_cvref_t>::max)()
-				: (::std::numeric_limits<no_cvref_t>::max)();
-		}
-		else
-		{
-			constexpr mantissa_type exponent{(static_cast<mantissa_type>(1u) << ebits) - 2u};
-			constexpr mantissa_type fraction{(static_cast<mantissa_type>(1u) << mbits) - 1u};
-			mantissa_type bits{static_cast<mantissa_type>((exponent << mbits) | fraction)};
-			if (negative)
-			{
-				bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
-			}
-			::fast_io::details::fp_assign_bits(value, bits);
-		}
-	}
-
-	template <::fast_io::manipulators::floating_rounding rounding, typename T>
-	inline constexpr ::fast_io::parse_code scan_decfloat_assign_overflow_value(T &value, bool negative) noexcept
-	{
-		bool assign_max_finite{};
-		if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_zero)
-		{
-			assign_max_finite = true;
-		}
-		else if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_plus_infinity)
-		{
-			assign_max_finite = negative;
-		}
-		else if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_minus_infinity)
-		{
-			assign_max_finite = !negative;
-		}
-		if (assign_max_finite)
-		{
-			::fast_io::details::scan_decfloat_assign_max_finite(value, negative);
-		}
-		else
-		{
-			::fast_io::details::fp_assign_infinity(value, negative);
-		}
-		return ::fast_io::parse_code::overflow;
-	}
-
-#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-	// Round the high binary64 component to nearest even. Then form and round
-	// the signed residual with the full exact decimal numerator and denominator.
-	template <::fast_io::manipulators::floating_rounding rounding, typename T, ::std::size_t capacity>
-	[[nodiscard]] inline constexpr bool scan_decfloat_try_ibm_components(
-		T &value, bool negative, scan_decfloat_bigint<capacity> const &numerator,
-		scan_decfloat_bigint<capacity> const &denominator,
-		::std::int_least64_t adjustment, ::std::int_least64_t top_exponent, bool sticky) noexcept
-	{
-		using mode = ::fast_io::manipulators::floating_rounding;
-		// Here the low component always rounds on the binary64 subnormal grid.
-		if (top_exponent < -968 || 1023 < top_exponent)
-		{
-			return false;
-		}
-		auto const high_scale{top_exponent - 52};
-		auto const high_division{scan_decfloat_bigint_div_shifted_to_quotient(
-			numerator, denominator, adjustment - high_scale)};
-		auto const high{static_cast<::std::uint_least64_t>(high_division.quotient) +
-			static_cast<::std::uint_least64_t>(scan_decfloat_big_round_up<mode::nearest_to_even>(
-				false, high_division.quotient, high_division.twice_remainder_compare,
-				high_division.remainder_nonzero, sticky))};
-		if (high_division.quotient_overflow || (top_exponent == 1023 && high == (UINT64_C(1) << 53u)))
-		{
-			return false;
-		}
-		// Express the input and the rounded high part on the same scale.
-		scan_decfloat_bigint<capacity> scaled_numerator;
-		scan_decfloat_bigint<capacity> scaled_denominator;
-		auto const shift{adjustment - high_scale};
-		if (!scan_decfloat_bigint_shift_left(scaled_numerator, numerator,
-				static_cast<::std::size_t>(0 < shift ? shift : 0)) ||
-			!scan_decfloat_bigint_shift_left(scaled_denominator, denominator,
-				static_cast<::std::size_t>(shift < 0 ? -shift : 0)))
-		{
-			return false;
-		}
-		scan_decfloat_bigint<capacity> high_numerator;
-		scan_decfloat_bigint_copy(high_numerator, scaled_denominator);
-		if (!scan_decfloat_bigint_mul_u64(high_numerator, high))
-		{
-			return false;
-		}
-		auto const order{scan_decfloat_bigint_compare(scaled_numerator, high_numerator)};
-		auto const high_part{::fast_io::details::ibm_double_double_make_binary64(
-			high, static_cast<::std::int_least32_t>(high_scale), negative)};
-		scan_decfloat_bigint_div_result low{};
-		::std::int_least64_t low_scale{-1074};
-		if (0 < order)
-		{
-			scan_decfloat_bigint_sub_assign(scaled_numerator, high_numerator);
-		}
-		else if (order < 0)
-		{
-			scan_decfloat_bigint_sub_assign(high_numerator, scaled_numerator);
-		}
-		if (order)
-		{
-			auto const &residual{0 < order ? scaled_numerator : high_numerator};
-			auto const low_top{scan_decfloat_bigint_floor_log2_ratio(residual, scaled_denominator) + high_scale};
-			low_scale = low_top < -1022 ? -1074 : low_top - 52;
-			low = scan_decfloat_bigint_div_shifted_to_quotient(
-				residual, scaled_denominator, high_scale - low_scale);
-			if (low.quotient_overflow)
-			{
-				return false;
-			}
-		}
-		else
-		{
-			// The omitted decimal tail is smaller than half the smallest
-			// binary64 quantum because 1400 positions retain every midpoint.
-			low.twice_remainder_compare = -1;
-		}
-		auto const opposite{order < 0};
-		if (opposite && sticky)
-		{
-			// The omitted suffix reduces the magnitude of a negative residual.
-			if (!low.remainder_nonzero)
-			{
-				// Below an exact power of two the grid may be one bit finer.
-				if (low.quotient == (UINT64_C(1) << 52u) && -1074 < low_scale)
-				{
-					low.quotient <<= 1u;
-					--low_scale;
-				}
-				--low.quotient;
-				low.remainder_nonzero = true;
-				low.twice_remainder_compare = 1;
-			}
-			else if (!low.twice_remainder_compare)
-			{
-				low.twice_remainder_compare = -1;
-			}
-		}
-		auto const low_negative{negative != opposite};
-		auto const tail_increases_magnitude{sticky && !opposite};
-		auto round_residual = [&]<mode selected>() constexpr noexcept {
-			return scan_decfloat_big_round_up<selected>(low_negative, low.quotient,
-				low.twice_remainder_compare, low.remainder_nonzero, tail_increases_magnitude);
-		};
-		bool increment{};
-		if constexpr (rounding == mode::toward_zero || rounding == mode::away_from_zero ||
-					  rounding == mode::nearest_toward_zero || rounding == mode::nearest_away_from_zero)
-		{
-			// Toward and away from zero refer to the whole value. An
-			// opposite-sign residual reverses those magnitude directions.
-			constexpr mode opposite_rounding{
-				rounding == mode::toward_zero ? mode::away_from_zero :
-				rounding == mode::away_from_zero ? mode::toward_zero :
-				rounding == mode::nearest_toward_zero ? mode::nearest_away_from_zero : mode::nearest_toward_zero};
-			increment = opposite ? round_residual.template operator()<opposite_rounding>() :
-								   round_residual.template operator()<rounding>();
-		}
-		else
-		{
-			increment = round_residual.template operator()<rounding>();
-		}
-		auto const low_significand{static_cast<::std::uint_least64_t>(low.quotient) +
-			static_cast<::std::uint_least64_t>(increment)};
-		auto const low_part{::fast_io::details::ibm_double_double_make_binary64(
-			low_significand, static_cast<::std::int_least32_t>(low_scale), low_significand && low_negative)};
-		if (top_exponent == 1023 && 0 < order && high == (UINT64_C(1) << 53u) - 1u)
-		{
-			auto const maximum{::fast_io::bit_cast<::fast_io::details::ibm_double_double_storage>(
-				(::std::numeric_limits<T>::max)())};
-			constexpr auto magnitude_mask{UINT64_C(0x7fffffffffffffff)};
-			if (::fast_io::bit_cast<::std::uint_least64_t>(maximum.low) <
-				(::fast_io::bit_cast<::std::uint_least64_t>(low_part) & magnitude_mask))
-			{
-				return false;
-			}
-		}
-		::fast_io::details::fp_assign_ibm_double_double_components(value, high_part, low_part);
 		return true;
 	}
+}
 
-	template <::fast_io::manipulators::floating_rounding rounding, typename T>
-	inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ibm_result(
-		T &value, bool negative, scan_hexfloat_significand_state<scan_hexfloat_ibm_storage> const &state,
-		::std::int_least64_t binary_exponent) noexcept
+template <typename T, ::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] inline constexpr bool
+scan_decfloat_try_interval_compare(T &value, bool negative,
+								   scan_decfloat_significand_state<T> const &state,
+								   ::std::int_least64_t decimal_exponent,
+								   scan_decfloat_adjusted_mantissa lower,
+								   scan_decfloat_adjusted_mantissa upper,
+								   ::fast_io::parse_code &code) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	if constexpr (!::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
 	{
-		using mode = ::fast_io::manipulators::floating_rounding;
-		if constexpr (rounding == mode::current_environment)
+		return false;
+	}
+	else
+	{
+		int order{};
+		::fast_io::details::scan_decfloat_adjusted_mantissa selected;
+		if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding>)
 		{
-			switch (::fast_io::details::current_floating_rounding())
+			auto const halfway{
+				::fast_io::details::scan_decfloat_adjusted_to_extended_halfway<no_cvref_t>(
+					lower)};
+			if (!::fast_io::details::scan_decfloat_compare_exact_to_extended(
+					state, decimal_exponent, halfway, order))
 			{
-			case mode::toward_plus_infinity:
-				return scan_hexfloat_assign_ibm_result<mode::toward_plus_infinity>(
-					value, negative, state, binary_exponent);
-			case mode::toward_minus_infinity:
-				return scan_hexfloat_assign_ibm_result<mode::toward_minus_infinity>(
-					value, negative, state, binary_exponent);
-			case mode::toward_zero:
-				return scan_hexfloat_assign_ibm_result<mode::toward_zero>(
-					value, negative, state, binary_exponent);
-			default:
-				return scan_hexfloat_assign_ibm_result<mode::nearest_to_even>(
-					value, negative, state, binary_exponent);
+				return false;
 			}
+			auto const lower_significand{
+				::fast_io::details::scan_decfloat_adjusted_significand<no_cvref_t>(
+					lower)};
+			bool const select_upper{
+				order > 0 ||
+				(order == 0 &&
+				 ::fast_io::details::floating_rounding_nearest_tie_round_up<rounding>(
+					 negative,
+					 static_cast<::std::uint_least64_t>(
+						 (lower_significand << 1u) | 1u)))};
+			selected = select_upper ? upper : lower;
 		}
 		else
 		{
-			// One spare limb covers alignment of the rounded high part.
-			constexpr auto capacity{scan_hexfloat_ibm_storage::word_count + 1u};
-			scan_decfloat_bigint<capacity> numerator;
-			auto const &words{state.stored.words};
-			auto const word_count{(state.stored_hex_digits + 15u) / 16u};
-			auto const padding{(word_count * 16u - state.stored_hex_digits) * 4u};
-			numerator.size = word_count;
-			for (::std::size_t i{}; i != word_count; ++i)
+			bool const round_up{
+				::fast_io::details::floating_rounding_directed_round_up<rounding>(
+					negative)};
+			auto const boundary{
+				::fast_io::details::scan_decfloat_adjusted_to_extended<no_cvref_t>(
+					round_up ? lower : upper)};
+			if (!::fast_io::details::scan_decfloat_compare_exact_to_extended(
+					state, decimal_exponent, boundary, order))
 			{
-				auto const word{word_count - 1u - i};
-				numerator.limb[i] = words[word] >> padding;
-				if (padding && word)
-				{
-					numerator.limb[i] |= words[word - 1u] << (64u - padding);
-				}
+				return false;
 			}
-			scan_decfloat_bigint_normalize(numerator);
-			auto scale_for = [&, binary_exponent](::std::size_t digits) constexpr noexcept {
-				constexpr auto maximum{(::std::numeric_limits<::std::int_least64_t>::max)()};
-				auto const omitted{state.significant_hex_digits - static_cast<::std::int_least64_t>(digits)};
-				return ::fast_io::details::scan_decfloat_saturating_add(
-					binary_exponent, omitted < maximum / 4 ? omitted * 4 : maximum);
-			};
-			auto const scale{scale_for(state.stored_hex_digits)};
-			auto const top{::fast_io::details::scan_decfloat_saturating_add(
-				scale, static_cast<::std::int_least64_t>(scan_decfloat_bigint_bit_width(numerator)) - 1)};
-			if (-968 <= top && top <= 1023)
-			{
-				scan_decfloat_bigint<capacity> denominator;
-				scan_decfloat_bigint_set_u64(denominator, 1u);
-				if (scan_decfloat_try_ibm_components<rounding>(
-						value, negative, numerator, denominator, scale, top, state.truncated_nonzero))
-				{
-					return ::fast_io::parse_code::ok;
-				}
-			}
+			/*
+			For magnitude-up rounding, lower is the first representable
+			value not below the decimal interval's lower endpoint; it remains
+			the answer through exact equality.  For magnitude-down rounding,
+			upper is the last representable value not above the interval's
+			upper endpoint and wins from exact equality onward.
+			*/
+			selected = round_up ? (order > 0 ? upper : lower)
+								: (order >= 0 ? upper : lower);
+		}
+		::fast_io::details::scan_decfloat_to_float(negative, selected, value);
+		code = ((state.significand != 0 && selected.mantissa == 0 && selected.power2 == 0) ||
+				selected.power2 == ::fast_io::details::scan_decfloat_infinite_power<no_cvref_t>())
+				   ? ::fast_io::parse_code::overflow
+				   : ::fast_io::parse_code::ok;
+		return true;
+	}
+}
 
-			// On the subnormal grid and at the range endpoints the compact
-			// converter needs only the original prefix and a sticky bit.
-			constexpr auto compact_capacity{
-				::fast_io::details::scan_hexfloat_storage_type<
-					::fast_io::details::iec559_traits<T>::mbits + 1u>::stored_hex_digits_limit};
-			auto const compact_digits{state.stored_hex_digits < compact_capacity
-										  ? state.stored_hex_digits : compact_capacity};
-			auto const prefix{(static_cast<__uint128_t>(words[0]) << 64u) | words[1]};
-			auto const discard{128u - compact_digits * 4u};
-			bool sticky{state.truncated_nonzero ||
-						(prefix & ::fast_io::details::scan_hexfloat_low_mask<__uint128_t>(discard)) != 0u};
-			for (::std::size_t word{2u}; !sticky && word < word_count; ++word)
-			{
-				sticky = words[word] != 0u;
-			}
-			return ::fast_io::details::scan_hexfloat_assign_ieee_result<T, __uint128_t, rounding>(
-				value, negative, prefix >> discard, compact_digits,
-				static_cast<::std::int_least64_t>(compact_digits), sticky, scale_for(compact_digits));
+template <typename T>
+inline constexpr void scan_decfloat_assign_min_subnormal(T &value, bool negative) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr auto mbits{trait::mbits};
+	constexpr auto ebits{trait::ebits};
+	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+	{
+		::fast_io::details::fp_assign_float80_bits(value, 1u, 0u, negative);
+	}
+	else if constexpr (
+		::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
+	{
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+		(void)::fast_io::details::fp_assign_ibm_double_double_significand(
+			value, 1u, -1074, negative);
+#endif
+	}
+	else
+	{
+		mantissa_type bits{1u};
+		if (negative)
+		{
+			bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
+		}
+		::fast_io::details::fp_assign_bits(value, bits);
+	}
+}
+
+template <typename T>
+inline constexpr void scan_decfloat_assign_max_finite(T &value, bool negative) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr auto mbits{trait::mbits};
+	constexpr auto ebits{trait::ebits};
+	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+	{
+		::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(~::std::uint_least64_t{}),
+												   (static_cast<::std::uint_least32_t>(1u) << ebits) - 2u,
+												   negative);
+	}
+	else if constexpr (
+		::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
+	{
+		value = negative
+					? -(::std::numeric_limits<no_cvref_t>::max)()
+					: (::std::numeric_limits<no_cvref_t>::max)();
+	}
+	else
+	{
+		constexpr mantissa_type exponent{(static_cast<mantissa_type>(1u) << ebits) - 2u};
+		constexpr mantissa_type fraction{(static_cast<mantissa_type>(1u) << mbits) - 1u};
+		mantissa_type bits{static_cast<mantissa_type>((exponent << mbits) | fraction)};
+		if (negative)
+		{
+			bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
+		}
+		::fast_io::details::fp_assign_bits(value, bits);
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding, typename T>
+inline constexpr ::fast_io::parse_code scan_decfloat_assign_overflow_value(T &value, bool negative) noexcept
+{
+	bool assign_max_finite{};
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_zero)
+	{
+		assign_max_finite = true;
+	}
+	else if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_plus_infinity)
+	{
+		assign_max_finite = negative;
+	}
+	else if constexpr (rounding == ::fast_io::manipulators::floating_rounding::toward_minus_infinity)
+	{
+		assign_max_finite = !negative;
+	}
+	if (assign_max_finite)
+	{
+		::fast_io::details::scan_decfloat_assign_max_finite(value, negative);
+	}
+	else
+	{
+		::fast_io::details::fp_assign_infinity(value, negative);
+	}
+	return ::fast_io::parse_code::overflow;
+}
+
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+// Round the high binary64 component to nearest even. Then form and round
+// the signed residual with the full exact decimal numerator and denominator.
+template <::fast_io::manipulators::floating_rounding rounding, typename T, ::std::size_t capacity>
+[[nodiscard]] inline constexpr bool scan_decfloat_try_ibm_components(
+	T &value, bool negative, scan_decfloat_bigint<capacity> const &numerator,
+	scan_decfloat_bigint<capacity> const &denominator,
+	::std::int_least64_t adjustment, ::std::int_least64_t top_exponent, bool sticky) noexcept
+{
+	using mode = ::fast_io::manipulators::floating_rounding;
+	// Here the low component always rounds on the binary64 subnormal grid.
+	if (top_exponent < -968 || 1023 < top_exponent)
+	{
+		return false;
+	}
+	auto const high_scale{top_exponent - 52};
+	auto const high_division{scan_decfloat_bigint_div_shifted_to_quotient(
+		numerator, denominator, adjustment - high_scale)};
+	auto const high{static_cast<::std::uint_least64_t>(high_division.quotient) +
+					static_cast<::std::uint_least64_t>(scan_decfloat_big_round_up<mode::nearest_to_even>(
+						false, high_division.quotient, high_division.twice_remainder_compare,
+						high_division.remainder_nonzero, sticky))};
+	if (high_division.quotient_overflow || (top_exponent == 1023 && high == (UINT64_C(1) << 53u)))
+	{
+		return false;
+	}
+	// Express the input and the rounded high part on the same scale.
+	scan_decfloat_bigint<capacity> scaled_numerator;
+	scan_decfloat_bigint<capacity> scaled_denominator;
+	auto const shift{adjustment - high_scale};
+	if (!scan_decfloat_bigint_shift_left(scaled_numerator, numerator,
+										 static_cast<::std::size_t>(0 < shift ? shift : 0)) ||
+		!scan_decfloat_bigint_shift_left(scaled_denominator, denominator,
+										 static_cast<::std::size_t>(shift < 0 ? -shift : 0)))
+	{
+		return false;
+	}
+	scan_decfloat_bigint<capacity> high_numerator;
+	scan_decfloat_bigint_copy(high_numerator, scaled_denominator);
+	if (!scan_decfloat_bigint_mul_u64(high_numerator, high))
+	{
+		return false;
+	}
+	auto const order{scan_decfloat_bigint_compare(scaled_numerator, high_numerator)};
+	auto const high_part{::fast_io::details::ibm_double_double_make_binary64(
+		high, static_cast<::std::int_least32_t>(high_scale), negative)};
+	scan_decfloat_bigint_div_result low{};
+	::std::int_least64_t low_scale{-1074};
+	if (0 < order)
+	{
+		scan_decfloat_bigint_sub_assign(scaled_numerator, high_numerator);
+	}
+	else if (order < 0)
+	{
+		scan_decfloat_bigint_sub_assign(high_numerator, scaled_numerator);
+	}
+	if (order)
+	{
+		auto const &residual{0 < order ? scaled_numerator : high_numerator};
+		auto const low_top{scan_decfloat_bigint_floor_log2_ratio(residual, scaled_denominator) + high_scale};
+		low_scale = low_top < -1022 ? -1074 : low_top - 52;
+		low = scan_decfloat_bigint_div_shifted_to_quotient(
+			residual, scaled_denominator, high_scale - low_scale);
+		if (low.quotient_overflow)
+		{
+			return false;
 		}
 	}
+	else
+	{
+		// The omitted decimal tail is smaller than half the smallest
+		// binary64 quantum because 1400 positions retain every midpoint.
+		low.twice_remainder_compare = -1;
+	}
+	auto const opposite{order < 0};
+	if (opposite && sticky)
+	{
+		// The omitted suffix reduces the magnitude of a negative residual.
+		if (!low.remainder_nonzero)
+		{
+			// Below an exact power of two the grid may be one bit finer.
+			if (low.quotient == (UINT64_C(1) << 52u) && -1074 < low_scale)
+			{
+				low.quotient <<= 1u;
+				--low_scale;
+			}
+			--low.quotient;
+			low.remainder_nonzero = true;
+			low.twice_remainder_compare = 1;
+		}
+		else if (!low.twice_remainder_compare)
+		{
+			low.twice_remainder_compare = -1;
+		}
+	}
+	auto const low_negative{negative != opposite};
+	auto const tail_increases_magnitude{sticky && !opposite};
+	auto round_residual = [&]<mode selected>() constexpr noexcept {
+		return scan_decfloat_big_round_up<selected>(low_negative, low.quotient,
+													low.twice_remainder_compare, low.remainder_nonzero, tail_increases_magnitude);
+	};
+	bool increment{};
+	if constexpr (rounding == mode::toward_zero || rounding == mode::away_from_zero ||
+				  rounding == mode::nearest_toward_zero || rounding == mode::nearest_away_from_zero)
+	{
+		// Toward and away from zero refer to the whole value. An
+		// opposite-sign residual reverses those magnitude directions.
+		constexpr mode opposite_rounding{
+			rounding == mode::toward_zero ? mode::away_from_zero : rounding == mode::away_from_zero    ? mode::toward_zero
+															   : rounding == mode::nearest_toward_zero ? mode::nearest_away_from_zero
+																									   : mode::nearest_toward_zero};
+		increment = opposite ? round_residual.template operator()<opposite_rounding>() : round_residual.template operator()<rounding>();
+	}
+	else
+	{
+		increment = round_residual.template operator()<rounding>();
+	}
+	auto const low_significand{static_cast<::std::uint_least64_t>(low.quotient) +
+							   static_cast<::std::uint_least64_t>(increment)};
+	auto const low_part{::fast_io::details::ibm_double_double_make_binary64(
+		low_significand, static_cast<::std::int_least32_t>(low_scale), low_significand && low_negative)};
+	if (top_exponent == 1023 && 0 < order && high == (UINT64_C(1) << 53u) - 1u)
+	{
+		auto const maximum{::fast_io::bit_cast<::fast_io::details::ibm_double_double_storage>(
+			(::std::numeric_limits<T>::max)())};
+		constexpr auto magnitude_mask{UINT64_C(0x7fffffffffffffff)};
+		if (::fast_io::bit_cast<::std::uint_least64_t>(maximum.low) <
+			(::fast_io::bit_cast<::std::uint_least64_t>(low_part) & magnitude_mask))
+		{
+			return false;
+		}
+	}
+	::fast_io::details::fp_assign_ibm_double_double_components(value, high_part, low_part);
+	return true;
+}
+
+template <::fast_io::manipulators::floating_rounding rounding, typename T>
+inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ibm_result(
+	T &value, bool negative, scan_hexfloat_significand_state<scan_hexfloat_ibm_storage> const &state,
+	::std::int_least64_t binary_exponent) noexcept
+{
+	using mode = ::fast_io::manipulators::floating_rounding;
+	if constexpr (rounding == mode::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case mode::toward_plus_infinity:
+			return scan_hexfloat_assign_ibm_result<mode::toward_plus_infinity>(
+				value, negative, state, binary_exponent);
+		case mode::toward_minus_infinity:
+			return scan_hexfloat_assign_ibm_result<mode::toward_minus_infinity>(
+				value, negative, state, binary_exponent);
+		case mode::toward_zero:
+			return scan_hexfloat_assign_ibm_result<mode::toward_zero>(
+				value, negative, state, binary_exponent);
+		default:
+			return scan_hexfloat_assign_ibm_result<mode::nearest_to_even>(
+				value, negative, state, binary_exponent);
+		}
+	}
+	else
+	{
+		// One spare limb covers alignment of the rounded high part.
+		constexpr auto capacity{scan_hexfloat_ibm_storage::word_count + 1u};
+		scan_decfloat_bigint<capacity> numerator;
+		auto const &words{state.stored.words};
+		auto const word_count{(state.stored_hex_digits + 15u) / 16u};
+		auto const padding{(word_count * 16u - state.stored_hex_digits) * 4u};
+		numerator.size = word_count;
+		for (::std::size_t i{}; i != word_count; ++i)
+		{
+			auto const word{word_count - 1u - i};
+			numerator.limb[i] = words[word] >> padding;
+			if (padding && word)
+			{
+				numerator.limb[i] |= words[word - 1u] << (64u - padding);
+			}
+		}
+		scan_decfloat_bigint_normalize(numerator);
+		auto scale_for = [&, binary_exponent](::std::size_t digits) constexpr noexcept {
+			constexpr auto maximum{(::std::numeric_limits<::std::int_least64_t>::max)()};
+			auto const omitted{state.significant_hex_digits - static_cast<::std::int_least64_t>(digits)};
+			return ::fast_io::details::scan_decfloat_saturating_add(
+				binary_exponent, omitted < maximum / 4 ? omitted * 4 : maximum);
+		};
+		auto const scale{scale_for(state.stored_hex_digits)};
+		auto const top{::fast_io::details::scan_decfloat_saturating_add(
+			scale, static_cast<::std::int_least64_t>(scan_decfloat_bigint_bit_width(numerator)) - 1)};
+		if (-968 <= top && top <= 1023)
+		{
+			scan_decfloat_bigint<capacity> denominator;
+			scan_decfloat_bigint_set_u64(denominator, 1u);
+			if (scan_decfloat_try_ibm_components<rounding>(
+					value, negative, numerator, denominator, scale, top, state.truncated_nonzero))
+			{
+				return ::fast_io::parse_code::ok;
+			}
+		}
+
+		// On the subnormal grid and at the range endpoints the compact
+		// converter needs only the original prefix and a sticky bit.
+		constexpr auto compact_capacity{
+			::fast_io::details::scan_hexfloat_storage_type<
+				::fast_io::details::iec559_traits<T>::mbits + 1u>::stored_hex_digits_limit};
+		auto const compact_digits{state.stored_hex_digits < compact_capacity
+									  ? state.stored_hex_digits
+									  : compact_capacity};
+		auto const prefix{(static_cast<__uint128_t>(words[0]) << 64u) | words[1]};
+		auto const discard{128u - compact_digits * 4u};
+		bool sticky{state.truncated_nonzero ||
+					(prefix & ::fast_io::details::scan_hexfloat_low_mask<__uint128_t>(discard)) != 0u};
+		for (::std::size_t word{2u}; !sticky && word < word_count; ++word)
+		{
+			sticky = words[word] != 0u;
+		}
+		return ::fast_io::details::scan_hexfloat_assign_ieee_result<T, __uint128_t, rounding>(
+			value, negative, prefix >> discard, compact_digits,
+			static_cast<::std::int_least64_t>(compact_digits), sticky, scale_for(compact_digits));
+	}
+}
 #endif
 
-	/*
-	Assigning an arbitrary decimal uses the exact limb numerator/denominator of
-	its retained lower endpoint and the midpoint-capacity theorem proved at the
-	state definition to classify any omitted suffix.  The resulting endpoint
-	quotient/remainder plus sticky bit is therefore sufficient for the exact
-	rounding decision.  The 64-bit quotient also supports binary80 on targets
-	such as IA-32, with normal carry handled after rounding.
-	*/
-	template <typename T, ::fast_io::manipulators::floating_rounding rounding =
-							  ::fast_io::manipulators::floating_rounding::nearest_to_even>
-	[[nodiscard]] inline constexpr ::fast_io::parse_code
-	scan_decfloat_assign_big(T &value, bool negative, scan_decfloat_significand_state<T> const &state,
-							 ::std::int_least64_t exponent) noexcept
-	{
-		using no_cvref_t = ::std::remove_cvref_t<T>;
-		using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
-		using mantissa_type = typename trait::mantissa_type;
-		constexpr ::std::size_t mbits{trait::mbits};
-		constexpr ::std::size_t ebits{trait::ebits};
-		constexpr ::std::size_t precision_bits{mbits + 1u};
-		static_assert(precision_bits <= ::fast_io::details::scan_decfloat_quotient_bits);
-		constexpr auto bias{
-			static_cast<::std::int_least64_t>((static_cast<::std::uint_least32_t>(1u) << ebits) >> 1u) - 1};
-		constexpr auto min_exponent{[]() constexpr noexcept
+/*
+Assigning an arbitrary decimal uses the exact limb numerator/denominator of
+its retained lower endpoint and the midpoint-capacity theorem proved at the
+state definition to classify any omitted suffix.  The resulting endpoint
+quotient/remainder plus sticky bit is therefore sufficient for the exact
+rounding decision.  The 64-bit quotient also supports binary80 on targets
+such as IA-32, with normal carry handled after rounding.
+*/
+template <typename T, ::fast_io::manipulators::floating_rounding rounding =
+						  ::fast_io::manipulators::floating_rounding::nearest_to_even>
+[[nodiscard]] inline constexpr ::fast_io::parse_code
+scan_decfloat_assign_big(T &value, bool negative, scan_decfloat_significand_state<T> const &state,
+						 ::std::int_least64_t exponent) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr ::std::size_t mbits{trait::mbits};
+	constexpr ::std::size_t ebits{trait::ebits};
+	constexpr ::std::size_t precision_bits{mbits + 1u};
+	static_assert(precision_bits <= ::fast_io::details::scan_decfloat_quotient_bits);
+	constexpr auto bias{
+		static_cast<::std::int_least64_t>((static_cast<::std::uint_least32_t>(1u) << ebits) >> 1u) - 1};
+	constexpr auto min_exponent{[]() constexpr noexcept {
+		if constexpr (::fast_io::details::
+						  fp_floating_point_is_ibm_double_double<no_cvref_t>)
 		{
-			if constexpr (::fast_io::details::
-				fp_floating_point_is_ibm_double_double<no_cvref_t>)
-			{
-				return static_cast<::std::int_least64_t>(
-					::std::numeric_limits<no_cvref_t>::min_exponent - 1);
-			}
-			else
-			{
-				return static_cast<::std::int_least64_t>(1 - bias);
-			}
-		}()};
-		constexpr auto max_exponent{[]() constexpr noexcept
-		{
-			if constexpr (::fast_io::details::
-				fp_floating_point_is_ibm_double_double<no_cvref_t>)
-			{
-				return static_cast<::std::int_least64_t>(
-					::std::numeric_limits<no_cvref_t>::max_exponent - 1);
-			}
-			else
-			{
-				/*
-				For an IEC field with E exponent bits the bias is
-				B=2^(E-1)-1 and the largest finite unbiased exponent is B.
-				This is the exact inverse of the encoded exponent (2^E-2);
-				it depends only on the representation already proved by
-				scan_decfloat_layout_supported.
-
-				Do not query numeric_limits here.  Compiler extension types may
-				have a complete iec559_traits specialization while the selected
-				C++ standard library does not specialize numeric_limits for that
-				frontend.  In particular Clang with libstdc++ reports
-				numeric_limits<__float128>::max_exponent==0, which would turn
-				every value at exponent zero (for example 1.25) into a false
-				overflow.  Substitution of B is identical for every standard
-				specialization and keeps the arithmetic independent of frontend
-				library declarations.
-				*/
-				return bias;
-			}
-		}()};
-		if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
-		{
-			switch (::fast_io::details::current_floating_rounding())
-			{
-			case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
-				return ::fast_io::details::scan_decfloat_assign_big<
-					T, ::fast_io::manipulators::floating_rounding::toward_plus_infinity>(
-					value, negative, state, exponent);
-			case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
-				return ::fast_io::details::scan_decfloat_assign_big<
-					T, ::fast_io::manipulators::floating_rounding::toward_minus_infinity>(
-					value, negative, state, exponent);
-			case ::fast_io::manipulators::floating_rounding::toward_zero:
-				return ::fast_io::details::scan_decfloat_assign_big<
-					T, ::fast_io::manipulators::floating_rounding::toward_zero>(
-					value, negative, state, exponent);
-			default:
-				return ::fast_io::details::scan_decfloat_assign_big<
-					T, ::fast_io::manipulators::floating_rounding::nearest_to_even>(
-					value, negative, state, exponent);
-			}
+			return static_cast<::std::int_least64_t>(
+				::std::numeric_limits<no_cvref_t>::min_exponent - 1);
 		}
 		else
 		{
-			if (!state.exact_stored_digits)
+			return static_cast<::std::int_least64_t>(1 - bias);
+		}
+	}()};
+	constexpr auto max_exponent{[]() constexpr noexcept {
+		if constexpr (::fast_io::details::
+						  fp_floating_point_is_ibm_double_double<no_cvref_t>)
+		{
+			return static_cast<::std::int_least64_t>(
+				::std::numeric_limits<no_cvref_t>::max_exponent - 1);
+		}
+		else
+		{
+			/*
+			For an IEC field with E exponent bits the bias is
+			B=2^(E-1)-1 and the largest finite unbiased exponent is B.
+			This is the exact inverse of the encoded exponent (2^E-2);
+			it depends only on the representation already proved by
+			scan_decfloat_layout_supported.
+
+			Do not query numeric_limits here.  Compiler extension types may
+			have a complete iec559_traits specialization while the selected
+			C++ standard library does not specialize numeric_limits for that
+			frontend.  In particular Clang with libstdc++ reports
+			numeric_limits<__float128>::max_exponent==0, which would turn
+			every value at exponent zero (for example 1.25) into a false
+			overflow.  Substitution of B is identical for every standard
+			specialization and keeps the arithmetic independent of frontend
+			library declarations.
+			*/
+			return bias;
+		}
+	}()};
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::details::scan_decfloat_assign_big<
+				T, ::fast_io::manipulators::floating_rounding::toward_plus_infinity>(
+				value, negative, state, exponent);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::details::scan_decfloat_assign_big<
+				T, ::fast_io::manipulators::floating_rounding::toward_minus_infinity>(
+				value, negative, state, exponent);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::details::scan_decfloat_assign_big<
+				T, ::fast_io::manipulators::floating_rounding::toward_zero>(
+				value, negative, state, exponent);
+		default:
+			return ::fast_io::details::scan_decfloat_assign_big<
+				T, ::fast_io::manipulators::floating_rounding::nearest_to_even>(
+				value, negative, state, exponent);
+		}
+	}
+	else
+	{
+		if (!state.exact_stored_digits)
+		{
+			value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
+			return ::fast_io::parse_code::ok;
+		}
+		auto decimal_exponent{::fast_io::details::scan_decfloat_saturating_add(
+			exponent, -static_cast<::std::int_least64_t>(state.fractional_digits))};
+		decimal_exponent = ::fast_io::details::scan_decfloat_saturating_add(
+			decimal_exponent,
+			static_cast<::std::int_least64_t>(state.significant_digits - state.exact_stored_digits));
+		if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+		{
+			if (scan_decfloat_try_x87_long<rounding>(value, negative, state, decimal_exponent))
 			{
-				value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
 				return ::fast_io::parse_code::ok;
 			}
-			auto decimal_exponent{::fast_io::details::scan_decfloat_saturating_add(
-				exponent, -static_cast<::std::int_least64_t>(state.fractional_digits))};
-			decimal_exponent = ::fast_io::details::scan_decfloat_saturating_add(
-				decimal_exponent,
-				static_cast<::std::int_least64_t>(state.significant_digits - state.exact_stored_digits));
-			if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+		}
+		auto const decimal_top_exponent{::fast_io::details::scan_decfloat_saturating_add(
+			decimal_exponent, static_cast<::std::int_least64_t>(state.exact_stored_digits - 1u))};
+		constexpr auto high_guard{static_cast<::std::int_least64_t>(trait::e10max + 2u)};
+		constexpr auto low_guard{static_cast<::std::int_least64_t>(trait::e10max + trait::m10digits + 16u)};
+		if (decimal_top_exponent > high_guard)
+		{
+			return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+		}
+		if (decimal_top_exponent < -low_guard)
+		{
+			if constexpr (!::fast_io::details::floating_rounding_is_nearest<rounding>)
 			{
-				if (scan_decfloat_try_x87_long<rounding>(value, negative, state, decimal_exponent))
+				if (state.has_nonzero_digit &&
+					::fast_io::details::floating_rounding_directed_round_up<rounding>(negative))
 				{
-					return ::fast_io::parse_code::ok;
-				}
-			}
-			auto const decimal_top_exponent{::fast_io::details::scan_decfloat_saturating_add(
-				decimal_exponent, static_cast<::std::int_least64_t>(state.exact_stored_digits - 1u))};
-			constexpr auto high_guard{static_cast<::std::int_least64_t>(trait::e10max + 2u)};
-			constexpr auto low_guard{static_cast<::std::int_least64_t>(trait::e10max + trait::m10digits + 16u)};
-			if (decimal_top_exponent > high_guard)
-			{
-				return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
-			}
-			if (decimal_top_exponent < -low_guard)
-			{
-				if constexpr (!::fast_io::details::floating_rounding_is_nearest<rounding>)
-				{
-					if (state.has_nonzero_digit &&
-						::fast_io::details::floating_rounding_directed_round_up<rounding>(negative))
-					{
-						::fast_io::details::scan_decfloat_assign_min_subnormal(value, negative);
-						return ::fast_io::parse_code::overflow;
-					}
-				}
-				value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
-				return ::fast_io::parse_code::overflow;
-			}
-
-			::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> numerator;
-			if (!::fast_io::details::scan_decfloat_bigint_from_digits(numerator, state))
-			{
-				return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
-			}
-			::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> denominator;
-			::fast_io::details::scan_decfloat_bigint_set_u64(denominator, 1u);
-			::std::int_least64_t binary_exponent_adjust{};
-			if (decimal_exponent >= 0)
-			{
-				if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
-						numerator, static_cast<::std::uint_least64_t>(decimal_exponent)))
-				{
-					return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
-				}
-				binary_exponent_adjust = decimal_exponent;
-			}
-			else
-			{
-				auto const pow5_exponent{static_cast<::std::uint_least64_t>(-decimal_exponent)};
-				if (!::fast_io::details::scan_decfloat_bigint_pow5(denominator, pow5_exponent))
-				{
-					value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
+					::fast_io::details::scan_decfloat_assign_min_subnormal(value, negative);
 					return ::fast_io::parse_code::overflow;
 				}
-				binary_exponent_adjust = decimal_exponent;
 			}
+			value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
+			return ::fast_io::parse_code::overflow;
+		}
 
-			::std::int_least64_t binary_exponent{};
-			if (decimal_exponent >= 0)
-			{
-				binary_exponent = static_cast<::std::int_least64_t>(
-									  ::fast_io::details::scan_decfloat_bigint_bit_width(numerator)) -
-								  1 + binary_exponent_adjust;
-			}
-			else
-			{
-				binary_exponent =
-					::fast_io::details::scan_decfloat_bigint_floor_log2_ratio(numerator, denominator) +
-					binary_exponent_adjust;
-			}
-
-#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-			if constexpr (::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
-			{
-				if (scan_decfloat_try_ibm_components<rounding>(value, negative,
-						numerator, denominator, binary_exponent_adjust, binary_exponent,
-						state.exact_truncated_nonzero))
-				{
-					return ::fast_io::parse_code::ok;
-				}
-			}
-#endif
-			bool subnormal{};
-			::std::int_least64_t target_exponent{binary_exponent};
-			::std::int_least64_t scale_exponent{};
-			if (binary_exponent >= min_exponent)
-			{
-				scale_exponent = binary_exponent - static_cast<::std::int_least64_t>(precision_bits - 1u);
-			}
-			else
-			{
-				subnormal = true;
-				target_exponent = min_exponent;
-				scale_exponent = min_exponent - static_cast<::std::int_least64_t>(precision_bits - 1u);
-			}
-
-			auto const division{
-				::fast_io::details::scan_decfloat_bigint_div_shifted_to_quotient(
-					numerator, denominator, binary_exponent_adjust - scale_exponent)};
-			if (division.quotient_overflow)
+		::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> numerator;
+		if (!::fast_io::details::scan_decfloat_bigint_from_digits(numerator, state))
+		{
+			return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+		}
+		::fast_io::details::scan_decfloat_bigint_for<no_cvref_t> denominator;
+		::fast_io::details::scan_decfloat_bigint_set_u64(denominator, 1u);
+		::std::int_least64_t binary_exponent_adjust{};
+		if (decimal_exponent >= 0)
+		{
+			if (!::fast_io::details::scan_decfloat_bigint_mul_pow5(
+					numerator, static_cast<::std::uint_least64_t>(decimal_exponent)))
 			{
 				return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
 			}
-			auto significand{division.quotient};
-			if (::fast_io::details::scan_decfloat_big_round_up<rounding>(
-					negative, significand, division.twice_remainder_compare,
-					division.remainder_nonzero, state.exact_truncated_nonzero))
-			{
-				++significand;
-			}
-			auto const hidden_bit{
-				static_cast<::fast_io::details::scan_decfloat_quotient_type>(1u)
-				<< mbits};
-			if (!subnormal)
-			{
-				if constexpr (precision_bits == ::fast_io::details::scan_decfloat_quotient_bits)
-				{
-					// A normal quotient is nonzero before rounding. Only a carry can wrap it to zero.
-					if (!significand)
-					{
-						significand = hidden_bit;
-						++target_exponent;
-					}
-				}
-				else if (significand >= (hidden_bit << 1u))
-				{
-					significand >>= 1u;
-					++target_exponent;
-				}
-				if (target_exponent > max_exponent)
-				{
-					return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
-				}
-				if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
-				{
-					::fast_io::details::fp_assign_float80_bits(
-						value, static_cast<::std::uint_least64_t>(significand),
-						static_cast<::std::uint_least32_t>(target_exponent + bias), negative);
-				}
-				else if constexpr (
-					::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
-				{
-#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-					/*
-					Before carry, scale_exponent equals target_exponent-(p-1).
-					If rounding produces 2^p, the branch above replaces it by
-					2^(p-1) and increments target_exponent.  Reusing the old scale
-					would therefore divide the result by two.  Deriving the dyadic
-					scale from the final exponent preserves the invariant
-
-					  value = significand * 2^(target_exponent-(p-1))
-
-					in both the carry and no-carry cases; the component bridge then
-					encodes exactly that already-rounded dyadic.
-					*/
-					if (!::fast_io::details::fp_assign_ibm_double_double_significand(
-							value, static_cast<__uint128_t>(significand),
-							static_cast<::std::int_least32_t>(target_exponent -
-								static_cast<::std::int_least64_t>(mbits)), negative))
-					{
-						return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(
-							value, negative);
-					}
-#endif
-				}
-				else
-				{
-					auto fraction{static_cast<mantissa_type>(significand - hidden_bit)};
-					auto bits{static_cast<mantissa_type>(
-						(static_cast<mantissa_type>(static_cast<::std::uint_least64_t>(target_exponent + bias)) << mbits) |
-						fraction)};
-					if (negative)
-					{
-						bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
-					}
-					::fast_io::details::fp_assign_bits(value, bits);
-				}
-				return ::fast_io::parse_code::ok;
-			}
-			if (!significand)
+			binary_exponent_adjust = decimal_exponent;
+		}
+		else
+		{
+			auto const pow5_exponent{static_cast<::std::uint_least64_t>(-decimal_exponent)};
+			if (!::fast_io::details::scan_decfloat_bigint_pow5(denominator, pow5_exponent))
 			{
 				value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
 				return ::fast_io::parse_code::overflow;
 			}
-			if (significand >= hidden_bit)
-			{
-				if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
-				{
-					::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(hidden_bit),
-															   1u, negative);
-				}
-				else if constexpr (
-					::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
-				{
+			binary_exponent_adjust = decimal_exponent;
+		}
+
+		::std::int_least64_t binary_exponent{};
+		if (decimal_exponent >= 0)
+		{
+			binary_exponent = static_cast<::std::int_least64_t>(
+								  ::fast_io::details::scan_decfloat_bigint_bit_width(numerator)) -
+							  1 + binary_exponent_adjust;
+		}
+		else
+		{
+			binary_exponent =
+				::fast_io::details::scan_decfloat_bigint_floor_log2_ratio(numerator, denominator) +
+				binary_exponent_adjust;
+		}
+
 #if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-					(void)::fast_io::details::fp_assign_ibm_double_double_significand(
-						value, static_cast<__uint128_t>(hidden_bit),
-						static_cast<::std::int_least32_t>(scale_exponent), negative);
+		if constexpr (::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
+		{
+			if (scan_decfloat_try_ibm_components<rounding>(value, negative,
+														   numerator, denominator, binary_exponent_adjust, binary_exponent,
+														   state.exact_truncated_nonzero))
+			{
+				return ::fast_io::parse_code::ok;
+			}
+		}
 #endif
-				}
-				else
+		bool subnormal{};
+		::std::int_least64_t target_exponent{binary_exponent};
+		::std::int_least64_t scale_exponent{};
+		if (binary_exponent >= min_exponent)
+		{
+			scale_exponent = binary_exponent - static_cast<::std::int_least64_t>(precision_bits - 1u);
+		}
+		else
+		{
+			subnormal = true;
+			target_exponent = min_exponent;
+			scale_exponent = min_exponent - static_cast<::std::int_least64_t>(precision_bits - 1u);
+		}
+
+		auto const division{
+			::fast_io::details::scan_decfloat_bigint_div_shifted_to_quotient(
+				numerator, denominator, binary_exponent_adjust - scale_exponent)};
+		if (division.quotient_overflow)
+		{
+			return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+		}
+		auto significand{division.quotient};
+		if (::fast_io::details::scan_decfloat_big_round_up<rounding>(
+				negative, significand, division.twice_remainder_compare,
+				division.remainder_nonzero, state.exact_truncated_nonzero))
+		{
+			++significand;
+		}
+		auto const hidden_bit{
+			static_cast<::fast_io::details::scan_decfloat_quotient_type>(1u)
+			<< mbits};
+		if (!subnormal)
+		{
+			if constexpr (precision_bits == ::fast_io::details::scan_decfloat_quotient_bits)
+			{
+				// A normal quotient is nonzero before rounding. Only a carry can wrap it to zero.
+				if (!significand)
 				{
-					mantissa_type bits{static_cast<mantissa_type>(mantissa_type{1u} << mbits)};
-					if (negative)
-					{
-						bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
-					}
-					::fast_io::details::fp_assign_bits(value, bits);
+					significand = hidden_bit;
+					++target_exponent;
 				}
 			}
-			else if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+			else if (significand >= (hidden_bit << 1u))
+			{
+				significand >>= 1u;
+				++target_exponent;
+			}
+			if (target_exponent > max_exponent)
+			{
+				return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+			}
+			if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
 			{
 				::fast_io::details::fp_assign_float80_bits(
-					value, static_cast<::std::uint_least64_t>(significand), 0u, negative);
+					value, static_cast<::std::uint_least64_t>(significand),
+					static_cast<::std::uint_least32_t>(target_exponent + bias), negative);
 			}
 			else if constexpr (
 				::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
 			{
 #if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
-				(void)::fast_io::details::fp_assign_ibm_double_double_significand(
-					value, static_cast<__uint128_t>(significand),
-					static_cast<::std::int_least32_t>(scale_exponent), negative);
+				/*
+				Before carry, scale_exponent equals target_exponent-(p-1).
+				If rounding produces 2^p, the branch above replaces it by
+				2^(p-1) and increments target_exponent.  Reusing the old scale
+				would therefore divide the result by two.  Deriving the dyadic
+				scale from the final exponent preserves the invariant
+
+				  value = significand * 2^(target_exponent-(p-1))
+
+				in both the carry and no-carry cases; the component bridge then
+				encodes exactly that already-rounded dyadic.
+				*/
+				if (!::fast_io::details::fp_assign_ibm_double_double_significand(
+						value, static_cast<__uint128_t>(significand),
+						static_cast<::std::int_least32_t>(target_exponent -
+														  static_cast<::std::int_least64_t>(mbits)),
+						negative))
+				{
+					return ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(
+						value, negative);
+				}
 #endif
 			}
 			else
 			{
-				auto bits{static_cast<mantissa_type>(significand)};
+				auto fraction{static_cast<mantissa_type>(significand - hidden_bit)};
+				auto bits{static_cast<mantissa_type>(
+					(static_cast<mantissa_type>(static_cast<::std::uint_least64_t>(target_exponent + bias)) << mbits) |
+					fraction)};
 				if (negative)
 				{
 					bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
@@ -3304,31 +3277,87 @@ inline constexpr void scan_decfloat_bigint_copy(scan_decfloat_bigint<limb_capaci
 			}
 			return ::fast_io::parse_code::ok;
 		}
+		if (!significand)
+		{
+			value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
+			return ::fast_io::parse_code::overflow;
+		}
+		if (significand >= hidden_bit)
+		{
+			if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+			{
+				::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(hidden_bit),
+														   1u, negative);
+			}
+			else if constexpr (
+				::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
+			{
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+				(void)::fast_io::details::fp_assign_ibm_double_double_significand(
+					value, static_cast<__uint128_t>(hidden_bit),
+					static_cast<::std::int_least32_t>(scale_exponent), negative);
+#endif
+			}
+			else
+			{
+				mantissa_type bits{static_cast<mantissa_type>(mantissa_type{1u} << mbits)};
+				if (negative)
+				{
+					bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
+				}
+				::fast_io::details::fp_assign_bits(value, bits);
+			}
+		}
+		else if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+		{
+			::fast_io::details::fp_assign_float80_bits(
+				value, static_cast<::std::uint_least64_t>(significand), 0u, negative);
+		}
+		else if constexpr (
+			::fast_io::details::fp_floating_point_is_ibm_double_double<no_cvref_t>)
+		{
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+			(void)::fast_io::details::fp_assign_ibm_double_double_significand(
+				value, static_cast<__uint128_t>(significand),
+				static_cast<::std::int_least32_t>(scale_exponent), negative);
+#endif
+		}
+		else
+		{
+			auto bits{static_cast<mantissa_type>(significand)};
+			if (negative)
+			{
+				bits |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << (mbits + ebits));
+			}
+			::fast_io::details::fp_assign_bits(value, bits);
+		}
+		return ::fast_io::parse_code::ok;
 	}
+}
 
-	template <typename T>
-	inline constexpr void scan_decfloat_state_from_u64(scan_decfloat_significand_state<T> &state,
-													   ::std::uint_least64_t significand) noexcept
+template <typename T>
+inline constexpr void scan_decfloat_state_from_u64(scan_decfloat_significand_state<T> &state,
+												   ::std::uint_least64_t significand) noexcept
+{
+	auto const original{significand};
+	char8_t buffer[20];
+	::std::size_t size{};
+	for (; significand; significand /= 10u)
 	{
-		auto const original{significand};
-		char8_t buffer[20];
-		::std::size_t size{};
-		for (; significand; significand /= 10u)
-		{
-			buffer[size] = static_cast<char8_t>(significand % 10u);
-			++size;
-		}
-		state.has_digit = true;
-		state.has_nonzero_digit = size != 0u;
-		state.significant_digits = size;
-		state.stored_digits = size;
-		state.significand = original;
-		for (auto index{size}; index != 0u;)
-		{
-			--index;
-			::fast_io::details::scan_decfloat_append_exact_digit(state, buffer[index]);
-		}
+		buffer[size] = static_cast<char8_t>(significand % 10u);
+		++size;
 	}
+	state.has_digit = true;
+	state.has_nonzero_digit = size != 0u;
+	state.significant_digits = size;
+	state.stored_digits = size;
+	state.significand = original;
+	for (auto index{size}; index != 0u;)
+	{
+		--index;
+		::fast_io::details::scan_decfloat_append_exact_digit(state, buffer[index]);
+	}
+}
 
 template <::fast_io::manipulators::floating_rounding rounding>
 [[nodiscard]] inline constexpr bool
@@ -3481,7 +3510,7 @@ scan_decfloat_skip_after_exact_limit_simd(char_type const *first, char_type cons
 		ASCII '0'..'9' are positive signed-byte values.  Lane-wise signed
 		comparisons therefore satisfy
 
-		    valid_i <=> ('0' <= vec_i && vec_i <= '9')
+			valid_i <=> ('0' <= vec_i && vec_i <= '9')
 
 		for every possible input byte: negative lanes fail the lower bound and
 		bytes above 0x7f also appear negative and fail it.  Conjunction is thus
@@ -3554,7 +3583,7 @@ template <::std::size_t N, ::std::integral Char>
 		left.load(first);
 		right.load(first + N);
 		auto const valid{(zeroes <= left) & (left <= nines) &
-			(zeroes <= right) & (right <= nines)};
+						 (zeroes <= right) & (right <= nines)};
 		if (!::fast_io::intrinsics::is_all_zeros(~valid))
 		{
 			break;
@@ -3583,8 +3612,8 @@ scan_decfloat_skip_after_exact_limit_padding_simd(
 	first = ::fast_io::details::scan_decfloat_skip_after_exact_limit_simd<vec_size>(
 		first, last, tail_nonzero);
 #if ((defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-	 !(defined(__arm64ec__) || defined(_M_ARM64EC))) &&                  \
-	!defined(__AVX512F__) &&                                            \
+	 !(defined(__arm64ec__) || defined(_M_ARM64EC))) &&               \
+	!defined(__AVX512F__) &&                                          \
 	(defined(__AVX2__) || defined(__SSE2__))
 	static_assert(sizeof(char_type) == sizeof(char8_t));
 	constexpr ::std::size_t N{vec_size / sizeof(char_type)};
@@ -3834,7 +3863,7 @@ scan_decfloat_skip_after_exact_limit_padding_run(
 	constexpr ::std::uint_least64_t high{UINT64_C(0x8080808080808080)};
 	constexpr ::std::uint_least64_t zero{UINT64_C(0x3030303030303030)};
 	auto const digits{((bytes | high) - zero) &
-		(UINT64_C(0xb9b9b9b9b9b9b9b9) - (bytes & ~high)) & ~bytes};
+					  (UINT64_C(0xb9b9b9b9b9b9b9b9) - (bytes & ~high)) & ~bytes};
 	return ~digits & high;
 }
 
@@ -4192,7 +4221,7 @@ template <typename T, ::std::integral Char>
 [[__gnu__::__noinline__]]
 #endif
 inline constexpr void scan_decfloat_capture_precision_tail(scan_decfloat_precision_state<T> &state,
-	Char const *last, ::std::uint_least64_t before) noexcept
+														   Char const *last, ::std::uint_least64_t before) noexcept
 {
 	constexpr auto capacity{scan_decfloat_exact_digit_capacity<T>};
 	auto const previous{before < capacity ? capacity : before};
@@ -4238,11 +4267,11 @@ inline constexpr void scan_decfloat_capture_precision_tail(scan_decfloat_precisi
 /// @brief Shares the ordinary bounded lexer and records only newly discarded digits.
 template <typename T, ::std::integral Char, bool prefer_digit_pairs = false>
 inline constexpr Char const *scan_decfloat_digits(Char const *first, Char const *last, bool after_decimal,
-	scan_decfloat_precision_state<T> &state) noexcept
+												  scan_decfloat_precision_state<T> &state) noexcept
 {
 	auto const before{state.significant_digits};
 	auto next{scan_decfloat_digits<T, Char, prefer_digit_pairs>(first, last, after_decimal,
-		static_cast<scan_decfloat_significand_state<T> &>(state))};
+																static_cast<scan_decfloat_significand_state<T> &>(state))};
 	if (scan_decfloat_exact_digit_capacity<T> < state.significant_digits && before < state.significant_digits)
 	{
 		scan_decfloat_capture_precision_tail(state, next, before);
@@ -4253,11 +4282,11 @@ inline constexpr Char const *scan_decfloat_digits(Char const *first, Char const 
 /// @brief Records the same tail using the cursor of the padding-aware lexer.
 template <typename T, ::std::integral Char>
 inline constexpr Char const *scan_decfloat_digits_padding(Char const *first, Char const *last,
-	bool after_decimal, scan_decfloat_precision_state<T> &state, ::std::size_t padding) noexcept
+														  bool after_decimal, scan_decfloat_precision_state<T> &state, ::std::size_t padding) noexcept
 {
 	auto const before{state.significant_digits};
 	auto next{scan_decfloat_digits_padding<T, Char>(first, last, after_decimal,
-		static_cast<scan_decfloat_significand_state<T> &>(state), padding)};
+													static_cast<scan_decfloat_significand_state<T> &>(state), padding)};
 	if (scan_decfloat_exact_digit_capacity<T> < state.significant_digits && before < state.significant_digits)
 	{
 		scan_decfloat_capture_precision_tail(state, next, before);
@@ -4326,8 +4355,7 @@ scan_decfloat_exponent(char_type const *first, char_type const *last, ::std::int
 				value = value * 10u + static_cast<::std::uint_least64_t>(digit);
 				++digit_count;
 			}
-			exponent = negative ? -static_cast<::std::int_least64_t>(value) :
-								  static_cast<::std::int_least64_t>(value);
+			exponent = negative ? -static_cast<::std::int_least64_t>(value) : static_cast<::std::int_least64_t>(value);
 			return {first, ::fast_io::parse_code::ok};
 		}
 	}
@@ -4401,7 +4429,7 @@ template <typename T, ::fast_io::manipulators::floating_rounding rounding =
 	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
 	{
 		if (!state.truncated_nonzero && ::fast_io::details::scan_decfloat_try_x87_cached<rounding>(
-				value, negative, state.significand, adjusted_exponent))
+											value, negative, state.significand, adjusted_exponent))
 		{
 			return ::fast_io::parse_code::ok;
 		}
@@ -4514,9 +4542,8 @@ scan_decfloat_assign_significand(T &value, bool negative, ::std::uint_least64_t 
 			return ::fast_io::details::scan_decfloat_assign_adjusted(value, negative, significand, adjusted);
 		}
 	}
-	::fast_io::details::scan_decfloat_significand_state<T> state;
-	::fast_io::details::scan_decfloat_state_from_u64(state, significand);
-	return ::fast_io::details::scan_decfloat_assign_big<T, rounding>(value, negative, state, adjusted_exponent);
+	return ::fast_io::details::scan_decfloat_assign_wide_short_exact<T, rounding>(
+		value, negative, significand, adjusted_exponent);
 }
 
 /**
@@ -4545,9 +4572,9 @@ template <typename T, ::fast_io::manipulators::floating_rounding rounding,
 	auto const known{state.exact_stored_digits};
 	auto const retained{static_cast<::std::size_t>(keep < known ? keep : known)};
 	auto decimal_exponent{scan_decfloat_saturating_add(exponent,
-		-static_cast<::std::int_least64_t>(state.fractional_digits))};
+													   -static_cast<::std::int_least64_t>(state.fractional_digits))};
 	decimal_exponent = scan_decfloat_saturating_add(decimal_exponent,
-		static_cast<::std::int_least64_t>(state.significant_digits - retained));
+													static_cast<::std::int_least64_t>(state.significant_digits - retained));
 	bool increment{};
 	bool interior{};
 	if (keep < known)
@@ -4601,7 +4628,7 @@ template <typename T, ::fast_io::manipulators::floating_rounding rounding,
 		if (!pos)
 		{
 			auto const next_exponent{scan_decfloat_saturating_add(decimal_exponent,
-				static_cast<::std::int_least64_t>(retained))};
+																  static_cast<::std::int_least64_t>(retained))};
 			return scan_decfloat_assign_significand<T, binary_rounding>(
 				value, negative, 1u, next_exponent);
 		}
@@ -4714,7 +4741,7 @@ scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_precision_
 			if (target_exponent <= adjusted_exponent)
 			{
 				auto const extra{static_cast<::std::uint_least64_t>(adjusted_exponent) -
-					static_cast<::std::uint_least64_t>(target_exponent)};
+								 static_cast<::std::uint_least64_t>(target_exponent)};
 				if (state.significant_digits - state.stored_digits <= extra)
 				{
 					return ::fast_io::details::scan_decfloat_assign<T, binary_rounding>(value, negative, state, exponent);
@@ -4785,16 +4812,31 @@ FAST_IO_GNU_ALWAYS_INLINE inline void scan_decfloat_assign_short_fraction(
 	constexpr unsigned bias{(1u << (trait::ebits - 1u)) - 1u};
 	constexpr output_word sign_bit{output_word{1u} << (trait::mbits + trait::ebits)};
 	auto const sign{negative ? sign_bit : output_word{}};
-	if (!fractional && magnitude <= (word{1u} << (mantissa + 1u)))
-	{
-		auto const exact{static_cast<T>(static_cast<::std::int_least32_t>(magnitude))};
-		value = negative ? -exact : exact;
-		return;
-	}
 	if (!magnitude)
 	{
 		value = ::fast_io::bit_cast<T>(sign);
 		return;
+	}
+	if (!fractional && magnitude <= (word{1u} << (mantissa + 1u)))
+	{
+		if constexpr (sizeof(T) < sizeof(float))
+		{
+			unsigned const bw{31u - static_cast<unsigned>(
+										::std::countl_zero(static_cast<::std::uint_least32_t>(magnitude)))};
+			output_word const exp_bits{static_cast<output_word>(bias + bw) << mantissa};
+			output_word const frac_bits{
+				(bw <= mantissa)
+					? static_cast<output_word>((magnitude << (mantissa - bw)) & ((word{1u} << mantissa) - 1u))
+					: output_word{}};
+			value = ::fast_io::bit_cast<T>(static_cast<output_word>(sign | exp_bits | frac_bits));
+			return;
+		}
+		else
+		{
+			auto const exact{static_cast<T>(static_cast<::std::int_least32_t>(magnitude))};
+			value = negative ? -exact : exact;
+			return;
+		}
 	}
 	struct reciprocal
 	{
@@ -4844,6 +4886,26 @@ scan_decfloat_assign_short(T &value, bool negative, ::std::uint_least64_t signif
 	using no_cvref_t = ::std::remove_cvref_t<T>;
 	auto adjusted_exponent{::fast_io::details::scan_decfloat_saturating_add(
 		exponent, -static_cast<::std::int_least64_t>(fractional_digits))};
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
+				  ::fast_io::details::scan_decfloat_compute_supported<no_cvref_t>)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			::fast_io::details::scan_decfloat_adjusted_mantissa adjusted;
+			if (::fast_io::details::scan_decfloat_compute_adjusted<no_cvref_t, rounding>(
+					adjusted_exponent, significand, negative, adjusted)) [[likely]]
+			{
+				return ::fast_io::details::scan_decfloat_assign_adjusted(value, negative, significand, adjusted);
+			}
+			if (::fast_io::details::scan_decfloat_try_exact_dyadic(
+					value, negative, significand, adjusted_exponent))
+			{
+				return ::fast_io::parse_code::ok;
+			}
+			return ::fast_io::details::scan_decfloat_assign_wide_short_exact<T, rounding>(
+				value, negative, significand, adjusted_exponent);
+		}
+	}
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
 	{
 		if (::std::is_constant_evaluated() &&
@@ -4890,9 +4952,8 @@ scan_decfloat_assign_short(T &value, bool negative, ::std::uint_least64_t signif
 			return ::fast_io::details::scan_decfloat_assign_adjusted(value, negative, significand, adjusted);
 		}
 	}
-	::fast_io::details::scan_decfloat_significand_state<T> state;
-	::fast_io::details::scan_decfloat_state_from_u64(state, significand);
-	return ::fast_io::details::scan_decfloat_assign_big<T, rounding>(value, negative, state, adjusted_exponent);
+	return ::fast_io::details::scan_decfloat_assign_wide_short_exact<T, rounding>(
+		value, negative, significand, adjusted_exponent);
 }
 
 template <typename T>
@@ -5417,7 +5478,7 @@ scan_decfloat_try_short_ascii(Char const *first, Char const *end, bool negative,
 	auto stop{static_cast<unsigned>(::std::countr_zero(invalid)) / 8u};
 	unsigned places{};
 	unsigned digits{stop};
-	constexpr auto dot{::fast_io::char_literal_v<flags.comma ? u8',' : u8'.', Char>};
+	constexpr auto dot{::fast_io::char_literal_v < flags.comma ? u8',' : u8'.', Char > };
 	if (stop != n && first[stop] == dot)
 	{
 		auto const pivot{stop * 8u};
@@ -5450,16 +5511,950 @@ scan_decfloat_try_short_ascii(Char const *first, Char const *end, bool negative,
 	auto const shift{(8u - digits) * 8u};
 	auto const decimal{((bytes << shift) & UINT64_C(0x0f0f0f0f0f0f0f0f)) + zeroes};
 	auto const coefficient{::fast_io::details::scan_decfloat_ascii8_parse(decimal)};
-	if (coefficient && (exponent || 4u < places))
+	if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
 	{
-		auto const code{::fast_io::details::scan_decfloat_assign_short(
+		return {};
+	}
+	if (coefficient &&
+		(exponent || 4u < places ||
+		 flags.rounding != ::fast_io::manipulators::floating_rounding::nearest_to_even ||
+		 !(::std::same_as<::std::remove_cvref_t<T>, float> || ::std::same_as<::std::remove_cvref_t<T>, double>)))
+	{
+		auto const code{::fast_io::details::scan_decfloat_assign_short<T, flags.rounding>(
 			value, negative, coefficient, places, exponent)};
 		return {cursor, code, true};
 	}
-	::fast_io::details::scan_decfloat_assign_short_fraction(value, coefficient, negative, places <= 4u ? places : 0u);
-	return {cursor, ::fast_io::parse_code::ok, true};
+	if constexpr (::std::same_as<::std::remove_cvref_t<T>, float> || ::std::same_as<::std::remove_cvref_t<T>, double>)
+	{
+		::fast_io::details::scan_decfloat_assign_short_fraction(value, coefficient, negative, places <= 4u ? places : 0u);
+		return {cursor, ::fast_io::parse_code::ok, true};
+	}
+	else
+	{
+		value = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+		return {cursor, ::fast_io::parse_code::ok, true};
+	}
 }
 
+#endif
+
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__INTEL_COMPILER) &&                        \
+	defined(__x86_64__) && defined(__LP64__) && defined(__SSE4_1__) && !defined(__OPTIMIZE_SIZE__) && \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
+struct alignas(16) scan_decfloat_drop_dot_shuf_table_t
+{
+	signed char rows[16][16];
+};
+
+inline consteval scan_decfloat_drop_dot_shuf_table_t make_scan_decfloat_drop_dot_shuf_table() noexcept
+{
+	scan_decfloat_drop_dot_shuf_table_t table{};
+	for (unsigned stop{}; stop != 16u; ++stop)
+	{
+		for (unsigned lane{}; lane != 15u; ++lane)
+		{
+			table.rows[stop][lane] = static_cast<signed char>(lane < stop ? lane : (lane + 1u));
+		}
+		table.rows[stop][15] = -1;
+	}
+	return table;
+}
+
+inline constexpr scan_decfloat_drop_dot_shuf_table_t scan_decfloat_drop_dot_shuf_table{
+	make_scan_decfloat_drop_dot_shuf_table()};
+
+struct alignas(16) scan_decfloat_tail8_shuf_table_t
+{
+	signed char rows[8][16];
+};
+
+inline consteval scan_decfloat_tail8_shuf_table_t make_scan_decfloat_tail8_shuf_table() noexcept
+{
+	scan_decfloat_tail8_shuf_table_t table{};
+	for (unsigned avail{8u}; avail != 16u; ++avail)
+	{
+		unsigned const idx{avail - 8u};
+		for (unsigned lane{}; lane != 16u; ++lane)
+		{
+			if (lane >= 8u && lane < avail)
+			{
+				table.rows[idx][lane] = static_cast<signed char>(lane - idx);
+			}
+			else
+			{
+				table.rows[idx][lane] = -1;
+			}
+		}
+	}
+	return table;
+}
+
+inline constexpr scan_decfloat_tail8_shuf_table_t scan_decfloat_tail8_shuf_table{
+	make_scan_decfloat_tail8_shuf_table()};
+
+inline constexpr signed char scan_decfloat_align_right_shuf_table[32]{
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+#endif
+
+/**
+ * Theorem SIMD-Atof-19 (Zero-STLF 8..19-Digit SIMD & Dual-SWAR Decimal Lexer Across All 10 Rounding Modes):
+ * 1. Register-only 8..15-byte terminal load: When `allow_eof && 8 <= avail < 16`, both `[first, first+8)`
+ *    and `[end-8, end)` lie entirely inside `[first, end)`. Zero-extending each 8-byte load into XMM
+ *    registers and shuffling the second load into lanes `[8..avail-1]` (with `0x00` in `[0..7]` and
+ *    `[avail..15]`) forms the exact 16-byte vector `chunk = v_lo | pshufb(v_hi, tail_mask[avail-8])`
+ *    in 3 cycles without stack stores or Store-To-Load Forwarding (STLF) stalls, while `0x00` at lane
+ *    `avail` acts as a non-digit sentinel (`stop <= avail`).
+ * 2. Full 16..19-digit IEEE binary64 coverage: When the initial 16-byte block contains 15 digits + 1
+ *    radix point (`mask2 == 0`) or 16 integer digits (`non_digit_mask == 0`), reducing those 15 or 16
+ *    digits via `pmaddubsw`/`pmaddwd` and peeling up to `19 - digits` additional ASCII digits preserves
+ *    `coeff < 10^19 < 2^64` without overflow, capturing 100% of 16- and 17-digit binary64 shortest tokens.
+ * 3. Ten-mode exactness: `scan_decfloat_assign_short<T, flags.rounding>` evaluates the exact 128-bit
+ *    Dragonbox interval across all ten explicit rounding modes, while the BMI2 64-bit reciprocal shortcut
+ *    is restricted to `nearest_to_even` on `float`/`double` within its proved `[0, 4]` fractional-place domain.
+ */
+#if !defined(__OPTIMIZE_SIZE__)
+template <bool allow_eof, ::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
+FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline scan_decfloat_fast_result<Char>
+scan_decfloat_try_delimited_simd_swar(Char const *first, Char const *end, bool negative, T &value) noexcept
+{
+	constexpr auto dot{::fast_io::char_literal_v < flags.comma ? u8',' : u8'.', Char > };
+	auto const avail{static_cast<::std::size_t>(end - first)};
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__INTEL_COMPILER) &&                        \
+	defined(__x86_64__) && defined(__LP64__) && defined(__SSE4_1__) && !defined(__OPTIMIZE_SIZE__) && \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
+	if (avail >= 16u || (allow_eof && avail >= 8u)) [[likely]]
+	{
+		using namespace ::fast_io::intrinsics;
+		using v2du [[gnu::vector_size(16)]] = unsigned long long;
+		x86_64_v16qu chunk;
+		if (avail >= 16u) [[likely]]
+		{
+			__builtin_memcpy(__builtin_addressof(chunk), first, 16u);
+		}
+		else
+		{
+			unsigned long long lo64, hi64;
+			__builtin_memcpy(__builtin_addressof(lo64), first, 8u);
+			__builtin_memcpy(__builtin_addressof(hi64), end - 8u, 8u);
+			x86_64_v16qu const v_lo{(x86_64_v16qu)v2du{lo64, 0ULL}};
+			x86_64_v16qu const v_hi{(x86_64_v16qu)v2du{hi64, 0ULL}};
+			x86_64_v16qi tail_mask;
+			__builtin_memcpy(__builtin_addressof(tail_mask), scan_decfloat_tail8_shuf_table.rows[avail - 8u], 16u);
+			chunk = v_lo | (x86_64_v16qu)__builtin_ia32_pshufb128((x86_64_v16qi)v_hi, tail_mask);
+		}
+		x86_64_v16qs const schunk{(x86_64_v16qs)chunk};
+		x86_64_v16qs const is_digit{
+			(schunk > x86_64_v16qs{0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f,
+								   0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f}) &
+			(x86_64_v16qs{0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a,
+						  0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a} > schunk)};
+		unsigned const non_digit_mask{
+			static_cast<unsigned>(__builtin_ia32_pmovmskb128((x86_64_v16qi)is_digit)) ^ 0xffffu};
+		x86_64_v16qu v1{
+			chunk - x86_64_v16qu{0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
+								 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30}};
+		if (non_digit_mask != 0u) [[likely]]
+		{
+			unsigned stop{static_cast<unsigned>(::std::countr_zero(non_digit_mask))};
+			unsigned digits{stop};
+			unsigned places{};
+			bool need_frac_tail{};
+			bool lex_ok{true};
+			if (stop < avail && first[stop] == dot)
+			{
+				unsigned const mask2{non_digit_mask & (non_digit_mask - 1u)};
+				unsigned next{16u};
+				if (mask2 != 0u) [[likely]]
+				{
+					next = static_cast<unsigned>(::std::countr_zero(mask2));
+				}
+				else
+				{
+					need_frac_tail = (avail > 16u);
+					if (!allow_eof && avail == 16u)
+					{
+						lex_ok = false;
+					}
+				}
+				if (lex_ok) [[likely]]
+				{
+					x86_64_v16qi drop_mask;
+					__builtin_memcpy(__builtin_addressof(drop_mask), scan_decfloat_drop_dot_shuf_table.rows[stop], 16u);
+					v1 = (x86_64_v16qu)__builtin_ia32_pshufb128((x86_64_v16qi)v1, drop_mask);
+					places = next - stop - 1u;
+					digits = next - 1u;
+					stop = next;
+				}
+			}
+			else if (stop == 0u) [[unlikely]]
+			{
+				lex_ok = false;
+			}
+			if (lex_ok && digits != 0u) [[likely]]
+			{
+				x86_64_v16qi align_mask;
+				__builtin_memcpy(__builtin_addressof(align_mask), scan_decfloat_align_right_shuf_table + digits, 16u);
+				x86_64_v16qu const aligned{(x86_64_v16qu)__builtin_ia32_pshufb128((x86_64_v16qi)v1, align_mask)};
+				auto const s1{__builtin_ia32_pmaddubsw128(
+					(x86_64_v16qi)aligned,
+					x86_64_v16qi{10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1})};
+				auto const s2{__builtin_ia32_pmaddwd128(
+					(x86_64_v8hi)s1, x86_64_v8hi{100, 1, 100, 1, 100, 1, 100, 1})};
+				auto const s3{__builtin_ia32_packusdw128((x86_64_v4si)s2, (x86_64_v4si)s2)};
+				auto const s4{__builtin_ia32_pmaddwd128(
+					(x86_64_v8hi)s3, x86_64_v8hi{10000, 1, 10000, 1, 0, 0, 0, 0})};
+				::std::uint_least64_t pair;
+				__builtin_memcpy(__builtin_addressof(pair), __builtin_addressof(s4), 8u);
+				auto const *cursor{first + stop};
+				::std::uint_least64_t coeff{
+					static_cast<::std::uint_least64_t>(static_cast<::std::uint_least32_t>(pair)) * UINT64_C(100000000) +
+					static_cast<::std::uint_least32_t>(pair >> 32u)};
+				if (need_frac_tail)
+				{
+					for (; digits < 19u && cursor != end; ++cursor)
+					{
+						unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0'};
+						if (d > 9u)
+						{
+							break;
+						}
+						coeff = coeff * 10u + d;
+						++places;
+						++digits;
+					}
+					if ((!allow_eof && cursor == end) ||
+						(cursor != end && (static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0' <= 9u)))
+					{
+						return {};
+					}
+				}
+				::std::int_least64_t exponent{};
+				if constexpr (flags.floating != ::fast_io::manipulators::floating_format::fixed)
+				{
+					if (cursor != end && ::fast_io::details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*cursor))
+					{
+						auto const exp_res{::fast_io::details::scan_decfloat_exponent(cursor + 1u, end, exponent)};
+						if (exp_res.code != ::fast_io::parse_code::ok || (!allow_eof && exp_res.iter == end))
+						{
+							return {};
+						}
+						cursor = exp_res.iter;
+					}
+					else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+					{
+						return {};
+					}
+				}
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+				if constexpr (flags.rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
+							  (::std::same_as<::std::remove_cvref_t<T>, float> ||
+							   ::std::same_as<::std::remove_cvref_t<T>, double>))
+				{
+					if (!need_frac_tail && exponent == 0 && places <= 4u && (places == 0u ? digits <= 8u : digits <= 7u))
+					{
+						::fast_io::details::scan_decfloat_assign_short_fraction(
+							value, static_cast<::std::uint_least32_t>(pair >> 32u), negative, places);
+						return {cursor, ::fast_io::parse_code::ok, true};
+					}
+				}
+#endif
+				if (coeff == 0u) [[unlikely]]
+				{
+					value = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+					return {cursor, ::fast_io::parse_code::ok, true};
+				}
+				auto const code{::fast_io::details::scan_decfloat_assign_short<T, flags.rounding>(
+					value, negative, coeff, places, exponent)};
+				return {cursor, code, true};
+			}
+		}
+		else if (allow_eof || avail > 16u)
+		{
+			auto const s1{__builtin_ia32_pmaddubsw128(
+				(x86_64_v16qi)v1,
+				x86_64_v16qi{10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1})};
+			auto const s2{__builtin_ia32_pmaddwd128(
+				(x86_64_v8hi)s1, x86_64_v8hi{100, 1, 100, 1, 100, 1, 100, 1})};
+			auto const s3{__builtin_ia32_packusdw128((x86_64_v4si)s2, (x86_64_v4si)s2)};
+			auto const s4{__builtin_ia32_pmaddwd128(
+				(x86_64_v8hi)s3, x86_64_v8hi{10000, 1, 10000, 1, 0, 0, 0, 0})};
+			::std::uint_least64_t pair;
+			__builtin_memcpy(__builtin_addressof(pair), __builtin_addressof(s4), 8u);
+			::std::uint_least64_t coeff{
+				static_cast<::std::uint_least64_t>(static_cast<::std::uint_least32_t>(pair)) * UINT64_C(100000000) +
+				static_cast<::std::uint_least32_t>(pair >> 32u)};
+			unsigned digits{16u};
+			unsigned places{};
+			auto const *cursor{first + 16u};
+			for (; digits < 19u && cursor != end; ++cursor)
+			{
+				unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0'};
+				if (d > 9u)
+				{
+					break;
+				}
+				coeff = coeff * 10u + d;
+				++digits;
+			}
+			if (cursor != end && (static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0' <= 9u))
+			{
+				return {};
+			}
+			if (cursor != end && *cursor == dot)
+			{
+				++cursor;
+				for (; digits < 19u && cursor != end; ++cursor)
+				{
+					unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0'};
+					if (d > 9u)
+					{
+						break;
+					}
+					coeff = coeff * 10u + d;
+					++places;
+					++digits;
+				}
+				if (cursor != end && (static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0' <= 9u))
+				{
+					return {};
+				}
+			}
+			if (!allow_eof && cursor == end)
+			{
+				return {};
+			}
+			::std::int_least64_t exponent{};
+			if constexpr (flags.floating != ::fast_io::manipulators::floating_format::fixed)
+			{
+				if (cursor != end && ::fast_io::details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*cursor))
+				{
+					auto const exp_res{::fast_io::details::scan_decfloat_exponent(cursor + 1u, end, exponent)};
+					if (exp_res.code != ::fast_io::parse_code::ok || (!allow_eof && exp_res.iter == end))
+					{
+						return {};
+					}
+					cursor = exp_res.iter;
+				}
+				else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+				{
+					return {};
+				}
+			}
+			if (coeff == 0u) [[unlikely]]
+			{
+				value = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+				return {cursor, ::fast_io::parse_code::ok, true};
+			}
+			auto const code{::fast_io::details::scan_decfloat_assign_short<T, flags.rounding>(
+				value, negative, coeff, places, exponent)};
+			return {cursor, code, true};
+		}
+		return {};
+	}
+#endif
+	if constexpr (sizeof(::std::size_t) >= 8u &&
+				  (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big))
+	{
+		if (avail >= 8u)
+		{
+			using word = ::std::uint_least64_t;
+			word bytes;
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(bytes), first, 8u);
+			if constexpr (::std::endian::native != ::std::endian::little)
+			{
+				bytes = ::fast_io::little_endian(bytes);
+			}
+			auto invalid{::fast_io::details::scan_decfloat_ascii8_non_digit_mask(bytes)};
+			if (invalid != 0u)
+			{
+				auto stop{static_cast<unsigned>(::std::countr_zero(invalid)) / 8u};
+				unsigned places{};
+				unsigned digits{stop};
+				bool need_frac_tail{};
+				bool lex_ok{true};
+				if (first[stop] == dot)
+				{
+					auto const pivot{stop * 8u};
+					invalid &= ~(word{0x80u} << pivot);
+					unsigned next{8u};
+					if (invalid != 0u) [[likely]]
+					{
+						next = static_cast<unsigned>(::std::countr_zero(invalid)) / 8u;
+					}
+					else
+					{
+						need_frac_tail = (avail > 8u);
+						if (!allow_eof && avail == 8u)
+						{
+							lex_ok = false;
+						}
+					}
+					if (lex_ok)
+					{
+						auto const prefix{(word{1u} << pivot) - 1u};
+						bytes = (bytes & prefix) | ((bytes >> 8u) & ~prefix);
+						places = next - stop - 1u;
+						stop = next;
+						digits = next - 1u;
+					}
+				}
+				else if (stop == 0u)
+				{
+					lex_ok = false;
+				}
+				if (lex_ok && digits != 0u)
+				{
+					auto const shift{(8u - digits) * 8u};
+					auto const decimal{
+						((bytes << shift) & UINT64_C(0x0f0f0f0f0f0f0f0f)) + UINT64_C(0x3030303030303030)};
+					::std::uint_least64_t coefficient{::fast_io::details::scan_decfloat_ascii8_parse(decimal)};
+					auto const *cursor{first + stop};
+					if (need_frac_tail)
+					{
+						if (avail >= 16u && digits + 8u <= 19u)
+						{
+							word bytes2;
+							::fast_io::freestanding::my_memcpy(__builtin_addressof(bytes2), cursor, 8u);
+							if constexpr (::std::endian::native != ::std::endian::little)
+							{
+								bytes2 = ::fast_io::little_endian(bytes2);
+							}
+							if (::fast_io::details::scan_decfloat_ascii8_is_digits(bytes2))
+							{
+								coefficient = coefficient * UINT64_C(100000000) +
+											  ::fast_io::details::scan_decfloat_ascii8_parse(bytes2);
+								digits += 8u;
+								places += 8u;
+								cursor += 8u;
+							}
+						}
+						for (; digits < 19u && cursor != end; ++cursor)
+						{
+							unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0'};
+							if (d > 9u)
+							{
+								break;
+							}
+							coefficient = coefficient * 10u + d;
+							++places;
+							++digits;
+						}
+						if ((!allow_eof && cursor == end) ||
+							(cursor != end && (static_cast<unsigned>(static_cast<unsigned char>(*cursor)) - u8'0' <= 9u)))
+						{
+							return {};
+						}
+					}
+					::std::int_least64_t exponent{};
+					if constexpr (flags.floating != ::fast_io::manipulators::floating_format::fixed)
+					{
+						if (cursor != end && ::fast_io::details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*cursor))
+						{
+							auto const exp_res{::fast_io::details::scan_decfloat_exponent(cursor + 1u, end, exponent)};
+							if (exp_res.code != ::fast_io::parse_code::ok || (!allow_eof && exp_res.iter == end))
+							{
+								return {};
+							}
+							cursor = exp_res.iter;
+						}
+						else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+						{
+							return {};
+						}
+					}
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+					if constexpr (flags.rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
+								  (::std::same_as<::std::remove_cvref_t<T>, float> ||
+								   ::std::same_as<::std::remove_cvref_t<T>, double>))
+					{
+						if (!need_frac_tail && exponent == 0 && places <= 4u && (places == 0u ? digits <= 8u : digits <= 7u))
+						{
+							::fast_io::details::scan_decfloat_assign_short_fraction(
+								value, static_cast<::std::uint_least32_t>(coefficient), negative, places);
+							return {cursor, ::fast_io::parse_code::ok, true};
+						}
+					}
+#endif
+					if (coefficient == 0u) [[unlikely]]
+					{
+						value = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+						return {cursor, ::fast_io::parse_code::ok, true};
+					}
+					auto const code{::fast_io::details::scan_decfloat_assign_short<T, flags.rounding>(
+						value, negative, coefficient, places, exponent)};
+					return {cursor, code, true};
+				}
+			}
+		}
+	}
+	return {};
+}
+
+#if defined(__SIZEOF_INT128__)
+/**
+ * Theorem Wide-DA-Atof (Dual 384-bit Fixed-Point Interval Scaling for binary80 & binary128 Input):
+ * Let a finite decimal input with at most 38 significant digits satisfy 0 < M < 10^38 < 2^127
+ * and V = M * 10^e10. Left-normalizing M_hat = M << z in [2^127, 2^128) and multiplying by the
+ * 249-bit `wide_ryu` cached power C in [2^248, 2^249] yields a 384-bit product P = M_hat * C in
+ * [2^375, 2^377) whose error relative to the exact scaled product P_exact satisfies
+ *     |P_exact - P| = M_hat * |5^(+-q) * 2^s - C| < 2^128.
+ * Shifting the top two 128-bit limbs (p2, p1) left by lz = clz128(p2) in {7, 8} forms the
+ * MSB-normalized 256-bit pair U = (u_hi << 128) | u_lo in [2^255, 2^256) with total error
+ * |U_exact - U| < 1 + 2^lz <= 257 in `u_lo` (i.e. > 132 bits below binary128's half-ulp bit 142
+ * and > 181 bits below binary80's half-ulp bit 191). Declining the <= 2^-132 / <= 2^-62
+ * boundary window around half-ulp integers guarantees that every accepted normal conversion is
+ * provably identical to arbitrary-precision rational rounding across all ten rounding modes,
+ * while exact dyadics (-55 <= e10 <= 55 with 5^|e10| factoring into u128) resolve ties in O(1).
+ */
+template <typename T, ::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] inline bool scan_decfloat_assign_exact_dyadic_u128(
+	T &value, bool negative, __uint128_t mant, ::std::int_least32_t e2, ::fast_io::parse_code &code) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr unsigned p{static_cast<unsigned>(trait::mbits + 1u)};
+	constexpr unsigned r{128u - p};
+	auto const hi{static_cast<::std::uint_least64_t>(mant >> 64u)};
+	auto const lo{static_cast<::std::uint_least64_t>(mant)};
+	unsigned const z{hi ? static_cast<unsigned>(::std::countl_zero(hi))
+						: (64u + static_cast<unsigned>(::std::countl_zero(lo)))};
+	__uint128_t const u_hi{mant << z};
+	::std::int_least32_t E2{e2 + 127 - static_cast<::std::int_least32_t>(z)};
+	if (E2 < -16382)
+	{
+		return false;
+	}
+	if (E2 > 16383)
+	{
+		code = ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+		return true;
+	}
+	__uint128_t quot{u_hi >> r};
+	bool const guard{((u_hi >> (r - 1u)) & 1u) != 0u};
+	bool const sticky{(u_hi & ((__uint128_t{1u} << (r - 1u)) - 1u)) != 0u};
+	bool inc{};
+	if constexpr (::fast_io::details::scan_decfloat_nearest_rounding<rounding>)
+	{
+		inc = guard && (sticky || ::fast_io::details::floating_rounding_nearest_tie_round_up<rounding>(
+									  negative, static_cast<::std::uint_least64_t>(quot) << 1u));
+	}
+	else
+	{
+		inc = (guard || sticky) && ::fast_io::details::scan_decfloat_directed_round_up<rounding>(negative);
+	}
+	if (inc)
+	{
+		++quot;
+		if (quot == (__uint128_t{1u} << p))
+		{
+			quot >>= 1u;
+			++E2;
+			if (E2 > 16383)
+			{
+				code = ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+				return true;
+			}
+		}
+	}
+	auto const biased{static_cast<::std::uint_least32_t>(E2 + 16383)};
+	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+	{
+		::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(quot), biased, negative);
+	}
+	else
+	{
+		auto bits{static_cast<mantissa_type>(
+			(quot & ((__uint128_t{1u} << trait::mbits) - 1u)) |
+			(static_cast<__uint128_t>(biased) << trait::mbits))};
+		if (negative)
+		{
+			bits |= static_cast<mantissa_type>(__uint128_t{1u} << (trait::mbits + trait::ebits));
+		}
+		::fast_io::details::fp_assign_bits(value, bits);
+	}
+	code = ::fast_io::parse_code::ok;
+	return true;
+}
+
+template <typename T, ::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] inline bool scan_decfloat_try_wide_cached(
+	T &value, bool negative, __uint128_t coeff, ::std::int_least64_t e10, ::fast_io::parse_code &code) noexcept
+{
+	using no_cvref_t = ::std::remove_cvref_t<T>;
+	using trait = ::fast_io::details::iec559_traits<no_cvref_t>;
+	using mantissa_type = typename trait::mantissa_type;
+	if (e10 > 4934)
+	{
+		code = ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+		return true;
+	}
+	if (e10 < -5024)
+	{
+		if constexpr (!::fast_io::details::scan_decfloat_nearest_rounding<rounding>)
+		{
+			if (::fast_io::details::scan_decfloat_directed_round_up<rounding>(negative))
+			{
+				::fast_io::details::scan_decfloat_assign_min_subnormal(value, negative);
+				code = ::fast_io::parse_code::overflow;
+				return true;
+			}
+		}
+		value = negative ? -static_cast<no_cvref_t>(0.0) : static_cast<no_cvref_t>(0.0);
+		code = ::fast_io::parse_code::overflow;
+		return true;
+	}
+
+	auto const m_hi{static_cast<::std::uint_least64_t>(coeff >> 64u)};
+	auto const m_lo{static_cast<::std::uint_least64_t>(coeff)};
+	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+	{
+		if (m_hi == 0u && ::fast_io::details::scan_decfloat_try_x87_cached<rounding>(value, negative, m_lo, e10))
+		{
+			code = ::fast_io::parse_code::ok;
+			return true;
+		}
+	}
+
+	unsigned const z{m_hi ? static_cast<unsigned>(::std::countl_zero(m_hi))
+						  : (64u + static_cast<unsigned>(::std::countl_zero(m_lo)))};
+	if (e10 == 0)
+	{
+		return ::fast_io::details::scan_decfloat_assign_exact_dyadic_u128<T, rounding>(
+			value, negative, coeff, 0, code);
+	}
+	if (0 < e10 && e10 <= 55)
+	{
+		auto const q{static_cast<::std::uint_least32_t>(e10)};
+		if ((128u - z) + ::fast_io::details::wide_ryu::pow5bits(q) <= 128u)
+		{
+			auto const *const p5w{::fast_io::details::wide_ryu::generic_pow5_table[q]};
+			__uint128_t const p5{(static_cast<__uint128_t>(p5w[1]) << 64u) | p5w[0]};
+			return ::fast_io::details::scan_decfloat_assign_exact_dyadic_u128<T, rounding>(
+				value, negative, coeff * p5, static_cast<::std::int_least32_t>(q), code);
+		}
+	}
+	else if (-55 <= e10 && e10 < 0)
+	{
+		constexpr __uint128_t inv5_128{
+			(static_cast<__uint128_t>(0xccccccccccccccccULL) << 64u) | 0xcccccccccccccccdULL};
+		constexpr __uint128_t max_q5_128{(~__uint128_t{0u}) / 5u};
+		__uint128_t const first_q{coeff * inv5_128};
+		if (first_q <= max_q5_128)
+		{
+			auto const q{static_cast<::std::uint_least32_t>(-e10)};
+			__uint128_t reduced{first_q};
+			bool exact{true};
+			for (::std::uint_least32_t step{1u}; step != q; ++step)
+			{
+				__uint128_t const next_q{reduced * inv5_128};
+				if (next_q > max_q5_128)
+				{
+					exact = false;
+					break;
+				}
+				reduced = next_q;
+			}
+			if (exact)
+			{
+				return ::fast_io::details::scan_decfloat_assign_exact_dyadic_u128<T, rounding>(
+					value, negative, reduced, -static_cast<::std::int_least32_t>(q), code);
+			}
+		}
+	}
+
+	::std::uint_least64_t power[4];
+	::std::int_least32_t scale2{};
+	if (e10 > 0)
+	{
+		auto const q{static_cast<::std::uint_least32_t>(e10)};
+		if (q >= 89u * 56u)
+		{
+			return false;
+		}
+		::fast_io::details::wide_ryu::generic_computePow5(q, power);
+		scale2 = static_cast<::std::int_least32_t>(q) - static_cast<::std::int_least32_t>(z) +
+				 static_cast<::std::int_least32_t>(::fast_io::details::wide_ryu::pow5bits(q)) - 249;
+	}
+	else
+	{
+		auto const q{static_cast<::std::uint_least32_t>(-e10)};
+		if (q > 88u * 56u)
+		{
+			return false;
+		}
+		::fast_io::details::wide_ryu::generic_computeInvPow5(q, power);
+		scale2 = -static_cast<::std::int_least32_t>(q) - static_cast<::std::int_least32_t>(z) - 248 -
+				 static_cast<::std::int_least32_t>(::fast_io::details::wide_ryu::pow5bits(q));
+	}
+
+	__uint128_t const m_hat{coeff << z};
+	auto const a0{static_cast<::std::uint_least64_t>(m_hat)};
+	auto const a1{static_cast<::std::uint_least64_t>(m_hat >> 64u)};
+	__uint128_t p0{};
+	__uint128_t p1{};
+	__uint128_t p2{};
+	if (a0 == 0u)
+	{
+		auto const b10{static_cast<__uint128_t>(a1) * power[0]};
+		auto const b11{static_cast<__uint128_t>(a1) * power[1] + (b10 >> 64u)};
+		auto const b12{static_cast<__uint128_t>(a1) * power[2] + (b11 >> 64u)};
+		auto const b13{static_cast<__uint128_t>(a1) * power[3] + (b12 >> 64u)};
+		p0 = b10 << 64u;
+		p1 = (b12 << 64u) | static_cast<::std::uint_least64_t>(b11);
+		p2 = b13;
+	}
+	else
+	{
+		auto const b00{static_cast<__uint128_t>(a0) * power[0]};
+		auto const b01{static_cast<__uint128_t>(a0) * power[1]};
+		auto const b02{static_cast<__uint128_t>(a0) * power[2]};
+		auto const b03{static_cast<__uint128_t>(a0) * power[3]};
+		auto const b10{static_cast<__uint128_t>(a1) * power[0]};
+		auto const b11{static_cast<__uint128_t>(a1) * power[1]};
+		auto const b12{static_cast<__uint128_t>(a1) * power[2]};
+		auto const b13{static_cast<__uint128_t>(a1) * power[3]};
+		auto const s1{b01 + b10};
+		auto const c1{static_cast<__uint128_t>(s1 < b01)};
+		auto const s2{b02 + b11};
+		auto const c2{static_cast<__uint128_t>(s2 < b02)};
+		auto const s3{b03 + b12};
+		auto const c3{static_cast<__uint128_t>(s3 < b03)};
+		p0 = b00 + (s1 << 64u);
+		auto const d0{static_cast<__uint128_t>(p0 < b00)};
+		auto const q1a{s2 + (s1 >> 64u)};
+		auto const d1a{static_cast<__uint128_t>(q1a < s2)};
+		auto const q1{q1a + (s3 << 64u)};
+		auto const d1b{static_cast<__uint128_t>(q1 < q1a)};
+		auto const p1a{q1 + (c1 << 64u)};
+		auto const d2a{static_cast<__uint128_t>(p1a < q1)};
+		p1 = p1a + d0;
+		auto const d2b{static_cast<__uint128_t>(p1 < p1a)};
+		p2 = b13 + (s3 >> 64u) + c2 + (c3 << 64u) + d1a + d1b + d2a + d2b;
+	}
+
+	unsigned const lz{static_cast<unsigned>(::std::countl_zero(static_cast<::std::uint_least64_t>(p2 >> 64u)))};
+	__uint128_t const u_hi{(p2 << lz) | (p1 >> (128u - lz))};
+	__uint128_t const u_lo{(p1 << lz) | (p0 >> (128u - lz))};
+	::std::int_least32_t E2{scale2 + 383 - static_cast<::std::int_least32_t>(lz)};
+	if (E2 > 16383)
+	{
+		if (E2 > 16384)
+		{
+			code = ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+			return true;
+		}
+		return false;
+	}
+	if (E2 < -16382)
+	{
+		return false;
+	}
+
+	constexpr unsigned p{static_cast<unsigned>(trait::mbits + 1u)};
+	constexpr unsigned r{128u - p};
+	constexpr __uint128_t rem_mask{(__uint128_t{1u} << (r - 1u)) - 1u};
+	__uint128_t const rem_hi{u_hi & rem_mask};
+	if ((rem_hi == 0u && u_lo <= 512u) || (rem_hi == rem_mask && u_lo >= ~__uint128_t{512u})) [[unlikely]]
+	{
+		return false;
+	}
+	__uint128_t quot{u_hi >> r};
+	bool const guard{((u_hi >> (r - 1u)) & 1u) != 0u};
+	bool const inc{::fast_io::details::scan_decfloat_nearest_rounding<rounding>
+					   ? guard
+					   : ::fast_io::details::scan_decfloat_directed_round_up<rounding>(negative)};
+	if (inc)
+	{
+		++quot;
+		if (quot == (__uint128_t{1u} << p))
+		{
+			quot >>= 1u;
+			++E2;
+			if (E2 > 16383)
+			{
+				code = ::fast_io::details::scan_decfloat_assign_overflow_value<rounding>(value, negative);
+				return true;
+			}
+		}
+	}
+	auto const biased{static_cast<::std::uint_least32_t>(E2 + 16383)};
+	if constexpr (::fast_io::details::fp_floating_point_is_float80<no_cvref_t>)
+	{
+		::fast_io::details::fp_assign_float80_bits(value, static_cast<::std::uint_least64_t>(quot), biased, negative);
+	}
+	else
+	{
+		auto bits{static_cast<mantissa_type>(
+			(quot & ((__uint128_t{1u} << trait::mbits) - 1u)) |
+			(static_cast<__uint128_t>(biased) << trait::mbits))};
+		if (negative)
+		{
+			bits |= static_cast<mantissa_type>(__uint128_t{1u} << (trait::mbits + trait::ebits));
+		}
+		::fast_io::details::fp_assign_bits(value, bits);
+	}
+	code = ::fast_io::parse_code::ok;
+	return true;
+}
+
+template <bool allow_eof, ::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
+[[nodiscard]] inline scan_decfloat_fast_result<Char>
+scan_decfloat_try_wide_short(Char const *first, Char const *end, bool negative, T &value) noexcept
+{
+	constexpr unsigned digit_limit{38u};
+	constexpr auto zero{::fast_io::char_literal_v<u8'0', Char>};
+	constexpr auto dot{::fast_io::char_literal_v < flags.comma ? u8',' : u8'.', Char > };
+	constexpr ::std::uint_least64_t ascii_zeroes{UINT64_C(0x3030303030303030)};
+	__uint128_t coeff{};
+	unsigned digit_count{};
+	::std::uint_least64_t places{};
+	bool has_digit{};
+
+	while (static_cast<::std::size_t>(end - first) >= 8u)
+	{
+		::std::uint_least64_t val;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(val), first, 8u);
+		if (val != ascii_zeroes)
+		{
+			break;
+		}
+		first += 8u;
+		has_digit = true;
+	}
+	for (; first != end && *first == zero; ++first)
+	{
+		has_digit = true;
+	}
+	while (digit_count + 8u <= digit_limit && static_cast<::std::size_t>(end - first) >= 8u)
+	{
+		::std::uint_least64_t val;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(val), first, 8u);
+		if constexpr (::std::endian::native != ::std::endian::little)
+		{
+			val = ::fast_io::little_endian(val);
+		}
+		if (!::fast_io::details::scan_decfloat_ascii8_is_digits(val))
+		{
+			break;
+		}
+		coeff = coeff * UINT64_C(100000000) + ::fast_io::details::scan_decfloat_ascii8_parse(val);
+		digit_count += 8u;
+		first += 8u;
+		has_digit = true;
+	}
+	for (; first != end; ++first)
+	{
+		unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*first)) - u8'0'};
+		if (d > 9u)
+		{
+			break;
+		}
+		if (digit_count == digit_limit)
+		{
+			return {first, ::fast_io::parse_code::partial, false};
+		}
+		coeff = coeff * 10u + d;
+		++digit_count;
+		has_digit = true;
+	}
+	if (first != end && *first == dot)
+	{
+		++first;
+		auto const *const frac_begin{first};
+		if (digit_count == 0u)
+		{
+			while (static_cast<::std::size_t>(end - first) >= 8u)
+			{
+				::std::uint_least64_t val;
+				::fast_io::freestanding::my_memcpy(__builtin_addressof(val), first, 8u);
+				if (val != ascii_zeroes)
+				{
+					break;
+				}
+				first += 8u;
+				has_digit = true;
+			}
+			for (; first != end && *first == zero; ++first)
+			{
+				has_digit = true;
+			}
+		}
+		while (digit_count + 8u <= digit_limit && static_cast<::std::size_t>(end - first) >= 8u)
+		{
+			::std::uint_least64_t val;
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(val), first, 8u);
+			if constexpr (::std::endian::native != ::std::endian::little)
+			{
+				val = ::fast_io::little_endian(val);
+			}
+			if (!::fast_io::details::scan_decfloat_ascii8_is_digits(val))
+			{
+				break;
+			}
+			coeff = coeff * UINT64_C(100000000) + ::fast_io::details::scan_decfloat_ascii8_parse(val);
+			digit_count += 8u;
+			first += 8u;
+			has_digit = true;
+		}
+		for (; first != end; ++first)
+		{
+			unsigned const d{static_cast<unsigned>(static_cast<unsigned char>(*first)) - u8'0'};
+			if (d > 9u)
+			{
+				break;
+			}
+			if (digit_count == digit_limit)
+			{
+				return {first, ::fast_io::parse_code::partial, false};
+			}
+			coeff = coeff * 10u + d;
+			++digit_count;
+			has_digit = true;
+		}
+		places = static_cast<::std::uint_least64_t>(first - frac_begin);
+	}
+	if (!has_digit)
+	{
+		return {};
+	}
+	::std::int_least64_t exponent{};
+	if constexpr (flags.floating != ::fast_io::manipulators::floating_format::fixed)
+	{
+		if (first != end && ::fast_io::details::scan_hexfloat_caseless_equal<u8'e', u8'E'>(*first))
+		{
+			auto const exp_res{::fast_io::details::scan_decfloat_exponent(first + 1u, end, exponent)};
+			if (exp_res.code != ::fast_io::parse_code::ok || (!allow_eof && exp_res.iter == end))
+			{
+				return {};
+			}
+			first = exp_res.iter;
+		}
+		else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+		{
+			return {};
+		}
+	}
+	if (!allow_eof && first == end)
+	{
+		return {};
+	}
+	if (coeff == 0u)
+	{
+		value = negative ? -static_cast<T>(0.0) : static_cast<T>(0.0);
+		return {first, ::fast_io::parse_code::ok, true};
+	}
+	auto const e10{::fast_io::details::scan_decfloat_saturating_add(
+		exponent, -static_cast<::std::int_least64_t>(places))};
+	::fast_io::parse_code code{};
+	if (::fast_io::details::scan_decfloat_try_wide_cached<T, flags.rounding>(value, negative, coeff, e10, code)) [[likely]]
+	{
+		return {first, code, true};
+	}
+	return {first, ::fast_io::parse_code::partial, false};
+}
+#endif
 #endif
 
 /** @brief Resolves a contiguous short decimal with the ordinary lexical fallback. */
@@ -5467,28 +6462,52 @@ template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typ
 FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr scan_decfloat_fast_result<Char>
 scan_decfloat_contiguous_short_dispatch(Char const *first, Char const *end, bool negative, T &value) noexcept
 {
-#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+#if !defined(__OPTIMIZE_SIZE__)
 	if constexpr (sizeof(Char) == 1u && ::fast_io::details::is_ascii<Char> &&
-		(::std::same_as<T, float> || ::std::same_as<T, double>) &&
-		flags.rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
-		flags.floating != ::fast_io::manipulators::floating_format::scientific)
+				  flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 	{
 		if (!::std::is_constant_evaluated())
 		{
-			auto const size{static_cast<::std::size_t>(end - first)};
-			if (size - 1u <= 7u &&
-				(flags.floating != ::fast_io::manipulators::floating_format::fixed ||
-				 static_cast<unsigned>(static_cast<unsigned char>(end[-1])) - u8'0' <= 9u))
+			if constexpr (::fast_io::details::scan_decfloat_compute_supported<T>)
 			{
-				auto const result{::fast_io::details::scan_decfloat_try_short_ascii<Char, flags>(
+				auto const size{static_cast<::std::size_t>(end - first)};
+				if (size >= 8u) [[likely]]
+				{
+					auto const result{::fast_io::details::scan_decfloat_try_delimited_simd_swar<true, Char, flags>(
+						first, end, negative, value)};
+					if (result.handled) [[likely]]
+					{
+						return result;
+					}
+				}
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__)
+				else if (flags.floating != ::fast_io::manipulators::floating_format::scientific &&
+						 size - 1u <= 7u &&
+						 (flags.floating != ::fast_io::manipulators::floating_format::fixed ||
+						  static_cast<unsigned>(static_cast<unsigned char>(end[-1])) - u8'0' <= 9u))
+				{
+					auto const result{::fast_io::details::scan_decfloat_try_short_ascii<Char, flags>(
+						first, end, negative, value)};
+					if (result.handled)
+					{
+						return result;
+					}
+				}
+#endif
+			}
+#if defined(__SIZEOF_INT128__)
+			else if constexpr (::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::ebits == 15u &&
+							   (::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits == 63u ||
+								::fast_io::details::iec559_traits<::std::remove_cvref_t<T>>::mbits == 112u))
+			{
+				auto const result{::fast_io::details::scan_decfloat_try_wide_short<true, Char, flags>(
 					first, end, negative, value)};
-				if (result.handled)
+				if (result.handled || result.iter != nullptr)
 				{
 					return result;
 				}
 			}
-			return ::fast_io::details::scan_decfloat_contiguous_short_define_impl<Char, flags>(
-				first, end, negative, value);
+#endif
 		}
 	}
 #endif
@@ -5615,7 +6634,7 @@ scan_decfloat_contiguous_padding_define_impl(
 			first,
 			::fast_io::details::
 				scan_decfloat_assign_precision<T, flags.precision,
-											 flags.rounding>(
+											   flags.rounding>(
 					value, negative, significand_state, exponent, precision)};
 	}
 	else
@@ -5822,32 +6841,32 @@ template <::std::integral char_type,
 		  scan_decfloat_supported_floating_point T>
 inline constexpr bool scan_decfloat_terminal_padding_leaf_available{
 #if ((defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
-	 !(defined(__arm64ec__) || defined(_M_ARM64EC))) &&                  \
-	!defined(__AVX512F__) &&                                            \
+	 !(defined(__arm64ec__) || defined(_M_ARM64EC))) &&               \
+	!defined(__AVX512F__) &&                                          \
 	(defined(__AVX2__) || defined(__SSE2__))
 	sizeof(char_type) == sizeof(char8_t) &&
-		::fast_io::details::is_ascii<char_type> &&
+	::fast_io::details::is_ascii<char_type> &&
 #if defined(__GNUC__) && !defined(__clang__)
-		/*
-		GCC binary32/binary64 amortize the padded parser body on the Linux
-		P-core matrix.  Its binary16/bfloat16, binary80, and binary128 bodies do
-		not, so their padded CPO shares the ordinary public implementation.
-		*/
-		(23u <= ::fast_io::details::
-					 iec559_traits<::std::remove_cvref_t<T>>::mbits &&
-		 ::fast_io::details::
-				 iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u)
+	/*
+	GCC binary32/binary64 amortize the padded parser body on the Linux
+	P-core matrix.  Its binary16/bfloat16, binary80, and binary128 bodies do
+	not, so their padded CPO shares the ordinary public implementation.
+	*/
+	(23u <= ::fast_io::details::
+				iec559_traits<::std::remove_cvref_t<T>>::mbits &&
+	 ::fast_io::details::
+			 iec559_traits<::std::remove_cvref_t<T>>::mbits <= 52u)
 #elif defined(__clang__)
-		/*
-		Clang profits for binary16/bfloat16, binary32, and binary128.  Its
-		binary64/binary80 padded CPO likewise shares the ordinary public body.
-		*/
-		(::fast_io::details::
+	/*
+	Clang profits for binary16/bfloat16, binary32, and binary128.  Its
+	binary64/binary80 padded CPO likewise shares the ordinary public body.
+	*/
+	(::fast_io::details::
 			 iec559_traits<::std::remove_cvref_t<T>>::mbits <= 23u ||
-		 ::fast_io::details::
+	 ::fast_io::details::
 			 iec559_traits<::std::remove_cvref_t<T>>::mbits == 112u)
 #else
-		true
+	true
 #endif
 #else
 	false
@@ -5860,11 +6879,11 @@ inline constexpr bool
 	scan_decfloat_terminal_padding_dispatch_available{
 		scan_decfloat_terminal_padding_leaf_available<char_type, T> &&
 #if defined(__GNUC__) && !defined(__clang__)
-	/*
-	No measured GCC decimal type amortizes terminal dispatch against the
-	unchanged public context baseline.  Callers may still invoke the padded CPO
-	directly, while padded views retain ordinary public dispatch.
-	*/
+		/*
+		No measured GCC decimal type amortizes terminal dispatch against the
+		unchanged public context baseline.  Callers may still invoke the padded CPO
+		directly, while padded views retain ordinary public dispatch.
+		*/
 		false
 #elif defined(__clang__)
 		/*
@@ -5872,11 +6891,11 @@ inline constexpr bool
 		boundary.  Binary32 and wider types keep the ordinary context path.
 		*/
 		::fast_io::details::
-			iec559_traits<::std::remove_cvref_t<T>>::mbits <= 10u
+				iec559_traits<::std::remove_cvref_t<T>>::mbits <= 10u
 #else
 		false
 #endif
-};
+	};
 
 template <::std::integral char_type,
 		  ::fast_io::manipulators::scalar_flags flags,
@@ -5899,7 +6918,7 @@ scan_decfloat_contiguous_padding_define(
 		(void)padding;
 		return ::fast_io::details::
 			scan_decfloat_contiguous_define<char_type, flags, T,
-										   use_precision>(
+											use_precision>(
 				begin, end, value, precision);
 	}
 	else
@@ -5918,7 +6937,7 @@ scan_decfloat_contiguous_padding_define(
 		{
 			return ::fast_io::details::
 				scan_decfloat_contiguous_define<char_type, flags, T,
-											   use_precision>(
+												use_precision>(
 					begin, end, value, precision);
 		}
 		if constexpr (!flags.noskipws)
@@ -6001,7 +7020,7 @@ struct scan_decfloat_context
 	 * Default member initializers reset the counters and flags. Value-initialize the special
 	 * token buffer and retain fully initialized storage during constant evaluation.
 	 */
-	constexpr scan_decfloat_context() noexcept requires fp_floating_point_is_float80<T>
+	constexpr scan_decfloat_context() noexcept
 		: special_buffer{}
 	{
 		if (::std::is_constant_evaluated())
@@ -6012,7 +7031,6 @@ struct scan_decfloat_context
 			}
 		}
 	}
-	constexpr scan_decfloat_context() noexcept requires (!fp_floating_point_is_float80<T>) = default;
 };
 
 template <::std::integral char_type, typename T, bool use_precision>
@@ -6556,7 +7574,7 @@ template <unsigned max_digits, ::std::integral Char>
 template <::std::integral Char>
 	requires(sizeof(Char) == 1 && ::fast_io::details::is_ascii<Char>)
 [[nodiscard]] inline constexpr bool scan_x87_extend_chunk_coefficient(Char const *&first, Char const *end,
-	::std::uint_least64_t &coefficient, unsigned &digits) noexcept
+																	  ::std::uint_least64_t &coefficient, unsigned &digits) noexcept
 {
 	constexpr unsigned capacity{static_cast<unsigned>(scan_decfloat_uint64_significand_digit_limit)};
 	if (coefficient == 0u)
@@ -6677,7 +7695,7 @@ template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typ
 		auto const fraction{scan_x87_chunk_digits<8>(first, end)};
 		auto const initial_fraction_digits{static_cast<unsigned>(first - fraction_begin)};
 		if (first == end || (coefficient != 0u && coefficient_digits + initial_fraction_digits >
-			scan_decfloat_uint64_significand_digit_limit))
+													  scan_decfloat_uint64_significand_digit_limit))
 		{
 			return nullptr;
 		}
@@ -6759,7 +7777,7 @@ template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typ
 		return nullptr;
 	}
 	if (!coefficient || (!exponent && coefficient <= static_cast<::std::uint_least64_t>(
-		(::std::numeric_limits<::std::int_least64_t>::max)())))
+														 (::std::numeric_limits<::std::int_least64_t>::max)())))
 	{
 		auto const integer_value{static_cast<T>(static_cast<::std::int_least64_t>(coefficient))};
 		value = negative ? -integer_value : integer_value;
@@ -6791,7 +7809,7 @@ template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typ
 	}
 	return nullptr;
 }
-}
+} // namespace details
 #endif
 
 /** @brief Offers an ordinary decimal spelling to the contiguous short scanner as soon as a chunk contains input. */
@@ -6941,62 +7959,146 @@ FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decflo
 	return result.iter;
 }
 
-#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
+#if !defined(__OPTIMIZE_SIZE__)
 template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
-[[gnu::noinline]] [[nodiscard]] inline Char const *scan_decfloat_resident_prefix_fallback(
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+[[nodiscard]] inline Char const *scan_decfloat_resident_prefix_fallback(
 	Char const *begin, Char const *end, T &target) noexcept
 {
 	return scan_decfloat_resident_prefix_generic<terminal_span, Char, flags>(begin, end, target);
 }
 #endif
 
-/** @brief Resolves a short terminal ASCII decimal without constructing a scan state. */
+/** @brief Resolves a short terminal or chunk-resident ASCII decimal without constructing a scan state. */
 template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
 FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix(
 	Char const *begin, Char const *end, T &target) noexcept
 {
-#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__) && !defined(__OPTIMIZE_SIZE__)
-	if constexpr (terminal_span && sizeof(Char) == 1u && is_ascii<Char> &&
-		(::std::same_as<T, float> || ::std::same_as<T, double>) &&
-		flags.rounding == manipulators::floating_rounding::nearest_to_even &&
-		flags.floating == manipulators::floating_format::decimal)
+#if !defined(__OPTIMIZE_SIZE__)
+	if constexpr (sizeof(Char) == 1u && is_ascii<Char> &&
+				  flags.rounding != manipulators::floating_rounding::current_environment)
 	{
 		if (!::std::is_constant_evaluated())
 		{
-			auto const size{static_cast<::std::size_t>(end - begin)};
-			if (size - 1u <= 8u)
+			if constexpr (scan_decfloat_compute_supported<T>)
 			{
-				auto const negative{*begin == char_literal_v<u8'-', Char>};
-				auto const skip_sign{negative || (flags.allow_leading_plus && *begin == char_literal_v<u8'+', Char>)};
-				auto const *first{begin + static_cast<unsigned>(skip_sign)};
-				if (static_cast<::std::size_t>(end - first) - 1u <= 7u)
+				auto const *first{begin};
+				if constexpr (!flags.noskipws)
 				{
-					// Space, incomplete exponents and special words miss before publication.
+					if (first != end && *first == char_literal_v<u8' ', Char>)
+					{
+						++first;
+					}
+					if (first != end && static_cast<unsigned char>(*first) <= u8' ') [[unlikely]]
+					{
+						first = details::find_space_common_impl<false, true>(first, end);
+					}
+				}
+				if (first == end) [[unlikely]]
+				{
+					return nullptr;
+				}
+				auto const negative{*first == char_literal_v<u8'-', Char>};
+				auto const skip_sign{negative || (flags.allow_leading_plus && *first == char_literal_v<u8'+', Char>)};
+				first += static_cast<unsigned>(skip_sign);
+				auto const avail{static_cast<::std::size_t>(end - first)};
+				if (avail >= 8u) [[likely]]
+				{
 					T value{};
-					auto const result{scan_decfloat_try_short_ascii<Char, flags>(first, end, negative, value)};
-					if (result.handled && result.code == parse_code::ok)
+					auto const result{scan_decfloat_try_delimited_simd_swar<terminal_span, Char, flags>(
+						first, end, negative, value)};
+					if (result.handled) [[likely]]
+					{
+						if (result.code == parse_code::ok) [[likely]]
+						{
+							target = value;
+							return result.iter;
+						}
+						return nullptr;
+					}
+				}
+#if defined(__x86_64__) && defined(__LP64__) && defined(__BMI2__)
+				else if constexpr (terminal_span)
+				{
+					if (flags.floating != manipulators::floating_format::scientific &&
+						avail - 1u <= 7u &&
+						(flags.floating != manipulators::floating_format::fixed ||
+						 static_cast<unsigned>(static_cast<unsigned char>(end[-1])) - u8'0' <= 9u))
+					{
+						T value{};
+						auto const result{scan_decfloat_try_short_ascii<Char, flags>(first, end, negative, value)};
+						if (result.handled && result.code == parse_code::ok)
+						{
+							target = value;
+							return result.iter;
+						}
+					}
+				}
+#endif
+				return scan_decfloat_resident_prefix_fallback<terminal_span, Char, flags>(begin, end, target);
+			}
+#if defined(__SIZEOF_INT128__)
+			else if constexpr (iec559_traits<::std::remove_cvref_t<T>>::ebits == 15u &&
+							   (iec559_traits<::std::remove_cvref_t<T>>::mbits == 63u ||
+								iec559_traits<::std::remove_cvref_t<T>>::mbits == 112u))
+			{
+				auto const *first{begin};
+				if constexpr (!flags.noskipws)
+				{
+					if (first != end && *first == char_literal_v<u8' ', Char>)
+					{
+						++first;
+					}
+					if (first != end && static_cast<unsigned char>(*first) <= u8' ') [[unlikely]]
+					{
+						first = details::find_space_common_impl<false, true>(first, end);
+					}
+				}
+				if (first == end) [[unlikely]]
+				{
+					return nullptr;
+				}
+				auto const negative{*first == char_literal_v<u8'-', Char>};
+				auto const skip_sign{negative || (flags.allow_leading_plus && *first == char_literal_v<u8'+', Char>)};
+				first += static_cast<unsigned>(skip_sign);
+				T value{};
+				auto const result{scan_decfloat_try_wide_short<terminal_span, Char, flags>(first, end, negative, value)};
+				if (result.handled) [[likely]]
+				{
+					if (result.code == parse_code::ok) [[likely]]
 					{
 						target = value;
 						return result.iter;
 					}
+					return nullptr;
 				}
+				return scan_decfloat_resident_prefix_fallback<terminal_span, Char, flags>(begin, end, target);
 			}
-			return scan_decfloat_resident_prefix_fallback<terminal_span, Char, flags>(begin, end, target);
+#endif
 		}
 	}
 #endif
 	return scan_decfloat_resident_prefix_generic<terminal_span, Char, flags>(begin, end, target);
 }
 
-}
+} // namespace details
 
 /** @brief Completes a refillable decimal field only when its delimiter is resident. */
 template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, details::scan_decfloat_supported_floating_point T>
 	requires(flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
 			 sizeof(Char) == sizeof(char8_t) && details::is_ascii<Char>)
-inline constexpr parse_result<Char const *> scan_context_current_chunk_define(
-	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
-	manipulators::scalar_manip_t<flags, T &> target) noexcept
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr parse_result<Char const *> scan_context_current_chunk_define(
+		io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
+		manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
 	if (auto const next{details::scan_decfloat_resident_prefix<false, Char, flags>(begin, end, target.reference)})
 	{
@@ -7020,9 +8122,14 @@ inline constexpr ::std::true_type scan_context_current_chunk_result_in_range(
 template <::std::integral Char, manipulators::scalar_flags flags, details::scan_decfloat_supported_floating_point T>
 	requires(flags.floating != manipulators::floating_format::hexfloat && sizeof(Char) == 1 && details::is_ascii<Char> &&
 			 (details::iec559_traits<T>::mbits == 23u || details::iec559_traits<T>::mbits == 52u))
-inline constexpr Char const *scan_context_try_terminal_define(
-	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
-	manipulators::scalar_manip_t<flags, T &> target) noexcept
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr Char const *scan_context_try_terminal_define(
+		io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
+		manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
 	return details::scan_decfloat_resident_prefix<true, Char, flags>(begin, end, target.reference);
 }
@@ -7114,7 +8221,8 @@ inline constexpr ::fast_io::parse_result<char_type const *>
 scan_contiguous_padding_define(
 	io_reserve_type_t<
 		char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<flags, T &>> tag,
+		::fast_io::manipulators::scalar_manip_precision_t<flags, T &>>
+		tag,
 	char_type const *begin, char_type const *end, ::std::size_t padding,
 	::fast_io::manipulators::scalar_manip_precision_t<flags, T &> value) noexcept
 {

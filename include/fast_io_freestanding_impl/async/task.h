@@ -8,14 +8,18 @@ namespace details
 template <typename T, typename Work>
 class resident_operation;
 
-struct conversion_issuer {};
+struct conversion_issuer
+{};
 
 /** @brief Reads the current coroutine's issuer without saving a suspend state. */
 template <typename Owner>
 struct ready_issuer : ::std::suspend_never
 {
 	Owner &issuer;
-	Owner &await_resume() const noexcept { return issuer; }
+	Owner &await_resume() const noexcept
+	{
+		return issuer;
+	}
 };
 
 struct run_t;
@@ -23,35 +27,117 @@ struct run_with_t;
 struct pending_prefix_write;
 
 /** @brief Remembers the allocation underlying a coroutine frame, including any alignment padding. */
-struct frame_allocation
+struct alignas(::std::max_align_t) frame_allocation
 {
 	void *base;
 	::std::size_t bytes;
 };
 
+#if !defined(__SINGLE_THREAD__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 1) && \
+	!defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature)
+#define FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE 1
+#elif !__has_feature(address_sanitizer)
+#define FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE 1
+#endif
+#endif
+
+#if defined(FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE)
+struct tls_coroutine_frame_cache
+{
+	static inline constexpr ::std::size_t bucket_bytes{1024u};
+	static inline constexpr ::std::size_t max_slots{8u};
+	void *slots[max_slots]{};
+	::std::size_t count{};
+
+	~tls_coroutine_frame_cache() noexcept
+	{
+		while (count != 0u)
+		{
+			::fast_io::native_global_allocator::deallocate_n(slots[--count], bucket_bytes);
+		}
+	}
+};
+
+inline thread_local tls_coroutine_frame_cache local_coroutine_frame_cache{};
+#endif
+
 /** @brief Supplies alignment of private local spill types on coroutine ABIs that pass only allocation size. */
-template <::std::size_t Alignment> struct frame_alignment_hint {};
-template <typename T> inline constexpr ::std::size_t frame_argument_alignment{alignof(T)};
-template <::std::size_t Alignment> inline constexpr ::std::size_t frame_argument_alignment<frame_alignment_hint<Alignment>>{Alignment};
+template <::std::size_t Alignment>
+struct frame_alignment_hint
+{};
+template <typename T>
+inline constexpr ::std::size_t frame_argument_alignment{alignof(T)};
+template <::std::size_t Alignment>
+inline constexpr ::std::size_t frame_argument_alignment<frame_alignment_hint<Alignment>>{Alignment};
 
 /** @brief Combines actual argument alignments and any additional spill requirement at compile time. */
 template <typename Promise, typename... Args>
 consteval ::std::size_t required_frame_alignment() noexcept
 {
 	::std::size_t alignment{alignof(Promise) < alignof(::std::max_align_t) ? alignof(::std::max_align_t) : alignof(Promise)};
-	((alignment = alignment < frame_argument_alignment<::std::remove_cv_t<Args>> ?
-		frame_argument_alignment<::std::remove_cv_t<Args>> : alignment), ...);
+	((alignment = alignment < frame_argument_alignment<::std::remove_cv_t<Args>> ? frame_argument_alignment<::std::remove_cv_t<Args>> : alignment), ...);
 	return alignment;
 }
 
 /**
  * @brief Reserves the alignment required by the promise, local spill slots and captured arguments.
- * @details A provider with a common unsized release can return its allocation directly. Other
- * providers retain the original pointer and exact size where every promise's deleter can find them.
+ * @details Standard-aligned small frames on `native_global_allocator` recycle through a thread-local
+ * 8-slot 1 KiB freelist to eliminate heap-lock traffic when coroutine HALO cannot elide the frame.
  */
 template <typename Allocator = ::fast_io::native_global_allocator>
-inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcept
 {
+#if defined(FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE)
+	if constexpr (::std::same_as<Allocator, ::fast_io::native_global_allocator>)
+	{
+		if (::fast_io::details::asan_state::current != ::fast_io::details::asan_state::activate)
+		{
+			constexpr ::std::size_t max_cached_align{64u};
+			if (alignment < alignof(frame_allocation))
+			{
+				alignment = alignof(frame_allocation);
+			}
+			constexpr ::std::size_t max_cached_overhead{sizeof(frame_allocation) + max_cached_align - 1u};
+			if (alignment <= max_cached_align &&
+				size <= tls_coroutine_frame_cache::bucket_bytes - max_cached_overhead) [[likely]]
+			{
+				auto &cache{local_coroutine_frame_cache};
+				void *raw_base{};
+				if (cache.count != 0u) [[likely]]
+				{
+					raw_base = cache.slots[--cache.count];
+				}
+				else
+				{
+					raw_base = Allocator::allocate(tls_coroutine_frame_cache::bucket_bytes);
+				}
+				auto *base{static_cast<::std::byte *>(raw_base)};
+				auto const candidate{reinterpret_cast<::std::uintptr_t>(base + sizeof(frame_allocation))};
+				auto const padding{(::std::size_t{} - static_cast<::std::size_t>(candidate)) & (alignment - 1u)};
+				auto *frame{base + sizeof(frame_allocation) + padding};
+				::new (static_cast<void *>(frame - sizeof(frame_allocation))) frame_allocation{base, tls_coroutine_frame_cache::bucket_bytes};
+				return frame;
+			}
+			auto const overhead{sizeof(frame_allocation) + alignment - 1u};
+			if (size > SIZE_MAX - overhead) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
+			auto bytes{size + overhead};
+			if (bytes == tls_coroutine_frame_cache::bucket_bytes)
+			{
+				++bytes;
+			}
+			auto *base{static_cast<::std::byte *>(Allocator::allocate(bytes))};
+			auto const candidate{reinterpret_cast<::std::uintptr_t>(base + sizeof(frame_allocation))};
+			auto const padding{(::std::size_t{} - static_cast<::std::size_t>(candidate)) & (alignment - 1u)};
+			auto *frame{base + sizeof(frame_allocation) + padding};
+			::new (static_cast<void *>(frame - sizeof(frame_allocation))) frame_allocation{base, bytes};
+			return frame;
+		}
+	}
+#endif
 	if constexpr (requires { Allocator::allocate_aligned_for_deallocate(alignment, size); })
 	{
 		return Allocator::allocate_aligned_for_deallocate(alignment, size);
@@ -79,8 +165,31 @@ inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcep
 
 /** @brief Uses the same provider contract for every frame, including frames with over-aligned arguments. */
 template <typename Allocator = ::fast_io::native_global_allocator>
-inline void deallocate_frame(void *frame) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void deallocate_frame(void *frame) noexcept
 {
+#if defined(FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE)
+	if constexpr (::std::same_as<Allocator, ::fast_io::native_global_allocator>)
+	{
+		if (::fast_io::details::asan_state::current != ::fast_io::details::asan_state::activate)
+		{
+			auto const *header{reinterpret_cast<frame_allocation *>(
+				static_cast<::std::byte *>(frame) - sizeof(frame_allocation))};
+			void *const base{header->base};
+			::std::size_t const bytes{header->bytes};
+			if (bytes == tls_coroutine_frame_cache::bucket_bytes) [[likely]]
+			{
+				auto &cache{local_coroutine_frame_cache};
+				if (cache.count < tls_coroutine_frame_cache::max_slots) [[likely]]
+				{
+					cache.slots[cache.count++] = base;
+					return;
+				}
+			}
+			Allocator::deallocate_n(base, bytes);
+			return;
+		}
+	}
+#endif
 	if constexpr (requires { Allocator::allocate_aligned_for_deallocate(::std::size_t{}, ::std::size_t{}); })
 	{
 		Allocator::deallocate(frame);
@@ -136,10 +245,10 @@ struct task_error
 	{
 		return native.raise != nullptr
 #if defined(__HERBCEPTIONS__)
-			|| herbception.domain != nullptr
+			   || herbception.domain != nullptr
 #endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-			|| static_cast<bool>(exception)
+			   || static_cast<bool>(exception)
 #endif
 			;
 	}
@@ -163,7 +272,7 @@ struct task_error
 #if defined(__HERBCEPTIONS__)
 			&& native.raise == nullptr
 #endif
-		) [[unlikely]]
+			) [[unlikely]]
 		{
 			::std::rethrow_exception(exception);
 		}
@@ -297,7 +406,12 @@ struct final_awaiter
 	{
 		auto &promise{handle.promise()};
 		if (promise.observers)
-			if (auto next{notify_observers(promise.observers,promise.history,true)}) return next;
+		{
+			if (auto next{notify_observers(promise.observers, promise.history, true)})
+			{
+				return next;
+			}
+		}
 		auto const continuation{promise.continuation};
 		return continuation ? continuation : ::std::noop_coroutine();
 	}
@@ -320,9 +434,9 @@ struct final_awaiter
 template <typename T = void>
 class [[nodiscard]]
 #if __has_cpp_attribute(clang::coro_await_elidable)
-	[[clang::coro_await_elidable]]
+[[clang::coro_await_elidable]]
 #endif
-	task
+task
 {
 public:
 	using result_type = T;
@@ -332,7 +446,7 @@ public:
 		template <typename... Args>
 		static void *operator new(::std::size_t size, Args &...)
 		{
-			return details::allocate_frame(size,details::required_frame_alignment<promise_type,Args...>());
+			return details::allocate_frame(size, details::required_frame_alignment<promise_type, Args...>());
 		}
 
 #if defined(__cpp_aligned_new) && !defined(_LIBCPP_HAS_NO_LIBRARY_ALIGNED_ALLOCATION) && \
@@ -341,9 +455,9 @@ public:
 		template <typename... Args>
 		static void *operator new(::std::size_t size, ::std::align_val_t alignment, Args &...)
 		{
-			constexpr auto required{details::required_frame_alignment<promise_type,Args...>()};
+			constexpr auto required{details::required_frame_alignment<promise_type, Args...>()};
 			auto requested{static_cast<::std::size_t>(alignment)};
-			return details::allocate_frame(size,requested < required ? required : requested);
+			return details::allocate_frame(size, requested < required ? required : requested);
 		}
 #endif
 
@@ -366,7 +480,10 @@ public:
 		}
 
 		/** @brief Exposes this conversion's issuer and continues in the same activation. */
-		details::ready_issuer<details::publication_frame> yield_value(details::conversion_issuer) noexcept { return {{},*this}; }
+		details::ready_issuer<details::publication_frame> yield_value(details::conversion_issuer) noexcept
+		{
+			return {{}, *this};
+		}
 
 		/** @brief Publishes the result before passing control to its consumer. */
 		constexpr details::final_awaiter final_suspend() const noexcept
@@ -410,15 +527,24 @@ protected:
 			return Owner{create(static_cast<Args &&>(args)...)};
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(::std::error failure) { return Owner{from_creation_error(failure)}; }
+		catch throws(::std::error failure)
+		{
+			return Owner{from_creation_error(failure)};
+		}
 #endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-		catch (...) { return Owner{from_creation_exception()}; }
+		catch (...)
+		{
+			return Owner{from_creation_exception()};
+		}
 #endif
 	}
 
 	/** @brief Enters a fresh producer whose issuer-owned prefix ends before any external request is submitted. */
-	void resume_issue_prefix() noexcept { frame.resume(); }
+	void resume_issue_prefix() noexcept
+	{
+		frame.resume();
+	}
 
 #if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	/** @brief Builds a result-free frame that carries a failure detected before an operation could start. */
@@ -482,19 +608,30 @@ public:
 
 	/** @brief Queries an executing frame without advancing it or observing an exception. */
 	[[nodiscard]] details::observation_history const *observations() const noexcept
-	{ return frame ? ::fast_io::freestanding::addressof(frame.promise().history) : nullptr; }
+	{
+		return frame ? ::fast_io::freestanding::addressof(frame.promise().history) : nullptr;
+	}
 	/** @brief Installs a stateless checker for a provider that declares mandatory release dependencies. */
 	void validate_publications(details::publication_frame::validator f, bool file = false) noexcept
 	{
-		frame.promise().check_point=f;
-		frame.promise().owns_file=file;
+		frame.promise().check_point = f;
+		frame.promise().owns_file = file;
 	}
 	/** @brief Routes a named operation's nested file publications to the frame its observers query. */
-	void retain_file_publications() noexcept { frame.promise().owns_file = true; }
+	void retain_file_publications() noexcept
+	{
+		frame.promise().owns_file = true;
+	}
 	/** @brief Reports terminal state independently of result consumption. */
-	[[nodiscard]] bool finished() const noexcept { return !pending(); }
+	[[nodiscard]] bool finished() const noexcept
+	{
+		return !pending();
+	}
 	/** @brief Reports an error without removing it from its original error domain. */
-	[[nodiscard]] bool failed() const noexcept { return frame && frame.done() && !frame.promise().consumed && frame.promise().has_error(); }
+	[[nodiscard]] bool failed() const noexcept
+	{
+		return frame && frame.done() && !frame.promise().consumed && frame.promise().has_error();
+	}
 	/** @brief Joins a submitted root or starts a privately driven lazy or safely parked producer. */
 	::std::coroutine_handle<> observe(details::observation_wait &wait, ::std::coroutine_handle<> caller) noexcept
 	{
@@ -503,7 +640,10 @@ public:
 		wait.independent = p.observers || details::submitted_root(frame) || static_cast<bool>(p.continuation);
 		wait.sibling = p.observers;
 		p.observers = ::fast_io::freestanding::addressof(wait);
-		if (wait.independent) return ::std::noop_coroutine();
+		if (wait.independent)
+		{
+			return ::std::noop_coroutine();
+		}
 		return p.history.next_entry(frame);
 	}
 
@@ -511,9 +651,15 @@ public:
 	::std::coroutine_handle<> join_from(::std::coroutine_handle<> parent) noexcept
 	{
 		auto &p{frame.promise()};
-		if (p.continuation) [[unlikely]] ::fast_io::fast_terminate();
+		if (p.continuation) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		p.continuation = parent;
-		if (details::submitted_root(frame)) return ::std::noop_coroutine();
+		if (details::submitted_root(frame))
+		{
+			return ::std::noop_coroutine();
+		}
 		return p.history.next_entry(frame);
 	}
 
@@ -521,22 +667,33 @@ public:
 	class borrowed_awaiter
 	{
 		task &owner;
+
 	public:
-		explicit borrowed_awaiter(task &job) noexcept : owner(job) {}
+		explicit borrowed_awaiter(task &job) noexcept : owner(job)
+		{}
 		bool await_ready() const noexcept
 		{
-			if (!owner.frame) [[unlikely]] ::fast_io::fast_terminate();
+			if (!owner.frame) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
 			return owner.frame.done();
 		}
 		::std::coroutine_handle<> await_suspend(::std::coroutine_handle<> parent) const noexcept
 		{
 			return owner.join_from(parent);
 		}
-		T await_resume() FAST_IO_ASYNC_THROWS { return owner.get(); }
+		T await_resume() FAST_IO_ASYNC_THROWS
+		{
+			return owner.get();
+		}
 	};
 
 	/** @brief Awaits a named task whose lifetime includes the pending operation. */
-	borrowed_awaiter operator co_await() & noexcept { return borrowed_awaiter{*this}; }
+	borrowed_awaiter operator co_await() & noexcept
+	{
+		return borrowed_awaiter{*this};
+	}
 
 	class awaiter
 	{
@@ -563,9 +720,11 @@ public:
 		::std::coroutine_handle<> await_suspend(::std::coroutine_handle<Parent> continuation) noexcept
 		{
 			if constexpr (requires { continuation.promise().history; })
+			{
 				parent_history = ::fast_io::freestanding::addressof(continuation.promise().history);
+			}
 			auto &child{owner.frame.promise()};
-			if constexpr (::std::derived_from<Parent,details::publication_frame>)
+			if constexpr (::std::derived_from<Parent, details::publication_frame>)
 			{
 				auto &parent{continuation.promise()};
 				if (!child.forwards_file && !child.check_point && (parent.owns_file || parent.forwards_file))
@@ -585,8 +744,14 @@ public:
 #endif
 		{
 			auto &promise{owner.frame.promise()};
-			if (parent_history) parent_history->merge_activity(promise.history);
-			if (promise.has_error()) [[unlikely]] promise.rethrow();
+			if (parent_history)
+			{
+				parent_history->merge_activity(promise.history);
+			}
+			if (promise.has_error()) [[unlikely]]
+			{
+				promise.rethrow();
+			}
 			return promise.take_value();
 		}
 	};
@@ -598,7 +763,7 @@ public:
 	}
 
 	/** @brief Drives a standalone task to completion and consumes its result. */
-	protected:
+protected:
 	template <bool IssuerOnly, typename Report>
 	T consume_result(Report report)
 #if defined(__HERBCEPTIONS__)
@@ -613,7 +778,9 @@ public:
 		{
 			// An issuer-only operation can make progress without installing an event pump.
 			if (!frame.done() && !details::current_loop && !frame.promise().observers && !frame.promise().continuation)
+			{
 				frame.resume();
+			}
 		}
 		if (!frame.done())
 		{
@@ -628,23 +795,35 @@ public:
 	template <typename Report>
 	FAST_IO_GNU_ALWAYS_INLINE T consume_completed(Report report) FAST_IO_ASYNC_THROWS
 	{
-		if (!frame || !frame.done()) [[unlikely]] ::fast_io::fast_terminate();
-		if (frame.promise().consumed) [[unlikely]] ::fast_io::fast_terminate();
+		if (!frame || !frame.done()) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
+		if (frame.promise().consumed) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		report(observations(), failed(), false);
 		if (details::submitted_root(frame))
 		{
 			frame.promise().consumed = true;
 			// The enclosing batch still owns a handle in its root array until the issuer returns.
-			if (frame.promise().has_error()) [[unlikely]] frame.promise().rethrow();
+			if (frame.promise().has_error()) [[unlikely]]
+			{
+				frame.promise().rethrow();
+			}
 			return frame.promise().take_value();
 		}
 		return awaiter{static_cast<task &&>(*this)}.await_resume();
 	}
+
 public:
 	/** @brief Joins through the configured issuer, retaining platform completion and error delivery. */
 	template <typename Report = details::ignore_observations>
-	T get(Report report = {}) FAST_IO_ASYNC_THROWS { return consume_result<false>(report); }
-
+	T get(Report report = {}) FAST_IO_ASYNC_THROWS
+	{
+		return consume_result<false>(report);
+	}
 };
 
 namespace details
@@ -668,10 +847,17 @@ public:
 
 	/** @brief Drives isolated operations that can finish on the issuer without an event pump. */
 	template <typename Report = ignore_observations>
-	T get(Report report = {}) FAST_IO_ASYNC_THROWS { return this->template consume_result<IssuerOnly>(report); }
+	T get(Report report = {}) FAST_IO_ASYNC_THROWS
+	{
+		return this->template consume_result<IssuerOnly>(report);
+	}
 
 	/** @brief Runs the kernel-only value producer up to its staged write after installing the graph validator. */
-	void prepare_values_at_issue() noexcept requires PrepareValues { this->resume_issue_prefix(); }
+	void prepare_values_at_issue() noexcept
+		requires PrepareValues
+	{
+		this->resume_issue_prefix();
+	}
 
 	/** @brief Creates the public completion boundary around the operation's task. */
 	template <typename Factory, typename... Args>

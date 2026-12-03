@@ -24,7 +24,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool transmit_exact_stage_block(
 	using Char = typename Output::output_char_type;
 	auto *last{first + amount};
 	if constexpr (Bytes || ::std::same_as<Char, Unit>)
+	{
 		return transfer(::std::bool_constant<Compact>{}, out, in, first, last, first, last);
+	}
 	else
 	{
 		using OutputPointer
@@ -33,7 +35,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool transmit_exact_stage_block(
 #endif
 			= Char const *;
 		return transfer(::std::bool_constant<Compact>{}, out, in, first, last,
-			reinterpret_cast<OutputPointer>(first), reinterpret_cast<OutputPointer>(last));
+						reinterpret_cast<OutputPointer>(first), reinterpret_cast<OutputPointer>(last));
 	}
 }
 
@@ -53,7 +55,8 @@ inline constexpr void transmit_exact_stack_block(
 	constexpr auto alignment{Capacity * sizeof(Unit) > 256u && alignof(Unit) < 32u ? 32u : alignof(Unit)};
 	alignas(alignment) Unit scratch[Capacity];
 	conditional_secure_clear_guard<Unit, transcode_stream_sensitive<true, Input>() ||
-		transcode_stream_sensitive<false, Output>()> erase{scratch, amount};
+											 transcode_stream_sensitive<false, Output>()>
+		erase{scratch, amount};
 	(void)transmit_exact_stage_block<Bytes, Capacity * sizeof(Unit) <= 256u>(out, in, scratch, amount, transfer);
 }
 
@@ -68,7 +71,7 @@ inline constexpr void transmit_exact_stack_block(
  * Their misses and explicit custom allocator calls use the ordinary schedule.
  */
 template <bool Bytes, typename Output, typename Input, typename Transfer,
-	typename StackPolicy = ::fast_io::details::default_print_stack_policy>
+		  typename StackPolicy = ::fast_io::details::default_print_stack_policy>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_staged_loop(
 	Output &out, Input &in, ::fast_io::uintfpos_t count, Transfer transfer)
 {
@@ -82,7 +85,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_staged_loop(
 	using DefaultCAllocator = ::fast_io::generic_allocator_adapter<
 		::fast_io::generic_allocator_adapter<::fast_io::c_malloc_allocator>>;
 	if constexpr (!borrowed_terminal_input<Input> && stack_capacity != 0u &&
-		::std::same_as<::fast_io::native_thread_local_allocator, DefaultCAllocator>)
+				  ::std::same_as<::fast_io::native_thread_local_allocator, DefaultCAllocator>)
 	{
 		if (count <= short_capacity)
 		{
@@ -102,13 +105,16 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_staged_loop(
 	auto const capacity{count < maximum ? static_cast<::std::size_t>(count) : maximum};
 	transmit_batch_storage<Unit, maximum> storage(capacity);
 	conditional_secure_clear_guard<Unit, transcode_stream_sensitive<true, Input>() ||
-		transcode_stream_sensitive<false, Output>()> erase{storage.ptr, storage.size};
+											 transcode_stream_sensitive<false, Output>()>
+		erase{storage.ptr, storage.size};
 	auto *first{storage.ptr};
 	while (count != 0u)
 	{
 		auto const amount{count < capacity ? static_cast<::std::size_t>(count) : capacity};
 		if (!transmit_exact_stage_block<Bytes>(out, in, first, amount, transfer)) [[unlikely]]
+		{
 			return;
+		}
 		count -= amount;
 	}
 }
@@ -122,17 +128,22 @@ template <bool Bytes, typename Input>
 inline constexpr bool transmit_exact_inline_read_some = [] {
 	namespace definitions = operations::decay::defines;
 	if constexpr (definitions::has_ibuffer_basic_operations<Input> ||
-		definitions::has_input_or_io_stream_mutex_ref_define<Input>)
+				  definitions::has_input_or_io_stream_mutex_ref_define<Input>)
+	{
 		return false;
+	}
 	else if constexpr (Bytes)
+	{
 		return definitions::has_read_some_bytes_underflow_define<Input> &&
-			!definitions::has_read_all_bytes_underflow_define<Input> &&
-			!definitions::has_scatter_read_all_bytes_underflow_define<Input> &&
-			!::fast_io::details::abi_value_direct_read_some_bytes<Input>;
+			   !definitions::has_read_all_bytes_underflow_define<Input> &&
+			   !definitions::has_scatter_read_all_bytes_underflow_define<Input> &&
+			   !::fast_io::details::abi_value_direct_read_some_bytes<Input>;
+	}
 	else
+	{
 		return definitions::has_read_some_underflow_define<Input> &&
-			!definitions::has_read_all_underflow_define<Input> &&
-			!definitions::has_scatter_read_all_underflow_define<Input>;
+			   !definitions::has_read_all_underflow_define<Input>;
+	}
 }();
 
 /** @brief Finishes the unread suffix of a compact stage after a partial scalar read. */
@@ -175,9 +186,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_write_native(
 {
 	using Char = typename Output::output_char_type;
 	constexpr bool fixed_put_area{::fast_io::direct_obuffer_copy_safe<Char, Output> &&
-		::fast_io::deferred_obuffer_commit_safe<Char, Output> &&
-		operations::decay::defines::has_obuffer_basic_operations<Output> &&
-		(!Bytes || sizeof(Char) == 1u)};
+								  ::fast_io::deferred_obuffer_commit_safe<Char, Output> &&
+								  operations::decay::defines::has_obuffer_basic_operations<Output> &&
+								  (!Bytes || sizeof(Char) == 1u)};
 	if constexpr (Bytes)
 	{
 		if constexpr (fixed_put_area)
@@ -188,7 +199,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_write_native(
 			::fast_io::details::write_all_bytes_impl(out, first, last);
 		}
 		else
+		{
 			operations::decay::write_all_bytes_decay_dispatch(out, first, last);
+		}
 	}
 	else
 	{
@@ -200,7 +213,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_write_native(
 			::fast_io::details::write_all_impl(out, first, last);
 		}
 		else
+		{
 			operations::decay::write_all_decay_dispatch(out, first, last);
+		}
 	}
 }
 
@@ -216,12 +231,18 @@ struct transmit_exact_native_block
 		if constexpr (transmit_exact_inline_read_some<Bytes, Input>)
 		{
 			if (!transmit_try_read_scalar_stage<Compact>(in, first, last)) [[unlikely]]
+			{
 				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+			}
 		}
 		else if constexpr (Bytes)
+		{
 			operations::decay::read_all_bytes_decay_dispatch(in, first, last);
+		}
 		else
+		{
 			operations::decay::read_all_decay_dispatch(in, first, last);
+		}
 		::fast_io::details::transmit_exact_write_native<Bytes>(out, write_first, write_last);
 		return true;
 	}
@@ -240,7 +261,9 @@ inline constexpr transmit_terminal_window_result transmit_exact_preflight(
 	Output &out, Input &in, ::fast_io::uintfpos_t count)
 {
 	if (count == 0u)
+	{
 		return transmit_terminal_window_result::complete;
+	}
 	if constexpr (transmit_exact_direct_window<Bytes, Output, Input>)
 	{
 		::fast_io::uintfpos_t transferred{};
@@ -281,14 +304,18 @@ template <typename Out, typename In>
 [[clang::preserve_most]]
 #endif
 inline ::std::size_t transmit_fixed_window_miss(Out *destination, ::std::ptrdiff_t writable,
-	In const *source, ::std::size_t readable, ::fast_io::uintfpos_t exact, ::std::size_t block) noexcept
+												In const *source, ::std::size_t readable, ::fast_io::uintfpos_t exact, ::std::size_t block) noexcept
 {
 	auto const complete{readable < exact ? readable - readable % block : static_cast<::std::size_t>(exact)};
 	auto const capacity{writable < 0 ? 0u : static_cast<::std::size_t>(writable)};
 	if (complete > capacity) [[unlikely]]
+	{
 		transmit_terminal_put_overflow(destination, source, writable, block);
+	}
 	if (complete != 0u)
+	{
 		transmit_move_large_window(destination, source, complete, block);
+	}
 	return complete;
 }
 
@@ -299,7 +326,7 @@ inline ::std::size_t transmit_fixed_window_miss(Out *destination, ::std::ptrdiff
  * EOF through its own exception ABI once both positions are set.
  */
 template <bool Bytes, typename Output, typename Input>
-	requires (::fast_io::terminal_put_area<Output> && transmit_exact_terminal_cursor<Bytes, Input>)
+	requires(::fast_io::terminal_put_area<Output> && transmit_exact_terminal_cursor<Bytes, Input>)
 FAST_IO_GNU_ALWAYS_INLINE inline bool transmit_finish_fixed_window_miss(
 	Output &out, Input &in, ::fast_io::uintfpos_t count) noexcept
 {
@@ -314,7 +341,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool transmit_finish_fixed_window_miss(
 	{
 		ibuffer_set_curr(in, end);
 		if (copied != 0u)
+		{
 			obuffer_set_curr(out, destination + copied);
+		}
 		return false;
 	}
 	ibuffer_set_curr(in, source + copied);
@@ -327,24 +356,30 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool transmit_finish_fixed_window_miss(
  * can still unwind through this function and its staging storage.
  */
 template <bool Bytes, typename Output, typename Input>
-	requires (Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
+	requires(Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_main_impl(Output &out, Input &in, ::fast_io::uintfpos_t count)
 {
 	auto const status{transmit_exact_preflight<Bytes>(out, in, count)};
 	if (status == transmit_terminal_window_result::complete) [[likely]]
+	{
 		return;
+	}
 	if constexpr (transmit_exact_direct_window<Bytes, Output, Input>)
 	{
 		if constexpr (transmit_exact_terminal_cursor<Bytes, Input>)
 		{
 			if (status == transmit_terminal_window_result::eof) [[unlikely]]
+			{
 				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+			}
 			if constexpr (::fast_io::terminal_put_area<Output>)
 			{
 				if (!::std::is_constant_evaluated())
 				{
 					if (!transmit_finish_fixed_window_miss<Bytes>(out, in, count))
+					{
 						::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+					}
 					return;
 				}
 			}
@@ -361,7 +396,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_main_impl(Output 
 		{
 			count = transmit_from_window<Bytes, false, true>(out, in, count, [](::std::size_t) {});
 			if (count == 0u)
+			{
 				return;
+			}
 		}
 		transmit_exact_staged<Bytes>(out, in, count);
 	}
@@ -381,30 +418,32 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_checked_native_st
 {
 	bool complete{true};
 	transmit_exact_staged_loop<Bytes>(out, in, count,
-		[&](auto compact, auto &sink, auto &source, auto *first, auto *last,
-			auto const *write_first, auto const *write_last) {
-			constexpr bool short_stage{decltype(compact)::value};
-			if constexpr (::std::same_as<Leaf, ::std::remove_pointer_t<decltype(first)>>)
-			{
-				complete = transmit_try_read_scalar_stage<short_stage>(source, first, last);
-			}
-			else
-			{
-				// The selected byte/character bridge views the private stage in the provider's representation.
-				using Pointer
+									  [&](auto compact, auto &sink, auto &source, auto *first, auto *last,
+										  auto const *write_first, auto const *write_last) {
+										  constexpr bool short_stage{decltype(compact)::value};
+										  if constexpr (::std::same_as<Leaf, ::std::remove_pointer_t<decltype(first)>>)
+										  {
+											  complete = transmit_try_read_scalar_stage<short_stage>(source, first, last);
+										  }
+										  else
+										  {
+											  // The selected byte/character bridge views the private stage in the provider's representation.
+											  using Pointer
 #if __has_cpp_attribute(__gnu__::__may_alias__)
-					[[__gnu__::__may_alias__]]
+												  [[__gnu__::__may_alias__]]
 #endif
-					= Leaf *;
-				complete = transmit_try_read_scalar_stage<short_stage>(
-					source, reinterpret_cast<Pointer>(first), reinterpret_cast<Pointer>(last));
-			}
-			if (complete) [[likely]]
-				::fast_io::details::transmit_exact_write_native<Bytes>(sink, write_first, write_last);
-			return complete;
-		});
+												  = Leaf *;
+											  complete = transmit_try_read_scalar_stage<short_stage>(
+												  source, reinterpret_cast<Pointer>(first), reinterpret_cast<Pointer>(last));
+										  }
+										  if (complete) [[likely]]
+											  ::fast_io::details::transmit_exact_write_native<Bytes>(sink, write_first, write_last);
+										  return complete;
+									  });
 	if (!complete) [[unlikely]]
+	{
 		transmit_raise_checked_eof();
+	}
 }
 
 /** @brief Keeps a checked staged failure until the stage has been cleaned up.
@@ -418,11 +457,11 @@ FAST_IO_GNU_ALWAYS_INLINE inline void transmit_exact_checked_staged(
 	using Read = ::std::conditional_t<Bytes, ::std::byte, typename Input::input_char_type>;
 	using Write = ::std::conditional_t<Bytes, ::std::byte, typename Output::output_char_type>;
 	using Leaf = ::std::conditional_t<transmit_exact_typed_byte_eof<Bytes, Input>,
-		::std::byte, transmit_scalar_read_unit<Input, Read>>;
+									  ::std::byte, transmit_scalar_read_unit<Input, Read>>;
 	if constexpr (transmit_exact_scalar_eof<Bytes, Input> &&
-		!checked_transmit_transcode_read<Input, Read> && !checked_transmit_transcode_read<Input, Leaf> &&
-		!transmit_scalar_read_throws<Input, Leaf> &&
-		!sync_transcode_output_checked<Output> && !transmit_block_write_throws<Output, Write>)
+				  !checked_transmit_transcode_read<Input, Read> && !checked_transmit_transcode_read<Input, Leaf> &&
+				  !transmit_scalar_read_throws<Input, Leaf> &&
+				  !sync_transcode_output_checked<Output> && !transmit_block_write_throws<Output, Write>)
 	{
 		::fast_io::details::transmit_exact_checked_native_staged<Bytes, Leaf>(out, in, count);
 	}
@@ -430,41 +469,49 @@ FAST_IO_GNU_ALWAYS_INLINE inline void transmit_exact_checked_staged(
 	{
 		transcode_input_error_slot result;
 		transmit_exact_staged_loop<Bytes>(out, in, count,
-			[&](auto, auto &sink, auto &source, auto *first, auto *last,
-				auto const *write_first, auto const *write_last) {
-				bool complete;
-				return result.checked_step(complete, [&]() throws {
-					transmit_read_exact_checked_block<Bytes>(source, first, last);
-					transmit_write_checked_block(sink, write_first, write_last);
-					return true;
-				});
-			});
+										  [&](auto, auto &sink, auto &source, auto *first, auto *last,
+											  auto const *write_first, auto const *write_last) {
+											  bool complete;
+											  return result.checked_step(complete, [&]() throws {
+												  transmit_read_exact_checked_block<Bytes>(source, first, last);
+												  transmit_write_checked_block(sink, write_first, write_last);
+												  return true;
+											  });
+										  });
 		if (result.failure.domain != nullptr) [[unlikely]]
+		{
 			throw throws result.failure;
+		}
 	}
 }
 
 /** @brief Executes the same exact-transfer schedule with native checked failures. */
 template <bool Bytes, typename Output, typename Input>
-	requires (Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
+	requires(Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_checked_impl(
 	Output &out, Input &in, ::fast_io::uintfpos_t count) throws
 {
 	auto const status{transmit_exact_preflight<Bytes>(out, in, count)};
 	if (status == transmit_terminal_window_result::complete) [[likely]]
+	{
 		return;
+	}
 	if constexpr (transmit_exact_direct_window<Bytes, Output, Input>)
 	{
 		if constexpr (transmit_exact_terminal_cursor<Bytes, Input>)
 		{
 			if (status == transmit_terminal_window_result::eof) [[unlikely]]
+			{
 				transmit_raise_checked_eof();
+			}
 			if constexpr (::fast_io::terminal_put_area<Output>)
 			{
 				if (!::std::is_constant_evaluated())
 				{
 					if (!transmit_finish_fixed_window_miss<Bytes>(out, in, count))
+					{
 						transmit_raise_checked_eof();
+					}
 					return;
 				}
 			}
@@ -479,7 +526,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_checked_impl(
 			count = transmit_from_window<Bytes, false, true>(out, in, count, [](::std::size_t) {}, effects);
 			effects.propagate();
 			if (count == 0u)
+			{
 				return;
+			}
 		}
 		transmit_exact_checked_staged<Bytes>(out, in, count);
 	}
@@ -497,7 +546,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_checked_dispatch(
 {
 	namespace definitions = operations::decay::defines;
 	if constexpr (definitions::has_output_or_io_stream_mutex_ref_define<Output> ||
-		definitions::has_input_or_io_stream_mutex_ref_define<Input>)
+				  definitions::has_input_or_io_stream_mutex_ref_define<Input>)
 	{
 		::fast_io::details::transmit_checked<[](auto &sink, auto &source, auto &limit) throws {
 			::fast_io::details::transmit_exact_checked_impl<Bytes>(sink, source, limit);

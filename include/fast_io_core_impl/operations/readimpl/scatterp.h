@@ -154,13 +154,18 @@ scatter_pread_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmt
 							 ::std::size_t n, ::fast_io::intfpos_t off)
 {
 	using char_type = typename instmtype::input_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype>)
+	if constexpr (sizeof(char_type) == 1u &&
+				  (::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype> ||
+				   ::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>))
 	{
-		// Clamping the descriptor count does not change the positional origin: this one some-call still starts at off and
-		// reports progress only within its admitted prefix. A caller that continues derives the next origin from status.
-		::std::size_t const count{
-			::fast_io::details::scatter_read_maximum_count_clamp<char_type, instmtype>(n)};
-		return scatter_pread_some_underflow_define(insm, pscatters, count, off);
+		return ::fast_io::details::scatter_pread_some_typed_at_byte_offset_cold_impl(
+			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>)
+	{
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
+			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
@@ -181,8 +186,7 @@ scatter_pread_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmt
 		}
 		return {n, 0};
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype> ||
-					   ::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
 		::fast_io::details::scatter_pread_all_cold_impl(insm, pscatters, n, off);
 		return {n, 0};
@@ -254,22 +258,13 @@ inline constexpr void
 scatter_pread_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
 							::std::size_t n, ::fast_io::intfpos_t off)
 {
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype>)
+	using char_type = typename instmtype::input_char_type;
+	if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype> ||
+				  (sizeof(char_type) == 1u &&
+				   ::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype>))
 	{
-		using char_type = typename instmtype::input_char_type;
-		constexpr ::std::size_t maximum{
-			::fast_io::details::scatter_read_maximum_count_or_unlimited<char_type, instmtype>()};
-		// A completed positional batch advances off by exactly the sum of its descriptor lengths. Empty descriptors
-		// contribute zero yet still move the descriptor pointer, proving that a zero-payload maximum-sized prefix cannot
-		// skip data or shift the following nonempty batch. Finite maxima are nonzero, guaranteeing loop progress.
-		while (maximum < n)
-		{
-			scatter_pread_all_underflow_define(insm, pscatters, maximum, off);
-			off = ::fast_io::fposoffadd_scatters(off, pscatters, {maximum, 0u});
-			pscatters += maximum;
-			n -= maximum;
-		}
-		scatter_pread_all_underflow_define(insm, pscatters, n, off);
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
+			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
@@ -282,41 +277,6 @@ scatter_pread_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 			::fast_io::details::pread_all_impl(
 				insm, range.first, range.last, off);
 			off = ::fast_io::fposoffadd_nonegative(off, len);
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype>)
-	{
-		for (;;)
-		{
-			auto ret{::fast_io::details::scatter_pread_some_impl(insm, pscatters, n, off)};
-			::std::size_t retpos{ret.position};
-			if (retpos == n)
-			{
-				return;
-			}
-			::std::size_t pisc{ret.position_in_scatter};
-			if (retpos == 0u && pisc == 0u)
-			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-			}
-			off = ::fast_io::fposoffadd_scatters(off, pscatters, ret);
-			if (pisc)
-			{
-				auto pi = pscatters[ret.position];
-				auto *base{const_cast<typename instmtype::input_char_type *>(pi.base)};
-				auto const range{
-					::fast_io::details::scatter_to_input_scalar_range(
-						base, pi.len)};
-				::fast_io::details::pread_all_impl(
-					insm,
-					::fast_io::details::input_pointer_advance(
-						range.first, pisc),
-					range.last, off);
-				off = ::fast_io::fposoffadd_nonegative(off, pi.len - pisc);
-				++retpos;
-			}
-			pscatters += retpos;
-			n -= retpos;
 		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
@@ -334,7 +294,6 @@ scatter_pread_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
 	{
-		using char_type = typename instmtype::input_char_type;
 		// All-read completion proves each byte range initialized. The helper keeps the converted origin and every
 		// following descriptor extent in bytes, so no unit-changing reinterpretation participates in offset arithmetic.
 		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(

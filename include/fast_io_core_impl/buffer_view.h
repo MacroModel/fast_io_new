@@ -465,7 +465,10 @@ template <::std::integral Char>
 inline constexpr Char *output_stream_try_reserve_define(basic_obuffer_view_ref<Char> ref, ::std::size_t count) noexcept
 {
 	auto *first{ref.ptr->curr_ptr};
-	if (first == nullptr || static_cast<::std::size_t>(ref.ptr->end_ptr - first) < count) { return nullptr; }
+	if (first == nullptr || static_cast<::std::size_t>(ref.ptr->end_ptr - first) < count)
+	{
+		return nullptr;
+	}
 	return first;
 }
 
@@ -493,6 +496,15 @@ inline constexpr ::std::true_type print_deferred_obuffer_commit_safe(
 	// The view keeps a stable fixed allocation, and cursor publication is exactly one assignment to curr_ptr. Raw
 	// in-area copies followed by one final publication therefore have the same observable cursor state as publishing
 	// after every copy; capacity exhaustion remains the view's terminating overflow policy.
+	return {};
+}
+
+template <::std::integral char_type>
+inline constexpr ::std::true_type print_single_pass_bounded_obuffer_materialization_safe(
+	io_reserve_type_t<char_type, basic_obuffer_view_ref<char_type>>) noexcept
+{
+	// Fixed external views own a stable [curr_ptr, end_ptr) range with no flush/overflow side effects before capacity
+	// exhaustion, so audited non-throwing bounded runs may materialize in a single pass with one final cursor commit.
 	return {};
 }
 

@@ -65,7 +65,7 @@ inline constexpr wide_byte_pwrite_sink output_stream_ref_define(wide_byte_pwrite
 }
 
 inline void pwrite_all_bytes_overflow_define(wide_byte_pwrite_sink sink, std::byte const *first,
-											  std::byte const *last, fast_io::intfpos_t offset)
+											 std::byte const *last, fast_io::intfpos_t offset)
 {
 	sink.state->offsets.push_back(offset);
 	sink.state->byte_sizes.push_back(static_cast<std::size_t>(last - first));
@@ -97,16 +97,6 @@ scatter_write_maximum_count(fast_io::io_reserve_type_t<char, direct_scatter_sink
 	return 4u;
 }
 
-inline std::string gather(fast_io::basic_io_scatter_t<char> const *scatters, std::size_t count)
-{
-	std::string result;
-	for (std::size_t i{}; i != count; ++i)
-	{
-		result.append(scatters[i].base, scatters[i].len);
-	}
-	return result;
-}
-
 inline std::string gather(fast_io::io_scatter_t const *scatters, std::size_t count)
 {
 	std::string result;
@@ -126,22 +116,6 @@ inline void record_call(direct_scatter_sink sink, primitive_kind kind, scatter_t
 	sink.state->calls.push_back({kind, count, offset, std::move(data)});
 }
 
-inline fast_io::io_scatter_status_t
-scatter_write_some_overflow_define(direct_scatter_sink sink,
-								   fast_io::basic_io_scatter_t<char> const *scatters,
-								   std::size_t count)
-{
-	record_call(sink, primitive_kind::character_some, scatters, count);
-	return {count, 0u};
-}
-
-inline void scatter_write_all_overflow_define(direct_scatter_sink sink,
-											  fast_io::basic_io_scatter_t<char> const *scatters,
-											  std::size_t count)
-{
-	record_call(sink, primitive_kind::character_all, scatters, count);
-}
-
 inline fast_io::io_scatter_status_t scatter_write_some_bytes_overflow_define(
 	direct_scatter_sink sink, fast_io::io_scatter_t const *scatters, std::size_t count)
 {
@@ -153,13 +127,6 @@ inline void scatter_write_all_bytes_overflow_define(direct_scatter_sink sink,
 													fast_io::io_scatter_t const *scatters, std::size_t count)
 {
 	record_call(sink, primitive_kind::bytes_all, scatters, count);
-}
-
-inline void scatter_pwrite_all_overflow_define(direct_scatter_sink sink,
-											   fast_io::basic_io_scatter_t<char> const *scatters,
-											   std::size_t count, fast_io::intfpos_t offset)
-{
-	record_call(sink, primitive_kind::character_pwrite_all, scatters, count, offset);
 }
 
 inline void scatter_pwrite_all_bytes_overflow_define(direct_scatter_sink sink,
@@ -303,11 +270,11 @@ int main()
 		fast_io::operations::scatter_write_some(sink, character_scatters.data(), character_scatters.size())};
 	assert(character_some.position == 4u);
 	assert(character_some.position_in_scatter == 0u);
-	assert_some_call(state, primitive_kind::character_some);
+	assert_some_call(state, primitive_kind::bytes_some);
 
 	state = {};
 	fast_io::operations::scatter_write_all(sink, character_scatters.data(), character_scatters.size());
-	assert_split_calls(state, primitive_kind::character_all);
+	assert_split_calls(state, primitive_kind::bytes_all);
 
 	state = {};
 	auto const bytes_some{
@@ -327,17 +294,17 @@ int main()
 												 positioned_offset)};
 	assert(character_some_via_all.position == character_scatters.size());
 	assert(character_some_via_all.position_in_scatter == 0u);
-	assert_positioned_split_calls(state, primitive_kind::character_pwrite_all, positioned_offset);
+	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
 	fast_io::operations::scatter_pwrite_all(sink, character_scatters.data(), character_scatters.size(),
 											positioned_offset);
-	assert_positioned_split_calls(state, primitive_kind::character_pwrite_all, positioned_offset);
+	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
 	auto const bytes_some_via_all{
 		fast_io::operations::scatter_pwrite_some_bytes(sink, byte_scatters.data(), byte_scatters.size(),
-												   positioned_offset)};
+													   positioned_offset)};
 	assert(bytes_some_via_all.position == byte_scatters.size());
 	assert(bytes_some_via_all.position_in_scatter == 0u);
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
@@ -382,7 +349,7 @@ int main()
 	locked_scatter_sink locked_sink{sink, &lock};
 	state = {};
 	fast_io::operations::scatter_write_all(locked_sink, character_scatters.data(), character_scatters.size());
-	assert_split_calls(state, primitive_kind::character_all);
+	assert_split_calls(state, primitive_kind::bytes_all);
 	assert_single_lock(lock);
 
 	state = {};

@@ -75,22 +75,30 @@ inline constexpr ::std::true_type transcode_byte_window_define(io_type_t<basic_i
 /** @brief Gives this decorator instance its own observable path component. */
 template <typename Owner>
 inline constexpr auto async_layer_kind_define(io_type_t<basic_itranscoder_ref<Owner>>) noexcept
-{ return ::fast_io::async::point_kind::decorator; }
+{
+	return ::fast_io::async::point_kind::decorator;
+}
 
 /** @brief Gives this decorator instance its own observable path component. */
 template <typename Owner>
 inline constexpr auto async_layer_kind_define(io_type_t<basic_otranscoder_ref<Owner>>) noexcept
-{ return ::fast_io::async::point_kind::decorator; }
+{
+	return ::fast_io::async::point_kind::decorator;
+}
 
 /** @brief Gives this decorator instance its own observable path component. */
 template <typename Owner>
 inline constexpr auto async_layer_kind_define(io_type_t<basic_iotranscoder_ref<Owner>>) noexcept
-{ return ::fast_io::async::point_kind::decorator; }
+{
+	return ::fast_io::async::point_kind::decorator;
+}
 
 /** @brief Obtains the common physical child without bypassing either of the duplex engines. */
 template <typename Owner>
 inline constexpr auto async_stage_child_define(io_type_t<basic_iotranscoder_ref<Owner>>) noexcept
-{ return ::std::type_identity<::std::remove_cvref_t<decltype(::std::declval<typename Owner::handle_storage_type &>().get())>>{}; }
+{
+	return ::std::type_identity<::std::remove_cvref_t<decltype(::std::declval<typename Owner::handle_storage_type &>().get())>>{};
+}
 
 /** @brief Identifies the underlying output for stage introspection without exposing a bypass around the encoder. */
 template <typename Owner>
@@ -148,41 +156,71 @@ inline constexpr ::std::true_type stream_ref_value_transport_safe_define(
 
 /** @brief Returns the beginning of the output adapter's public put area. */
 template <typename owner>
-inline typename owner::output_char_type *obuffer_begin(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::output_char_type *obuffer_begin(
 	basic_otranscoder_ref<owner> ref)
 {
-	ref.ptr->require_typed_write_boundary();
-	return ref.ptr->public_buffer.buffer_begin;
+	auto *const p{ref.ptr};
+	if (p->state == otranscoder_state::open && p->source_remainder.size == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_begin;
+	}
+	p->require_typed_write_boundary();
+	return p->public_buffer.buffer_begin;
 }
 
 /** @brief Returns the committed cursor of the public put area. */
 template <typename owner>
-inline typename owner::output_char_type *obuffer_curr(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::output_char_type *obuffer_curr(
 	basic_otranscoder_ref<owner> ref)
 {
-	ref.ptr->require_typed_write_boundary();
-	return ref.ptr->public_buffer.buffer_curr;
+	auto *const p{ref.ptr};
+	if (p->state == otranscoder_state::open && p->source_remainder.size == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_curr;
+	}
+	p->require_typed_write_boundary();
+	return p->public_buffer.buffer_curr;
 }
 
 /** @brief Returns the end of the currently available public put area. */
 template <typename owner>
-inline typename owner::output_char_type *obuffer_end(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::output_char_type *obuffer_end(
 	basic_otranscoder_ref<owner> ref)
 {
-	ref.ptr->require_typed_write_boundary();
-	return ref.ptr->public_buffer.buffer_end;
+	auto *const p{ref.ptr};
+	if (p->state == otranscoder_state::open && p->source_remainder.size == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_end;
+	}
+	p->require_typed_write_boundary();
+	return p->public_buffer.buffer_end;
 }
 
 /** @brief Commits a caller-advanced public put-area cursor. */
 template <typename owner>
-inline void obuffer_set_curr(basic_otranscoder_ref<owner> ref,
-							 typename owner::output_char_type *current)
+FAST_IO_GNU_ALWAYS_INLINE inline void obuffer_set_curr(basic_otranscoder_ref<owner> ref,
+													   typename owner::output_char_type *current)
 {
-	ref.ptr->require_typed_write_boundary();
+	using char_type = typename owner::output_char_type;
+	auto *const p{ref.ptr};
+	if (p->state == otranscoder_state::open && p->source_remainder.size == 0u &&
+		p->public_buffer.buffer_begin != nullptr) [[likely]]
+	{
+		auto const b{reinterpret_cast<::std::uintptr_t>(p->public_buffer.buffer_begin)};
+		auto const e{reinterpret_cast<::std::uintptr_t>(p->public_buffer.buffer_end)};
+		auto const c{reinterpret_cast<::std::uintptr_t>(current)};
+		if ((c - b) <= (e - b) &&
+			(sizeof(char_type) == 1u || ((c - b) % sizeof(char_type)) == 0u)) [[likely]]
+		{
+			p->public_buffer.buffer_curr = p->public_buffer.buffer_begin + (c - b) / sizeof(char_type);
+			return;
+		}
+	}
+	p->require_typed_write_boundary();
 	auto const validated{
 		::fast_io::details::validate_transcode_closed_range_offsets(
-			ref.ptr->public_buffer.buffer_begin,
-			ref.ptr->public_buffer.buffer_end, current)};
+			p->public_buffer.buffer_begin,
+			p->public_buffer.buffer_end, current)};
 	if (!validated.valid) [[unlikely]]
 	{
 		// Public print CPO callers are outside the adapter's ownership boundary.
@@ -190,7 +228,7 @@ inline void obuffer_set_curr(basic_otranscoder_ref<owner> ref,
 		::fast_io::throw_transcode_stream_error(
 			::fast_io::transcode_stream_errc::protocol_violation);
 	}
-	ref.ptr->public_buffer.buffer_curr = validated.current;
+	p->public_buffer.buffer_curr = validated.current;
 }
 
 /** @brief Reserves only already allocated public code units of an open, aligned encoder. */
@@ -356,53 +394,85 @@ inline constexpr ::std::true_type stream_ref_value_transport_safe_define(
 
 /** @brief Returns the beginning of the caller-visible input get area. */
 template <typename owner>
-inline typename owner::input_char_type *ibuffer_begin(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::input_char_type *ibuffer_begin(
 	basic_itranscoder_ref<owner> ref)
 {
-	ref.ptr->prepare_get_area();
-	return ref.ptr->public_buffer.buffer_begin;
+	auto *const p{ref.ptr};
+	if (p->public_buffer.buffer_begin != nullptr &&
+		(p->state == itranscoder_state::open || p->state == itranscoder_state::finished) &&
+		p->byte_boundary_offset == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_begin;
+	}
+	p->prepare_get_area();
+	return p->public_buffer.buffer_begin;
 }
 
 /** @brief Returns the current caller-visible input cursor. */
 template <typename owner>
-inline typename owner::input_char_type *ibuffer_curr(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::input_char_type *ibuffer_curr(
 	basic_itranscoder_ref<owner> ref)
 {
-	ref.ptr->prepare_get_area();
-	return ref.ptr->public_buffer.buffer_curr;
+	auto *const p{ref.ptr};
+	if (p->public_buffer.buffer_begin != nullptr &&
+		(p->state == itranscoder_state::open || p->state == itranscoder_state::finished) &&
+		p->byte_boundary_offset == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_curr;
+	}
+	p->prepare_get_area();
+	return p->public_buffer.buffer_curr;
 }
 
 /** @brief Returns the end of the caller-visible input get area. */
 template <typename owner>
-inline typename owner::input_char_type *ibuffer_end(
+FAST_IO_GNU_ALWAYS_INLINE inline typename owner::input_char_type *ibuffer_end(
 	basic_itranscoder_ref<owner> ref)
 {
-	ref.ptr->prepare_get_area();
-	return ref.ptr->public_buffer.buffer_end;
+	auto *const p{ref.ptr};
+	if (p->public_buffer.buffer_begin != nullptr &&
+		(p->state == itranscoder_state::open || p->state == itranscoder_state::finished) &&
+		p->byte_boundary_offset == 0u) [[likely]]
+	{
+		return p->public_buffer.buffer_end;
+	}
+	p->prepare_get_area();
+	return p->public_buffer.buffer_end;
 }
 
 /** @brief Validates and commits a caller-advanced public get-area cursor. */
 template <typename owner>
-inline void ibuffer_set_curr(
+FAST_IO_GNU_ALWAYS_INLINE inline void ibuffer_set_curr(
 	basic_itranscoder_ref<owner> ref,
 	typename owner::input_char_type *current)
 {
-	// Scanner code normally supplies a valid cursor. Validate the public commit
-	// nevertheless, because accepting an out-of-range pointer corrupts every
-	// later byte-boundary calculation.
-	ref.ptr->require_typed_read_boundary();
+	using char_type = typename owner::input_char_type;
+	auto *const p{ref.ptr};
+	if (p->public_buffer.buffer_begin != nullptr &&
+		(p->state == itranscoder_state::open || p->state == itranscoder_state::finished) &&
+		p->byte_boundary_offset == 0u) [[likely]]
+	{
+		auto const b{reinterpret_cast<::std::uintptr_t>(p->public_buffer.buffer_begin)};
+		auto const e{reinterpret_cast<::std::uintptr_t>(p->public_buffer.buffer_end)};
+		auto const c{reinterpret_cast<::std::uintptr_t>(current)};
+		if ((c - b) <= (e - b) &&
+			(sizeof(char_type) == 1u || ((c - b) % sizeof(char_type)) == 0u)) [[likely]]
+		{
+			p->public_buffer.buffer_curr = p->public_buffer.buffer_begin + (c - b) / sizeof(char_type);
+			return;
+		}
+	}
+	p->require_typed_read_boundary();
 	auto const validated{
 		::fast_io::details::validate_transcode_closed_range_offsets(
-			ref.ptr->public_buffer.buffer_begin,
-			ref.ptr->public_buffer.buffer_end, current)};
+			p->public_buffer.buffer_begin,
+			p->public_buffer.buffer_end, current)};
 	if (!validated.valid) [[unlikely]]
 	{
-		// Scanner-provided cursors are not trusted to share allocation provenance;
-		// validate integer offsets before rebuilding the committed cursor.
 		::fast_io::throw_transcode_stream_error(
 			::fast_io::transcode_stream_errc::protocol_violation);
 	}
-	ref.ptr->public_buffer.buffer_curr = validated.current;
+	p->public_buffer.buffer_curr = validated.current;
 }
 
 /** @brief Refills the input adapter's public get area when possible. */
@@ -465,9 +535,13 @@ inline Unit *transcode_read_some_checked_define(basic_itranscoder_ref<Owner> ref
 {
 	return details::transcode_input_checked_step(ref, [first, last](Owner &input, auto &steps) {
 		if constexpr (::std::same_as<Unit, ::std::byte>)
+		{
 			return input.read_some_bytes_impl(first, last, steps);
+		}
 		else
+		{
 			return input.read_some_impl(first, last, steps);
+		}
 	});
 }
 #endif

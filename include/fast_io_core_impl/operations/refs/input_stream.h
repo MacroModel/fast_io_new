@@ -32,7 +32,7 @@ concept has_ibuffer_basic_operations = requires(T instm) {
 		::std::remove_cv_t<::std::remove_pointer_t<decltype(ibuffer_curr(instm))>>,
 		typename decltype(instm)::input_char_type>;
 	requires(!::std::is_volatile_v<
-		::std::remove_pointer_t<decltype(ibuffer_curr(instm))>>);
+			 ::std::remove_pointer_t<decltype(ibuffer_curr(instm))>>);
 	{
 		ibuffer_set_curr(instm, ibuffer_curr(instm))
 	} -> ::std::same_as<void>;
@@ -89,28 +89,13 @@ template <typename T>
 concept has_scatter_read_some_bytes_underflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_read_some_bytes_underflow_define(instm, scatter, len) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
+		-> ::std::same_as<::fast_io::io_scatter_status_t>;
 	};
 
 template <typename T>
 concept has_scatter_read_all_bytes_underflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_read_all_bytes_underflow_define(instm, scatter, len) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_scatter_read_some_underflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::input_char_type> const *pscatter,
-			 ::std::size_t len) {
-		{ scatter_read_some_underflow_define(instm, pscatter, len) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_read_all_underflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::input_char_type> const *pscatter,
-			 ::std::size_t len) {
-		{ scatter_read_all_underflow_define(instm, pscatter, len) } -> ::std::same_as<void>;
 	};
 
 /// @brief Recognizes input buffers that can report whether their current end is terminal.
@@ -143,7 +128,7 @@ template <typename T>
 concept has_scatter_pread_some_bytes_underflow_define =
 	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
 		{ scatter_pread_some_bytes_underflow_define(instm, scatter, len, 0) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
+		-> ::std::same_as<::fast_io::io_scatter_status_t>;
 	};
 
 template <typename T>
@@ -155,28 +140,13 @@ concept has_scatter_pread_all_bytes_underflow_define =
 template <typename T>
 concept has_pread_some_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
 	{ pread_some_underflow_define(instm, ptr, ptr, 0) }
-		-> ::std::same_as<typename decltype(instm)::input_char_type *>;
+	-> ::std::same_as<typename decltype(instm)::input_char_type *>;
 };
 
 template <typename T>
 concept has_pread_all_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
 	{ pread_all_underflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
 };
-
-template <typename T>
-concept has_scatter_pread_some_underflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::input_char_type> const *scatter,
-			 ::std::size_t len) {
-		{ scatter_pread_some_underflow_define(instm, scatter, len, 0) }
-			-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_pread_all_underflow_define =
-	requires(T instm, ::fast_io::basic_io_scatter_t<typename decltype(instm)::input_char_type> const *scatter,
-			 ::std::size_t len) {
-		{ scatter_pread_all_underflow_define(instm, scatter, len, 0) } -> ::std::same_as<void>;
-	};
 
 template <typename stmtype>
 concept has_any_of_read_bytes_operations =
@@ -188,9 +158,7 @@ concept has_any_of_read_bytes_operations =
 template <typename stmtype>
 concept has_any_of_read_operations =
 	::fast_io::operations::decay::defines::has_read_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_read_all_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_read_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_read_all_underflow_define<stmtype>;
+	::fast_io::operations::decay::defines::has_read_all_underflow_define<stmtype>;
 
 template <typename stmtype>
 concept has_any_of_pread_bytes_operations =
@@ -202,9 +170,7 @@ concept has_any_of_pread_bytes_operations =
 template <typename stmtype>
 concept has_any_of_pread_operations =
 	::fast_io::operations::decay::defines::has_pread_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pread_all_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<stmtype>;
+	::fast_io::operations::decay::defines::has_pread_all_underflow_define<stmtype>;
 
 template <typename stmtype>
 concept has_any_of_read_or_seek_pread_bytes_operations =
@@ -265,10 +231,10 @@ concept has_ibuffer_minimum_size_operations =
 			ibuffer_minimum_size_define(::fast_io::io_reserve_type<typename T::input_char_type, T>)
 		} -> ::std::same_as<::std::size_t>;
 		requires(ibuffer_minimum_size_define(
-			::fast_io::io_reserve_type<typename T::input_char_type, T>) != 0u);
+					 ::fast_io::io_reserve_type<typename T::input_char_type, T>) != 0u);
 		requires(ibuffer_minimum_size_define(
-			::fast_io::io_reserve_type<typename T::input_char_type, T>) <
-			 static_cast<::std::size_t>(PTRDIFF_MAX));
+					 ::fast_io::io_reserve_type<typename T::input_char_type, T>) <
+				 static_cast<::std::size_t>(PTRDIFF_MAX));
 	} &&
 	requires(T instm) {
 		{

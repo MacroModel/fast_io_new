@@ -18,9 +18,6 @@ namespace herbceptions_print_strategy_nofail_contract
 struct retained_effect_leaf
 {};
 
-struct byte_effect_leaf
-{};
-
 struct define_effect_leaf
 {};
 
@@ -57,24 +54,6 @@ print_reserve_scatters_define(
 	::fast_io::io_reserve_type_t<char, retained_effect_leaf>,
 	::fast_io::basic_io_scatter_t<char> *scatters, char *reserve,
 	retained_effect_leaf &) FAST_IO_TEST_DETERMINISTIC_EFFECT
-{
-	return {scatters, reserve};
-}
-
-inline ::fast_io::basic_reserve_scatters_define_result<char>
-print_reserve_scatters_define(
-	::fast_io::io_reserve_type_t<char, byte_effect_leaf>,
-	::fast_io::basic_io_scatter_t<char> *scatters, char *reserve,
-	byte_effect_leaf &) noexcept
-{
-	return {scatters, reserve};
-}
-
-inline ::fast_io::basic_reserve_scatters_bytes_define_result<char>
-print_reserve_scatters_bytes_define(
-	::fast_io::io_reserve_type_t<char, byte_effect_leaf>,
-	::fast_io::io_scatter_t *scatters, char *reserve,
-	byte_effect_leaf &) FAST_IO_TEST_DETERMINISTIC_EFFECT
 {
 	return {scatters, reserve};
 }
@@ -238,9 +217,6 @@ namespace herbceptions_print_strategy_nofail_contract
 inline constexpr bool retained_safe{
 	::fast_io::details::decay::print_retained_buffered_reserve_scatters_nothrow_v<
 		char, retained_effect_leaf>};
-inline constexpr bool byte_safe{
-	::fast_io::details::decay::print_retained_buffered_reserve_scatters_exact_byte_nothrow_v<
-		char, byte_effect_leaf>};
 inline constexpr bool semantic_define_safe{
 	::fast_io::operations::decay::print_semantic_single_pass_bounded_define_nothrow<
 		char, define_effect_leaf &>()};
@@ -283,7 +259,6 @@ inline constexpr bool mixed_cursor_safe{
 
 #if defined(__HERBCEPTIONS__)
 static_assert(!retained_safe);
-static_assert(!byte_safe);
 static_assert(!semantic_define_safe);
 static_assert(!semantic_shift_safe);
 static_assert(!passive_safe);
@@ -301,7 +276,6 @@ static_assert(!mixed_cursor_safe);
 // On standard compilers the test effect macro is `noexcept`; these positive checks prove that the existing strategy
 // admission and ordinary generated-code decisions have not been narrowed by Herb-only requirements.
 static_assert(retained_safe);
-static_assert(byte_safe);
 static_assert(semantic_define_safe);
 static_assert(semantic_shift_safe);
 static_assert(passive_safe);

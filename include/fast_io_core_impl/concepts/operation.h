@@ -195,7 +195,7 @@ concept c_space_free_print_fragment =
 /// @param    T                                             the object to be scanned, can be any passing style
 /// @return   ::fast_io::parse_result<char_type const*>     next semantic cursor and parse status
 template <typename char_type, typename T>
-concept contiguous_padding_scannable_define =
+concept terminal_contiguous_padding_scannable =
 	::std::integral<char_type> &&
 	requires(char_type const *begin, char_type const *end, ::std::size_t padding, T &t) {
 		{
@@ -203,72 +203,6 @@ concept contiguous_padding_scannable_define =
 				io_reserve_type<char_type, ::std::remove_cvref_t<T>>, begin, end, padding, t)
 		} -> ::std::same_as<parse_result<char_type const *>>;
 	};
-
-namespace details
-{
-
-/*
-Recognize the historical padding position without accepting an unrelated
-five-argument overload merely because size_t converts to its mode type. The
-probe has the one intended conversion. Its hidden deleted bool peer makes a
-bool/int/etc. provider ambiguous, while an exact size_t provider wins by the
-better trailing standard-conversion sequence. This also admits an exact
-size_t overload when an unrelated mode overload coexists with it.
-*/
-template <::std::integral char_type, typename target_type>
-struct scan_contiguous_padding_size_probe
-{
-	inline constexpr operator ::std::size_t() const noexcept
-	{
-		return {};
-	}
-
-	friend parse_result<char_type const *> scan_contiguous_define(
-		io_reserve_type_t<char_type, ::std::remove_cvref_t<target_type>>,
-		char_type const *, char_type const *, bool, target_type &) = delete;
-};
-
-} // namespace details
-
-template <typename char_type, typename T>
-concept contiguous_padding_scannable_legacy =
-	::std::integral<char_type> &&
-	requires(char_type const *begin, char_type const *end, ::std::size_t padding,
-			 ::fast_io::details::scan_contiguous_padding_size_probe<
-				 char_type, ::std::remove_reference_t<T>> exact_padding,
-			 T &t) {
-		{
-			// Preserve the historical overload spelling.  It is recognized for
-			// source compatibility, while new providers should use the distinct
-			// padding CPO above so ordinary scanner lookup remains unchanged.
-			scan_contiguous_define(
-				io_reserve_type<char_type, ::std::remove_cvref_t<T>>, begin, end, padding, t)
-		} -> ::std::same_as<parse_result<char_type const *>>;
-		{
-			// The second call is unevaluated and filters implicit size_t-to-mode
-			// conversions which would otherwise silently opt an unrelated overload in.
-			scan_contiguous_define(
-				io_reserve_type<char_type, ::std::remove_cvref_t<T>>, begin, end,
-				exact_padding, t)
-		} -> ::std::same_as<parse_result<char_type const *>>;
-	};
-
-template <typename char_type, typename T>
-concept contiguous_padding_scannable_protocol =
-	contiguous_padding_scannable_define<char_type, T> ||
-	contiguous_padding_scannable_legacy<char_type, T>;
-
-template <typename char_type, typename T>
-concept terminal_contiguous_padding_scannable =
-	contiguous_padding_scannable_protocol<char_type, T>;
-
-/// A padding protocol can be declared independently of the ordinary
-/// contiguous scanner.  This recognition-only refinement is useful to
-/// capability tests and legacy providers; terminal dispatch may use this
-/// protocol even when no four-argument ordinary scanner is provided.
-template <typename char_type, typename T>
-concept contiguous_scannable_with_padding =
-	contiguous_padding_scannable_protocol<char_type, T>;
 
 namespace details
 {
@@ -485,7 +419,7 @@ template <typename Char, typename T>
 concept terminal_prefix_context_scannable =
 	context_scannable<Char, T> && requires(Char const *first, Char const *last, T &value) {
 		{ scan_context_try_terminal_define(io_reserve_type<Char, ::std::remove_cvref_t<T>>, first, last, value) }
-			-> ::std::same_as<Char const *>;
+		-> ::std::same_as<Char const *>;
 	};
 
 /// @brief Opts a hybrid scanner into terminal contiguous dispatch.
@@ -621,7 +555,7 @@ namespace details::single_pass_bounded_materialization_adl
 ///          never select a materialization strategy whose complete contract the source did not provide.
 template <typename char_type, typename T>
 concept protocol = ::std::integral<char_type> && requires(
-	::std::remove_cvref_t<T> const &value, ::std::size_t maximum_size) {
+													 ::std::remove_cvref_t<T> const &value, ::std::size_t maximum_size) {
 	{
 		single_pass_bounded_materialization_preferred(
 			::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
@@ -713,10 +647,9 @@ inline constexpr ::std::size_t compiler_constant_materialization_max_bytes{256u}
 ///          source type's mature run-time formatter, so selecting the optional strategy cannot perturb that formatter's
 ///          inlining, code layout, or algorithm choice.
 template <::std::integral char_type, typename T>
-using compiler_constant_materialized_t = ::std::remove_cvref_t<decltype(
-	print_compiler_constant_materialize(
-		::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>,
-		::std::declval<T const &>()))>;
+using compiler_constant_materialized_t = ::std::remove_cvref_t<decltype(print_compiler_constant_materialize(
+	::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>,
+	::std::declval<T const &>()))>;
 
 } // namespace details
 
@@ -750,20 +683,14 @@ concept compiler_constant_printable =
 			::fast_io::details::compiler_constant_materialized_t<char_type, T>>;
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(print_compiler_constant_materialize(
 			::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>, value));
-	} && reserve_printable<char_type,
-							 ::fast_io::details::compiler_constant_materialized_t<char_type, T>> &&
-	::std::is_nothrow_destructible_v<
-		::fast_io::details::compiler_constant_materialized_t<char_type, T>> &&
-	requires(
-		::fast_io::details::compiler_constant_materialized_t<char_type, T> materialized,
-		char_type *iter) {
+	} && reserve_printable<char_type, ::fast_io::details::compiler_constant_materialized_t<char_type, T>> && ::std::is_nothrow_destructible_v<::fast_io::details::compiler_constant_materialized_t<char_type, T>> && requires(::fast_io::details::compiler_constant_materialized_t<char_type, T> materialized, char_type *iter) {
 		sizeof(::fast_io::details::compiler_constant_materialized_t<char_type, T>);
 		typename ::std::integral_constant<
 			::std::size_t,
 			print_reserve_size(
 				::fast_io::io_reserve_type<
 					char_type,
-					::fast_io::details::compiler_constant_materialized_t<char_type, T>>) >;
+					::fast_io::details::compiler_constant_materialized_t<char_type, T>>)>;
 		{
 			print_reserve_define(
 				::fast_io::io_reserve_type<
@@ -862,7 +789,7 @@ concept compiler_constant_materialization_graph_proven_source_shape =
 		{
 			print_compiler_constant_materialization_graph_proven(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -896,7 +823,7 @@ concept compiler_constant_simple_scalar_source_shape =
 		{
 			print_compiler_constant_simple_scalar_source(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -925,7 +852,7 @@ concept compiler_constant_dynamic_precision_floating_source_shape =
 		{
 			print_compiler_constant_dynamic_precision_floating_leaf(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -946,7 +873,7 @@ concept compiler_constant_borrowed_text_source_shape =
 		{
 			print_compiler_constant_borrowed_text_leaf(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -967,28 +894,23 @@ concept compiler_constant_borrowed_text_source_shape =
 /// @fn print_compiler_constant_static_fragments_define
 template <typename char_type, typename T>
 concept compiler_constant_static_fragment_printable =
-	::std::integral<char_type> && requires(
-		::fast_io::basic_io_scatter_t<char_type> *first,
-		::std::remove_cvref_t<T> const &value) {
+	::std::integral<char_type> && requires(::fast_io::basic_io_scatter_t<char_type> *first, ::std::remove_cvref_t<T> const &value) {
 		typename ::std::integral_constant<
 			::std::size_t,
 			print_compiler_constant_static_fragments_size(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>) >;
+										   ::std::remove_cvref_t<T>>)>;
 		{
 			print_compiler_constant_static_fragments_define(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>,
+										   ::std::remove_cvref_t<T>>,
 				first, value)
 		} noexcept -> ::std::same_as<
 			::fast_io::basic_io_scatter_t<char_type> *>;
 		// Fragment discovery is a strategy proof and cannot publish a recoverable failure to its caller.
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(print_compiler_constant_static_fragments_define(
 			::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>, first, value));
-	} &&
-	(print_compiler_constant_static_fragments_size(
-		 ::fast_io::io_reserve_type<char_type,
-			 ::std::remove_cvref_t<T>>) != 0u);
+	} && (print_compiler_constant_static_fragments_size(::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>) != 0u);
 
 /// @brief Marks a proxy whose immutable fragments are the preferred bounded mid-end materialization spelling.
 /// @details This marker strengthens `compiler_constant_static_fragment_printable` for consumers which need one
@@ -1013,7 +935,7 @@ concept compiler_constant_expanded_fragment_preferred =
 		{
 			print_compiler_constant_prefer_expanded_fragments(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -1037,7 +959,7 @@ concept compiler_constant_expanded_fragment_preferred_source_shape =
 		{
 			print_compiler_constant_source_prefer_expanded_fragments(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -1070,7 +992,7 @@ concept synchronous_direct_scalar_output =
 		{
 			print_synchronous_direct_scalar_output(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<output>>)
+										   ::std::remove_cvref_t<output>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -1094,7 +1016,7 @@ concept synchronous_direct_scatter_output =
 		{
 			print_synchronous_direct_scatter_output(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<output>>)
+										   ::std::remove_cvref_t<output>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -1240,7 +1162,7 @@ concept staged_printable =
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(
 			print_staged_width(io_reserve_type<char_type, ::std::remove_cvref_t<T>>));
 		typename ::std::integral_constant<::std::size_t, print_staged_width(
-														 io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
+															 io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
 		requires(print_staged_width(io_reserve_type<char_type, ::std::remove_cvref_t<T>>) != 0u);
 		{
 			print_staged_fallback_inline(io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
@@ -1248,14 +1170,14 @@ concept staged_printable =
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(
 			print_staged_fallback_inline(io_reserve_type<char_type, ::std::remove_cvref_t<T>>));
 		typename ::std::integral_constant<bool, print_staged_fallback_inline(
-										 io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
+													io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
 		{
 			print_staged_max_count(io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
 		} noexcept -> ::std::same_as<::std::size_t>;
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(
 			print_staged_max_count(io_reserve_type<char_type, ::std::remove_cvref_t<T>>));
 		typename ::std::integral_constant<::std::size_t, print_staged_max_count(
-											  io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
+															 io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
 		requires(print_staged_max_count(io_reserve_type<char_type, ::std::remove_cvref_t<T>>) >=
 				 print_staged_width(io_reserve_type<char_type, ::std::remove_cvref_t<T>>));
 		requires requires(::fast_io::details::staged_printable_state_t<char_type, T> const &state) {
@@ -1425,6 +1347,28 @@ concept full_output_dynamic_coalesce_threshold_stream =
 			full_output_dynamic_coalesce_threshold(io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
 		{
 			full_output_dynamic_coalesce_threshold(io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
+		} -> ::std::same_as<::std::size_t>;
+	};
+
+/// @brief      adaptive_syscall_coalesce_stream
+/// @details    Formal Pareto crossover threshold (in `char_type` units) for unbuffered syscall streams that support
+///             both contiguous `write` and vector `writev`. Let C_write and C_writev(m) (m >= 2) denote kernel syscall
+///             costs and c_copy denote L1 byte-copy cost. Whenever a mixed reserve/scatter record has bounded extent
+///             B_total <= T_coalesce such that C_write + c_copy * B_total < C_writev(m), formatting all active leaves
+///             directly into one stack frame of size T_coalesce and issuing a single contiguous `write` strictly
+///             dominates constructing an `iovec` array and invoking `writev`, while larger payloads (B_total > T_coalesce)
+///             retain zero-copy scatter `writev`. Kept separate from `scatter_direct_full_output_coalesce_threshold`
+///             and `full_output_coalesce_threshold` so semantic optional-scatter plans remain unaffected.
+/// @fn         scatter_syscall_coalesce_threshold_define
+template <typename char_type, typename T>
+concept adaptive_syscall_coalesce_stream =
+	::std::integral<char_type> && requires {
+		typename ::fast_io::details::compile_time_size_constant<
+			scatter_syscall_coalesce_threshold_define(
+				io_reserve_type<char_type, ::std::remove_cvref_t<T>>)>;
+		{
+			scatter_syscall_coalesce_threshold_define(
+				io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::size_t>;
 	};
 
@@ -1696,7 +1640,7 @@ concept compiler_constant_flat_integer_replacement =
 		{
 			print_compiler_constant_flat_integer_replacement(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
 
@@ -1719,12 +1663,12 @@ concept compiler_constant_precise_compact_preferred =
 		{
 			print_compiler_constant_prefer_precise_compact(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>)
+										   ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 		{
 			print_reserve_precise_size(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>,
+										   ::std::remove_cvref_t<T>>,
 				value)
 		} noexcept -> ::std::same_as<::std::size_t>;
 		requires FAST_IO_HERBCEPTIONS_NOTHROWS(print_reserve_precise_size(
@@ -1744,7 +1688,7 @@ concept compiler_constant_single_static_fragment_printable =
 		{
 			print_compiler_constant_single_static_fragment(
 				::fast_io::io_reserve_type<char_type,
-					::std::remove_cvref_t<T>>,
+										   ::std::remove_cvref_t<T>>,
 				value)
 		} noexcept -> ::std::same_as<
 			::fast_io::basic_io_scatter_t<char_type>>;
@@ -1855,29 +1799,6 @@ concept reserve_scatters_printable =
 				 (::std::numeric_limits<::std::size_t>::max)() / sizeof(char_type));
 	};
 
-/// @brief Optional native-byte refinement of a static reserve-scatters producer.
-/// @details The ordinary protocol writes `basic_io_scatter_t<char_type>` whose lengths are character counts. A byte
-///          output backend may avoid typed scratch storage and a descriptor conversion only when the producer exposes
-///          this separate CPO and writes genuine `io_scatter_t` objects with byte lengths. The capacity and reserve
-///          bounds remain those of `print_reserve_scatters_size`; dispatch validates both returned cursors. This
-///          refinement grants no aliasing exception and does not replace the portable typed protocol. For the same
-///          argument it must describe the same byte sequence as the typed CPO; only descriptor representation and the
-///          length unit may differ.
-/// @fn       print_reserve_scatters_bytes_define
-/// @return   basic_reserve_scatters_bytes_define_result<char_type>
-template <typename char_type, typename T>
-concept reserve_scatters_bytes_printable =
-	reserve_scatters_printable<char_type, T> &&
-	requires(T t, ::fast_io::io_scatter_t *scatters, char_type *reserve) {
-		{
-			print_reserve_scatters_bytes_define(
-				io_reserve_type<char_type, ::std::remove_cvref_t<T>>, scatters, reserve, t)
-		} -> ::std::same_as<::fast_io::basic_reserve_scatters_bytes_define_result<char_type>>;
-		requires(print_reserve_scatters_size(io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
-					 .scatters_size <=
-				 (::std::numeric_limits<::std::size_t>::max)() / sizeof(::fast_io::io_scatter_t));
-	};
-
 /// @brief      dynamic_reserve_scatters_printable
 /// @details    Refines dynamic reserve printing with an optional object-dependent scatter plan. Requiring the
 ///             contiguous dynamic-reserve protocol as the base capability is deliberate: concat and buffered
@@ -1968,7 +1889,8 @@ concept direct_printable_to = ::std::integral<char_type> && requires(output out,
 template <typename Char, typename Ref, typename Value>
 concept print_requires_exact_ref = requires {
 	requires ::std::same_as<decltype(print_requires_exact_ref_define(
-		io_reserve_type<Char, ::std::remove_cvref_t<Value>>, io_type<::std::remove_cvref_t<Ref>>)), ::std::true_type>;
+								io_reserve_type<Char, ::std::remove_cvref_t<Value>>, io_type<::std::remove_cvref_t<Ref>>)),
+							::std::true_type>;
 };
 
 /// @brief      buffered_printable_preferred
@@ -2617,7 +2539,7 @@ inline constexpr abi_small_aggregate_model native_abi_small_aggregate_model{
 	abi_small_aggregate_model::capability_scalar
 #elif defined(__arm64ec__) || defined(_M_ARM64EC)
 	abi_small_aggregate_model::windows_arm64
-#elif (defined(_WIN32) || defined(__CYGWIN__)) && \
+#elif (defined(_WIN32) || defined(__CYGWIN__)) &&                    \
 	(defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	abi_small_aggregate_model::microsoft_x64
@@ -2629,7 +2551,7 @@ inline constexpr abi_small_aggregate_model native_abi_small_aggregate_model{
 #elif defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
 	abi_small_aggregate_model::aapcs64
 #elif defined(_M_ARM) || (defined(__arm__) && \
-	(defined(__ARM_EABI__) || defined(__ARM_PCS) || defined(__APPLE__)))
+						  (defined(__ARM_EABI__) || defined(__ARM_PCS) || defined(__APPLE__)))
 	abi_small_aggregate_model::aapcs32
 #elif defined(__riscv)
 	abi_small_aggregate_model::riscv_integer
@@ -2645,13 +2567,13 @@ inline constexpr abi_small_aggregate_model native_abi_small_aggregate_model{
 	abi_small_aggregate_model::s390_integer_equivalent
 #elif defined(__s390__) || defined(__s390x__)
 	abi_small_aggregate_model::unmodelled
-#elif defined(__mips_o32) || \
+#elif defined(__mips_o32) ||                                            \
 	(defined(_MIPS_SIM) && defined(_ABIO32) && _MIPS_SIM == _ABIO32) || \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_ABI32) && _MIPS_SIM == _MIPS_SIM_ABI32)
 	abi_small_aggregate_model::mips_o32
-#elif defined(__mips_n32) || defined(__mips_n64) || \
-	(defined(_MIPS_SIM) && defined(_ABIN32) && _MIPS_SIM == _ABIN32) || \
-	(defined(_MIPS_SIM) && defined(_ABI64) && _MIPS_SIM == _ABI64) || \
+#elif defined(__mips_n32) || defined(__mips_n64) ||                                       \
+	(defined(_MIPS_SIM) && defined(_ABIN32) && _MIPS_SIM == _ABIN32) ||                   \
+	(defined(_MIPS_SIM) && defined(_ABI64) && _MIPS_SIM == _ABI64) ||                     \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_NABI32) && _MIPS_SIM == _MIPS_SIM_NABI32) || \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_ABI64) && _MIPS_SIM == _MIPS_SIM_ABI64)
 	abi_small_aggregate_model::mips_n32_n64
@@ -2659,8 +2581,8 @@ inline constexpr abi_small_aggregate_model native_abi_small_aggregate_model{
 	(defined(__arch64__) || defined(__sparcv9) || defined(__sparcv9__) || defined(__sparc64__))
 	abi_small_aggregate_model::sparc_v9
 #elif defined(__arm__) || defined(_M_ARM) || defined(__powerpc__) || defined(__ppc__) || \
-	defined(_M_PPC) || defined(__mips__) || defined(__mips) || defined(__sparc__) || \
-	defined(__sparc) || defined(__i386__) || defined(_M_IX86) || defined(__wasm__) || \
+	defined(_M_PPC) || defined(__mips__) || defined(__mips) || defined(__sparc__) ||     \
+	defined(__sparc) || defined(__i386__) || defined(_M_IX86) || defined(__wasm__) ||    \
 	defined(__wasm32__) || defined(__wasm64__)
 	abi_small_aggregate_model::aggregate_indirect_or_stack
 #else
@@ -2694,12 +2616,12 @@ inline constexpr ::std::size_t abi_small_trivial_argument_max_size{
 #endif
 #elif defined(__arm64ec__) || defined(_M_ARM64EC)
 	16u
-#elif (defined(_WIN32) || defined(__CYGWIN__)) && \
+#elif (defined(_WIN32) || defined(__CYGWIN__)) &&                    \
 	(defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	8u
 #elif ((defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)) && \
-	   !(defined(__arm64ec__) || defined(_M_ARM64EC))) || \
+	   !(defined(__arm64ec__) || defined(_M_ARM64EC))) ||               \
 	defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
 	16u
 #elif defined(__riscv_xlen)
@@ -2711,21 +2633,20 @@ inline constexpr ::std::size_t abi_small_trivial_argument_max_size{
 	16u
 #elif (defined(__s390__) || defined(__s390x__)) && defined(__ELF__) && !defined(__MVS__)
 	8u
-#elif defined(__mips_o32) || \
+#elif defined(__mips_o32) ||                                            \
 	(defined(_MIPS_SIM) && defined(_ABIO32) && _MIPS_SIM == _ABIO32) || \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_ABI32) && _MIPS_SIM == _MIPS_SIM_ABI32)
 	8u
-#elif defined(__mips_n32) || defined(__mips_n64) || \
-	(defined(_MIPS_SIM) && defined(_ABIN32) && _MIPS_SIM == _ABIN32) || \
-	(defined(_MIPS_SIM) && defined(_ABI64) && _MIPS_SIM == _ABI64) || \
+#elif defined(__mips_n32) || defined(__mips_n64) ||                                       \
+	(defined(_MIPS_SIM) && defined(_ABIN32) && _MIPS_SIM == _ABIN32) ||                   \
+	(defined(_MIPS_SIM) && defined(_ABI64) && _MIPS_SIM == _ABI64) ||                     \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_NABI32) && _MIPS_SIM == _MIPS_SIM_NABI32) || \
 	(defined(_MIPS_SIM) && defined(_MIPS_SIM_ABI64) && _MIPS_SIM == _MIPS_SIM_ABI64)
 	16u
 #elif (defined(__sparc__) || defined(__sparc)) && \
 	(defined(__arch64__) || defined(__sparcv9) || defined(__sparcv9__) || defined(__sparc64__))
 	16u
-#elif defined(_M_ARM) || (defined(__arm__) && \
-	(defined(__ARM_EABI__) || defined(__ARM_PCS) || defined(__APPLE__))) || defined(__riscv) || \
+#elif defined(_M_ARM) || (defined(__arm__) && (defined(__ARM_EABI__) || defined(__ARM_PCS) || defined(__APPLE__))) || defined(__riscv) || \
 	defined(__loongarch__)
 	8u
 #else
@@ -2848,9 +2769,9 @@ inline consteval bool abi_small_trivial_value_language_object() noexcept
 		return false;
 	}
 	else if constexpr (!::std::is_trivially_copy_constructible_v<object_type> ||
-				   !::std::is_trivially_move_constructible_v<object_type> ||
-				   !::std::is_trivially_destructible_v<object_type> ||
-				   !::std::constructible_from<object_type, object_type &>)
+					   !::std::is_trivially_move_constructible_v<object_type> ||
+					   !::std::is_trivially_destructible_v<object_type> ||
+					   !::std::constructible_from<object_type, object_type &>)
 	{
 		return false;
 	}
@@ -2991,15 +2912,23 @@ inline consteval bool print_forward_result_copied_from_named_value() noexcept
 	using result_value_type = ::std::remove_cvref_t<result_type>;
 	using named_source_type = ::std::remove_reference_t<result_type> &;
 	if constexpr (!::std::is_object_v<result_value_type> || ::std::is_array_v<result_value_type> ||
-					 !requires { sizeof(result_value_type); })
+				  !requires { sizeof(result_value_type); })
 	{
 		return false;
 	}
 	else if constexpr (!::std::is_trivially_copy_constructible_v<result_value_type> ||
-				   !::std::is_trivially_destructible_v<result_value_type> ||
-				   !::std::constructible_from<result_value_type, named_source_type>)
+					   !::std::is_trivially_destructible_v<result_value_type> ||
+					   !::std::constructible_from<result_value_type, named_source_type>)
 	{
 		return false;
+	}
+	else if constexpr (::std::same_as<result_value_type, ::fast_io::io_null_t>)
+	{
+		// `io_null_t` is the zero-state monoid identity for print/pack/cond/to. Unlike an explicit
+		// `parameter<io_null_t&>`, a bare `io_null_t` carries no object-identity state and must normalize
+		// uniformly to `io_null_t` across all psABIs (including SystemZ, PowerPC64 ELFv1, PDP-11, Microsoft x64,
+		// and Windows ARM64) rather than decaying to an 8-byte `parameter<io_null_t const&>` reference wrapper.
+		return true;
 	}
 	else if constexpr (::std::is_lvalue_reference_v<result_type>)
 	{
@@ -3008,7 +2937,7 @@ inline consteval bool print_forward_result_copied_from_named_value() noexcept
 		return ::fast_io::details::abi_small_trivial_result_object<result_value_type>();
 	}
 	else if constexpr (::std::constructible_from<result_value_type, result_value_type &&> &&
-				   !::std::is_trivially_move_constructible_v<result_value_type>)
+					   !::std::is_trivially_move_constructible_v<result_value_type>)
 	{
 		return false;
 	}
@@ -3045,7 +2974,7 @@ inline consteval bool print_forward_result_transportable() noexcept
 		return true;
 	}
 	else if constexpr (!::std::is_object_v<result_value_type> ||
-					 !requires { sizeof(result_value_type); })
+					   !requires { sizeof(result_value_type); })
 	{
 		return false;
 	}
@@ -3078,7 +3007,7 @@ inline consteval bool print_forward_result_transportable_for() noexcept
 		return true;
 	}
 	else if constexpr (!::std::is_object_v<result_value_type> ||
-					 !requires { sizeof(result_value_type); })
+					   !requires { sizeof(result_value_type); })
 	{
 		return false;
 	}
@@ -3126,7 +3055,7 @@ inline consteval bool scan_alias_result_transportable() noexcept
 		return true;
 	}
 	else if constexpr (!::std::is_object_v<result_value_type> ||
-					 !requires { sizeof(result_value_type); })
+					   !requires { sizeof(result_value_type); })
 	{
 		// Constructibility traits are permitted to diagnose an incomplete class. Keep this ordered gate ahead of the
 		// exact-category construction proof so a forward-declared prvalue or xvalue CPO result makes alias recognition
@@ -3481,7 +3410,7 @@ inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, p
 												  parameter<value_type> &para)
 #if defined(__HERBCEPTIONS__)
 	noexcept(noexcept(print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference)))
-	requires (!details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
+	requires(!details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
 #endif
 {
 	// The strategy engine presents its single normalized owner as a named lvalue. Borrowing it keeps a move-only or
@@ -3496,7 +3425,7 @@ inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, p
 												  parameter<value_type> const &para)
 #if defined(__HERBCEPTIONS__)
 	noexcept(noexcept(print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference)))
-	requires (!details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
+	requires(!details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
 #endif
 {
 	// Measurement and materialization must observe the same const owner. This is stronger than merely making the call
@@ -3532,7 +3461,7 @@ inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, paramete
 										   parameter<value_type> &para)
 #if defined(__HERBCEPTIONS__)
 	noexcept(noexcept(print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference)))
-	requires (!details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
+	requires(!details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>)
 #endif
 {
 	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
@@ -3547,7 +3476,7 @@ inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, paramete
 										   parameter<value_type> const &para)
 #if defined(__HERBCEPTIONS__)
 	noexcept(noexcept(print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference)))
-	requires (!details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
+	requires(!details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>)
 #endif
 {
 	// The size-only tag is cv-neutral, but the producer expression is not. Mirror the exact const member expression
@@ -3562,7 +3491,7 @@ template <::std::integral char_type, typename value_type>
 	requires dynamic_reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>> &&
 			 details::parameter_reserve_size_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
-							 parameter<value_type> &para) throws
+												  parameter<value_type> &para) throws
 {
 	return print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference);
 }
@@ -3571,27 +3500,27 @@ template <::std::integral char_type, typename value_type>
 	requires dynamic_reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>> &&
 			 details::parameter_reserve_size_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>
 inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<char_type, parameter<value_type>>,
-							 parameter<value_type> const &para) throws
+												  parameter<value_type> const &para) throws
 {
 	return print_reserve_size(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, para.reference);
 }
 
 template <::std::integral char_type, typename value_type>
-	requires (reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>> ||
-			  dynamic_reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>>) &&
-			 details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>
+	requires(reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>> ||
+			 dynamic_reserve_printable<char_type, details::parameter_mutable_member_reference_t<value_type>>) &&
+			details::parameter_reserve_write_has_hc<char_type, details::parameter_mutable_member_reference_t<value_type>>
 inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>,
-							 char_type *begin, parameter<value_type> &para) throws
+										   char_type *begin, parameter<value_type> &para) throws
 {
 	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
 }
 
 template <::std::integral char_type, typename value_type>
-	requires (reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>> ||
-			  dynamic_reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>>) &&
-			 details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>
+	requires(reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>> ||
+			 dynamic_reserve_printable<char_type, details::parameter_const_member_reference_t<value_type>>) &&
+			details::parameter_reserve_write_has_hc<char_type, details::parameter_const_member_reference_t<value_type>>
 inline constexpr auto print_reserve_define(io_reserve_type_t<char_type, parameter<value_type>>,
-							 char_type *begin, parameter<value_type> const &para) throws
+										   char_type *begin, parameter<value_type> const &para) throws
 {
 	return print_reserve_define(io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, begin, para.reference);
 }
@@ -4045,74 +3974,6 @@ print_reserve_scatters_define(io_reserve_type_t<char_type, parameter<value_type>
 	return print_reserve_scatters_define(tag, scatters, reserve, para);
 }
 
-template <::std::integral char_type, typename value_type>
-	requires reserve_scatters_bytes_printable<
-		char_type, ::fast_io::details::parameter_mutable_member_reference_t<value_type>>
-inline constexpr basic_reserve_scatters_bytes_define_result<char_type>
-print_reserve_scatters_bytes_define(
-	io_reserve_type_t<char_type, parameter<value_type>>, io_scatter_t *scatters,
-	char_type *reserve, parameter<value_type> &para)
-{
-	return print_reserve_scatters_bytes_define(
-		io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, scatters, reserve,
-		para.reference);
-}
-
-template <::std::integral char_type, typename value_type>
-	requires reserve_scatters_bytes_printable<
-		char_type, ::fast_io::details::parameter_const_member_reference_t<value_type>>
-inline constexpr basic_reserve_scatters_bytes_define_result<char_type>
-print_reserve_scatters_bytes_define(
-	io_reserve_type_t<char_type, parameter<value_type>>, io_scatter_t *scatters,
-	char_type *reserve, parameter<value_type> const &para)
-{
-	return print_reserve_scatters_bytes_define(
-		io_reserve_type<char_type, ::std::remove_cvref_t<value_type>>, scatters, reserve,
-		para.reference);
-}
-
-template <::std::integral char_type, typename value_type>
-	requires reserve_scatters_bytes_printable<
-		char_type, ::fast_io::details::parameter_mutable_member_reference_t<value_type>>
-inline constexpr basic_reserve_scatters_bytes_define_result<char_type>
-print_reserve_scatters_bytes_define(
-	io_reserve_type_t<char_type, parameter<value_type>> tag, io_scatter_t *scatters,
-	char_type *reserve, parameter<value_type> &&para)
-{
-	return print_reserve_scatters_bytes_define(tag, scatters, reserve, para);
-}
-
-/// @brief Recognition-only vocabulary for the disabled experimental repeated-extraction scanner API.
-/// @details This protocol models a scanner object that repeatedly produces borrowed views; it is not the state object
-///          used to complete one ordinary scan target across refills. No active `scan`, `scan_freestanding`,
-///          `parse_by_scan`, or `to` dispatcher consumes this concept. The experimental scanner-context subsystem is
-///          currently excluded from the public build, so advertising these CPOs must not be expected to make a type
-///          ordinarily scannable. Activation requires separate ownership, EOF, and borrowed-view lifetime rules.
-template <typename char_type, typename T>
-concept iterative_scannable =
-	::std::integral<char_type> && requires(T &t, char_type const *buffer_curr, char_type const *buffer_end) {
-		{ scan_iterative_init_define(io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t) };
-		{
-			scan_iterative_next_define(io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t, buffer_curr, buffer_end)
-		} -> ::std::same_as<parse_result<char_type const *>>;
-		{
-			scan_iterative_eof_define(io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t)
-		} -> ::std::same_as<fast_io::parse_code>;
-	};
-
-/// @brief Contiguous companion vocabulary for the disabled experimental repeated-extraction scanner API.
-/// @details Like `iterative_scannable`, this concept is recognition-only and deliberately remains outside ordinary
-///          scan dispatch until the experimental context/range owner has explicit terminal-buffer and view-lifetime
-///          invariants.
-template <typename char_type, typename T>
-concept iterative_contiguous_scannable =
-	::std::integral<char_type> && requires(T &t, char_type const *buffer_curr, char_type const *buffer_end) {
-		{
-			scan_iterative_contiguous_define(io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t, buffer_curr,
-											 buffer_end)
-		} -> ::std::same_as<parse_result<char_type const *>>;
-	};
-
 /// @brief A fixed-width scan protocol whose complete input extent is known from the scanner type.
 /// @details The dispatcher forms fixed arrays, batching offsets, and direct-buffer bounds from the reported extent;
 ///          therefore a merely run-time `size_t` is not sufficient even though its return type looks correct. The
@@ -4192,6 +4053,76 @@ concept aggregate_commit_safe_precise_reserve_scannable =
 				io_reserve_type<char_type, ::std::remove_cvref_t<T>>)
 		} -> ::std::same_as<::std::true_type>;
 	};
+
+/// @brief Zero-extent scan identity customization for `io_null_t`.
+/// @details Formal law (Monoid Unit of Scan Targets):
+///          1. Normalization: `scan_alias_define(io_alias, io_null)` yields a value `io_null_t{}`
+///             regardless of const/reference qualification (`fast_io::io_null` is `constexpr const`).
+///          2. Fixed-extent protocol: `scan_precise_reserve_size == 0`, `noexcept` void apply,
+///             value-transport safe, and aggregate-commit safe, so inserting `io_null` inside a
+///             precise scan batch preserves single-check batching (`neededspace + 0 == neededspace`).
+///          3. Contiguous protocol: returns `{begin, parse_code::ok}` with `result_in_range`,
+///             consuming zero code units on any valid half-open or empty `{nullptr, nullptr}` span.
+inline constexpr ::fast_io::io_null_t scan_alias_define(::fast_io::io_alias_t, ::fast_io::io_null_t) noexcept
+{
+	return ::fast_io::io_null_t{};
+}
+
+template <::std::integral char_type>
+inline constexpr ::std::size_t
+	scan_precise_reserve_size(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>) noexcept
+{
+	return 0u;
+}
+
+template <::std::integral char_type>
+inline constexpr void
+scan_precise_reserve_define(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>,
+							char_type const *, ::fast_io::io_null_t const &) noexcept
+{
+}
+
+template <::std::integral char_type>
+inline constexpr ::std::true_type
+	scan_precise_reserve_aggregate_commit_safe(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>) noexcept
+{
+	return {};
+}
+
+template <::std::integral char_type>
+inline constexpr ::std::true_type
+	scan_proxy_value_transport_safe(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>) noexcept
+{
+	return {};
+}
+
+template <::std::integral char_type>
+inline constexpr ::fast_io::parse_result<char_type const *>
+scan_contiguous_define(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>,
+					   char_type const *begin, char_type const *, ::fast_io::io_null_t const &) noexcept
+{
+	return {begin, ::fast_io::parse_code::ok};
+}
+
+template <::std::integral char_type>
+inline constexpr ::std::true_type
+	scan_contiguous_result_in_range(::fast_io::io_reserve_type_t<char_type, ::fast_io::io_null_t>) noexcept
+{
+	return {};
+}
+
+/// @brief Unified leaf scannable concept for normalized targets over a terminal or buffered span.
+/// @details A normalized scan target `T` satisfies `terminal_scannable<char_type, T>` iff it exposes
+///          at least one concrete character-domain parsing protocol (`precise_reserve_scannable`,
+///          `contiguous_scannable`, or `context_scannable`). Stream-refillable inputs additionally
+///          require `precise_reserve_scannable` or `context_scannable` unless the input stream proves
+///          terminal residency (`ibuffer_underflow_never`).
+template <typename char_type, typename T>
+concept terminal_scannable =
+	::std::integral<char_type> &&
+	(::fast_io::precise_reserve_scannable<char_type, T> ||
+	 ::fast_io::contiguous_scannable<char_type, T> ||
+	 ::fast_io::context_scannable<char_type, T>);
 
 namespace manipulators
 {

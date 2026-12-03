@@ -57,16 +57,6 @@ deco_scatter_write_all_overflow_common_define_impl(outstmtype &outstm, outdecoty
 	}
 }
 
-template <typename allocator_type, ::std::size_t output_buffer_size, typename outstmtype, typename outdecotype,
-		  ::std::integral output_char_type>
-inline constexpr void deco_scatter_write_all_overflow_define_impl(outstmtype &outstm, outdecotype &outdeco,
-																  basic_io_scatter_t<output_char_type> const *scatters,
-																  ::std::size_t n)
-{
-	::fast_io::details::deco_scatter_write_all_overflow_common_define_impl<allocator_type>(outstm, outdeco, scatters, n,
-																						   output_buffer_size);
-}
-
 } // namespace details
 
 template <typename io_buffer_type>
@@ -81,22 +71,8 @@ write_all_overflow_define(basic_io_deco_filter_ref<io_buffer_type> filter,
 	decltype(auto) outref = ::fast_io::operations::output_stream_ref(idoref.handle);
 	decltype(auto) outdeco = ::fast_io::operations::refs::output_decorators_ref(idoref.decorators);
 	::fast_io::details::decowrite_all_overflow_define_impl<typename io_buffer_type::traits_type::allocator_type,
-																   io_buffer_type::traits_type::output_buffer_size>(
+														   io_buffer_type::traits_type::output_buffer_size>(
 		outref, outdeco, first, last);
-}
-
-template <typename io_buffer_type>
-inline constexpr void scatter_write_all_overflow_define(
-	basic_io_deco_filter_ref<io_buffer_type> filter,
-	basic_io_scatter_t<typename basic_io_deco_filter_ref<io_buffer_type>::output_char_type> const *scatters,
-	::std::size_t n)
-{
-	auto &idoref{*filter.idoptr};
-	decltype(auto) outref = ::fast_io::operations::output_stream_ref(idoref.handle);
-	decltype(auto) outdeco = ::fast_io::operations::refs::output_decorators_ref(idoref.decorators);
-	::fast_io::details::deco_scatter_write_all_overflow_define_impl<
-		typename io_buffer_type::traits_type::allocator_type, io_buffer_type::traits_type::output_buffer_size>(
-		outref, outdeco, scatters, n);
 }
 
 } // namespace fast_io

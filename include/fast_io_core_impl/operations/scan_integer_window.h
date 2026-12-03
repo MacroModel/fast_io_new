@@ -17,6 +17,30 @@ concept decimal_scan_integer =
 	::std::same_as<T, long> || ::std::same_as<T, unsigned long> ||
 	::std::same_as<T, long long> || ::std::same_as<T, unsigned long long>;
 
+template <typename T>
+struct scalar_manip_integer_window_traits
+{
+	inline static constexpr bool available{false};
+};
+
+template <typename T>
+concept integer_or_scalar_manip_scan_target =
+	(decimal_scan_integer<::std::remove_reference_t<T>> && !::std::is_const_v<::std::remove_reference_t<T>>) ||
+	scalar_manip_integer_window_traits<::std::remove_cvref_t<T>>::available;
+
+template <typename T>
+struct window_scan_target_value
+{
+	using type = ::std::remove_cvref_t<T>;
+};
+
+template <typename T>
+	requires(scalar_manip_integer_window_traits<::std::remove_cvref_t<T>>::available)
+struct window_scan_target_value<T>
+{
+	using type = typename scalar_manip_integer_window_traits<::std::remove_cvref_t<T>>::value_type;
+};
+
 // The resident strategy is declared before the STO implementation is included.
 #if defined(__SSE4_1__) && (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && !defined(__arm64ec__)
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -60,7 +84,7 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept;
  */
 template <bool Negative, bool CompleteNarrow, typename Char, typename T>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool finish_short_decimal(Char const *&cursor, Char const *p,
-                                                                     ::std::uint_least32_t value, T &target) noexcept
+																	 ::std::uint_least32_t value, T &target) noexcept
 {
 	using U = ::std::make_unsigned_t<Char>;
 	using accumulator = ::std::uint_least32_t;
@@ -82,9 +106,18 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool finish_short_decimal(Char const 
 				}
 			}
 			cursor = p;
-			if constexpr (Negative && extra) target = static_cast<T>(-static_cast<::std::int_least32_t>(value));
-			else if constexpr (Negative) target = static_cast<T>(-static_cast<T>(value));
-			else target = static_cast<T>(value);
+			if constexpr (Negative && extra)
+			{
+				target = static_cast<T>(-static_cast<::std::int_least32_t>(value));
+			}
+			else if constexpr (Negative)
+			{
+				target = static_cast<T>(-static_cast<T>(value));
+			}
+			else
+			{
+				target = static_cast<T>(value);
+			}
 			return true;
 		}
 		value = value * 10u + digit;
@@ -105,7 +138,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool short_decimal(Char const *&curso
 	using accumulator = ::std::uint_least32_t;
 	constexpr auto zero{static_cast<U>(::fast_io::char_literal_v<u8'0', Char>)};
 	auto *p{cursor};
-	if (*p == ::fast_io::char_literal_v<u8' ', Char> || *p == ::fast_io::char_literal_v<u8'\n', Char>) ++p;
+	if (*p == ::fast_io::char_literal_v<u8' ', Char> || *p == ::fast_io::char_literal_v<u8'\n', Char>)
+	{
+		++p;
+	}
 	auto value{static_cast<accumulator>(static_cast<U>(*p) - zero)};
 	if (value - 1u < 9u)
 	{
@@ -116,11 +152,17 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool short_decimal(Char const *&curso
 		if (*p == ::fast_io::char_literal_v<u8'-', Char>)
 		{
 			value = static_cast<accumulator>(static_cast<U>(*++p) - zero);
-			if (value - 1u < 9u) return finish_short_decimal<true, CompleteNarrow>(cursor, p, value, target);
+			if (value - 1u < 9u)
+			{
+				return finish_short_decimal<true, CompleteNarrow>(cursor, p, value, target);
+			}
 		}
 	}
 	// Zero must stand alone. A second digit may be a grammar error.
-	if (value != 0u || static_cast<accumulator>(static_cast<U>(p[1]) - zero) <= 9u) return false;
+	if (value != 0u || static_cast<accumulator>(static_cast<U>(p[1]) - zero) <= 9u)
+	{
+		return false;
+	}
 	cursor = p + 1;
 	target = 0;
 	return true;
@@ -192,38 +234,38 @@ inline constexpr bool try_scan_integer_window(Input &input, Targets &...targets)
 		cursor = field.iter;
 		return true;
 	};
-#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && (__clang_major__ == 21 || __clang_major__ == 24) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && (__clang_major__ == 21 || __clang_major__ >= 24) && \
 	!defined(_MSC_VER)
 	// Naming the closure allows a call-site inline hint for the measured small unsigned tuples.
 	auto parse_tuple =
 #else
 	return
 #endif
-	[&](Targets... values) {
-		bool done{};
-		if constexpr (ProbeShort && sizeof(Char) <= sizeof(::std::uint_least32_t))
-		{
-			// One range proof covers the entire tuple and keeps per-digit bounds checks out of its loop.
-			if (static_cast<::std::size_t>(end - begin) / 10u >= sizeof...(Targets))
+		[&](Targets... values) {
+			bool done{};
+			if constexpr (ProbeShort && sizeof(Char) <= sizeof(::std::uint_least32_t))
 			{
-				done = (::fast_io::details::io_buffer::short_decimal(cursor, values) && ...);
+				// One range proof covers the entire tuple and keeps per-digit bounds checks out of its loop.
+				if (static_cast<::std::size_t>(end - begin) / 10u >= sizeof...(Targets))
+				{
+					done = (::fast_io::details::io_buffer::short_decimal(cursor, values) && ...);
+				}
 			}
-		}
-		if (!done)
-		{
-			// Any failed speculation restarts the canonical grammar from the original public cursor.
-			cursor = begin;
-			if (!(parse(values) && ...))
+			if (!done)
 			{
-				return false;
+				// Any failed speculation restarts the canonical grammar from the original public cursor.
+				cursor = begin;
+				if (!(parse(values) && ...))
+				{
+					return false;
+				}
 			}
+			// Commit aliased targets in the same left-to-right order as the ordinary scanner.
+			((targets = values), ...);
+			ibuffer_set_curr(input, begin + (cursor - begin));
+			return true;
 		}
-		// Commit aliased targets in the same left-to-right order as the ordinary scanner.
-		((targets = values), ...);
-		ibuffer_set_curr(input, begin + (cursor - begin));
-		return true;
-	}
-#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && (__clang_major__ == 21 || __clang_major__ == 24) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && (__clang_major__ == 21 || __clang_major__ >= 24) && \
 	!defined(_MSC_VER)
 	;
 #if __clang_major__ == 21
@@ -387,6 +429,95 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool try_scan_resident_unsigned(Input
 	ibuffer_set_curr(in, p);
 	return true;
 }
+/** @brief Transactional resident-window parser supporting mixed plain integers and non-full scalar manipulators (e.g. `hex_get`). */
+template <typename Input, typename... Targets>
+	requires(sizeof...(Targets) != 0 && (integer_or_scalar_manip_scan_target<Targets> && ...))
+inline constexpr bool try_scan_mixed_integer_window(Input &input, Targets &&...targets) noexcept
+{
+	using Char = typename Input::input_char_type;
+	auto *begin{ibuffer_curr(input)};
+	auto *end{ibuffer_end(input)};
+	if (begin == end)
+	{
+		return false;
+	}
+	auto target_ptr = []<typename Arg>(Arg &arg) noexcept {
+		if constexpr (scalar_manip_integer_window_traits<::std::remove_cvref_t<Arg>>::available)
+		{
+			return ::fast_io::freestanding::addressof(arg.reference);
+		}
+		else
+		{
+			return ::fast_io::freestanding::addressof(arg);
+		}
+	};
+	if constexpr (sizeof...(Targets) > 1u)
+	{
+		if (::std::is_constant_evaluated())
+		{
+			return false;
+		}
+		auto disjoint = [begin, end, &target_ptr](auto &target) noexcept {
+			auto *p{target_ptr(target)};
+			::std::ranges::less less{};
+			return !less(static_cast<void const *>(begin), static_cast<void const *>(p + 1)) ||
+				   !less(static_cast<void const *>(p), static_cast<void const *>(end));
+		};
+		if (!(disjoint(targets) && ...))
+		{
+			return false;
+		}
+	}
+	Char const *cursor{begin};
+	auto parse_one = [&]<typename Arg, typename Val>(Arg &, Val &tmp) noexcept -> bool {
+		using clean_arg = ::std::remove_cvref_t<Arg>;
+		if constexpr (scalar_manip_integer_window_traits<clean_arg>::available)
+		{
+			using proxy_t = typename scalar_manip_integer_window_traits<clean_arg>::proxy_type;
+			proxy_t proxy{tmp};
+			auto const field{scan_contiguous_define(
+				io_reserve_type<Char, proxy_t>, cursor, static_cast<Char const *>(end), proxy)};
+			if (field.code != ::fast_io::parse_code::ok || field.iter == end)
+			{
+				return false;
+			}
+			cursor = field.iter;
+			return true;
+		}
+		else
+		{
+			auto proxy{scan_alias_define(::fast_io::io_alias, tmp)};
+			auto const field{scan_contiguous_define(
+				io_reserve_type<Char, decltype(proxy)>, cursor, static_cast<Char const *>(end), proxy)};
+			if (field.code != ::fast_io::parse_code::ok || field.iter == end)
+			{
+				return false;
+			}
+			cursor = field.iter;
+			return true;
+		}
+	};
+	auto commit_one = []<typename Arg, typename Val>(Arg &dst, Val const &tmp) noexcept {
+		if constexpr (scalar_manip_integer_window_traits<::std::remove_cvref_t<Arg>>::available)
+		{
+			dst.reference = tmp;
+		}
+		else
+		{
+			dst = tmp;
+		}
+	};
+	return [&](typename window_scan_target_value<Targets>::type... values) noexcept -> bool {
+		if (!(parse_one(targets, values) && ...))
+		{
+			return false;
+		}
+		(commit_one(targets, values), ...);
+		ibuffer_set_curr(input, begin + (cursor - begin));
+		return true;
+	}(typename window_scan_target_value<Targets>::type{}...);
+}
+
 } // namespace details::io_buffer
 
 /** @brief Parses ordinary integer lvalues in a borrowed terminal span, independently of padding or character width. */

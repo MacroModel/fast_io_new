@@ -956,6 +956,182 @@ struct print_semantic_params_okay
 	: ::fast_io::details::decay::print_semantic_params_okay_dispatch<char_type, T>
 {};
 
+/// @brief Classifies semantic scan target nodes (`scan_pack_t`, `scan_condition`, and scan-capable `pack_t`/`condition`).
+/// @details Semantic scan nodes form the dual target algebra to semantic print nodes:
+///          `(ScanTargets, scan_pack, io_null)` is a strict monoid and `scan_cond` is a runtime
+///          coproduct selector. When flattened before `scan`, `parse_by_scan`, or `inplace_to`
+///          dispatch, every active leaf target retains its native precise-batch, resident-window,
+///          contiguous, or context scanner protocol without type erasure.
+template <typename T>
+inline constexpr bool is_scan_pack_v = false;
+
+template <typename... Args>
+inline constexpr bool is_scan_pack_v<::fast_io::manipulators::scan_pack_t<Args...>> = true;
+
+template <typename T>
+inline constexpr bool is_scan_condition_v = false;
+
+template <typename T1, typename T2>
+inline constexpr bool is_scan_condition_v<::fast_io::manipulators::scan_condition<T1, T2>> = true;
+
+template <typename T>
+inline constexpr bool scan_semantic_pack_node_no_parameter_v =
+	is_scan_pack_v<::std::remove_cvref_t<T>> || ::fast_io::details::is_print_pack_v<::std::remove_cvref_t<T>>;
+
+template <typename T>
+inline constexpr bool scan_semantic_condition_node_no_parameter_v =
+	is_scan_condition_v<::std::remove_cvref_t<T>> ||
+	::fast_io::details::decay::print_semantic_condition_v<::std::remove_cvref_t<T>>;
+
+template <typename T>
+inline constexpr bool scan_semantic_composite_no_parameter_v =
+	scan_semantic_pack_node_no_parameter_v<T> || scan_semantic_condition_node_no_parameter_v<T>;
+
+template <typename T>
+inline constexpr decltype(auto) scan_semantic_node_ref(T &&t) noexcept
+{
+	if constexpr (::fast_io::details::decay::print_semantic_parameter_object_v<::std::remove_cvref_t<T>>)
+	{
+		return ::fast_io::details::decay::scan_semantic_node_ref(::std::forward<T>(t).reference);
+	}
+	else
+	{
+		return ::std::forward<T>(t);
+	}
+}
+
+template <typename T>
+inline constexpr bool scan_semantic_composite_v = []() constexpr {
+	using unwrapped_t = ::std::remove_cvref_t<
+		decltype(::fast_io::details::decay::scan_semantic_node_ref(::std::declval<T>()))>;
+	return scan_semantic_composite_no_parameter_v<unwrapped_t>;
+}();
+
+template <typename T>
+inline constexpr bool scan_semantic_null_v = []() constexpr {
+	using unwrapped_t = ::std::remove_cvref_t<
+		decltype(::fast_io::details::decay::scan_semantic_node_ref(::std::declval<T>()))>;
+	return ::std::same_as<unwrapped_t, ::fast_io::io_null_t>;
+}();
+
+template <typename T>
+inline constexpr bool scan_semantic_target_argument_v =
+	scan_semantic_composite_v<T> || scan_semantic_null_v<T>;
+
+/// @brief Rejects accidental value-copied non-proxy scalars inside print `pack_t`/`condition` used as scan targets.
+template <typename Member>
+inline constexpr bool scan_semantic_print_member_writable_v =
+	::std::is_lvalue_reference_v<Member> ||
+	::std::same_as<::std::remove_cvref_t<Member>, ::fast_io::io_null_t> ||
+	::fast_io::manipulator<::std::remove_cvref_t<Member>> ||
+	::fast_io::alias_scannable<Member &>;
+
+template <typename Node>
+inline constexpr bool scan_semantic_print_pack_all_members_writable_v = true;
+
+template <typename... Members>
+inline constexpr bool scan_semantic_print_pack_all_members_writable_v<::fast_io::manipulators::pack_t<Members...>> =
+	(scan_semantic_print_member_writable_v<Members> && ...);
+
+template <::std::integral char_type, typename T>
+consteval bool scan_semantic_terminal_admissible() noexcept;
+
+template <::std::integral char_type, typename PackExpr, ::std::size_t... I>
+consteval bool scan_semantic_pack_members_terminal_admissible(::std::index_sequence<I...>) noexcept
+{
+	using node_t = ::std::remove_cvref_t<PackExpr>;
+	if constexpr (!scan_semantic_print_pack_all_members_writable_v<node_t>)
+	{
+		return false;
+	}
+	else
+	{
+		return (scan_semantic_terminal_admissible<
+					char_type,
+					decltype(::fast_io::containers::get<I>(::std::declval<PackExpr>().storage))>() &&
+				...);
+	}
+}
+
+template <::std::integral char_type, typename T>
+consteval bool scan_semantic_terminal_admissible() noexcept
+{
+	if constexpr (scan_semantic_null_v<T>)
+	{
+		return true;
+	}
+	else if constexpr (scan_semantic_composite_v<T>)
+	{
+		using expr_t = decltype(::fast_io::details::decay::scan_semantic_node_ref(::std::declval<T &>()));
+		using node_t = ::std::remove_cvref_t<expr_t>;
+		if constexpr (scan_semantic_pack_node_no_parameter_v<node_t>)
+		{
+			return scan_semantic_pack_members_terminal_admissible<char_type, expr_t>(
+				::std::make_index_sequence<node_t::size>{});
+		}
+		else
+		{
+			if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_t>)
+			{
+				if constexpr (!scan_semantic_print_member_writable_v<typename node_t::alias_type1> ||
+							  !scan_semantic_print_member_writable_v<typename node_t::alias_type2>)
+				{
+					return false;
+				}
+			}
+			return scan_semantic_terminal_admissible<char_type, decltype((::std::declval<expr_t>().t1))>() &&
+				   scan_semantic_terminal_admissible<char_type, decltype((::std::declval<expr_t>().t2))>();
+		}
+	}
+	else if constexpr (::std::is_arithmetic_v<::std::remove_cvref_t<T>> &&
+					   (!::std::is_lvalue_reference_v<T> || ::std::is_const_v<::std::remove_reference_t<T>>))
+	{
+		return false;
+	}
+	else if constexpr (requires(T &&v) { ::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)); })
+	{
+		using norm_t = decltype(::fast_io::io_scan_forward<char_type>(
+			::fast_io::io_scan_alias(::std::declval<T &>())));
+		return ::fast_io::terminal_scannable<char_type, norm_t>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
 } // namespace details::decay
+
+namespace details
+{
+
+template <typename... Args>
+inline constexpr bool is_composite_semantic_scan_target_v<::fast_io::manipulators::scan_pack_t<Args...>> = true;
+
+template <typename T1, typename T2>
+inline constexpr bool is_composite_semantic_scan_target_v<::fast_io::manipulators::scan_condition<T1, T2>> = true;
+
+template <typename... Args>
+inline constexpr bool is_composite_semantic_scan_target_v<::fast_io::manipulators::pack_t<Args...>> = true;
+
+template <typename T1, typename T2>
+inline constexpr bool is_composite_semantic_scan_target_v<::fast_io::manipulators::condition<T1, T2>> = true;
+
+template <typename U>
+	requires(::fast_io::details::decay::scan_semantic_composite_v<::fast_io::parameter<U>>)
+inline constexpr bool is_composite_semantic_scan_target_v<::fast_io::parameter<U>> = true;
+
+template <::std::integral char_type, typename T>
+	requires(::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>>)
+inline constexpr bool composite_semantic_scan_target_admissible_v<char_type, T> =
+	::fast_io::details::decay::scan_semantic_terminal_admissible<char_type, T>();
+
+} // namespace details
+
+namespace manipulators
+{
+using ::fast_io::io_null;
+using ::fast_io::io_null_t;
+} // namespace manipulators
 
 } // namespace fast_io

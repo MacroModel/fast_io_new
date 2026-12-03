@@ -13,7 +13,7 @@ struct large_exact
 {};
 
 inline constexpr ::std::size_t
-print_reserve_size(::fast_io::io_reserve_type_t<char, large_exact>) noexcept
+	print_reserve_size(::fast_io::io_reserve_type_t<char, large_exact>) noexcept
 {
 	return large_extent;
 }
@@ -31,7 +31,7 @@ inline constexpr char *print_reserve_define(
 }
 
 inline constexpr ::std::size_t
-print_reserve_static_precise_size(::fast_io::io_reserve_type_t<char, large_exact>) noexcept
+	print_reserve_static_precise_size(::fast_io::io_reserve_type_t<char, large_exact>) noexcept
 {
 	return large_extent;
 }
@@ -54,7 +54,7 @@ inline constexpr char *print_reserve_define(
 }
 
 inline constexpr ::std::size_t
-print_reserve_static_stack_size(::fast_io::io_reserve_type_t<char, large_dynamic_hint>) noexcept
+	print_reserve_static_stack_size(::fast_io::io_reserve_type_t<char, large_dynamic_hint>) noexcept
 {
 	// The producer may expose an arbitrarily large preference; it remains only a cost hint, not a stack allocation.
 	return SIZE_MAX - 8u;
@@ -73,13 +73,13 @@ struct context_anchor_state
 };
 
 inline constexpr ::fast_io::io_type_t<context_anchor_state>
-print_context_type(::fast_io::io_reserve_type_t<char, context_anchor>) noexcept
+	print_context_type(::fast_io::io_reserve_type_t<char, context_anchor>) noexcept
 {
 	return {};
 }
 
 inline constexpr ::std::size_t
-print_context_static_buffer_size(::fast_io::io_reserve_type_t<char, context_anchor>) noexcept
+	print_context_static_buffer_size(::fast_io::io_reserve_type_t<char, context_anchor>) noexcept
 {
 	return 1u;
 }
@@ -95,26 +95,26 @@ inline constexpr repack_sink output_stream_ref_define(repack_sink sink) noexcept
 	return sink;
 }
 
-inline void scatter_write_all_overflow_define(
-	repack_sink sink, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t) noexcept
+inline void scatter_write_all_bytes_overflow_define(
+	repack_sink sink, ::fast_io::io_scatter_t const *, ::std::size_t) noexcept
 {
 	*sink.called = true;
 }
 
 inline constexpr ::std::size_t
-small_scatter_coalesce_threshold(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
+	small_scatter_coalesce_threshold(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
 {
 	return SIZE_MAX;
 }
 
 inline constexpr ::std::size_t
-scatter_repack_chunk_size(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
+	scatter_repack_chunk_size(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
 {
 	return 4u;
 }
 
 inline constexpr ::std::size_t
-scatter_repack_minimum_saved_scatter_count(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
+	scatter_repack_minimum_saved_scatter_count(::fast_io::io_reserve_type_t<char, repack_sink>) noexcept
 {
 	return 1u;
 }
@@ -137,7 +137,7 @@ static_assert(::fast_io::scatter_repack_chunk_size_stream<char, repack_sink>);
 
 static_assert(::fast_io::details::decay::print_strategy_saturating_add(SIZE_MAX - 1u, 2u) == SIZE_MAX);
 static_assert(::fast_io::details::decay::print_strategy_extent_add_or_unavailable(
-	static_cast<::std::size_t>(PTRDIFF_MAX) - 1u, 1u) == SIZE_MAX);
+				  static_cast<::std::size_t>(PTRDIFF_MAX) - 1u, 1u) == SIZE_MAX);
 static_assert(::fast_io::details::decay::print_strategy_add_capped(SIZE_MAX - 4u, 16u, 4096u) == 4096u);
 
 // A nested semantic pack whose children are independently valid is not one representable contiguous allocation.
@@ -147,14 +147,14 @@ static_assert(precise_pack_strategy::size == SIZE_MAX);
 static_assert(!bounded_pack_strategy::available);
 static_assert(bounded_pack_strategy::size == SIZE_MAX);
 static_assert(::fast_io::operations::decay::print_semantic_static_precise_total_size<
-	false, char, large_exact, large_exact, large_exact>() == SIZE_MAX);
+				  false, char, large_exact, large_exact, large_exact>() == SIZE_MAX);
 static_assert(::fast_io::operations::decay::print_semantic_static_bounded_total_size<
-	false, char, large_exact, large_exact, large_exact>() == SIZE_MAX);
+				  false, char, large_exact, large_exact, large_exact>() == SIZE_MAX);
 inline constexpr large_exact exact_value{};
 static_assert(::fast_io::operations::decay::print_semantic_precise_total_size<false, char>(
-	exact_value, exact_value, exact_value) == SIZE_MAX);
+				  exact_value, exact_value, exact_value) == SIZE_MAX);
 static_assert(::fast_io::operations::decay::print_semantic_bounded_total_size<false, char>(
-	exact_value, exact_value, exact_value) == SIZE_MAX);
+				  exact_value, exact_value, exact_value) == SIZE_MAX);
 
 inline constexpr auto scatter_run{
 	::fast_io::details::decay::find_continuous_scatters_n<
@@ -173,9 +173,9 @@ static_assert(context_run.position == 0u && !context_run.has_context);
 inline constexpr ::std::size_t stack_capacity{
 	::fast_io::details::decay::print_stack_buffer_max_size<char>()};
 static_assert(::fast_io::details::decay::ndynamic_print_reserve_static_stack_size<
-	3u, char, large_dynamic_hint, large_dynamic_hint, large_dynamic_hint>() == stack_capacity);
+				  3u, char, large_dynamic_hint, large_dynamic_hint, large_dynamic_hint>() == stack_capacity);
 static_assert(::fast_io::details::decay::dynamic_print_reserve_static_stack_size<
-	true, char, large_dynamic_hint>() == stack_capacity);
+				  true, char, large_dynamic_hint>() == stack_capacity);
 
 } // namespace print_strategy_overflow_test
 

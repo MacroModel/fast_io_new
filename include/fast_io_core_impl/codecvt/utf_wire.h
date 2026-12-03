@@ -47,14 +47,14 @@ class utf_wire
 	 * all its code units at once. The carry retains the same unfinished suffix across window sizes.
 	 */
 	friend constexpr ::std::true_type transcode_input_batch_define(::fast_io::transcode_reserve_t<utf_wire>) noexcept
-		requires (Policy == utf_error_policy::replace && sizeof(From) == 1 && sizeof(To) == 2)
+		requires(Policy == utf_error_policy::replace && sizeof(From) == 1 && sizeof(To) == 2)
 	{
 		return {};
 	}
 
 	/** @brief Allows larger transfers within the output of one successful strict step. */
 	friend constexpr ::std::true_type transcode_verified_window_define(::fast_io::transcode_reserve_t<utf_wire>) noexcept
-		requires (Policy == utf_error_policy::strict && sizeof(From) == 1 && sizeof(To) == 2)
+		requires(Policy == utf_error_policy::strict && sizeof(From) == 1 && sizeof(To) == 2)
 	{
 		return {};
 	}
@@ -73,7 +73,10 @@ class utf_wire
 	static utf_byte_result bulk(::std::byte const *p, ::std::byte const *last, ::std::byte *out, ::std::byte *end) noexcept
 	{
 		namespace cv = ::fast_io::details::codecvt;
-		if (p == last) { return {p, out, utf_status::complete}; }
+		if (p == last)
+		{
+			return {p, out, utf_status::complete};
+		}
 		auto const available{(last - p) / static_cast<::std::ptrdiff_t>(sizeof(From))};
 		auto const room{out == end ? ::std::size_t{} : static_cast<::std::size_t>(end - out) / sizeof(To)};
 		auto first{cv::unicode_byte_cursor<From>(p)};
@@ -96,22 +99,21 @@ public:
 	 */
 	friend basic_transcode_process_result<::std::byte, ::std::byte>
 	transcode_process_checked_define(transcoder_ref<utf_wire> ref, ::std::byte const *first,
-		::std::byte const *last, ::std::byte *out, ::std::byte *end) throws
-		requires (!replaces_errors)
+									 ::std::byte const *last, ::std::byte *out, ::std::byte *end) throws
+		requires(!replaces_errors)
 	{
 		auto result{ref.ptr->try_process(first, last, out, end)};
 		if (result.status == utf_status::invalid) [[unlikely]]
 		{
 			::fast_io::details::raise_scan_error(parse_code::invalid);
 		}
-		return {result.input, result.output, result.status == utf_status::output_full
-			? transcode_step_status::need_output : transcode_step_status::need_input};
+		return {result.input, result.output, result.status == utf_status::output_full ? transcode_step_status::need_output : transcode_step_status::need_input};
 	}
 
 	/** @brief Delivers an incomplete terminal scalar through the caller's deterministic error channel. */
 	friend basic_transcode_drain_result<::std::byte>
 	transcode_finish_checked_define(transcoder_ref<utf_wire> ref, ::std::byte *out, ::std::byte *) throws
-		requires (!replaces_errors)
+		requires(!replaces_errors)
 	{
 		if (ref.ptr->pending_bytes()) [[unlikely]]
 		{
@@ -260,13 +262,13 @@ public:
 	}
 };
 
-/** @brief Gives a short batch enough source and destination lanes for the active Unicode kernel. */
+/** @brief Uses a SIMD-sized direct-bypass threshold on output and the full default read-ahead window on input. */
 template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
 inline constexpr transcode_buffer_sizes transcode_preferred_buffer_sizes_define(transcode_reserve_t<utf_wire<F, T, A, B, P>>) noexcept
 {
-	constexpr auto width{::fast_io::intrinsics::optimal_simd_vector_run_with_cpu_instruction_size};
-	constexpr auto units{width ? 2u * width / sizeof(F) : 16u};
-	return {units * sizeof(F), units * sizeof(T)};
+	constexpr auto width{32u / (sizeof(F) > sizeof(T) ? sizeof(F) : sizeof(T))};
+	constexpr auto units{width ? width : 1u};
+	return {2u * units * sizeof(F), 0u};
 }
 
 /** @brief Reserves one longest scalar for processing and one replacement for a replacing finish. */
@@ -291,7 +293,7 @@ inline constexpr ::std::size_t transcode_min_output_size_define(transcode_reserv
  */
 template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
 inline constexpr ::std::size_t transcode_max_output_size_define(transcode_reserve_t<utf_wire<F, T, A, B, P>> tag,
-	::std::size_t bytes, transcode_phase phase) noexcept
+																::std::size_t bytes, transcode_phase phase) noexcept
 {
 	if (phase != transcode_phase::process)
 	{
@@ -304,12 +306,18 @@ inline constexpr ::std::size_t transcode_max_output_size_define(transcode_reserv
 		// four-byte scalar can finish with one new byte and emit two units.
 		// Replacement can instead emit a unit for the old prefix before
 		// consuming any new byte. Both bounds are attained with an ASCII suffix.
-		if (!bytes) { return 0u; }
+		if (!bytes)
+		{
+			return 0u;
+		}
 		return bytes >= maximum / 2u ? maximum : (bytes + 1u) * 2u;
 	}
 	if constexpr (P == utf_error_policy::replace && sizeof(F) < 4u)
 	{
-		if (!bytes) { return 0u; }
+		if (!bytes)
+		{
+			return 0u;
+		}
 		constexpr auto extra{::fast_io::details::codecvt::unicode_width<T>(0xfffdu) * sizeof(T)};
 		return bytes > (maximum - extra) / 4u ? maximum : bytes * 4u + extra;
 	}

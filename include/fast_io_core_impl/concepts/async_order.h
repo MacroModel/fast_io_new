@@ -1,6 +1,45 @@
 #pragma once
 #include <utility>
 
+/*
+ * ============================================================================
+ * Formal Partial-Order Calculus of Asynchronous Observation Points & Segments
+ * ============================================================================
+ *
+ * Let P be the compile-time finite set of observable points contributed by an
+ * operation's marked input stream, marked output stream, and marked value
+ * operands, and let E subset P x P be the declared covering edges
+ * (`point_dependencies`).
+ *
+ * 1. Strict Partial Order Soundness (`valid_point_order`):
+ *    Let `<` be the transitive closure of E computed at compile time via bounded
+ *    fixpoint iteration over the adjacency matrix `matrix[count][count]`.
+ *    `valid_point_order` proves irreflexivity (`forall i: !matrix[i][i]`), which
+ *    together with transitivity establishes that (P, <) is a strict partial order
+ *    (finite DAG):
+ *      - Irreflexive : forall p in P, !(p < p).
+ *      - Asymmetric  : forall p, q in P, (p < q) => !(q < p).
+ *      - Transitive  : forall p, q, r in P, (p < q && q < r) => (p < r).
+ *
+ * 2. Local Chains vs Concurrent Independence:
+ *    - Within one stacked stream decorator chain L_0 -> L_1 -> ... -> L_k or one
+ *      operand's sequential checkpoints c_0 -> c_1 -> ... -> c_m, `adjacent_starts`
+ *      induces a total order (`local == true`).
+ *    - Across independent providers (e.g., overlapped read/write in `transmit` or
+ *      distinct async value producers), no cross-edge is added unless required by
+ *      dataflow (`connect_transfer`), preserving true concurrency (`!(p < q) && !(q < p)`).
+ *
+ * 3. Multi-Segment Execution & Monotone State Publication:
+ *    Each selected observation point `when_started(op, selector)` returns a
+ *    `co_await`-able handle over the operation's owned state frame, splitting
+ *    execution into alternating synchronous and asynchronous segments:
+ *      Sync Issue --start(p_1)--> Async Segment 1 --resume--> Sync Bridge
+ *                 --start(p_2)--> Async Segment 2 --> ... --> Terminal Join.
+ *    Every slot transitions monotonically from `unreached` (0) to a terminal
+ *    publication (`started`, `skipped`, or `failed`), so causal order `p < q`
+ *    guarantees `p`'s disposition is recorded in `history` before `q` starts.
+ */
+
 namespace fast_io::async
 {
 /** @brief Orders the events advertised by two points. A start dependency orders entry into the two providers. */
@@ -55,41 +94,75 @@ consteval auto file_dependencies() noexcept
 {
 	auto own = [] {
 		if constexpr (requires { typename File::local_description; })
+		{
 			return file_dependencies<typename File::local_description, Side>();
+		}
 		else if constexpr (requires { typename File::selector_type; } && has_start_points<File>)
+		{
 			return ordered_file_starts<Side>(::std::make_index_sequence<File::count - 1u>{});
-		else if constexpr (requires { async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side,Side>{}); })
-			return async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side,Side>{});
-		else return point_dependencies<>{};
+		}
+		else if constexpr (requires { async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side, Side>{}); })
+		{
+			return async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side, Side>{});
+		}
+		else
+		{
+			return point_dependencies<>{};
+		}
 	}();
 	if constexpr (requires { typename File::wrapped_child; })
 	{
-		auto path{join_dependencies(own, nested_dependencies<File::local_count>(file_dependencies<typename File::wrapped_child,Side>()))};
+		auto path{join_dependencies(own, nested_dependencies<File::local_count>(file_dependencies<typename File::wrapped_child, Side>()))};
 		// Only the provider knows which first entries its data flow guarantees across this boundary.
-		if constexpr (requires { async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side,Side>{}); })
-			return join_dependencies(path, async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side,Side>{}));
-		else return path;
+		if constexpr (requires { async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side, Side>{}); })
+		{
+			return join_dependencies(path, async_file_dependencies_define(io_type<File>, ::std::integral_constant<point_side, Side>{}));
+		}
+		else
+		{
+			return path;
+		}
 	}
-	else return own;
+	else
+	{
+		return own;
+	}
 }
 
 /** @brief Finds optional operation-level dependencies by ADL on the entire bound file and algorithm type. */
 template <typename Graph>
 consteval auto operation_dependencies() noexcept
 {
-	auto files{join_dependencies(file_dependencies<typename Graph::input,point_side::input>(),
-		file_dependencies<typename Graph::output,point_side::output>())};
-	auto declared=[] {
+	auto files{join_dependencies(file_dependencies<typename Graph::input, point_side::input>(),
+								 file_dependencies<typename Graph::output, point_side::output>())};
+	auto declared = [] {
 		using source = typename decltype([] {
-			if constexpr (requires { typename Graph::unselected_graph; }) return io_type<typename Graph::unselected_graph>;
-			else return io_type<Graph>;
+			if constexpr (requires { typename Graph::unselected_graph; })
+			{
+				return io_type<typename Graph::unselected_graph>;
+			}
+			else
+			{
+				return io_type<Graph>;
+			}
 		}())::type;
-		if constexpr (requires { async_point_dependencies_define(io_type<source>); }) return async_point_dependencies_define(io_type<source>);
-		else return point_dependencies<>{};
+		if constexpr (requires { async_point_dependencies_define(io_type<source>); })
+		{
+			return async_point_dependencies_define(io_type<source>);
+		}
+		else
+		{
+			return point_dependencies<>{};
+		}
 	}();
 	if constexpr (requires { Graph::value_dependencies(); })
-		return join_dependencies(join_dependencies(files,declared),Graph::value_dependencies());
-	else return join_dependencies(files,declared);
+	{
+		return join_dependencies(join_dependencies(files, declared), Graph::value_dependencies());
+	}
+	else
+	{
+		return join_dependencies(files, declared);
+	}
 }
 
 /** @brief Indexes validated edges by one endpoint, preserving the order in which the provider declared them.
@@ -131,12 +204,15 @@ inline constexpr dependency_adjacency<Graph, Order, false> successor_index{};
 template <typename Graph, typename Order, typename Emit>
 constexpr void visit_visible_dependencies(Emit emit) noexcept
 {
-	constexpr dependency_adjacency<Graph,Order,true> incoming{};
+	constexpr dependency_adjacency<Graph, Order, true> incoming{};
 	::std::size_t seen[Graph::count]{}, todo[Graph::count]{};
 	for (::std::size_t i{}; i != Graph::count; ++i)
 	{
 		auto after{Graph::point(i)};
-		if (Graph::starts_at(after) && !Graph::selected_start(after)) continue;
+		if (Graph::starts_at(after) && !Graph::selected_start(after))
+		{
+			continue;
+		}
 		auto mark{i + 1u};
 		::std::size_t n{1}, next{};
 		todo[0] = i;
@@ -146,11 +222,20 @@ constexpr void visit_visible_dependencies(Emit emit) noexcept
 			for (auto edge{incoming.head[todo[next++]]}; edge; edge = incoming.next[edge - 1u])
 			{
 				auto k{incoming.other[edge - 1u]};
-				if (seen[k] == mark) continue;
+				if (seen[k] == mark)
+				{
+					continue;
+				}
 				seen[k] = mark;
 				auto before{Order::edges[edge - 1u].before};
-				if (Graph::starts_at(before) && !Graph::selected_start(before)) todo[n++] = k;
-				else emit(point_dependency{before,after});
+				if (Graph::starts_at(before) && !Graph::selected_start(before))
+				{
+					todo[n++] = k;
+				}
+				else
+				{
+					emit(point_dependency{before, after});
+				}
 			}
 		}
 	}
@@ -162,27 +247,39 @@ consteval auto publication_dependencies() noexcept
 {
 	using order = decltype(operation_dependencies<Graph>());
 	if constexpr (order::count && Graph::has_start_points && [] {
-		if constexpr (Graph::has_start_points)
-			for (::std::size_t i{}; i != order::count; ++i)
-			{
-				auto p{order::edges[i].before};
-				if (Graph::starts_at(p) && !Graph::selected_start(p)) return true;
-			}
-		return false;
-	}())
+					  if constexpr (Graph::has_start_points)
+					  {
+						  for (::std::size_t i{}; i != order::count; ++i)
+						  {
+							  auto p{order::edges[i].before};
+							  if (Graph::starts_at(p) && !Graph::selected_start(p))
+							  {
+								  return true;
+							  }
+						  }
+					  }
+					  return false;
+				  }())
 	{
 		constexpr auto count = [] {
 			::std::size_t n{};
-			visit_visible_dependencies<Graph,order>([&](point_dependency) { ++n; });
+			visit_visible_dependencies<Graph, order>([&](point_dependency) { ++n; });
 			return n;
 		}();
-		struct projected { point_dependency edges[count+1u]{}; ::std::size_t size{}; } result;
-		visit_visible_dependencies<Graph,order>([&](point_dependency e) { result.edges[result.size++] = e; });
+		struct projected
+		{
+			point_dependency edges[count + 1u]{};
+			::std::size_t size{};
+		} result;
+		visit_visible_dependencies<Graph, order>([&](point_dependency e) { result.edges[result.size++] = e; });
 		return result;
 	}
 	else
 	{
-		struct original : order { ::std::size_t size{order::count}; };
+		struct original : order
+		{
+			::std::size_t size{order::count};
+		};
 		return original{};
 	}
 }
@@ -198,8 +295,14 @@ consteval auto publication_dependencies() noexcept
 template <typename Graph, typename Order>
 consteval bool valid_order() noexcept
 {
-	if constexpr (Order::count == 0) return true;
-	else if constexpr (Graph::count == 0) return false;
+	if constexpr (Order::count == 0)
+	{
+		return true;
+	}
+	else if constexpr (Graph::count == 0)
+	{
+		return false;
+	}
 	else
 	{
 		bool forward{true};
@@ -207,23 +310,43 @@ consteval bool valid_order() noexcept
 		{
 			auto e{Order::edges[i]};
 			auto a{Graph::index(e.before)}, b{Graph::index(e.after)};
-			if (a >= Graph::count || b >= Graph::count || a == b) return false;
-			if (a > b) forward = false;
+			if (a >= Graph::count || b >= Graph::count || a == b)
+			{
+				return false;
+			}
+			if (a > b)
+			{
+				forward = false;
+			}
 		}
-		if (forward) return true;
+		if (forward)
+		{
+			return true;
+		}
 
-		dependency_adjacency<Graph,Order,false> outgoing{};
+		dependency_adjacency<Graph, Order, false> outgoing{};
 		::std::size_t indegree[Graph::count]{};
 		for (::std::size_t i{}; i != Order::count; ++i)
+		{
 			++indegree[outgoing.other[i]];
+		}
 		::std::size_t ready[Graph::count]{}, n{}, next{};
-		for (::std::size_t i{}; i != Graph::count; ++i) if (!indegree[i]) ready[n++] = i;
+		for (::std::size_t i{}; i != Graph::count; ++i)
+		{
+			if (!indegree[i])
+			{
+				ready[n++] = i;
+			}
+		}
 		while (next != n)
 		{
 			for (auto edge{outgoing.head[ready[next++]]}; edge; edge = outgoing.next[edge - 1u])
 			{
 				auto b{outgoing.other[edge - 1u]};
-				if (!--indegree[b]) ready[n++] = b;
+				if (!--indegree[b])
+				{
+					ready[n++] = b;
+				}
 			}
 		}
 		return n == Graph::count;
@@ -233,7 +356,7 @@ consteval bool valid_order() noexcept
 
 /** @brief Accepts exactly schemas whose declared dependencies form a strict partial order over their own points. */
 template <typename Graph>
-concept valid_observable_order = details::valid_order<Graph,decltype(details::operation_dependencies<Graph>())>();
+concept valid_observable_order = details::valid_order<Graph, decltype(details::operation_dependencies<Graph>())>();
 
 /** @brief Tests strict transitive precedence. Equal, absent and incomparable points all return false.
  * @details Each reached vertex is queued once. The shared index visits just its outgoing edges.
@@ -243,12 +366,18 @@ template <valid_observable_order Graph>
 [[nodiscard]] constexpr bool point_precedes(observable_point first, observable_point last) noexcept
 {
 	using order = decltype(details::operation_dependencies<Graph>());
-	if constexpr (order::count == 0) return false;
+	if constexpr (order::count == 0)
+	{
+		return false;
+	}
 	else
 	{
 		auto a{Graph::index(first)}, b{Graph::index(last)};
-		if (a == b || a >= Graph::count || b >= Graph::count) return false;
-		auto const &outgoing{details::successor_index<Graph,order>};
+		if (a == b || a >= Graph::count || b >= Graph::count)
+		{
+			return false;
+		}
+		auto const &outgoing{details::successor_index<Graph, order>};
 		bool seen[Graph::count]{};
 		::std::size_t todo[Graph::count]{}, n{1}, next{};
 		todo[0] = a;
@@ -258,8 +387,15 @@ template <valid_observable_order Graph>
 			for (auto edge{outgoing.head[todo[next++]]}; edge; edge = outgoing.next[edge - 1u])
 			{
 				auto j{outgoing.other[edge - 1u]};
-				if (j == b) return true;
-				if (!seen[j]) { seen[j] = true; todo[n++] = j; }
+				if (j == b)
+				{
+					return true;
+				}
+				if (!seen[j])
+				{
+					seen[j] = true;
+					todo[n++] = j;
+				}
 			}
 		}
 		return false;

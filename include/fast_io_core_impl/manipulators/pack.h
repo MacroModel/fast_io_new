@@ -132,6 +132,118 @@ inline constexpr auto pack(Args &&...args) noexcept((::fast_io::details::pack_al
 
 } // namespace manipulators
 
+namespace details
+{
+
+template <typename T>
+using scan_pack_alias_result = decltype(::fast_io::io_scan_alias(::std::declval<T>()));
+
+/// @brief Selects lifetime-safe storage for one scan target inside `scan_pack` / `scan_cond`.
+/// @details Unlike print `pack`, an ordinary lvalue target MUST retain its exact mutable reference
+///          identity (`T`) so scanning writes back to the caller's object and preserves multi-field
+///          fast paths (`scan_integer_window`, `find_continuous_precise_scan_n`). `io_null_t` is
+///          stored as a compact value, borrowed scan-alias references remain references, and rvalue
+///          scan proxies (`mnp::hex_get(x)`, `mnp::line_get(s)`, nested `scan_pack`/`scan_cond`)
+///          are owned by value so no temporary proxy dangles.
+template <typename T>
+using scan_pack_alias_type = ::std::conditional_t<
+	::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>,
+	::fast_io::io_null_t,
+	::std::conditional_t<
+		::std::is_lvalue_reference_v<T &&>,
+		T,
+		::std::remove_cvref_t<::fast_io::details::scan_pack_alias_result<T>>>>;
+
+template <typename T>
+concept scan_pack_alias_storable =
+	(::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>) ||
+	(::std::is_lvalue_reference_v<T &&> && !::std::is_function_v<::std::remove_reference_t<T>>) ||
+	(requires {
+		static_cast<::fast_io::details::scan_pack_alias_type<T>>(
+			::fast_io::io_scan_alias(::std::declval<T>()));
+	} &&
+	 ::std::constructible_from<
+		 ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>>,
+		 ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>> &&>);
+
+template <typename T>
+inline constexpr bool scan_pack_alias_nothrow_constructible = []() constexpr {
+	if constexpr (!::fast_io::details::scan_pack_alias_storable<T>)
+	{
+		return false;
+	}
+	else if constexpr (::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t> ||
+					   ::std::is_lvalue_reference_v<T &&>)
+	{
+		return true;
+	}
+	else
+	{
+		return noexcept(static_cast<::fast_io::details::scan_pack_alias_type<T>>(
+			::fast_io::io_scan_alias(::std::declval<T>())));
+	}
+}();
+
+template <typename T>
+	requires ::fast_io::details::scan_pack_alias_storable<T>
+inline constexpr ::fast_io::details::scan_pack_alias_type<T>
+scan_pack_store(T &&t) noexcept(::fast_io::details::scan_pack_alias_nothrow_constructible<T>)
+{
+	if constexpr (::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>)
+	{
+		return ::fast_io::io_null_t{};
+	}
+	else if constexpr (::std::is_lvalue_reference_v<T &&>)
+	{
+		return t;
+	}
+	else
+	{
+		return static_cast<::fast_io::details::scan_pack_alias_type<T>>(
+			::fast_io::io_scan_alias(::std::forward<T>(t)));
+	}
+}
+
+} // namespace details
+
+namespace manipulators
+{
+
+struct scan_pack_manip_tag_t
+{};
+
+/// @brief Heterogeneous semantic scan target pack preserving target references and scan proxies.
+template <typename... Args>
+struct scan_pack_t
+{
+	using manip_tag = ::fast_io::manip_tag_t;
+	using semantic_tag = scan_pack_manip_tag_t;
+	using storage_type = ::fast_io::containers::tuple<Args...>;
+	inline static constexpr ::std::size_t size = sizeof...(Args);
+
+	storage_type storage;
+};
+
+/// @brief Groups zero or more scan targets into one semantic target sequence for `scan`, `parse_by_scan`, and `inplace_to`.
+template <typename... Args>
+	requires(::fast_io::details::scan_pack_alias_storable<Args> && ...)
+inline constexpr auto scan_pack(Args &&...args) noexcept(
+	(::fast_io::details::scan_pack_alias_nothrow_constructible<Args> && ...))
+{
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
+	return scan_pack_t<::fast_io::details::scan_pack_alias_type<Args>...>{
+		::fast_io::containers::tuple<::fast_io::details::scan_pack_alias_type<Args>...>{
+			::fast_io::details::scan_pack_store(::std::forward<Args>(args))...}};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+}
+
+} // namespace manipulators
+
 /// @brief Propagates read-prefetch provenance through a semantic pack only when every emitted child is safe.
 /// @details A pack expands all stored elements at run time, so one unproved non-empty child would invalidate a marker
 ///          on the composite even when every sibling were safe. `io_null_t` children contribute no range and therefore

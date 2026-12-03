@@ -118,16 +118,16 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 }
 
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<char, message_sink>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<char, message_sink>) noexcept
 {
 	// A direct-only barrier preserves the fixture's individual write boundaries and ordered destination state.
 	return {};
 }
 
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_leaf(
-	::fast_io::io_reserve_type_t<char, message_barrier>) noexcept
+	print_semantic_optional_scatter_barrier_leaf(
+		::fast_io::io_reserve_type_t<char, message_barrier>) noexcept
 {
 	return {};
 }
@@ -163,15 +163,15 @@ inline constexpr void print_define(
 		::std::forward<output>(out), "<B>");
 }
 
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	capture_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	for (::std::size_t index{}; index != count; ++index)
 	{
 		sink.output->append(
-			scatters[index].base, scatters[index].len);
+			static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 

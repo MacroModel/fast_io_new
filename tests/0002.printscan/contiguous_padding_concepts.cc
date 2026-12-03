@@ -18,8 +18,7 @@ inline constexpr ::fast_io::parse_result<char const *> scan_contiguous_define(
 	return first == last
 			   ? ::fast_io::parse_result<char const *>{
 					 first, ::fast_io::parse_code::end_of_file}
-			   : ::fast_io::parse_result<char const *>{
-					 first + 1u, ::fast_io::parse_code::ok};
+			   : ::fast_io::parse_result<char const *>{first + 1u, ::fast_io::parse_code::ok};
 }
 
 inline constexpr ::fast_io::parse_result<char const *>
@@ -58,10 +57,9 @@ struct padded_context_state
 {
 };
 
-[[maybe_unused]] inline constexpr
-::fast_io::io_type_t<padded_context_state>
-scan_context_type(
-	::fast_io::io_reserve_type_t<char, padded_context_target>) noexcept
+[[maybe_unused]] inline constexpr ::fast_io::io_type_t<padded_context_state>
+	scan_context_type(
+		::fast_io::io_reserve_type_t<char, padded_context_target>) noexcept
 {
 	return {};
 }
@@ -75,8 +73,7 @@ inline constexpr ::fast_io::parse_result<char const *> scan_context_define(
 	return first == last
 			   ? ::fast_io::parse_result<char const *>{
 					 first, ::fast_io::parse_code::partial}
-			   : ::fast_io::parse_result<char const *>{
-					 first + 1u, ::fast_io::parse_code::ok};
+			   : ::fast_io::parse_result<char const *>{first + 1u, ::fast_io::parse_code::ok};
 }
 
 inline constexpr ::fast_io::parse_code scan_context_eof_define(
@@ -95,8 +92,7 @@ inline constexpr ::fast_io::parse_result<char const *> scan_contiguous_define(
 	return first == last
 			   ? ::fast_io::parse_result<char const *>{
 					 first, ::fast_io::parse_code::end_of_file}
-			   : ::fast_io::parse_result<char const *>{
-					 first + 1u, ::fast_io::parse_code::ok};
+			   : ::fast_io::parse_result<char const *>{first + 1u, ::fast_io::parse_code::ok};
 }
 
 inline constexpr ::fast_io::parse_result<char const *>
@@ -110,13 +106,12 @@ scan_contiguous_padding_define(
 	return first == last
 			   ? ::fast_io::parse_result<char const *>{
 					 first, ::fast_io::parse_code::end_of_file}
-			   : ::fast_io::parse_result<char const *>{
-					 first + 1u, ::fast_io::parse_code::ok};
+			   : ::fast_io::parse_result<char const *>{first + 1u, ::fast_io::parse_code::ok};
 }
 
 [[maybe_unused]] inline constexpr ::std::true_type
-scan_context_terminal_padding_equivalent(
-	::fast_io::io_reserve_type_t<char, padded_context_target>) noexcept
+	scan_context_terminal_padding_equivalent(
+		::fast_io::io_reserve_type_t<char, padded_context_target>) noexcept
 {
 	return {};
 }
@@ -131,8 +126,7 @@ struct wrong_padded_result
 {
 };
 
-[[maybe_unused]] inline constexpr
-::fast_io::parse_result<char *> scan_contiguous_padding_define(
+[[maybe_unused]] inline constexpr ::fast_io::parse_result<char *> scan_contiguous_padding_define(
 	::fast_io::io_reserve_type_t<char, wrong_padded_result>, char const *, char const *,
 	::std::size_t, wrong_padded_result &) noexcept
 {
@@ -159,29 +153,27 @@ contiguous_range_padding_size(wrong_padding_range const &) noexcept
 	return 0u;
 }
 
-static_assert(::fast_io::contiguous_scannable_with_padding<char, padded_only_target>);
+static_assert(::fast_io::terminal_contiguous_padding_scannable<char, padded_only_target>);
 static_assert(::fast_io::contiguous_scannable<char, padded_only_target>);
 static_assert(!::fast_io::context_scannable<char, padded_only_target>);
-static_assert(::fast_io::contiguous_scannable_with_padding<char, padded_context_target>);
+static_assert(::fast_io::terminal_contiguous_padding_scannable<char, padded_context_target>);
 static_assert(::fast_io::context_scannable<char, padded_context_target>);
 static_assert(::fast_io::contiguous_scannable<char, padded_context_target>);
 static_assert(::fast_io::terminal_padding_context_scannable<
 			  char, padded_context_target>);
 static_assert(!::fast_io::terminal_contiguous_context_scannable<
 			  char, padded_context_target>);
-static_assert(!::fast_io::contiguous_scannable_with_padding<char, wrong_padded_result>);
+static_assert(!::fast_io::terminal_contiguous_padding_scannable<char, wrong_padded_result>);
 static_assert(!::fast_io::contiguous_range_with_padding<::fast_io::basic_ibuffer_view<char>>);
 static_assert(!::fast_io::contiguous_range_with_padding<::fast_io::basic_ibuffer_view_ref<char>>);
 static_assert(::fast_io::contiguous_range_with_padding<::fast_io::basic_padded_ibuffer_view<char>>);
 static_assert(::fast_io::contiguous_range_with_padding<::fast_io::basic_padded_ibuffer_view_ref<char>>);
 static_assert(sizeof(::fast_io::basic_ibuffer_view<char>) == 3u * sizeof(void *));
 
-using int_scan_type = decltype(
-	::fast_io::scan_alias_define(::fast_io::io_alias, ::std::declval<int &>()));
-using double_scan_type = decltype(
-	::fast_io::scan_alias_define(::fast_io::io_alias, ::std::declval<double &>()));
-static_assert(::fast_io::contiguous_scannable_with_padding<char, int_scan_type>);
-static_assert(::fast_io::contiguous_scannable_with_padding<char, double_scan_type>);
+using int_scan_type = decltype(::fast_io::scan_alias_define(::fast_io::io_alias, ::std::declval<int &>()));
+using double_scan_type = decltype(::fast_io::scan_alias_define(::fast_io::io_alias, ::std::declval<double &>()));
+static_assert(::fast_io::terminal_contiguous_padding_scannable<char, int_scan_type>);
+static_assert(::fast_io::terminal_contiguous_padding_scannable<char, double_scan_type>);
 static_assert(::fast_io::terminal_padding_context_scannable<
 			  char, int_scan_type>);
 // Decimal integers expose the same terminal grammar with and without padding.
@@ -431,8 +423,8 @@ int main()
 		}
 	}
 
-#if defined(__SSE2__) &&                                                     \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&         \
+#if defined(__SSE2__) &&                                             \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	{
 		/*
@@ -456,8 +448,8 @@ int main()
 	}
 #endif
 
-#if defined(__AVX2__) &&                                                     \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&         \
+#if defined(__AVX2__) &&                                             \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	{
 		/*

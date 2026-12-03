@@ -1,22 +1,125 @@
 ﻿#pragma once
 
 /*
- * Public customization vocabulary (CPO/protocol level).
+ * Public customization vocabulary and formal concept architecture (CPO/protocol level).
  *
- * This umbrella defines the open capability plane shared by all higher-level
- * IO operations. It covers device/observer references and primitive transfer,
- * buffered cursors and whole-record status hooks, printable and scannable value
- * representations, alias/forward normalization, semantic IO nodes, and strlike
- * materialization destinations. The categories are peers in one protocol
- * vocabulary; the namespace `operations` is not by itself proof that a symbol
- * is lower or higher than every value CPO.
+ * ============================================================================
+ * FORMAL ARCHITECTURE & SOUNDNESS SPECIFICATION OF `fast_io` CONCEPTS
+ * ============================================================================
  *
- * A concept normally proves only an exact expression, result type, and static
- * marker. Bounds, lifetime, ownership, cursor provenance, exception behavior,
- * repeatability, and observational equivalence remain semantic obligations and
- * are documented beside the corresponding CPO. Full print/scan/concat
- * orchestration does not live here: IO-level algorithms compose these
- * capabilities after normalizing streams and source objects exactly once.
+ * 1. Foundational Layer (Layer 0: Two Orthogonal Object Domains)
+ * --------------------------------------------------------------
+ * All entities participating in `fast_io` belong to two orthogonal base domains
+ * parameterized over an integral code-unit alphabet C:
+ *
+ *   (A) Value / Operand Objects (被输入输出对象, V = V_out(C) u V_in(C) u V_str(C)):
+ *       - V_out(C) (`printable_object<C, T>`): Printable value producers, normalized
+ *         once via `io_print_forward<C>(io_print_alias(x))` into either concrete
+ *         leaf protocols (`reserve_printable`, `dynamic_reserve_printable`,
+ *         `scatter_printable`, `reserve_scatters_printable`, `precise_reserve_printable`,
+ *         `staged_printable`, `context_printable`, `direct_printable_to`) or
+ *         transparent semantic AST nodes (`pack`, `condition`, `width`, `io_null`).
+ *       - V_in(C) (`scannable_object<C, T>`, `terminal_scannable_object<C, T>`):
+ *         Scannable value consumers, normalized once via
+ *         `io_scan_forward<C>(io_scan_alias(x))` into concrete leaf protocols
+ *         (`precise_reserve_scannable`, `contiguous_scannable`,
+ *         `terminal_contiguous_padding_scannable`, `context_scannable`,
+ *         `bounded_to_scannable`) or transparent semantic scan AST nodes
+ *         (`scan_pack`, `scan_cond`, proxy-holding `pack`/`cond`, `io_null`).
+ *       - V_str(C) (`strlike<C, T>`): String-like constructible/resizable contiguous
+ *         containers serving as direct materialization codomains for `concat`.
+ *
+ *   (B) I/O Stream / Device Objects (输入输出对象, S = S_in u S_out, S_io = S_in n S_out):
+ *       - S_in (`input_stream_object<S>`): Normalizes via `input_stream_ref` to an
+ *         observer exposing `input_char_type` and read/ibuffer/pread/scatter CPOs.
+ *       - S_out (`output_stream_object<S>`): Normalizes via `output_stream_ref` to an
+ *         observer exposing `output_char_type` and write/obuffer/pwrite/scatter CPOs.
+ *       - S_io (`io_stream_object<S>`): Duplex endpoints satisfying S_in n S_out
+ *         (e.g., sockets, pipes, duplex protocol/TLS transcoders).
+ *
+ * 2. The Four Core Operations (Layer 1: 2x2 Domain-Codomain Matrix & Variants)
+ * ----------------------------------------------------------------------------
+ * Every high-level operation is one of the four canonical morphisms between V and S:
+ *
+ *   (1) `print` / `println`  : V_out(C)* -> S_out(C)   (`printable_to_stream`)
+ *       - Variant `fmt`      : Compile-time format AST lowered into V_out(C)* -> `print`/`concat`/`to`.
+ *       - Variant `concat`   : V_out(C)* -> V_str(C)   (`concat_constructible`), direct strlike
+ *                              allocation/construction without an intermediate scan pass.
+ *   (2) `scan`               : S_in(C) -> V_in(C)*     (`scannable_from_stream`)
+ *       - Variant `parse_by_scan` : [C const*, C const*) -> V_in(C) (`parse_by_scannable`),
+ *                              terminal contiguous range parser returning `parse_result<C const*>`.
+ *   (3) `transmit`           : S_in(C_1) -> S_out(C_2) (`transmittable_between`)
+ *                              Stream-to-stream morphism unifying raw buffer/scatter copy,
+ *                              OS zero-copy offload, and fused single/multi-stage transcoders.
+ *   (4) `to<T>`              : V_out(C)* -> V_in(C)    (`convertible_to`), constructs fresh T.
+ *       - Variant `inplace_to`    : (T&, V_out(C)*) -> void (`inplace_convertible_to`),
+ *                              mutates an existing target T in place.
+ *
+ * 3. Manipulator Algebra (`mnp`) & Lossless Semantic Forwarding Theorem
+ * ---------------------------------------------------------------------
+ *   - Non-semantic `mnp` (`hex`, `hex_get`, `leb128_put/get`, `base64_*`, `whole_get`,
+ *     `line_get`, `be_get`, `aes128_gcm_*`, ...): Value-domain adapters X -> V(C) that
+ *     perform single-value representation or basic transcoding by defining leaf CPOs.
+ *   - Semantic `mnp` (`pack`, `scan_pack`, `cond`, `scan_cond`, `width`/`left`/`right`/
+ *     `middle`/`internal`, `static_arg`, `io_null`, `parameter`): Free monoid/branching
+ *     combinators directly recognized and flattened by `print`, `fmt`, `concat`, `scan`,
+ *     `parse_by_scan`, `to`, and `inplace_to` *before* strategy selection.
+ *   - Theorem (Lossless Concept Preservation): Flattening `(pack(a_1,...,a_k), io_null)`
+ *     and selecting `cond(p, b_1, b_2)` prior to buffer/syscall/scanner selection is a
+ *     strict monoid homomorphism:
+ *       spell(pack(x, y)) = spell(x) ++ spell(y),   spell(io_null) = epsilon,
+ *       parse(scan_pack(u, v), s) = bind(parse(u, s), u' => parse(v, u')).
+ *     Consequently, the terminal operation observes the exact static reserve bounds,
+ *     borrowed scatter descriptors, `c_space_free` lexical proofs, resident integer
+ *     windows, and `bounded_to_scannable` upper bounds of every active leaf without
+ *     type erasure or dynamic-buffer fallback.
+ *
+ * 4. Stream Transcoder Monoid & `transmit` Fusion Theorem
+ * -------------------------------------------------------
+ *   - Stream transcoders (`transcoded`, `transcode_observer`, `io_transcode`,
+ *     `transcode_pipeline`: UTF-8/16/32, CRLF, Base64, AES-CTR/AES-GCM, TLS 1.3) live
+ *     on S: for any D in S_d, tau(D) in S_d (d in {in, out, io}), hence every single- or
+ *     multi-stage transcoder composes uniformly across `print`, `scan`, and `transmit`.
+ *   - Theorem (Prefix-Finish Homomorphism & `transmit` Fusion): Each stateful transcoder
+ *     tau = (Q, q_0, delta_step, delta_finish) satisfies chunk-partition invariance:
+ *     for all partitions u_1...u_m = x, fold(delta_step, q_0, u_1..u_m) ++ delta_finish
+ *     yields the unique canonical output [[tau]](x) (or fails at the minimal invalid
+ *     prefix). Under associative pipeline composition (tau_k o ... o tau_1), `transmit`
+ *     fuses source and sink decorator chains into one streaming plan `tau_out o tau_in`,
+ *     eliminating intermediate stream materialization while preserving finish/error order.
+ *
+ * 5. Mandatory Synchronous Base & Optional Multi-Segment Asynchronous Calculus
+ * ----------------------------------------------------------------------------
+ *   - Synchronous support is mandatory across all protocols; asynchronous wrapping
+ *     (`async(x)` / `async<Selectors...>(x)`) is strictly optional and additive.
+ *   - An async operation induces a finite strict partial order (DAG) of observation
+ *     points (P, <) (`operation_points`, `async_order.h`). Linear chains (stacked
+ *     transcoders on one endpoint or sequential checkpoints of one producer) are totally
+ *     ordered; independent endpoints/operands remain concurrent (incomparable in <).
+ *   - Each selected start point p in P returns a `co_await`-able handle (`when_started`),
+ *     partitioning execution into alternating segments:
+ *       Sync Issue --start(p_1)--> Async Segment 1 --resume--> Sync Bridge
+ *                  --start(p_2)--> Async Segment 2 --> ... --> Terminal Join,
+ *     with offloaded state owned inside the operation's relocatable coroutine/state frame.
+ *   - Theorem (Observation Monotonicity & Causal Soundness): Every point transitions
+ *     monotonically in {unreached -> started | skipped | failed}, and for all p < q,
+ *     recording `started(q)` implies `started(p) || skipped(p)` is already committed in
+ *     the operation history before any coroutine awaiting `q` is resumed.
+ *
+ * 6. Concept Minimalism, Byte-Scatter Unification & Error-Channel Optimality
+ * --------------------------------------------------------------------------
+ *   - Canonical Stream Scatter Unification: Stream-level scatter CPOs operate
+ *     exclusively on byte-sized `io_scatter_t` (`scatter_{write,read,pwrite,pread}_
+ *     {some,all}_bytes_{overflow,underflow}_define`), matching OS kernel scatter/gather
+ *     descriptors (`iovec` / `WSABUF`) without strict-aliasing hazards or 1-KiB
+ *     descriptor-conversion stack buffers, while value-domain producers emit typed
+ *     `basic_io_scatter_t<C>` (`scatter_printable`, `reserve_scatters_printable`).
+ *   - Canonical Padding Scan: SIMD-overread contiguous scanners implement the single
+ *     compile-time-bounded `terminal_contiguous_padding_scannable<C, T>` protocol.
+ *   - Dual Error-ABI Closure (`cxxeh` & `herbceptions`): Every synchronous and
+ *     asynchronous CPO preserves deterministic `throws` propagation under
+ *     `-fherbceptions` (O(1) register-returned `std::error` discrimination) alongside
+ *     zero-cost normal-path Itanium EH (`cxxeh`).
  */
 
 #if !defined(__cplusplus)

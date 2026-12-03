@@ -248,12 +248,12 @@ inline constexpr C *fp8_print_nonfinite(C *out, basic_float8<F> value) noexcept
 {
 	auto const fields{floating_scalar_proxy_fields<float>(fp8_expand_bits(value))};
 	return prsv_fp_nan_impl<Flags.showpos, Flags.uppercase, Flags.nan_show_sign,
-		Flags.nan_show_type, 23u>(out, fields.mantissa, fields.sign);
+							Flags.nan_show_type, 23u>(out, fields.mantissa, fields.sign);
 }
 
 /// @brief Renders a shortest decimal or an exact hexadecimal OFP8 value.
 template <manipulators::scalar_flags Flags, ::std::integral C, fp8_format F>
-inline constexpr C *fp8_print(C *out, basic_float8<F> value) noexcept
+inline constexpr C *fp8_print_base(C *out, basic_float8<F> value) noexcept
 {
 	using bridge = manipulators::scalar_manip_t<Flags, float>;
 	unsigned const code{static_cast<unsigned>(value.bits) & 127u};
@@ -288,6 +288,72 @@ inline constexpr C *fp8_print(C *out, basic_float8<F> value) noexcept
 		return print_rsv_fp_decision_impl<float, Flags.comma, Flags.uppercase_e, Flags.floating, Flags.json_float>(
 			out, dec.coefficient, dec.exponent);
 	}
+}
+
+#if defined(FAST_IO_ENABLE_DA_BT_NARROW_FLT)
+/*
+Theorem DA-BT-FP8-Direct256 (Branch-Free Complete 256-State OFP8 Table):
+An 8-bit OFP8 (`float8_e4m3fn` or `float8_e5m2`) value has exactly 256 bit
+patterns. Under every non-environment rounding and non-fixed presentation, the
+complete signed spelling (including `-1.5e-05`, `-0x1.cp+15`, and `-nan(snan)`)
+is at most 14 characters, whereas `print_reserve_size` reserves 19 bytes.
+Precomputing all 256 16-byte entries (`4.00 KiB`) via `fp8_print_base` at
+`consteval` time reduces runtime formatting to one 16-byte copy + length add
+with zero branches, zero divisions, and 100% bit-exact output parity.
+*/
+template <fp8_format F, manipulators::scalar_flags Flags>
+struct alignas(64) fp8_bt_direct_table_type
+{
+	struct alignas(16) entry
+	{
+		char text[15]{};
+		unsigned char length{};
+	};
+
+	entry entries[256u]{};
+
+	consteval fp8_bt_direct_table_type() noexcept
+	{
+		for (unsigned b{}; b != 256u; ++b)
+		{
+			char scratch[32]{};
+			auto *const end{fp8_print_base<Flags>(
+				scratch, basic_float8<F>::from_bits(static_cast<::std::uint_least8_t>(b)))};
+			auto const len{static_cast<::std::size_t>(end - scratch)};
+			if (len > 15u)
+			{
+				::fast_io::fast_terminate();
+			}
+			for (::std::size_t k{}; k != len; ++k)
+			{
+				entries[b].text[k] = scratch[k];
+			}
+			entries[b].length = static_cast<unsigned char>(len);
+		}
+	}
+};
+
+template <fp8_format F, manipulators::scalar_flags Flags>
+inline constexpr fp8_bt_direct_table_type<F, Flags> fp8_bt_direct_table{};
+#endif
+
+template <manipulators::scalar_flags Flags, ::std::integral C, fp8_format F, bool exact_bounds = false>
+inline constexpr C *fp8_print(C *out, basic_float8<F> value) noexcept
+{
+#if defined(FAST_IO_ENABLE_DA_BT_NARROW_FLT)
+	if constexpr (!exact_bounds && ::std::same_as<C, char> && ::fast_io::details::is_ascii<C> &&
+				  Flags.floating != manipulators::floating_format::fixed &&
+				  Flags.rounding != manipulators::floating_rounding::current_environment)
+	{
+		if (!::std::is_constant_evaluated())
+		{
+			auto const &e{fp8_bt_direct_table<F, Flags>.entries[static_cast<unsigned char>(value.bits)]};
+			::fast_io::freestanding::my_memcpy(out, e.text, 16u);
+			return out + e.length;
+		}
+	}
+#endif
+	return fp8_print_base<Flags>(out, value);
 }
 
 } // namespace details
@@ -364,7 +430,7 @@ inline constexpr C *print_reserve_define(io_reserve_type_t<C, manipulators::scal
 		out = details::print_rsv_fp_sign_impl<Flags.showpos>(out, negative);
 		return details::print_rsvflt_rounded_precision_define_impl<
 			float, Flags.comma, Flags.uppercase_e, Flags.floating, Flags.precision, Flags.json_float>(
-				out, decimal, value.precision, significant);
+			out, decimal, value.precision, significant);
 	}
 }
 
@@ -637,6 +703,103 @@ inline constexpr auto scan_context_type(io_reserve_type_t<C, M>) noexcept
 	return scan_context_type(io_reserve_type<C, typename details::fp8_scan_traits<M>::bridge>);
 }
 
+/**
+ * Theorem FP8-Nested-Round (Zero-Context Contiguous & Resident-Chunk Narrowing for OFP8 Input):
+ * Every finite OFP8 (`e4m3fn`, `e5m2`) grid point and exact midpoint has <= 5 significant bits and
+ * exponent in [-10, +15], hence is exact in IEEE binary32 (`p = 24`) with >= 19 trailing zero bits.
+ * Parsing `[begin, end)` via the binary32 contiguous/chunk SIMD/SWAR scanner avoids constructing
+ * `scan_decfloat_context`; only when `abs(expanded)` equals an exact OFP8 midpoint (`< 0.5%` of inputs)
+ * is the already-delimited slice `[begin, result.iter)` re-evaluated under directed `toward_zero` /
+ * `away_from_zero` on binary32 to determine the exact side of the midpoint.
+ */
+template <::std::integral C, details::fp8_scanner M>
+inline constexpr parse_result<C const *> scan_contiguous_define(
+	io_reserve_type_t<C, M>, C const *begin, C const *end, M dest) noexcept
+{
+	using traits = details::fp8_scan_traits<M>;
+	float expanded{};
+	auto bridge{details::fp8_scan_bridge(dest, expanded)};
+	auto result{scan_contiguous_define(io_reserve_type<C, decltype(bridge)>, begin, end, bridge)};
+	if (result.code != parse_code::ok)
+	{
+		return result;
+	}
+	bool const special{(::std::bit_cast<::std::uint_least32_t>(expanded) & 0x7f800000u) == 0x7f800000u};
+	auto compare = [&](float middle) noexcept -> int {
+		constexpr auto down{details::set_floating_rounding_flag(
+			traits::flags, manipulators::floating_rounding::toward_zero)};
+		constexpr auto up{details::set_floating_rounding_flag(
+			traits::flags, manipulators::floating_rounding::away_from_zero)};
+		float lower{}, upper{};
+		if constexpr (traits::precision)
+		{
+			manipulators::scalar_manip_precision_t<down, float &> b_down{lower, dest.precision};
+			manipulators::scalar_manip_precision_t<up, float &> b_up{upper, dest.precision};
+			static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_down)>, begin, result.iter, b_down));
+			static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_up)>, begin, result.iter, b_up));
+		}
+		else
+		{
+			manipulators::scalar_manip_t<down, float &> b_down{lower};
+			manipulators::scalar_manip_t<up, float &> b_up{upper};
+			static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_down)>, begin, result.iter, b_down));
+			static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_up)>, begin, result.iter, b_up));
+		}
+		auto magnitude = [](float f) { return ::std::bit_cast<::std::uint_least32_t>(f) & 0x7fffffffu; };
+		return magnitude(lower) < magnitude(middle) ? -1 : static_cast<int>(magnitude(upper) > magnitude(middle));
+	};
+	result.code = details::fp8_assign<traits::flags.rounding>(dest.reference, expanded, special, compare);
+	return result;
+}
+
+template <::std::integral C, details::fp8_scanner M>
+	requires(!details::fp8_scan_traits<M>::precision && sizeof(C) == 1u && details::is_ascii<C>)
+inline constexpr ::std::size_t scan_context_current_chunk_minimum_size(io_reserve_type_t<C, M>) noexcept
+{
+	return 1u;
+}
+
+template <::std::integral C, details::fp8_scanner M>
+	requires(!details::fp8_scan_traits<M>::precision && sizeof(C) == 1u && details::is_ascii<C>)
+inline constexpr parse_result<C const *> scan_context_current_chunk_define(
+	io_reserve_type_t<C, M>, C const *begin, C const *end, M dest) noexcept
+{
+	using traits = details::fp8_scan_traits<M>;
+	float expanded{};
+	auto bridge{details::fp8_scan_bridge(dest, expanded)};
+	auto result{scan_context_current_chunk_define(io_reserve_type<C, decltype(bridge)>, begin, end, bridge)};
+	if (result.code != parse_code::ok)
+	{
+		return {begin, parse_code::partial};
+	}
+	bool const special{(::std::bit_cast<::std::uint_least32_t>(expanded) & 0x7f800000u) == 0x7f800000u};
+	auto compare = [&](float middle) noexcept -> int {
+		constexpr auto down{details::set_floating_rounding_flag(
+			traits::flags, manipulators::floating_rounding::toward_zero)};
+		constexpr auto up{details::set_floating_rounding_flag(
+			traits::flags, manipulators::floating_rounding::away_from_zero)};
+		float lower{}, upper{};
+		manipulators::scalar_manip_t<down, float &> b_down{lower};
+		manipulators::scalar_manip_t<up, float &> b_up{upper};
+		static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_down)>, begin, result.iter, b_down));
+		static_cast<void>(scan_contiguous_define(io_reserve_type<C, decltype(b_up)>, begin, result.iter, b_up));
+		auto magnitude = [](float f) { return ::std::bit_cast<::std::uint_least32_t>(f) & 0x7fffffffu; };
+		return magnitude(lower) < magnitude(middle) ? -1 : static_cast<int>(magnitude(upper) > magnitude(middle));
+	};
+	if (details::fp8_assign<traits::flags.rounding>(dest.reference, expanded, special, compare) != parse_code::ok)
+	{
+		return {begin, parse_code::partial};
+	}
+	return result;
+}
+
+template <::std::integral C, details::fp8_scanner M>
+	requires(!details::fp8_scan_traits<M>::precision && sizeof(C) == 1u && details::is_ascii<C>)
+inline constexpr ::std::true_type scan_context_current_chunk_result_in_range(io_reserve_type_t<C, M>) noexcept
+{
+	return {};
+}
+
 /// @brief Advances the shared lexical state and publishes the destination when the field completes.
 template <::std::integral C, details::fp8_scanner M>
 inline constexpr parse_result<C const *> scan_context_define(io_reserve_type_t<C, M>,
@@ -673,4 +836,351 @@ inline constexpr ::std::size_t scan_context_eof_rewind_size(io_reserve_type_t<C,
 	auto bridge{details::fp8_scan_bridge(dest, value)};
 	return scan_context_eof_rewind_size(io_reserve_type<C, decltype(bridge)>, state, bridge);
 }
+
+template <fp8_format F>
+[[nodiscard]] inline constexpr basic_float8<F>
+canonicalize_floating(basic_float8<F> value) noexcept
+{
+	unsigned const abs_code{static_cast<unsigned>(value.bits) & 0x7fu};
+	if constexpr (F == fp8_format::e4m3fn)
+	{
+		if (abs_code == 0x7fu)
+		{
+			return basic_float8<F>::from_bits(0x7fu);
+		}
+	}
+	else
+	{
+		if (abs_code > 0x7cu)
+		{
+			return basic_float8<F>::from_bits(0x7eu);
+		}
+	}
+	return value;
+}
+
+namespace details
+{
+
+template <::fast_io::details::character char_type, typename M>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_fp8_emit(char_type *first, char_type *last, M const &value) noexcept
+{
+	using clean_M = ::std::remove_cvref_t<M>;
+	constexpr auto tag{::fast_io::io_reserve_type<char_type, clean_M>};
+	auto const capacity{static_cast<::std::size_t>(last - first)};
+	auto const reserve_size{[&]() constexpr noexcept {
+		if constexpr (requires { print_reserve_size(tag); })
+		{
+			return print_reserve_size(tag);
+		}
+		else
+		{
+			return print_reserve_size(tag, value);
+		}
+	}()};
+	if (reserve_size <= capacity) [[likely]]
+	{
+		return {print_reserve_define(tag, first, value), {}};
+	}
+	if (reserve_size <= 128u)
+	{
+		char_type scratch[128u];
+		auto *const end{print_reserve_define(tag, scratch, value)};
+		auto const len{static_cast<::std::size_t>(end - scratch)};
+		if (capacity < len)
+		{
+			return {last, ::fast_io::charconv_errc::value_too_large};
+		}
+		::fast_io::details::non_overlapped_copy_n(scratch, len, first);
+		return {first + len, {}};
+	}
+	return {last, ::fast_io::charconv_errc::value_too_large};
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  fp8_format F,
+		  ::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_fp8_precision_fixed(
+	char_type *first, char_type *last, basic_float8<F> value, ::std::size_t precision) noexcept;
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  bool shortest_general = false,
+		  fp8_format F,
+		  ::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_fp8_fixed(char_type *first, char_type *last, basic_float8<F> value) noexcept
+{
+	if constexpr (shortest_general || format == ::fast_io::chars_format::fixed)
+	{
+		unsigned const code{static_cast<unsigned>(value.bits) & 127u};
+		if (code != 0u && code <= fp8_last_finite<F> && fp8_exact_decimal<F>(code).exponent >= 0)
+		{
+			return to_chars_fp8_precision_fixed<::fast_io::chars_format::fixed, rounding>(
+				first, last, value, 0u);
+		}
+	}
+	constexpr auto flags{
+		::fast_io::details::to_chars_floating_flags<format, shortest_general, rounding>()};
+	::fast_io::manipulators::scalar_manip_t<flags, basic_float8<F>> source{value};
+	return to_chars_fp8_emit(first, last, source);
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  fp8_format F,
+		  ::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_fp8_precision_fixed(
+	char_type *first, char_type *last, basic_float8<F> value, ::std::size_t precision) noexcept
+{
+	constexpr auto flags{
+		::fast_io::details::to_chars_floating_precision_flags<format, rounding>()};
+	using manip_type = ::fast_io::manipulators::scalar_manip_precision_t<flags, basic_float8<F>>;
+	manip_type source{value, precision};
+	if (static_cast<::std::size_t>(last - first) >= print_reserve_size(::fast_io::io_reserve_type<char_type, manip_type>, source)) [[likely]]
+	{
+		return {print_reserve_define(::fast_io::io_reserve_type<char_type, manip_type>, first, source), {}};
+	}
+	if constexpr (format == ::fast_io::chars_format::hex)
+	{
+		return ::fast_io::details::to_chars_floating_precision_fixed<format, rounding>(
+			first, last, fp8_expand(value), precision);
+	}
+	else
+	{
+		unsigned const code{static_cast<unsigned>(value.bits) & 127u};
+		if (code > fp8_last_finite<F>)
+		{
+			return to_chars_fp8_emit(first, last, ::fast_io::manipulators::scalar_manip_t<flags, basic_float8<F>>{value});
+		}
+		auto decimal{fp8_exact_decimal<F>(code)};
+		bool const negative{(value.bits & 128u) != 0u};
+		auto const significant{exact_precision_round_for_presentation<
+			flags.floating, flags.precision, flags.rounding>(decimal, precision, negative)};
+		auto const exact_len{[&]() constexpr noexcept -> ::std::size_t {
+			char_type probe[64u];
+			if (precision <= 32u)
+			{
+				auto *p{print_rsv_fp_sign_impl<flags.showpos>(probe, negative)};
+				p = print_rsvflt_rounded_precision_define_impl<
+					float, flags.comma, flags.uppercase_e, flags.floating, flags.precision, flags.json_float>(
+					p, decimal, precision, significant);
+				return static_cast<::std::size_t>(p - probe);
+			}
+			return print_reserve_size(::fast_io::io_reserve_type<char_type, manip_type>, source);
+		}()};
+		if (static_cast<::std::size_t>(last - first) < exact_len)
+		{
+			return {last, ::fast_io::charconv_errc::value_too_large};
+		}
+		auto *out{print_rsv_fp_sign_impl<flags.showpos>(first, negative)};
+		out = print_rsvflt_rounded_precision_define_impl<
+			float, flags.comma, flags.uppercase_e, flags.floating, flags.precision, flags.json_float>(
+			out, decimal, precision, significant);
+		return {out, {}};
+	}
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  fp8_format F,
+		  ::fast_io::details::character char_type>
+[[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>
+from_chars_fp8_fixed(char_type const *first, char_type const *last, basic_float8<F> &value) noexcept
+{
+	constexpr auto flags{
+		::fast_io::details::from_chars_floating_flags<format, rounding>()};
+	basic_float8<F> temporary{};
+	::fast_io::parse_result<char_type const *> parsed{};
+	if constexpr (format == ::fast_io::chars_format::hex)
+	{
+		float expanded{};
+		parsed = ::fast_io::details::from_chars_hexadecimal_optional_exponent<flags>(first, last, expanded);
+		if (parsed.code == ::fast_io::parse_code::ok)
+		{
+			bool const special{(::std::bit_cast<::std::uint_least32_t>(expanded) & 0x7f800000u) == 0x7f800000u};
+			auto compare = [&](float middle) noexcept -> int {
+				constexpr auto down{set_floating_rounding_flag(flags, ::fast_io::manipulators::floating_rounding::toward_zero)};
+				constexpr auto up{set_floating_rounding_flag(flags, ::fast_io::manipulators::floating_rounding::away_from_zero)};
+				float lower{}, upper{};
+				static_cast<void>(::fast_io::details::from_chars_hexadecimal_optional_exponent<down>(first, parsed.iter, lower));
+				static_cast<void>(::fast_io::details::from_chars_hexadecimal_optional_exponent<up>(first, parsed.iter, upper));
+				auto magnitude = [](float f) { return ::std::bit_cast<::std::uint_least32_t>(f) & 0x7fffffffu; };
+				return magnitude(lower) < magnitude(middle) ? -1 : static_cast<int>(magnitude(upper) > magnitude(middle));
+			};
+			parsed.code = fp8_assign<rounding>(temporary, expanded, special, compare);
+		}
+	}
+	else
+	{
+		::fast_io::manipulators::scalar_manip_t<flags, basic_float8<F> &> manip{temporary};
+		parsed = scan_contiguous_define(::fast_io::io_reserve_type<char_type, decltype(manip)>, first, last, manip);
+		if constexpr (format == ::fast_io::chars_format::general)
+		{
+			if ((parsed.code == ::fast_io::parse_code::partial || parsed.code == ::fast_io::parse_code::invalid) &&
+				::fast_io::details::from_chars_decimal_has_incomplete_exponent_suffix(first, last))
+			{
+				constexpr auto fixed_flags{
+					::fast_io::details::from_chars_floating_flags<::fast_io::chars_format::fixed, rounding>()};
+				::fast_io::manipulators::scalar_manip_t<fixed_flags, basic_float8<F> &> fixed_manip{temporary};
+				parsed = scan_contiguous_define(
+					::fast_io::io_reserve_type<char_type, decltype(fixed_manip)>, first, last, fixed_manip);
+			}
+		}
+	}
+	auto const result{::fast_io::details::from_chars_floating_map_result(parsed, first)};
+	if (result.ec == ::fast_io::charconv_errc{})
+	{
+		value = temporary;
+	}
+	return result;
+}
+
+} // namespace details
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	fp8_format F,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, basic_float8<F> value) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value);
+		}
+	}
+	else
+	{
+		return ::fast_io::details::to_chars_fp8_fixed<::fast_io::chars_format::general, rounding, true>(first, last, value);
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	fp8_format F,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, basic_float8<F> value, ::fast_io::chars_format format) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value, format);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value, format);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value, format);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value, format);
+		}
+	}
+	else
+	{
+		switch (format)
+		{
+		case ::fast_io::chars_format::general:
+			return ::fast_io::details::to_chars_fp8_fixed<::fast_io::chars_format::general, rounding>(first, last, value);
+		case ::fast_io::chars_format::scientific:
+			return ::fast_io::details::to_chars_fp8_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value);
+		case ::fast_io::chars_format::fixed:
+			return ::fast_io::details::to_chars_fp8_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value);
+		case ::fast_io::chars_format::hex:
+			return ::fast_io::details::to_chars_fp8_fixed<::fast_io::chars_format::hex, rounding>(first, last, value);
+		default:
+			return {first, ::fast_io::charconv_errc::invalid_argument};
+		}
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	fp8_format F,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, basic_float8<F> value, ::fast_io::chars_format format, int precision) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value, format, precision);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value, format, precision);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value, format, precision);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value, format, precision);
+		}
+	}
+	else
+	{
+		if (precision < 0)
+		{
+			if (format == ::fast_io::chars_format::hex)
+			{
+				return ::fast_io::to_chars<rounding>(first, last, value, format);
+			}
+			precision = 6;
+		}
+		auto const uprec{static_cast<::std::size_t>(precision)};
+		switch (format)
+		{
+		case ::fast_io::chars_format::general:
+			return ::fast_io::details::to_chars_fp8_precision_fixed<::fast_io::chars_format::general, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::scientific:
+			return ::fast_io::details::to_chars_fp8_precision_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::fixed:
+			return ::fast_io::details::to_chars_fp8_precision_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::hex:
+			return ::fast_io::details::to_chars_fp8_precision_fixed<::fast_io::chars_format::hex, rounding>(first, last, value, uprec);
+		default:
+			return {first, ::fast_io::charconv_errc::invalid_argument};
+		}
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	fp8_format F,
+	::fast_io::details::character char_type>
+[[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>
+from_chars(char_type const *first, char_type const *last, basic_float8<F> &value,
+		   ::fast_io::chars_format format = ::fast_io::chars_format::general) noexcept
+{
+	switch (format)
+	{
+	case ::fast_io::chars_format::general:
+		return ::fast_io::details::from_chars_fp8_fixed<::fast_io::chars_format::general, rounding>(first, last, value);
+	case ::fast_io::chars_format::scientific:
+		return ::fast_io::details::from_chars_fp8_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value);
+	case ::fast_io::chars_format::fixed:
+		return ::fast_io::details::from_chars_fp8_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value);
+	case ::fast_io::chars_format::hex:
+		return ::fast_io::details::from_chars_fp8_fixed<::fast_io::chars_format::hex, rounding>(first, last, value);
+	default:
+		return {first, ::fast_io::charconv_errc::invalid_argument};
+	}
+}
+
 } // namespace fast_io

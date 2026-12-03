@@ -87,6 +87,7 @@
 #include "fast_io_dsal/impl/tuple.h"
 #include "fast_io_core_impl/manipulators/traits.h"
 #include "fast_io_core_impl/operations/impl.h"
+#include "fast_io_core_impl/big_table_config.h"
 
 // This should provide an option macro to disable any generation for table in freestanding environments.
 #include "fast_io_core_impl/integers/integer.h"
@@ -126,6 +127,7 @@
 
 #include "fast_io_core_impl/http_header.h"
 #include "fast_io_core_impl/io_lockable.h"
+#include "fast_io_core_impl/operations/semantic_composition.h"
 
 #include "fast_io_dsal/impl/misc/pop_macros.h"
 #include "fast_io_dsal/impl/misc/pop_warnings.h"

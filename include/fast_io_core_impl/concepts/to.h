@@ -61,11 +61,11 @@ namespace fast_io
 ///          ordinary conversion strategy. A stream refill does not establish a bound on its remaining input.
 template <typename Char, typename T, ::std::size_t Maximum>
 concept bounded_to_scannable = (Maximum != SIZE_MAX) && contiguous_scannable<Char, T> &&
-	requires(Char const *first, Char const *last, T &target) {
-		{ to_scan_bounded_define(io_reserve_type<Char, ::std::remove_cvref_t<T>>,
-			::std::integral_constant<::std::size_t, Maximum>{}, first, last, target) }
-			-> ::std::same_as<parse_result<Char const *>>;
-	};
+							   requires(Char const *first, Char const *last, T &target) {
+								   { to_scan_bounded_define(io_reserve_type<Char, ::std::remove_cvref_t<T>>,
+															::std::integral_constant<::std::size_t, Maximum>{}, first, last, target) }
+								   -> ::std::same_as<parse_result<Char const *>>;
+							   };
 
 /// @brief Proves a type-level upper bound for the descriptor produced by a named conversion source.
 /// @details The number is in Char units and bounds every call to print_scatter_define on this source.
@@ -76,7 +76,7 @@ concept bounded_to_scatter_source = scatter_printable_for<Char, Source &> && req
 	{ to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<Source>>) } noexcept
 		-> ::std::same_as<::std::size_t>;
 	typename ::std::integral_constant<::std::size_t, to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<Source>>)>;
-	requires (to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<Source>>) != SIZE_MAX);
+	requires(to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<Source>>) != SIZE_MAX);
 };
 
 /// @brief Preserves the underlying scatter bound when normal argument transport borrows a large source.
@@ -86,6 +86,18 @@ template <::std::integral Char, typename T>
 inline consteval ::std::size_t to_scatter_max_size(io_reserve_type_t<Char, parameter<T>>) noexcept
 {
 	return to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<T>>);
+}
+
+/// @brief Preserves `bounded_to_scannable` across transparent `parameter<T>` scan target wrappers.
+template <::std::integral Char, ::std::size_t Maximum, typename T>
+	requires bounded_to_scannable<Char, ::fast_io::details::parameter_mutable_member_reference_t<T>, Maximum>
+inline constexpr parse_result<Char const *> to_scan_bounded_define(
+	io_reserve_type_t<Char, parameter<T>>,
+	::std::integral_constant<::std::size_t, Maximum> bound,
+	Char const *first, Char const *last, parameter<T> &para) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return to_scan_bounded_define(
+		io_reserve_type<Char, ::std::remove_cvref_t<T>>, bound, first, last, para.reference);
 }
 
 } // namespace fast_io

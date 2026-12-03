@@ -47,14 +47,14 @@ static_assert(!::fast_io::borrowed_scatter_source<char, scratch_scatter_proxy>);
 // Shape alone is not a replay proof. Both semantic allocation strategies would observe this CPO once for sizing and
 // again for emission, so an unmarked scratch producer must remain outside both admission predicates.
 static_assert(!::fast_io::details::decay::print_semantic_precise_size_ok<
-	char, scratch_scatter_proxy &>::value);
+			  char, scratch_scatter_proxy &>::value);
 static_assert(!::fast_io::details::decay::print_semantic_bounded_size_ok<
-	char, scratch_scatter_proxy &>::value);
+			  char, scratch_scatter_proxy &>::value);
 // A raw scatter view owns the library's built-in stable-observation marker and remains eligible.
 static_assert(::fast_io::details::decay::print_semantic_precise_size_ok<
-	char, ::fast_io::basic_io_scatter_t<char> &>::value);
+			  char, ::fast_io::basic_io_scatter_t<char> &>::value);
 static_assert(::fast_io::details::decay::print_semantic_bounded_size_ok<
-	char, ::fast_io::basic_io_scatter_t<char> &>::value);
+			  char, ::fast_io::basic_io_scatter_t<char> &>::value);
 
 struct capture_state
 {
@@ -81,8 +81,8 @@ inline void write_all_overflow_define(capture_sink sink, char const *first, char
 	sink.state->output.append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	capture_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters, ::std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(
+	capture_sink sink, ::fast_io::io_scatter_t const *scatters, ::std::size_t count)
 {
 	++sink.state->scatter_calls;
 	if (sink.state->maximum_scatter_count < count)
@@ -91,7 +91,7 @@ inline void scatter_write_all_overflow_define(
 	}
 	for (::std::size_t i{}; i != count; ++i)
 	{
-		sink.state->output.append(scatters[i].base, scatters[i].len);
+		sink.state->output.append(static_cast<char const *>(scatters[i].base), scatters[i].len);
 	}
 }
 

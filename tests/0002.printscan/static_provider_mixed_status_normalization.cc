@@ -116,15 +116,16 @@ inline void status_print_define(
 template <typename sink_type>
 	requires(::std::same_as<sink_type, status_sink> ||
 			 ::std::same_as<sink_type, statusless_sink>)
-inline void scatter_write_all_overflow_define(
+inline void scatter_write_all_bytes_overflow_define(
 	sink_type sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_calls;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		auto const [base, len]{scatters[index]};
+		auto const [raw_base, len]{scatters[index]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		for (::std::size_t offset{}; offset != len; ++offset)
 		{
 			sink.state->bytes[sink.state->size++] = base[offset];

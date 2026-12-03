@@ -158,14 +158,14 @@ inline void write_all_overflow_define(native_scatter_sink sink, char const *, ch
 	++sink.state->scalar_calls;
 }
 
-inline void scatter_write_all_overflow_define(
-	native_scatter_sink sink, scatter const *scatters, ::std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(
+	native_scatter_sink sink, ::fast_io::io_scatter_t const *scatters, ::std::size_t count)
 {
 	++sink.state->scatter_calls;
 	sink.state->descriptors += count;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		sink.state->output.append(scatters[index].base, scatters[index].len);
+		sink.state->output.append(static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 

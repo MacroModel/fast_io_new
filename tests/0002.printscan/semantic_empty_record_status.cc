@@ -344,16 +344,16 @@ inline void write_all_overflow_define(
 	observe_range(*sink.state, first, last);
 }
 
-[[maybe_unused]] inline void scatter_write_all_overflow_define(
+[[maybe_unused]] inline void scatter_write_all_bytes_overflow_define(
 	scatter_status_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
+	::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++sink.state->scatter_write_calls;
 	for (::std::size_t index{}; index != count; ++index)
 	{
 		auto const &scatter{scatters[index]};
-		observe_range(*sink.state, scatter.base, scatter.base + scatter.len);
+		observe_range(*sink.state, static_cast<char const *>(scatter.base), static_cast<char const *>(scatter.base) + scatter.len);
 	}
 }
 

@@ -219,6 +219,9 @@ struct decimal_declet_tables
 {
 	::std::uint_least16_t to_dpd[1000]{};
 	::std::uint_least16_t from_dpd[1024]{};
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) || defined(FAST_IO_ENABLE_ATOF_BT_DECFLOAT)
+	::std::uint_least16_t from_dpd_binary[1024]{};
+#endif
 
 	consteval decimal_declet_tables() noexcept
 	{
@@ -231,11 +234,17 @@ struct decimal_declet_tables
 			to_dpd[value] = static_cast<::std::uint_least16_t>(code);
 			auto const bcd{static_cast<::std::uint_least16_t>((a << 8u) | (b << 4u) | c)};
 			from_dpd[code] = bcd;
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) || defined(FAST_IO_ENABLE_ATOF_BT_DECFLOAT)
+			from_dpd_binary[code] = static_cast<::std::uint_least16_t>(value);
+#endif
 			if (8u <= a && 8u <= b && 8u <= c)
 			{
 				for (unsigned alias{1u}; alias != 4u; ++alias)
 				{
 					from_dpd[code | (alias << 8u)] = bcd;
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) || defined(FAST_IO_ENABLE_ATOF_BT_DECFLOAT)
+					from_dpd_binary[code | (alias << 8u)] = static_cast<::std::uint_least16_t>(value);
+#endif
 				}
 			}
 		}
@@ -602,10 +611,10 @@ template <decimal_interchange_value T>
 	auto const high{biased >> layout::continuation};
 	auto const combination{lead < 8u ? (high << 3u) | lead : 24u | (high << 1u) | (lead & 1u)};
 	auto const packed{(static_cast<::std::uint_least64_t>(negative) << 31u) |
-		(static_cast<::std::uint_least64_t>(combination) << 26u) |
-		(static_cast<::std::uint_least64_t>(biased & 63u) << 20u) |
-		(static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[upper % 1000u]) << 10u) |
-		decimal_declets.to_dpd[coefficient % 1000u]};
+					  (static_cast<::std::uint_least64_t>(combination) << 26u) |
+					  (static_cast<::std::uint_least64_t>(biased & 63u) << 20u) |
+					  (static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[upper % 1000u]) << 10u) |
+					  decimal_declets.to_dpd[coefficient % 1000u]};
 	return decimal_from_bits<T>({packed, 0u});
 }
 
@@ -623,19 +632,93 @@ template <decimal_interchange_value T>
 {
 	using layout = decimal_interchange_binding<T>;
 	::std::uint_least64_t packed{};
-	for (unsigned i{}; i != layout::declets && coefficient; ++i)
+	unsigned lead{};
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
 	{
-		packed |= static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[coefficient % 1000u]) << (i * 10u);
-		coefficient /= 1000u;
+		for (unsigned i{}; i != layout::declets && coefficient; ++i)
+		{
+			packed |= static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[coefficient % 1000u]) << (i * 10u);
+			coefficient /= 1000u;
+		}
+		lead = static_cast<unsigned>(coefficient);
 	}
-	auto const lead{static_cast<unsigned>(coefficient)};
+	else
+	{
+		auto const lo9{static_cast<::std::uint_least32_t>(coefficient % UINT64_C(1000000000))};
+		auto const hi7{static_cast<::std::uint_least32_t>(coefficient / UINT64_C(1000000000))};
+		auto const lo_q{lo9 / 1000u};
+		auto const d0{lo9 - lo_q * 1000u};
+		auto const d2{lo_q / 1000u};
+		auto const d1{lo_q - d2 * 1000u};
+		packed = static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[d0]) |
+				 (static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[d1]) << 10u) |
+				 (static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[d2]) << 20u);
+		if (hi7 != 0u)
+		{
+			auto const hi_q{hi7 / 1000u};
+			auto const d3{hi7 - hi_q * 1000u};
+			lead = static_cast<unsigned>(hi_q / 1000u);
+			auto const d4{hi_q - lead * 1000u};
+			packed |= (static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[d3]) << 30u) |
+					  (static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[d4]) << 40u);
+		}
+	}
 	auto const biased{static_cast<unsigned>(quantum + layout::bias)};
 	auto const high{biased >> layout::continuation};
 	auto const combination{lead < 8u ? (high << 3u) | lead : 24u | (high << 1u) | (lead & 1u)};
 	packed |= (static_cast<::std::uint_least64_t>(negative) << 63u) |
-		(static_cast<::std::uint_least64_t>(combination) << 58u) |
-		(static_cast<::std::uint_least64_t>(biased & 255u) << 50u);
+			  (static_cast<::std::uint_least64_t>(combination) << 58u) |
+			  (static_cast<::std::uint_least64_t>(biased & 255u) << 50u);
 	return decimal_from_bits<T>({packed, 0u});
+}
+
+template <decimal_interchange_value T>
+	requires(decimal_interchange_binding<T>::bits == 128u &&
+			 decimal_interchange_binding<T>::encoding == decimal_encoding::dpd)
+[[nodiscard]] inline constexpr T decimal_encode_dpd128_finite(
+	decimal128_words w, int quantum, bool negative) noexcept
+{
+	using layout = decimal_interchange_binding<T>;
+	auto const b0{decimal_divide_billion(w)};
+	auto const b1{(w.high || w.low) ? decimal_divide_billion(w) : 0u};
+	auto const b2{static_cast<::std::uint_least32_t>(w.low % UINT64_C(1000000000))};
+	auto const b3{static_cast<::std::uint_least32_t>(w.low / UINT64_C(1000000000))};
+
+	auto const q0{b0 / 1000u};
+	auto const dec0{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[b0 - q0 * 1000u])};
+	auto const dec2_idx{q0 / 1000u};
+	auto const dec1{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[q0 - dec2_idx * 1000u])};
+	auto const dec2{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[dec2_idx])};
+
+	auto const q1{b1 / 1000u};
+	auto const dec3{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[b1 - q1 * 1000u])};
+	auto const dec5_idx{q1 / 1000u};
+	auto const dec4{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[q1 - dec5_idx * 1000u])};
+	auto const dec5{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[dec5_idx])};
+
+	auto const q2{b2 / 1000u};
+	auto const dec6{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[b2 - q2 * 1000u])};
+	auto const dec8_idx{q2 / 1000u};
+	auto const dec7{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[q2 - dec8_idx * 1000u])};
+	auto const dec8{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[dec8_idx])};
+
+	auto const q3{b3 / 1000u};
+	auto const dec9{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[b3 - q3 * 1000u])};
+	auto const lead{static_cast<unsigned>(q3 / 1000u)};
+	auto const dec10{static_cast<::std::uint_least64_t>(decimal_declets.to_dpd[q3 - lead * 1000u])};
+
+	auto const biased{static_cast<unsigned>(quantum + layout::bias)};
+	auto const high_exp{biased >> layout::continuation};
+	auto const combination{lead < 8u ? (high_exp << 3u) | lead : 24u | (high_exp << 1u) | (lead & 1u)};
+
+	::std::uint_least64_t const low_word{
+		dec0 | (dec1 << 10u) | (dec2 << 20u) | (dec3 << 30u) | (dec4 << 40u) | (dec5 << 50u) | (dec6 << 60u)};
+	::std::uint_least64_t const high_word{
+		(dec6 >> 4u) | (dec7 << 6u) | (dec8 << 16u) | (dec9 << 26u) | (dec10 << 36u) |
+		(static_cast<::std::uint_least64_t>(biased & 4095u) << 46u) |
+		(static_cast<::std::uint_least64_t>(combination) << 58u) |
+		(static_cast<::std::uint_least64_t>(negative) << 63u)};
+	return decimal_from_bits<T>({low_word, high_word});
 }
 
 template <decimal_interchange_value T>
@@ -683,7 +766,9 @@ inline constexpr T decimal_encode(decimal_components<decimal_interchange_binding
 	{
 #ifdef FAST_IO_DETAIL_POWER_DECIMAL_DPD
 		if (!::std::is_constant_evaluated() && finite)
+		{
 			return decimal_power_encode_finite<T>(value);
+		}
 #endif
 		// The combination field owns the leading digit. The continuation
 		// is a base-1024 stream of DPD declets, each formed from three
@@ -754,6 +839,130 @@ struct interchange_floating_traits<T>
 };
 
 } // namespace details
+
+/*
+IEEE 754-2019 §5.5.2 Canonicalization & Cohort Normalization (`reduce`) for Decimal32/64/128
+=============================================================================================
+1. `canonicalize_floating(T value)`:
+   - Non-finite (`combination >= 30`): canonicalizes infinity (`combination == 30`, trailing payload `0`)
+	 and NaN (`combination == 31`, canonical positive quiet NaN `0` payload).
+   - Finite BID: if raw binary integer significand `>= 10^P`, replaces significand with `0` while
+	 preserving both sign and quantum exponent per IEEE 754-2019 §3.5.2.
+   - Finite DPD: canonicalizes all 24 redundant Cowlishaw declet aliases (`bits 9:8` when all three
+	 digits `>= 8`) in O(1) via `to_dpd`, preserving sign and quantum exponent.
+2. `normalize_decimal_cohort(T value)` (IEEE 754 `reduce`):
+   - Canonicalizes non-finite values; maps finite zero to `+-0E0` (`quantum = 0`, preserving sign);
+	 and strips trailing decimal zeros from finite nonzero significands (`c /= 10, ++q`) up to
+	 `maximum_quantum` using radix-`10^8` / `10^4` / `10` block reductions.
+*/
+template <details::decimal_interchange_value T>
+[[nodiscard]] inline constexpr ::std::remove_cv_t<T>
+canonicalize_floating(T value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	using layout = details::decimal_interchange_binding<clean_type>;
+	constexpr unsigned width{layout::bits};
+	constexpr unsigned trailing{layout::declets * 10u};
+	auto words{details::decimal_bits(value)};
+	bool const negative{details::decimal_field(words, width - 1u, 1u) != 0u};
+	unsigned const combination{details::decimal_field(words, width - 6u, 5u)};
+	if (combination >= 30u)
+	{
+		decimal128_words out_words{};
+		if (combination == 30u)
+		{
+			details::decimal_set_field(out_words, width - 6u, 5u, 30u);
+			if (negative)
+			{
+				details::decimal_set_field(out_words, width - 1u, 1u, 1u);
+			}
+		}
+		else
+		{
+			details::decimal_set_field(out_words, width - 6u, 5u, 31u);
+		}
+		return details::decimal_from_bits<clean_type>(out_words);
+	}
+	if constexpr (layout::encoding == decimal_encoding::bid)
+	{
+		bool const steered{24u <= combination};
+		unsigned const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+		auto coeff{details::decimal_low_bits(words, stored)};
+		if (steered)
+		{
+			details::decimal_set_field(coeff, layout::bid_coefficient, 1u, 1u);
+		}
+		int const quantum{static_cast<int>(details::decimal_field(words, stored, layout::continuation + 2u)) - layout::bias};
+		bool out_of_range{};
+		if constexpr (width == 32u)
+		{
+			out_of_range = coeff.low >= UINT64_C(10000000);
+		}
+		else if constexpr (width == 64u)
+		{
+			out_of_range = coeff.low >= UINT64_C(10000000000000000);
+		}
+		else
+		{
+			constexpr ::std::uint_least64_t max128_hi{UINT64_C(0x0001ed09bead87c0)};
+			constexpr ::std::uint_least64_t max128_lo{UINT64_C(0x378d8e6400000000)};
+			out_of_range = (coeff.high > max128_hi) || (coeff.high == max128_hi && coeff.low >= max128_lo);
+		}
+		if (out_of_range)
+		{
+			coeff = {};
+		}
+		return details::decimal_encode_bid_finite<clean_type>(coeff, quantum, negative);
+	}
+	else
+	{
+		decimal128_words out_words{};
+		for (unsigned offset{}; offset != trailing; offset += 10u)
+		{
+			unsigned const declet{details::decimal_field(words, offset, 10u)};
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) || defined(FAST_IO_ENABLE_ATOF_BT_DECFLOAT)
+			unsigned const val{details::decimal_declets.from_dpd_binary[declet]};
+#else
+			unsigned const bcd{details::decimal_declets.from_dpd[declet]};
+			unsigned const val{(bcd >> 8u) * 100u + ((bcd >> 4u) & 15u) * 10u + (bcd & 15u)};
+#endif
+			details::decimal_set_field(out_words, offset, 10u, details::decimal_declets.to_dpd[val]);
+		}
+		details::decimal_set_field(out_words, trailing, layout::continuation,
+								   details::decimal_field(words, trailing, layout::continuation));
+		details::decimal_set_field(out_words, width - 6u, 5u, combination);
+		if (negative)
+		{
+			details::decimal_set_field(out_words, width - 1u, 1u, 1u);
+		}
+		return details::decimal_from_bits<clean_type>(out_words);
+	}
+}
+
+template <details::decimal_interchange_value T>
+[[nodiscard]] inline constexpr ::std::remove_cv_t<T>
+normalize_decimal_cohort(T value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	using layout = details::decimal_interchange_binding<clean_type>;
+	auto comp{details::decimal_decode(value)};
+	if (comp.category != details::decimal_class::finite)
+	{
+		return canonicalize_floating(value);
+	}
+	if (comp.size == 1u && comp.digits[0] == 0u)
+	{
+		comp.exponent = 0;
+		return details::decimal_encode<clean_type>(comp);
+	}
+	while (comp.size > 1u && comp.digits[comp.size - 1u] == 0u && comp.exponent < layout::maximum_quantum)
+	{
+		--comp.size;
+		++comp.exponent;
+	}
+	return details::decimal_encode<clean_type>(comp);
+}
+
 } // namespace fast_io
 
 #ifdef FAST_IO_DETAIL_POWER_DECIMAL_DPD

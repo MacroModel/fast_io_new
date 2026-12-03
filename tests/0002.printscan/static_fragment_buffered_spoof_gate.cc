@@ -97,19 +97,6 @@ inline void write_all_overflow_define(
 	append(*sink.state, first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	spoofed_buffered_sink sink,
-	::fast_io::basic_io_scatter_t<char> const *scatters,
-	std::size_t count) noexcept
-{
-	++sink.state->scatter_calls;
-	for (std::size_t index{}; index != count; ++index)
-	{
-		append(*sink.state, scatters[index].base,
-			   scatters[index].base + scatters[index].len);
-	}
-}
-
 inline void scatter_write_all_bytes_overflow_define(
 	spoofed_buffered_sink sink, ::fast_io::io_scatter_t const *scatters,
 	std::size_t count) noexcept

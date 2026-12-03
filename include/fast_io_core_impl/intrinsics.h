@@ -81,8 +81,21 @@ using ul32x2 = ul_generic_x2<::std::uint_least32_t>;
 inline constexpr ::std::uint_least32_t umul_least_32(::std::uint_least32_t a, ::std::uint_least32_t b,
 													 ::std::uint_least32_t &high) noexcept
 {
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+	{
+		// Exact 16-bit limb 32x32->64 product: avoids 64-bit `__muldi3`/`__lshrdi3` library calls on 16-bit
+		// targets (AVR, MSP430, PDP-11) and sidesteps GCC's PDP-endian `DImode` shift word-order defect.
+		constexpr ::std::uint_least32_t low_mask{0xffffu};
+		auto const low_a{a & low_mask}, high_a{a >> 16u};
+		auto const low_b{b & low_mask}, high_b{b >> 16u};
+		auto const p00{low_a * low_b}, p01{low_a * high_b}, p10{high_a * low_b};
+		auto const center{(p00 >> 16u) + (p01 & low_mask) + (p10 & low_mask)};
+		high = high_a * high_b + (p01 >> 16u) + (p10 >> 16u) + (center >> 16u);
+		return (center << 16u) | (p00 & low_mask);
+	}
+	else
 #if defined(__GNUC__) && !defined(__clang__) && FAST_IO_HAS_BUILTIN(__builtin_bit_cast)
-	if constexpr (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big)
+		if constexpr (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big)
 	{
 		auto ret{__builtin_bit_cast(ul32x2, static_cast<::std::uint_least64_t>(a) * b)};
 		high = ret.high;
@@ -99,8 +112,15 @@ inline constexpr ::std::uint_least32_t umul_least_32(::std::uint_least32_t a, ::
 
 inline constexpr ::std::uint_least32_t umulh_least_32(::std::uint_least32_t a, ::std::uint_least32_t b) noexcept
 {
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+	{
+		::std::uint_least32_t high{};
+		umul_least_32(a, b, high);
+		return high;
+	}
+	else
 #if defined(__GNUC__) && !defined(__clang__) && FAST_IO_HAS_BUILTIN(__builtin_bit_cast)
-	if constexpr (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big)
+		if constexpr (::std::endian::native == ::std::endian::little || ::std::endian::native == ::std::endian::big)
 	{
 		auto ret{__builtin_bit_cast(ul32x2, static_cast<::std::uint_least64_t>(a) * b)};
 		return ret.high;
@@ -189,14 +209,14 @@ inline constexpr bool add_carry(bool carry, T a, T b, T &out) noexcept
 		{
 #if defined(_MSC_VER) && !defined(__clang__)
 #if (defined(_M_IX86) || ((defined(_M_AMD64) || defined(_M_X64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)))
-				if constexpr (sizeof(T) == 8)
-				{
+			if constexpr (sizeof(T) == 8)
+			{
 #if (defined(_M_AMD64) || defined(_M_X64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)
-					return _addcarry_u64(carry, a, b, reinterpret_cast<::std::uint_least64_t *>(__builtin_addressof(out)));
+				return _addcarry_u64(carry, a, b, reinterpret_cast<::std::uint_least64_t *>(__builtin_addressof(out)));
 #else
-					return _addcarry_u32(_addcarry_u32(carry,
-													   *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(a)),
-													   *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(b)),
+				return _addcarry_u32(_addcarry_u32(carry,
+												   *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(a)),
+												   *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(b)),
 												   reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(out))),
 									 reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(a))[1],
 									 reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(b))[1],
@@ -223,7 +243,7 @@ inline constexpr bool add_carry(bool carry, T a, T b, T &out) noexcept
 			return add_carry_naive(carry, a, b, out);
 #endif
 #elif (FAST_IO_HAS_BUILTIN(__builtin_addcb) && FAST_IO_HAS_BUILTIN(__builtin_addcs) && FAST_IO_HAS_BUILTIN(__builtin_addc) && \
-	 FAST_IO_HAS_BUILTIN(__builtin_addcl) && FAST_IO_HAS_BUILTIN(__builtin_addcll))
+	   FAST_IO_HAS_BUILTIN(__builtin_addcl) && FAST_IO_HAS_BUILTIN(__builtin_addcll))
 			if constexpr (sizeof(T) == sizeof(long long unsigned))
 			{
 				long long unsigned carryout;
@@ -259,7 +279,7 @@ inline constexpr bool add_carry(bool carry, T a, T b, T &out) noexcept
 				return add_carry_naive(carry, a, b, out);
 			}
 #elif (FAST_IO_HAS_BUILTIN(__builtin_ia32_addcarryx_u32) || FAST_IO_HAS_BUILTIN(__builtin_ia32_addcarry_u32) || \
-	 FAST_IO_HAS_BUILTIN(__builtin_ia32_addcarryx_u64))
+	   FAST_IO_HAS_BUILTIN(__builtin_ia32_addcarryx_u64))
 			if constexpr (sizeof(T) == 8)
 			{
 #if FAST_IO_HAS_BUILTIN(__builtin_ia32_addcarryx_u64)
@@ -373,13 +393,13 @@ inline constexpr bool sub_borrow(bool borrow, T a, T b, T &out) noexcept
 		{
 #if defined(_MSC_VER) && !defined(__clang__)
 #if (defined(_M_IX86) || ((defined(_M_AMD64) || defined(_M_X64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)))
-				if constexpr (sizeof(T) == 8)
-				{
+			if constexpr (sizeof(T) == 8)
+			{
 #if (defined(_M_AMD64) || defined(_M_X64)) && !defined(__arm64ec__) && !defined(_M_ARM64EC)
-					return _subborrow_u64(borrow, a, b,
-										  reinterpret_cast<::std::uint_least64_t *>(__builtin_addressof(out)));
+				return _subborrow_u64(borrow, a, b,
+									  reinterpret_cast<::std::uint_least64_t *>(__builtin_addressof(out)));
 #else
-					return _subborrow_u32(
+				return _subborrow_u32(
 					_subborrow_u32(borrow, *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(a)),
 								   *reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(b)),
 								   reinterpret_cast<::std::uint_least32_t *>(__builtin_addressof(out))),
@@ -409,7 +429,7 @@ inline constexpr bool sub_borrow(bool borrow, T a, T b, T &out) noexcept
 			return sub_borrow_naive(borrow, a, b, out);
 #endif
 #elif (FAST_IO_HAS_BUILTIN(__builtin_subcb) && FAST_IO_HAS_BUILTIN(__builtin_subcs) && FAST_IO_HAS_BUILTIN(__builtin_subc) && \
-	 FAST_IO_HAS_BUILTIN(__builtin_subcl) && FAST_IO_HAS_BUILTIN(__builtin_subcll))
+	   FAST_IO_HAS_BUILTIN(__builtin_subcl) && FAST_IO_HAS_BUILTIN(__builtin_subcll))
 			if constexpr (sizeof(T) == sizeof(long long unsigned))
 			{
 				long long unsigned borrowout;
@@ -445,7 +465,7 @@ inline constexpr bool sub_borrow(bool borrow, T a, T b, T &out) noexcept
 				return sub_borrow_naive(borrow, a, b, out);
 			}
 #elif (FAST_IO_HAS_BUILTIN(__builtin_ia32_sbb_u32) || FAST_IO_HAS_BUILTIN(__builtin_ia32_sbb_u64) || \
-	 FAST_IO_HAS_BUILTIN(__builtin_ia32_subborrow_u64) || FAST_IO_HAS_BUILTIN(__builtin_ia32_subborrow_u32))
+	   FAST_IO_HAS_BUILTIN(__builtin_ia32_subborrow_u64) || FAST_IO_HAS_BUILTIN(__builtin_ia32_subborrow_u32))
 			if constexpr (sizeof(T) == 8)
 			{
 #if FAST_IO_HAS_BUILTIN(__builtin_ia32_sbb_u64)
@@ -704,10 +724,10 @@ inline constexpr ::std::size_t add_or_overflow_die(::std::size_t a, ::std::size_
 	if (!__builtin_is_constant_evaluated())
 	{
 #if defined(_M_X64) && !defined(__arm64ec__) && !defined(_M_ARM64EC)
-			::std::size_t res;
-			if (_addcarry_u64(false, a, b, __builtin_addressof(res))) [[unlikely]]
-			{
-				__debugbreak();
+		::std::size_t res;
+		if (_addcarry_u64(false, a, b, __builtin_addressof(res))) [[unlikely]]
+		{
+			__debugbreak();
 		}
 		return res;
 #elif defined(_M_X32)
@@ -897,10 +917,10 @@ inline constexpr U shiftright(U low_part, U high_part, ::std::uint_least8_t shif
 	{
 #if defined(_MSC_VER) && !defined(__clang__) && \
 	((defined(__i386__)) || (defined(_M_X64) && !defined(__arm64ec__) && !defined(_M_ARM64EC)))
-			if constexpr (sizeof(U) == 8 && sizeof(::std::size_t) >= 8)
-			{
-				return __shiftright128(low_part, high_part, shift);
-			}
+		if constexpr (sizeof(U) == 8 && sizeof(::std::size_t) >= 8)
+		{
+			return __shiftright128(low_part, high_part, shift);
+		}
 		else
 #endif
 		{

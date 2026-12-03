@@ -106,8 +106,8 @@ scatter_write_some_bytes_abi_value_direct_impl(
  *          semantics while keeping the observer in its register ABI class.
  */
 template <typename outstmtype>
-	requires (::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype> &&
-			  ::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>)
+	requires(::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype> &&
+			 ::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>)
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
 scatter_write_all_bytes_abi_value_direct_impl(
 	outstmtype outsm, ::fast_io::io_scatter_t const *pscatters,
@@ -154,8 +154,7 @@ using scatter_write_some_byte_adapter_stream_t = ::std::conditional_t<
 
 template <typename outstmtype>
 using scatter_write_all_byte_adapter_stream_t = ::std::conditional_t<
-	::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype> &&
-		::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>,
+	::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype> && ::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>,
 	outstmtype, outstmtype &>;
 
 /// @brief Converts typed scatter values into genuine byte scatter objects.
@@ -259,13 +258,17 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters, ::std::size_t n)
 {
 	using char_type = typename outstmtype::output_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>)
+	if constexpr (sizeof(char_type) == 1u &&
+				  (::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outstmtype> ||
+				   ::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outstmtype>))
 	{
-		// A some-operation submits one legal backend request and reports progress within that submitted prefix. It must
-		// not silently process a second batch: callers use a short status to decide whether and how to retry.
-		::std::size_t const count{
-			::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
-		return scatter_write_some_overflow_define(outsm, pscatters, count);
+		return ::fast_io::details::scatter_write_some_via_byte_descriptors_cold_impl<outstmtype>(
+			outsm, pscatters, n);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outstmtype>)
+	{
+		::fast_io::details::scatter_write_all_via_byte_descriptors_cold_impl<outstmtype>(outsm, pscatters, n);
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>)
 	{
@@ -284,8 +287,7 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 		}
 		return {n, 0};
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-					   ::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype>)
 	{
 		scatter_write_all_cold_impl(outsm, pscatters, n);
 		return {n, 0};
@@ -337,9 +339,7 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
@@ -348,7 +348,7 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 		// typed request does not consume that origin. The scatter status contract denotes a prefix of `pscatters`; hence
 		// `fposoffadd_scatters` is the exact sequential delta and the final relative seek publishes precisely that prefix.
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, fposoffadd_scatters(0, pscatters, ret),
-															   ::fast_io::seekdir::cur);
+																		::fast_io::seekdir::cur);
 		return ret;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
@@ -474,53 +474,14 @@ scatter_write_all_cold_impl(outstmtype &outsm,
 							basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters, ::std::size_t n)
 {
 	using char_type = typename outstmtype::output_char_type;
-	if constexpr (::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype>)
+	if constexpr (::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outstmtype> ||
+				  (sizeof(char_type) == 1u &&
+				   ::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<outstmtype>))
 	{
-		constexpr ::std::size_t maximum{
-			::fast_io::details::scatter_write_maximum_count_or_unlimited<char_type, outstmtype>()};
-		// Partition [0,n) into consecutive batches of at most maximum descriptors. Each overflow all-operation consumes
-		// its entire batch, so advancing by maximum preserves order and proves that the concatenation of the batches is
-		// exactly the original output. SIZE_MAX is the unlimited sentinel and makes the loop condition false. Otherwise
-		// the concept requires maximum != 0, hence n decreases on every iteration and termination is guaranteed.
-		while (maximum < n)
-		{
-			scatter_write_all_overflow_define(outsm, pscatters, maximum);
-			pscatters += maximum;
-			n -= maximum;
-		}
-		scatter_write_all_overflow_define(outsm, pscatters, n);
+		::fast_io::details::scatter_write_all_via_byte_descriptors_cold_impl<outstmtype>(outsm, pscatters, n);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype>)
-	{
-		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
-		{
-			auto [base, len] = *i;
-			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			::fast_io::details::write_all_impl(outsm, range.first, range.last);
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>)
-	{
-		for (;;)
-		{
-			auto ret{::fast_io::details::scatter_write_some_impl(outsm, pscatters, n)};
-			::std::size_t retpos{ret.position};
-			if (retpos == n)
-			{
-				return;
-			}
-			::std::size_t pisc{ret.position_in_scatter};
-			if (pisc)
-			{
-				auto pi = pscatters[ret.position];
-				::fast_io::details::write_all_impl(outsm, pi.base + pisc, pi.base + pi.len);
-				++retpos;
-			}
-			pscatters += retpos;
-			n -= retpos;
-		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
+					   ::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>)
 	{
 		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
 		{
@@ -543,9 +504,7 @@ scatter_write_all_cold_impl(outstmtype &outsm,
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
@@ -640,28 +599,6 @@ inline constexpr void scatter_write_all_impl(outstmtype &outsm,
 		{
 			return ::fast_io::details::scatter_write_all_cold_impl(outsm, i, static_cast<::std::size_t>(e - i));
 		}
-	}
-	else if constexpr (
-		::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype>)
-	{
-		/*
-		A native all-scatter CPO already owns completion of one legal request.
-		Keep the overwhelmingly common fitting request in the caller so a constant
-		descriptor count folds directly to the backend call.  The former unconditional
-		cold hop made GCC 11/12/15/16 retain an extra call even when `n` and the
-		backend limit were compile-time constants.  Oversized requests still enter the
-		existing consecutive-batch loop, so this placement change cannot alter the
-		maximum-count contract or descriptor order.
-		*/
-		constexpr ::std::size_t maximum{
-			::fast_io::details::scatter_write_maximum_count_or_unlimited<
-				typename outstmtype::output_char_type, outstmtype>()};
-		if (n <= maximum)
-		{
-			return scatter_write_all_overflow_define(outsm, pscatters, n);
-		}
-		return ::fast_io::details::scatter_write_all_cold_impl(
-			outsm, pscatters, n);
 	}
 	else
 	{

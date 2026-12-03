@@ -12,7 +12,7 @@ namespace details
 {
 
 #if __cpp_pack_indexing < 202311L && \
-	!(defined(__clang__) || \
+	!(defined(__clang__) ||          \
 	  (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14))
 
 /// @brief Associates one source-pack position with its exact element type.
@@ -72,7 +72,7 @@ struct pack_indexing_
 	// changing tuple layout, overload resolution, expression category, or generated code. Other compilers use the
 	// portable indexed overload table above.
 	using type = __type_pack_element<I, Args...>;
-#else  // language pack indexing and the compiler builtin are both unavailable
+#else // language pack indexing and the compiler builtin are both unavailable
 	using type = typename pack_indexing_before_cxx26_<I, Args...>::type;
 #endif
 };
@@ -86,9 +86,11 @@ struct tuple_element_impl_
 {
 #ifndef __INTELLISENSE__
 // GCC 16.1 ICEs in `init_subob_ctx` when an aggregate returned from a function inherits a base containing a
-// `[[no_unique_address]]` empty member. The minimized failure is independent of fast_io and GCC 17 trunk accepts the
-// original layout, so suppress the attribute only for real GCC 16 and retain the future layout policy unchanged.
-#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 16)
+// `[[no_unique_address]]` empty member, and Clang 17--18 miscompile brace-elided aggregate initialization when a
+// leading `tuple_element_impl_` base holds an empty `[[no_unique_address]]` member (such as `io_null_t` in `pack_t`).
+// GCC 17+ and Clang 19+ resolve these defects, so future compiler releases inherit the compact layout automatically.
+#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 16) && \
+	!(defined(__clang__) && __clang_major__ < 19)
 #if __has_cpp_attribute(msvc::no_unique_address)
 	[[msvc::no_unique_address]]
 #elif __has_cpp_attribute(no_unique_address)
@@ -139,33 +141,33 @@ tuple(Args &&...) -> tuple<Args...>;
 template <::std::size_t I, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> &self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> &self) noexcept
 {
 	// Keep the first conversion on tuple's serialized direct base. Clang can lose a transitive base path when a
 	// specialization with module-owned element types crosses a BMI boundary, while the two direct conversions remain
 	// well-formed and preserve the identical object representation.
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto& impl{static_cast<tuple_impl_type&>(self)};
+	auto &impl{static_cast<tuple_impl_type &>(self)};
 	return static_cast<::fast_io::containers::details::tuple_element_impl_<I, ::fast_io::containers::details::pack_indexing_t_<I, Args...>> &>(impl).val_;
 }
 
 template <::std::size_t I, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> const &self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> const &self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto const& impl{static_cast<tuple_impl_type const&>(self)};
+	auto const &impl{static_cast<tuple_impl_type const &>(self)};
 	return static_cast<::fast_io::containers::details::tuple_element_impl_<I, ::fast_io::containers::details::pack_indexing_t_<I, Args...>> const &>(impl).val_;
 }
 
 template <::std::size_t I, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> &&self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> &&self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto&& impl{static_cast<tuple_impl_type&&>(self)};
+	auto &&impl{static_cast<tuple_impl_type &&>(self)};
 	return ::std::move(
 		static_cast<::fast_io::containers::details::tuple_element_impl_<I, ::fast_io::containers::details::pack_indexing_t_<I, Args...>> &&>(impl).val_);
 }
@@ -173,10 +175,10 @@ constexpr auto&& get(::fast_io::containers::tuple<Args...> &&self) noexcept
 template <::std::size_t I, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> const &&self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> const &&self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto const&& impl{static_cast<tuple_impl_type const&&>(self)};
+	auto const &&impl{static_cast<tuple_impl_type const &&>(self)};
 	return ::std::move(
 		static_cast<::fast_io::containers::details::tuple_element_impl_<I, ::fast_io::containers::details::pack_indexing_t_<I, Args...>> const &&>(impl).val_);
 }
@@ -203,10 +205,10 @@ template <typename T, typename... Args>
 	requires((::std::same_as<T, Args> + ...) == 1)
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> const &self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> const &self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto const& impl{static_cast<tuple_impl_type const&>(self)};
+	auto const &impl{static_cast<tuple_impl_type const &>(self)};
 	return static_cast<typename decltype(::fast_io::containers::details::get_tuple_element_by_type_<T, 0, Args...>())::type const &>(impl).val_;
 }
 
@@ -214,10 +216,10 @@ template <typename T, typename... Args>
 	requires((::std::same_as<T, Args> + ...) == 1)
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> const &&self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> const &&self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto const&& impl{static_cast<tuple_impl_type const&&>(self)};
+	auto const &&impl{static_cast<tuple_impl_type const &&>(self)};
 	return ::std::move(
 		static_cast<typename decltype(::fast_io::containers::details::get_tuple_element_by_type_<T, 0, Args...>())::type const &&>(impl).val_);
 }
@@ -226,10 +228,10 @@ template <typename T, typename... Args>
 	requires((::std::same_as<T, Args> + ...) == 1)
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> &self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> &self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto& impl{static_cast<tuple_impl_type&>(self)};
+	auto &impl{static_cast<tuple_impl_type &>(self)};
 	return static_cast<typename decltype(::fast_io::containers::details::get_tuple_element_by_type_<T, 0, Args...>())::type const &>(impl).val_;
 }
 
@@ -237,10 +239,10 @@ template <typename T, typename... Args>
 	requires((::std::same_as<T, Args> + ...) == 1)
 FAST_IO_GNU_ALWAYS_INLINE
 	[[nodiscard]]
-constexpr auto&& get(::fast_io::containers::tuple<Args...> &&self) noexcept
+	constexpr auto &&get(::fast_io::containers::tuple<Args...> &&self) noexcept
 {
 	using tuple_impl_type = ::fast_io::containers::details::tuple_impl_<::std::make_index_sequence<sizeof...(Args)>, Args...>;
-	auto&& impl{static_cast<tuple_impl_type&&>(self)};
+	auto &&impl{static_cast<tuple_impl_type &&>(self)};
 	return ::std::move(
 		static_cast<typename decltype(::fast_io::containers::details::get_tuple_element_by_type_<T, 0, Args...>())::type const &&>(impl).val_);
 }

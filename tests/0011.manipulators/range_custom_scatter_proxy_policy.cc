@@ -85,7 +85,7 @@ inline constexpr custom_scatter_sink output_stream_ref_define(custom_scatter_sin
 }
 
 inline constexpr ::std::size_t
-scatter_write_maximum_count(::fast_io::io_reserve_type_t<char, custom_scatter_sink>) noexcept
+	scatter_write_maximum_count(::fast_io::io_reserve_type_t<char, custom_scatter_sink>) noexcept
 {
 	return 8u;
 }
@@ -96,16 +96,16 @@ inline void write_all_overflow_define(custom_scatter_sink sink, char const *firs
 	sink.state->output.append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	custom_scatter_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	custom_scatter_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	++sink.state->scatter_calls;
 	assert(sink.state->descriptor_count + count <= sink.state->descriptor_bases.size());
 	for (::std::size_t i{}; i != count; ++i)
 	{
-		sink.state->descriptor_bases[sink.state->descriptor_count++] = scatters[i].base;
-		sink.state->output.append(scatters[i].base, scatters[i].len);
+		sink.state->descriptor_bases[sink.state->descriptor_count++] = static_cast<char const *>(scatters[i].base);
+		sink.state->output.append(static_cast<char const *>(scatters[i].base), scatters[i].len);
 	}
 }
 
@@ -161,7 +161,7 @@ using marked_range = decltype(::fast_io::mnp::rgvw(
 
 static_assert(!::std::same_as<marked_forwarded_type, ::fast_io::basic_io_scatter_t<char>>);
 static_assert(::fast_io::range_two_pass_scatter_printable_v<
-	char, typename marked_sized_view::forwarded_expression_type>);
+			  char, typename marked_sized_view::forwarded_expression_type>);
 static_assert(::fast_io::sized_range_view_borrowed_scatter_source_v<char, marked_iterator>);
 static_assert(::fast_io::sized_range_view_two_pass_scatter_element_v<char, marked_iterator>);
 static_assert(::std::same_as<marked_range, marked_sized_view>);
@@ -176,7 +176,7 @@ using unmarked_range = decltype(::fast_io::mnp::rgvw(
 	::std::declval<unmarked_array &>(), ::std::declval<char const (&)[2u]>()));
 
 static_assert(::fast_io::range_two_pass_scatter_printable_v<
-	char, typename unmarked_sized_view::forwarded_expression_type>);
+			  char, typename unmarked_sized_view::forwarded_expression_type>);
 static_assert(!::fast_io::sized_range_view_borrowed_scatter_source_v<char, unmarked_iterator>);
 static_assert(!::fast_io::sized_range_view_two_pass_scatter_element_v<char, unmarked_iterator>);
 static_assert(::std::same_as<unmarked_range, ::fast_io::range_view_t<char, unmarked_iterator>>);
@@ -195,10 +195,9 @@ inline void test_custom_proxy_descriptor_plan()
 	using namespace ::std::literals;
 	::std::size_t named_calls{};
 	::std::size_t forwarded_calls{};
-	marked_array sources{{
-		{"alpha"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)},
-		{"b"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)},
-		{"charlie"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)}}};
+	marked_array sources{{{"alpha"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)},
+						  {"b"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)},
+						  {"charlie"sv, __builtin_addressof(named_calls), __builtin_addressof(forwarded_calls)}}};
 	auto range{::fast_io::mnp::rgvw(sources, "|")};
 	using range_type = decltype(range);
 
@@ -273,8 +272,8 @@ inline void test_marked_prvalue_elements_are_not_retained()
 	using namespace ::std::literals;
 	::std::array values{"x"sv, "yy"sv, "zzz"sv};
 	auto prvalue_sources{values | ::std::views::transform([](::std::string_view value) {
-		return marked_proxy_source{value};
-	})};
+							 return marked_proxy_source{value};
+						 })};
 	using iterator = ::std::ranges::iterator_t<decltype(prvalue_sources) &>;
 	using hypothetical_sized_view = ::fast_io::sized_range_view_t<char, iterator>;
 	static_assert(!::std::is_lvalue_reference_v<typename hypothetical_sized_view::source_reference>);

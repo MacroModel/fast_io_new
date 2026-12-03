@@ -99,7 +99,7 @@ struct to_c_space_free_builtin_scalar_shape<
 	::fast_io::manipulators::scalar_manip_t<flags, T>>
 	: ::std::bool_constant<
 		  ::fast_io::details::my_integral<::std::remove_cvref_t<T>> ||
-		  ::fast_io::details::my_floating_point<::std::remove_cvref_t<T>>>
+		  ::fast_io::details::floating_io_value<::std::remove_cvref_t<T>>>
 {
 };
 
@@ -108,10 +108,10 @@ inline constexpr bool to_c_space_free_source_shape_v =
 	::std::integral<char_type> &&
 	((to_c_space_free_builtin_scalar_shape<::std::remove_cvref_t<T>>::value &&
 	  ::fast_io::c_space_free_print_fragment<char_type, T>) ||
-	::fast_io::details::decay::print_static_scatter_traits<
-		char_type, ::std::remove_cvref_t<T>>::available ||
-	to_c_space_free_chvw_shape<char_type, ::std::remove_cvref_t<T>>::value ||
-	to_c_space_free_scatter_shape<char_type, ::std::remove_cvref_t<T>>::value);
+	 ::fast_io::details::decay::print_static_scatter_traits<
+		 char_type, ::std::remove_cvref_t<T>>::available ||
+	 to_c_space_free_chvw_shape<char_type, ::std::remove_cvref_t<T>>::value ||
+	 to_c_space_free_scatter_shape<char_type, ::std::remove_cvref_t<T>>::value);
 
 template <typename char_type, typename T>
 inline constexpr bool to_c_space_free_source_value(T &value) noexcept
@@ -132,7 +132,9 @@ inline constexpr bool to_c_space_free_source_value(T &value) noexcept
 		for (::std::size_t index{}; index != scatter.len; ++index)
 		{
 			if (::fast_io::char_category::is_c_space(scatter.base[index]))
+			{
 				return false;
+			}
 		}
 		return true;
 	}
@@ -148,7 +150,9 @@ inline constexpr bool to_c_space_free_source_value(T &value) noexcept
 		for (::std::size_t index{}; index != value.len; ++index)
 		{
 			if (::fast_io::char_category::is_c_space(value.base[index]))
+			{
 				return false;
+			}
 		}
 		return true;
 	}
@@ -245,7 +249,7 @@ template <::std::integral char_type, typename state, typename T>
 [[msvc::forceinline]]
 #endif
 inline constexpr bool inplace_to_decay_context_consume(state &s, T &t, char_type const *first,
-												char_type const *last) FAST_IO_HERBCEPTIONS_THROWS
+													   char_type const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using scanner_type = ::std::remove_cvref_t<T>;
 	auto current{first};
@@ -453,7 +457,7 @@ inline constexpr bool to_bounded_fragment_stack_scratch_candidate_v = []() const
 	else if constexpr (::fast_io::reserve_printable<char_type, T>)
 	{
 		return print_reserve_size(::fast_io::io_reserve_type<
-			char_type, ::std::remove_cvref_t<T>>) <= operation_capacity;
+								  char_type, ::std::remove_cvref_t<T>>) <= operation_capacity;
 	}
 	else if constexpr (::fast_io::single_pass_bounded_materialization_source<char_type, T>)
 	{
@@ -497,16 +501,16 @@ inline constexpr char_type *inplace_to_reusable_heap_buffer_grow(
 	{
 		constexpr ::std::size_t initial_nonzero_capacity{initial_capacity == 0u ? 1u : initial_capacity};
 		replacement_capacity = required_capacity < initial_nonzero_capacity
-			? initial_nonzero_capacity
-			: required_capacity;
+								   ? initial_nonzero_capacity
+								   : required_capacity;
 	}
 	else
 	{
 		// Canonical ownership gives `C <= M`, so `M-C` is defined. If `C > M-C`, mathematical `2*C` exceeds
 		// `M` and must saturate; otherwise `C+C <= M`, proving that the addition cannot wrap.
 		::std::size_t const doubled_capacity{heap_buffer.size > maximum_capacity - heap_buffer.size
-			? maximum_capacity
-			: heap_buffer.size + heap_buffer.size};
+												 ? maximum_capacity
+												 : heap_buffer.size + heap_buffer.size};
 		replacement_capacity = required_capacity < doubled_capacity ? doubled_capacity : required_capacity;
 	}
 
@@ -660,10 +664,10 @@ inline constexpr bool inplace_to_decay_bounded_buffer_context_one(
 ///          suppresses all later size and writer CPOs; if every transition is partial, the single post-fold edge invokes
 ///          EOF exactly once. Unlike suffix recursion, this control form also shares its terminal cleanup edge without
 ///          changing the owned source pack or any fragment representation.
-#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && \
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) &&       \
 	!defined(__CUDACC__) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && \
-	(__GNUC__ == 12 || __GNUC__ == 13 || __GNUC__ >= 15) && defined(__AVX__) && \
-	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) && \
+	(__GNUC__ == 12 || __GNUC__ == 13 || __GNUC__ >= 15) && defined(__AVX__) &&     \
+	(defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) &&                \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 
 /// @brief Selects the GCC large-pack code-generation exception without changing the protocol graph.
@@ -699,7 +703,7 @@ inline constexpr void inplace_to_decay_bounded_buffer_context_walk(
 		::fast_io::details::inplace_to_decay_bounded_buffer_context_one<
 			scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, arg) ||
 		(... || ::fast_io::details::inplace_to_decay_bounded_buffer_context_one<
-			scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, args))};
+					scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, args))};
 	if (!completed)
 	{
 		::fast_io::details::inplace_to_decay_context_finish<char_type>(s, t);
@@ -746,7 +750,7 @@ inline constexpr void inplace_to_decay_bounded_buffer_context_impl(
 		::fast_io::details::inplace_to_decay_bounded_buffer_context_one<
 			scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, arg) ||
 		(... || ::fast_io::details::inplace_to_decay_bounded_buffer_context_one<
-			scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, args))};
+					scratch_capacity, heap_initial_capacity, char_type>(scratch, heap_buffer, s, t, args))};
 	if (!completed)
 	{
 		::fast_io::details::inplace_to_decay_context_finish<char_type>(s, t);
@@ -851,14 +855,21 @@ consteval ::std::size_t to_spelling_maximum() noexcept
 template <::std::integral Char, typename Source>
 consteval ::std::size_t to_scatter_maximum() noexcept
 {
-	using traits = ::fast_io::details::decay::print_static_scatter_traits<Char, ::std::remove_cvref_t<Source>>;
+	using bare_source = ::std::remove_cvref_t<Source>;
+	using unwrapped_source = ::std::remove_cvref_t<
+		decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<bare_source &>()))>;
+	using traits = ::fast_io::details::decay::print_static_scatter_traits<Char, unwrapped_source>;
 	if constexpr (traits::available)
 	{
 		return traits::size;
 	}
 	else if constexpr (::fast_io::bounded_to_scatter_source<Char, Source>)
 	{
-		return to_scatter_max_size(io_reserve_type<Char, ::std::remove_cvref_t<Source>>);
+		return to_scatter_max_size(io_reserve_type<Char, bare_source>);
+	}
+	else if constexpr (::fast_io::bounded_to_scatter_source<Char, unwrapped_source>)
+	{
+		return to_scatter_max_size(io_reserve_type<Char, unwrapped_source>);
 	}
 	else
 	{
@@ -902,13 +913,32 @@ to_scan_complete(Char const *first, Char const *last, T &target) FAST_IO_HERBCEP
 	}
 	else
 	{
+		if constexpr (::fast_io::terminal_prefix_context_scannable<Char, T> &&
+					  ::fast_io::contiguous_scanner_result_in_range<Char, T>)
+		{
+			FAST_IO_IF_NOT_CONSTEVAL
+			{
+				if (first != last) [[likely]]
+				{
+					if (auto const *const next{scan_context_try_terminal_define(tag, first, last, target)}) [[likely]]
+					{
+						return {next, parse_code::ok};
+					}
+				}
+			}
+		}
 		return scan_contiguous_define(tag, first, last, target);
 	}
 }
 
 /// @brief Applies the shared cursor and error contract after the chosen conversion scanner has run.
 template <::std::integral char_type, ::std::size_t Maximum = SIZE_MAX, typename T>
-inline constexpr void deal_with_single_to(char_type const *buffer_begin, char_type const *buffer_end, T &t) FAST_IO_HERBCEPTIONS_THROWS
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void deal_with_single_to(char_type const *buffer_begin, char_type const *buffer_end, T &t) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const result{to_scan_complete<char_type, Maximum>(buffer_begin, buffer_end, t)};
 	if constexpr (!::fast_io::contiguous_scanner_result_in_range<char_type, T>)
@@ -1096,8 +1126,7 @@ inline constexpr bool try_to_terminal_stack_contiguous(
 	::std::size_t total{};
 	::std::size_t index{};
 	bool fits{true};
-	auto const measure = [&]<typename Source>(Source &source)
-	{
+	auto const measure = [&]<typename Source>(Source &source) {
 		if (!fits)
 		{
 			return;
@@ -1118,7 +1147,9 @@ inline constexpr bool try_to_terminal_stack_contiguous(
 	char_type *current{buffer};
 	index = 0u;
 	((current = ::fast_io::details::to_terminal_stack_emit_one<char_type>(
-		  current, bounds[index], scatters[index], sources), ++index), ...);
+		  current, bounds[index], scatters[index], sources),
+	  ++index),
+	 ...);
 	constexpr auto maximum{to_spelling_maximum<to_terminal_component_maximum<char_type, Sources>()...>()};
 	::fast_io::details::deal_with_single_to<char_type, maximum>(buffer, current, target);
 	return true;
@@ -1178,7 +1209,8 @@ inline consteval bool inplace_to_direct_fragment_strategy_available() noexcept
 		constexpr bool all_named_fragments{
 			((::fast_io::reserve_printable<char_type, Args> ||
 			  ::fast_io::dynamic_reserve_printable<char_type, Args> ||
-			  ::fast_io::details::to_named_scatter_printable_v<char_type, Args>) && ...)};
+			  ::fast_io::details::to_named_scatter_printable_v<char_type, Args>) &&
+			 ...)};
 		constexpr bool all_scatters{
 			((::fast_io::details::to_named_scatter_printable_v<char_type, Args>) && ...)};
 		constexpr bool all_static_reserves{
@@ -1192,8 +1224,8 @@ inline consteval bool inplace_to_direct_fragment_strategy_available() noexcept
 			::fast_io::contiguous_scannable<char_type, T> &&
 			((::fast_io::details::to_two_pass_fragment_available_v<char_type, Args>) && ...)};
 		return all_named_fragments &&
-			(context_fragment_strategy || contiguous_single_scatter_strategy ||
-			 all_static_reserves || contiguous_two_pass_strategy);
+			   (context_fragment_strategy || contiguous_single_scatter_strategy ||
+				all_static_reserves || contiguous_two_pass_strategy);
 	}
 }
 
@@ -1214,7 +1246,8 @@ inline consteval bool inplace_to_dynamic_output_strategy_available() noexcept
 		(!(::fast_io::contiguous_scannable<char_type, T> && sizeof...(Args) == 1u)))
 	{
 		return (::fast_io::details::decay::print_freestanding_output_run_okay<
-			false, output_type, Args>() && ...);
+					false, output_type, Args>() &&
+				...);
 	}
 	// Contiguous scanners observe one complete dynamic-buffer run and therefore validate the whole argument pack.
 	else if constexpr (::fast_io::contiguous_scannable<char_type, T>)
@@ -1283,7 +1316,8 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 		{
 			constexpr bool no_need_dynamic_reserve{
 				((reserve_printable<char_type, Args> ||
-				  ::fast_io::details::to_named_scatter_printable_v<char_type, Args>) && ...)};
+				  ::fast_io::details::to_named_scatter_printable_v<char_type, Args>) &&
+				 ...)};
 			if constexpr (context_scannable<char_type, T> &&
 						  (!(contiguous_scannable<char_type, T> && sizeof...(args) == 1)))
 			{
@@ -1301,7 +1335,7 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 				// capacity makes every materialization select the reusable heap owner, so the placeholder is never written.
 				constexpr ::std::size_t stack_scratch_extent{
 					(terminal_stack_candidate || bounded_fragment_stack_scratch_candidate) &&
-						small_stack_capacity != 0u
+							small_stack_capacity != 0u
 						? small_stack_capacity
 						: 1u};
 				char_type stack_scratch[stack_scratch_extent];
@@ -1326,7 +1360,7 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 							constexpr ::std::size_t maximum_reserve_size{
 								::fast_io::details::calculate_print_normal_maxium_size<char_type, false, Args...>()};
 							if constexpr (::fast_io::details::decay::print_stack_buffer_size_within_limit<
-									maximum_reserve_size, char_type>)
+											  maximum_reserve_size, char_type>)
 							{
 								// One reusable fragment buffer fits the configured hot-stack budget.
 								char_type buffer[maximum_reserve_size];
@@ -1344,7 +1378,7 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 						}
 						else
 						{
-								// This owner outlives every fragment transition but not the conversion. Each reached source is
+							// This owner outlives every fragment transition but not the conversion. Each reached source is
 							// measured only after the preceding fragment remains partial. A short measured range fits the local
 							// scratch. One reusable heap owner handles fragments outside that budget.
 							::fast_io::details::local_operator_new_array_ptr<char_type> heap_scratch;
@@ -1366,7 +1400,7 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 					constexpr ::std::size_t total_size{
 						::fast_io::details::decay::calculate_scatter_reserve_size<char_type, Args...>()};
 					if constexpr (::fast_io::details::decay::print_stack_buffer_size_within_limit<
-							total_size, char_type>)
+									  total_size, char_type>)
 					{
 						// A zero bound still needs one addressable object for the valid empty half-open scanner range.
 						char_type buffer[total_size == 0u ? 1u : total_size];
@@ -1394,7 +1428,8 @@ inline constexpr void basic_inplace_to_decay_borrowed(T &&t, Args &...args) FAST
 					char_type local[local_capacity ? local_capacity : 1u];
 					::fast_io::details::local_operator_new_array_ptr<char_type> heap_buffer;
 					char_type *const first{maximum_reserve_size && maximum_reserve_size <= local_capacity
-						? local : heap_buffer.allocate_new(maximum_reserve_size)};
+											   ? local
+											   : heap_buffer.allocate_new(maximum_reserve_size)};
 					auto ret{::fast_io::details::to_impl_with_reserve_recursive(first, args...)};
 					// This emitter chooses a repeatable scatter before a reserve writer for each source.
 					constexpr auto maximum{::fast_io::details::to_spelling_maximum<
@@ -1474,12 +1509,174 @@ inline constexpr void basic_inplace_to_decay_model(T &&, Args &&...)
 {
 }
 
+template <::std::integral char_type, typename... Args>
+inline constexpr bool to_semantic_source_pack_or_null_v = []() constexpr {
+	if constexpr ((!requires {
+					  typename ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>;
+				  } || ...))
+	{
+		return false;
+	}
+	else
+	{
+		return (false || ... ||
+				(::fast_io::details::decay::print_semantic_pack_argument_v<
+					 ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>> ||
+				 ::std::same_as<::std::remove_cvref_t<
+									::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>,
+								::fast_io::io_null_t>));
+	}
+}();
+
+template <::std::integral char_type, typename... Args>
+inline constexpr bool to_semantic_source_condition_v = []() constexpr {
+	if constexpr ((!requires {
+					  typename ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>;
+				  } || ...))
+	{
+		return false;
+	}
+	else
+	{
+		return (false || ... ||
+				::fast_io::details::decay::print_semantic_top_level_condition_v<
+					::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args &&>>);
+	}
+}();
+
+template <::std::integral char_type, typename... Args>
+inline constexpr bool to_semantic_source_run_v =
+	to_semantic_source_pack_or_null_v<char_type, Args...> ||
+	to_semantic_source_condition_v<char_type, Args...>;
+
+template <::std::integral char_type, typename Arg>
+consteval bool to_semantic_forwarded_source_admissible() noexcept;
+
+template <::std::integral char_type, typename PackExpr, ::std::size_t... I>
+consteval bool to_semantic_pack_members_admissible(::std::index_sequence<I...>) noexcept
+{
+	return (to_semantic_forwarded_source_admissible<
+				char_type,
+				::fast_io::details::decay::print_semantic_forwarded_arg_t<
+					char_type,
+					decltype(::fast_io::containers::get<I>(::std::declval<PackExpr>().storage))>>() &&
+			...);
+}
+
+template <::std::integral char_type, typename Forwarded>
+consteval bool to_semantic_forwarded_source_admissible() noexcept
+{
+	using bare_t = ::std::remove_cvref_t<Forwarded>;
+	if constexpr (::std::same_as<bare_t, ::fast_io::io_null_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_pack_argument_v<Forwarded>)
+	{
+		using pack_expr = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<Forwarded &>()));
+		using pack_node = ::std::remove_cvref_t<pack_expr>;
+		return to_semantic_pack_members_admissible<char_type, pack_expr>(
+			::std::make_index_sequence<pack_node::size>{});
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_top_level_condition_v<Forwarded>)
+	{
+		using cond_expr = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<Forwarded &>()));
+		using arm1_raw = decltype((::std::declval<cond_expr>().t1));
+		using arm2_raw = decltype((::std::declval<cond_expr>().t2));
+		auto check_arm = []<typename Arm>() consteval -> bool {
+			if constexpr (::std::same_as<::std::remove_cvref_t<Arm>, ::fast_io::io_null_t>)
+			{
+				return true;
+			}
+			else if constexpr (::fast_io::details::decay::print_semantic_pack_argument_v<Arm> ||
+							   ::fast_io::details::decay::print_semantic_top_level_condition_v<Arm>)
+			{
+				return to_semantic_forwarded_source_admissible<char_type, Arm>();
+			}
+			else if constexpr (requires {
+								   typename ::fast_io::details::decay::print_semantic_input_forwarded_arg_t<char_type, Arm>;
+							   })
+			{
+				return to_semantic_forwarded_source_admissible<
+					char_type,
+					::fast_io::details::decay::print_semantic_input_forwarded_arg_t<char_type, Arm>>();
+			}
+			else
+			{
+				return false;
+			}
+		};
+		return check_arm.template operator()<arm1_raw>() && check_arm.template operator()<arm2_raw>();
+	}
+	else
+	{
+		using output_type = ::fast_io::basic_dynamic_output_buffer_ref<
+			::fast_io::basic_dynamic_output_buffer<char_type>>;
+		return ::fast_io::reserve_printable<char_type, bare_t> ||
+			   ::fast_io::dynamic_reserve_printable<char_type, bare_t> ||
+			   ::fast_io::details::to_named_scatter_printable_v<char_type, bare_t> ||
+			   ::fast_io::details::decay::print_freestanding_output_run_okay<false, output_type, bare_t>();
+	}
+}
+
+template <::std::integral char_type, typename PublicArg>
+consteval bool to_semantic_public_source_admissible() noexcept
+{
+	if constexpr (!requires {
+					  ::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(::std::declval<PublicArg>()));
+				  })
+	{
+		return false;
+	}
+	else
+	{
+		return to_semantic_forwarded_source_admissible<
+			char_type,
+			decltype(::fast_io::io_print_forward<char_type>(
+				::fast_io::io_print_alias(::std::declval<PublicArg>())))>();
+	}
+}
+
+template <::std::integral char_type, typename T, typename... Args>
+consteval bool can_do_semantic_inplace_to_impl() noexcept
+{
+	if constexpr (sizeof...(Args) == 0u)
+	{
+		return false;
+	}
+	else if constexpr (::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>>)
+	{
+		return ::fast_io::details::composite_semantic_scan_target_admissible_v<
+				   char_type, ::std::remove_reference_t<T> &> &&
+			   (to_semantic_public_source_admissible<char_type, Args>() && ...);
+	}
+	else if constexpr (!requires(T &t) { ::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(t)); })
+	{
+		return false;
+	}
+	else
+	{
+		using norm_target = decltype(::fast_io::io_scan_forward<char_type>(
+			::fast_io::io_scan_alias(::std::declval<::std::remove_reference_t<T> &>())));
+		return (::fast_io::contiguous_scannable<char_type, norm_target> ||
+				::fast_io::context_scannable<char_type, norm_target>) &&
+			   (to_semantic_public_source_admissible<char_type, Args>() && ...);
+	}
+}
+
 template <typename char_type, typename T, typename... Args>
-concept can_do_inplace_to = requires(T &t, Args &&...args) {
-	::fast_io::details::basic_inplace_to_decay_model<char_type>(
-		::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(t)),
-		io_print_forward<char_type>(io_print_alias(args))...);
-};
+concept can_do_inplace_to =
+	::std::integral<char_type> &&
+	(((::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>> ||
+	   ::fast_io::details::to_semantic_source_run_v<char_type, Args...>) &&
+	  ::fast_io::details::can_do_semantic_inplace_to_impl<char_type, T, Args...>()) ||
+	 (!::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>> &&
+	  !::fast_io::details::to_semantic_source_run_v<char_type, Args...> &&
+	  requires(T &t, Args &&...args) {
+		  ::fast_io::details::basic_inplace_to_decay_model<char_type>(
+			  ::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(t)),
+			  io_print_forward<char_type>(io_print_alias(args))...);
+	  }));
 
 template <::std::integral char_type, typename T>
 using inplace_to_compiler_constant_source_replacement_t =
@@ -1492,16 +1689,14 @@ using inplace_to_compiler_constant_source_replacement_t =
 /// `io_print_alias` on the raw replacement type would erase that distinction and make availability disagree with the
 /// call below for ref-qualified customization sets.
 template <::std::integral char_type, typename T>
-using inplace_to_compiler_constant_normalized_t = ::std::remove_cvref_t<decltype(
-	::fast_io::operations::decay::
-		print_compiler_constant_pre_normalization_plain_true_forward<
-			false, char_type>(::std::declval<T>()))>;
+using inplace_to_compiler_constant_normalized_t = ::std::remove_cvref_t<decltype(::fast_io::operations::decay::
+																					 print_compiler_constant_pre_normalization_plain_true_forward<
+																						 false, char_type>(::std::declval<T>()))>;
 
 /// The exact forwarding-parameter type deduced by `basic_inplace_to_decay` for the named public scan target.
 template <::std::integral char_type, typename T>
-using inplace_to_normalized_target_t = decltype(
-	::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(
-		::std::declval<::std::remove_reference_t<T> &>())));
+using inplace_to_normalized_target_t = decltype(::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(
+	::std::declval<::std::remove_reference_t<T> &>())));
 
 /// The exact normalized source type passed by the historical false arm.
 template <::std::integral char_type, typename T>
@@ -1539,13 +1734,14 @@ inplace_to_compiler_constant_reserve_capacity() noexcept
 		sizeof(char_type)};
 	::std::size_t total{};
 	((total = [](::std::size_t current) constexpr {
-		constexpr ::std::size_t extent{print_reserve_size(
-			::fast_io::io_reserve_type<char_type,
-				::std::remove_cvref_t<Args>>)};
-		return current > maximum || extent > maximum - current
-			? SIZE_MAX
-			: current + extent;
-	}(total)), ...);
+		 constexpr ::std::size_t extent{print_reserve_size(
+			 ::fast_io::io_reserve_type<char_type,
+										::std::remove_cvref_t<Args>>)};
+		 return current > maximum || extent > maximum - current
+					? SIZE_MAX
+					: current + extent;
+	 }(total)),
+	 ...);
 	return total;
 }
 
@@ -1560,7 +1756,7 @@ inline consteval bool
 inplace_to_compiler_constant_direct_strategy_available() noexcept
 {
 	if constexpr (!::fast_io::details::
-		inplace_to_compiler_constant_codegen_supported())
+					  inplace_to_compiler_constant_codegen_supported())
 	{
 		return false;
 	}
@@ -1568,7 +1764,8 @@ inplace_to_compiler_constant_direct_strategy_available() noexcept
 		sizeof...(SourceArgs) == 0u || sizeof...(SourceArgs) > 16u ||
 		!(::fast_io::operations::decay::
 			  print_compiler_constant_pre_normalization_candidate_v<
-				  char_type, SourceArgs> && ...))
+				  char_type, SourceArgs> &&
+		  ...))
 	{
 		return false;
 	}
@@ -1581,10 +1778,11 @@ inplace_to_compiler_constant_direct_strategy_available() noexcept
 			return false;
 		}
 		else if constexpr (!(::fast_io::reserve_printable<
-							 char_type,
-							 ::fast_io::details::
-								 inplace_to_compiler_constant_normalized_t<
-									 char_type, SourceArgs>> && ...))
+								 char_type,
+								 ::fast_io::details::
+									 inplace_to_compiler_constant_normalized_t<
+										 char_type, SourceArgs>> &&
+							 ...))
 		{
 			return false;
 		}
@@ -1600,23 +1798,24 @@ inplace_to_compiler_constant_direct_strategy_available() noexcept
 			if constexpr (
 				capacity == SIZE_MAX ||
 				capacity > ::fast_io::details::
-					compiler_constant_materialization_max_bytes /
-						sizeof(char_type))
+								   compiler_constant_materialization_max_bytes /
+							   sizeof(char_type))
 			{
 				return false;
 			}
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 			else if constexpr (!((
-				::fast_io::compiler_constant_expanded_fragment_preferred<
-					char_type,
-					::fast_io::details::
-						inplace_to_compiler_constant_normalized_t<
-							char_type, SourceArgs>> ||
-				::fast_io::compiler_constant_precise_compact_preferred<
-					char_type,
-					::fast_io::details::
-						inplace_to_compiler_constant_normalized_t<
-							char_type, SourceArgs>>) && ...))
+									 ::fast_io::compiler_constant_expanded_fragment_preferred<
+										 char_type,
+										 ::fast_io::details::
+											 inplace_to_compiler_constant_normalized_t<
+												 char_type, SourceArgs>> ||
+									 ::fast_io::compiler_constant_precise_compact_preferred<
+										 char_type,
+										 ::fast_io::details::
+											 inplace_to_compiler_constant_normalized_t<
+												 char_type, SourceArgs>>) &&
+								 ...))
 			{
 				return false;
 			}
@@ -1625,27 +1824,28 @@ inplace_to_compiler_constant_direct_strategy_available() noexcept
 				constexpr ::std::size_t fragment_count{[]() consteval {
 					::std::size_t total{};
 					((total = [](::std::size_t current) constexpr {
-						using replacement_type = ::fast_io::details::
-							inplace_to_compiler_constant_normalized_t<
-								char_type, SourceArgs>;
-						constexpr ::std::size_t extent{[]() constexpr {
-							if constexpr (::fast_io::
-								compiler_constant_expanded_fragment_preferred<
-									char_type, replacement_type>)
-							{
-								return print_compiler_constant_static_fragments_size(
-									::fast_io::io_reserve_type<
-										char_type, replacement_type>);
-							}
-							else
-							{
-								return static_cast<::std::size_t>(0u);
-							}
-						}()};
-						return current > 64u || extent > 64u - current
-							? SIZE_MAX
-							: current + extent;
-					}(total)), ...);
+						 using replacement_type = ::fast_io::details::
+							 inplace_to_compiler_constant_normalized_t<
+								 char_type, SourceArgs>;
+						 constexpr ::std::size_t extent{[]() constexpr {
+							 if constexpr (::fast_io::
+											   compiler_constant_expanded_fragment_preferred<
+												   char_type, replacement_type>)
+							 {
+								 return print_compiler_constant_static_fragments_size(
+									 ::fast_io::io_reserve_type<
+										 char_type, replacement_type>);
+							 }
+							 else
+							 {
+								 return static_cast<::std::size_t>(0u);
+							 }
+						 }()};
+						 return current > 64u || extent > 64u - current
+									? SIZE_MAX
+									: current + extent;
+					 }(total)),
+					 ...);
 					return total;
 				}()};
 				return fragment_count != SIZE_MAX && fragment_count <= 64u;
@@ -1654,10 +1854,11 @@ inplace_to_compiler_constant_direct_strategy_available() noexcept
 			else
 			{
 				return (::fast_io::compiler_constant_precise_compact_preferred<
-					char_type,
-					::fast_io::details::
-						inplace_to_compiler_constant_normalized_t<
-							char_type, SourceArgs>> && ...);
+							char_type,
+							::fast_io::details::
+								inplace_to_compiler_constant_normalized_t<
+									char_type, SourceArgs>> &&
+						...);
 			}
 #else
 			else
@@ -1696,8 +1897,8 @@ inplace_to_selected_dynamic_status_owner() noexcept
 			   sizeof...(Args) == 1u)))
 		{
 			return (false || ... ||
-				::fast_io::operations::decay::defines::
-					has_status_print_define<false, output_type, Args>);
+					::fast_io::operations::decay::defines::
+						has_status_print_define<false, output_type, Args>);
 		}
 		// A contiguous fallback dispatches the complete pack and must test its whole-run status customization.
 		else if constexpr (::fast_io::contiguous_scannable<char_type, T>)
@@ -1757,61 +1958,61 @@ inplace_to_compiler_constant_source_available() noexcept
 		}
 		else
 		{
-		using target_type =
-			::fast_io::details::inplace_to_normalized_target_t<char_type, T>;
-		constexpr bool source_status_owner{
-			::fast_io::details::inplace_to_selected_dynamic_status_owner<
-				char_type, target_type,
-				::fast_io::details::
-					inplace_to_compiler_constant_source_normalized_t<
+			using target_type =
+				::fast_io::details::inplace_to_normalized_target_t<char_type, T>;
+			constexpr bool source_status_owner{
+				::fast_io::details::inplace_to_selected_dynamic_status_owner<
+					char_type, target_type,
+					::fast_io::details::
+						inplace_to_compiler_constant_source_normalized_t<
+							char_type, Args>...>()};
+			constexpr bool replacement_status_owner{
+				::fast_io::details::inplace_to_selected_dynamic_status_owner<
+					char_type, target_type,
+					::fast_io::details::inplace_to_compiler_constant_normalized_t<
 						char_type, Args>...>()};
-		constexpr bool replacement_status_owner{
-			::fast_io::details::inplace_to_selected_dynamic_status_owner<
-				char_type, target_type,
-				::fast_io::details::inplace_to_compiler_constant_normalized_t<
-					char_type, Args>...>()};
-		// Either spelling must retain a selected dynamic-output status owner, so direct replacement is rejected.
-		if constexpr (source_status_owner || replacement_status_owner)
-		{
-			return false;
-		}
+			// Either spelling must retain a selected dynamic-output status owner, so direct replacement is rejected.
+			if constexpr (source_status_owner || replacement_status_owner)
+			{
+				return false;
+			}
 
-		constexpr ::std::size_t proxy_bytes{[]() consteval {
-			constexpr ::std::size_t maximum{
-				::fast_io::details::compiler_constant_materialization_max_bytes};
-			::std::size_t total{};
-			((total = [](::std::size_t current) consteval {
-				// Only actual candidates contribute proxy state; untouched sources retain their zero-byte budget entry.
-				if constexpr (::fast_io::operations::decay::
-					print_compiler_constant_pre_normalization_candidate_v<
-						char_type, Args>)
-				{
-					constexpr ::std::size_t extent{sizeof(
-						::fast_io::details::inplace_to_compiler_constant_source_replacement_t<
-							char_type, Args>)};
-					return current > maximum || extent > maximum - current
-						? SIZE_MAX
-						: current + extent;
-				}
-				else
-				{
-					return current;
-				}
-			}(total)),
-			 ...);
-			return total;
-		}()};
-		return proxy_bytes != SIZE_MAX &&
-			   proxy_bytes <=
-				   ::fast_io::details::compiler_constant_materialization_max_bytes &&
-			   ::fast_io::details::
-				   inplace_to_compiler_constant_direct_strategy_available<
-					   char_type, T, Args...>() &&
-			   ::fast_io::details::inplace_to_decay_detect<
-				   char_type,
-				   target_type,
-				   ::fast_io::details::inplace_to_compiler_constant_normalized_t<
-					   char_type, Args>...>;
+			constexpr ::std::size_t proxy_bytes{[]() consteval {
+				constexpr ::std::size_t maximum{
+					::fast_io::details::compiler_constant_materialization_max_bytes};
+				::std::size_t total{};
+				((total = [](::std::size_t current) consteval {
+					 // Only actual candidates contribute proxy state; untouched sources retain their zero-byte budget entry.
+					 if constexpr (::fast_io::operations::decay::
+									   print_compiler_constant_pre_normalization_candidate_v<
+										   char_type, Args>)
+					 {
+						 constexpr ::std::size_t extent{sizeof(
+							 ::fast_io::details::inplace_to_compiler_constant_source_replacement_t<
+								 char_type, Args>)};
+						 return current > maximum || extent > maximum - current
+									? SIZE_MAX
+									: current + extent;
+					 }
+					 else
+					 {
+						 return current;
+					 }
+				 }(total)),
+				 ...);
+				return total;
+			}()};
+			return proxy_bytes != SIZE_MAX &&
+				   proxy_bytes <=
+					   ::fast_io::details::compiler_constant_materialization_max_bytes &&
+				   ::fast_io::details::
+					   inplace_to_compiler_constant_direct_strategy_available<
+						   char_type, T, Args...>() &&
+				   ::fast_io::details::inplace_to_decay_detect<
+					   char_type,
+					   target_type,
+					   ::fast_io::details::inplace_to_compiler_constant_normalized_t<
+						   char_type, Args>...>;
 		}
 	}
 }
@@ -1825,16 +2026,17 @@ template <::std::integral char_type, ::std::size_t... index>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr char_type *
-inplace_to_compiler_constant_copy_fragment_slots(
-	char_type *current,
-	::fast_io::basic_io_scatter_t<char_type> const *fragments,
-	::std::index_sequence<index...>) noexcept
+	inline constexpr char_type *
+	inplace_to_compiler_constant_copy_fragment_slots(
+		char_type *current,
+		::fast_io::basic_io_scatter_t<char_type> const *fragments,
+		::std::index_sequence<index...>) noexcept
 {
 	((current = fragments[index].len == 0u
-		? current
-		: ::fast_io::freestanding::non_overlapped_copy_n(
-			fragments[index].base, fragments[index].len, current)), ...);
+					? current
+					: ::fast_io::freestanding::non_overlapped_copy_n(
+						  fragments[index].base, fragments[index].len, current)),
+	 ...);
 	return current;
 }
 
@@ -1848,13 +2050,13 @@ template <::std::integral char_type, typename Arg>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr char_type *
-inplace_to_compiler_constant_emit_one(char_type *current, Arg &arg) noexcept
+	inline constexpr char_type *
+	inplace_to_compiler_constant_emit_one(char_type *current, Arg &arg) noexcept
 {
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 	using arg_type = ::std::remove_cvref_t<Arg>;
 	if constexpr (::fast_io::compiler_constant_expanded_fragment_preferred<
-		char_type, arg_type>)
+					  char_type, arg_type>)
 	{
 		constexpr ::std::size_t fragment_count{
 			print_compiler_constant_static_fragments_size(
@@ -1934,8 +2136,8 @@ template <::std::integral char_type, typename T, typename... Args>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void inplace_to_compiler_constant_direct_materialized(
-	T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void inplace_to_compiler_constant_direct_materialized(
+		T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr ::std::size_t capacity{
 		::fast_io::details::inplace_to_compiler_constant_reserve_capacity<
@@ -1943,11 +2145,13 @@ inline constexpr void inplace_to_compiler_constant_direct_materialized(
 	static_assert(
 		capacity != SIZE_MAX &&
 		capacity <= ::fast_io::details::
-			compiler_constant_materialization_max_bytes / sizeof(char_type));
+							compiler_constant_materialization_max_bytes /
+						sizeof(char_type));
 	char_type buffer[capacity == 0u ? 1u : capacity];
 	char_type *current{buffer};
 	((current = ::fast_io::details::
-		  inplace_to_compiler_constant_emit_one<char_type>(current, args)), ...);
+		  inplace_to_compiler_constant_emit_one<char_type>(current, args)),
+	 ...);
 	::fast_io::details::scan_contiguous_materialized_to<char_type, capacity>(
 		buffer, current, target);
 }
@@ -1961,16 +2165,16 @@ template <::std::integral char_type, typename T, typename... Args>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void inplace_to_compiler_constant_source_materialized(
-	T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void inplace_to_compiler_constant_source_materialized(
+		T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::details::inplace_to_compiler_constant_direct_materialized<
 		char_type>(
-			::fast_io::io_scan_forward<char_type>(
-				::fast_io::io_scan_alias(target)),
-			::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_plain_true_forward<
-					false, char_type>(::std::forward<Args>(args))...);
+		::fast_io::io_scan_forward<char_type>(
+			::fast_io::io_scan_alias(target)),
+		::fast_io::operations::decay::
+			print_compiler_constant_pre_normalization_plain_true_forward<
+				false, char_type>(::std::forward<Args>(args))...);
 }
 
 /// @brief Constructs a value target only after its public sources have been normalized into proven replacements.
@@ -1982,16 +2186,16 @@ template <::std::integral char_type, typename T, typename... Args>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr T to_compiler_constant_source_materialized(Args... args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr T to_compiler_constant_source_materialized(Args... args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::std::is_scalar_v<T>)
 	{
 		T value{};
 		::fast_io::details::inplace_to_compiler_constant_direct_materialized<
 			char_type>(
-				::fast_io::io_scan_forward<char_type>(
-					::fast_io::io_scan_alias(value)),
-				args...);
+			::fast_io::io_scan_forward<char_type>(
+				::fast_io::io_scan_alias(value)),
+			args...);
 		return value;
 	}
 	else
@@ -1999,26 +2203,228 @@ inline constexpr T to_compiler_constant_source_materialized(Args... args) FAST_I
 		T value;
 		::fast_io::details::inplace_to_compiler_constant_direct_materialized<
 			char_type>(
-				::fast_io::io_scan_forward<char_type>(
-					::fast_io::io_scan_alias(value)),
-				args...);
+			::fast_io::io_scan_forward<char_type>(
+				::fast_io::io_scan_alias(value)),
+			args...);
 		return value;
 	}
 }
+
+/// @brief Direct zero-wrapper semantic source expander (`pack`, `io_null`, `condition`) with full Herbceptions ABI propagation.
+/// @details Splices `pack_t::storage` elements and active `condition` arms directly into the parameter pack before
+///          `to`/`inplace_to` strategy selection, avoiding pointer-tuple continuation frames while preserving
+///          `bounded_to_scannable` static bounds and `FAST_IO_HERBCEPTIONS_THROWS` deterministic error propagation.
+template <::std::integral char_type, typename Continuation>
+inline constexpr decltype(auto)
+to_semantic_sources_expand_forwarded(Continuation &cont) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return cont();
+}
+
+template <::std::integral char_type, typename Continuation, typename T, typename... Rest>
+inline constexpr decltype(auto)
+to_semantic_sources_expand_forwarded(Continuation &cont, T &&t, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <::std::integral char_type, typename Continuation, typename PackExpr, ::std::size_t... I, typename... Rest>
+inline constexpr decltype(auto)
+to_semantic_sources_expand_pack(Continuation &cont, PackExpr &&pack_expr,
+								::std::index_sequence<I...>, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+		cont,
+		::fast_io::io_print_forward<char_type>(
+			::fast_io::io_print_alias(::fast_io::containers::get<I>(pack_expr.storage)))...,
+		::std::forward<Rest>(rest)...);
+}
+
+template <::std::integral char_type, typename Continuation, typename Arm, typename... Rest>
+inline constexpr decltype(auto)
+to_semantic_sources_expand_branch(Continuation &cont, Arm &&arm, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::std::same_as<::std::remove_cvref_t<Arm>, ::fast_io::io_null_t>)
+	{
+		return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+			cont, ::std::forward<Rest>(rest)...);
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_pack_argument_v<Arm> ||
+					   ::fast_io::details::decay::print_semantic_top_level_condition_v<Arm>)
+	{
+		return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+			cont, ::std::forward<Arm>(arm), ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		decltype(auto) forwarded{
+			::fast_io::details::decay::print_semantic_input_forward<char_type>(::std::forward<Arm>(arm))};
+		return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+			cont, forwarded, ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <::std::integral char_type, typename Continuation, typename T, typename... Rest>
+inline constexpr decltype(auto)
+to_semantic_sources_expand_forwarded(Continuation &cont, T &&t, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>)
+	{
+		return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+			cont, ::std::forward<Rest>(rest)...);
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_pack_argument_v<T>)
+	{
+		decltype(auto) pack_ref{::fast_io::details::decay::print_semantic_node_ref(::std::forward<T>(t))};
+		using pack_node = ::std::remove_cvref_t<decltype(pack_ref)>;
+		return ::fast_io::details::to_semantic_sources_expand_pack<char_type>(
+			cont, pack_ref, ::std::make_index_sequence<pack_node::size>{}, ::std::forward<Rest>(rest)...);
+	}
+	else if constexpr (::fast_io::details::decay::print_semantic_top_level_condition_v<T>)
+	{
+		decltype(auto) cond_ref{::fast_io::details::decay::print_semantic_node_ref(::std::forward<T>(t))};
+		if (cond_ref.pred)
+		{
+			return ::fast_io::details::to_semantic_sources_expand_branch<char_type>(
+				cont, cond_ref.t1, ::std::forward<Rest>(rest)...);
+		}
+		return ::fast_io::details::to_semantic_sources_expand_branch<char_type>(
+			cont, cond_ref.t2, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		auto next_cont = [&cont, &t](auto &&...expanded_rest) FAST_IO_HERBCEPTIONS_THROWS -> decltype(auto) {
+			return cont(t, ::std::forward<decltype(expanded_rest)>(expanded_rest)...);
+		};
+		return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+			next_cont, ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <::std::integral char_type, typename Continuation, typename... Args>
+inline constexpr decltype(auto)
+to_semantic_expand_active_sources(Continuation &cont, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::details::to_semantic_sources_expand_forwarded<char_type>(
+		cont,
+		::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(::std::forward<Args>(args)))...);
+}
+
+template <::std::integral char_type>
+struct to_zero_bounded_empty_scatter
+{
+	::fast_io::basic_io_scatter_t<char_type> spelling{};
+
+	friend constexpr ::fast_io::basic_io_scatter_t<char_type> print_scatter_define(
+		::fast_io::io_reserve_type_t<char_type, to_zero_bounded_empty_scatter>,
+		to_zero_bounded_empty_scatter v) noexcept
+	{
+		return v.spelling;
+	}
+
+	friend consteval ::std::size_t to_scatter_max_size(
+		::fast_io::io_reserve_type_t<char_type, to_zero_bounded_empty_scatter>) noexcept
+	{
+		return 0u;
+	}
+};
+
+template <::std::integral char_type, typename NormTarget>
+inline constexpr void
+inplace_to_apply_empty_active_spelling(NormTarget &&norm_target) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using bare_scatter = ::fast_io::basic_io_scatter_t<char_type>;
+	bare_scatter empty_span{nullptr, 0u};
+	if constexpr (::fast_io::bounded_to_scannable<char_type, NormTarget, 0u>)
+	{
+		to_zero_bounded_empty_scatter<char_type> bounded_empty{empty_span};
+		::fast_io::basic_inplace_to_decay_borrowed<char_type>(
+			::std::forward<NormTarget>(norm_target), bounded_empty);
+	}
+	else
+	{
+		::fast_io::basic_inplace_to_decay_borrowed<char_type>(
+			::std::forward<NormTarget>(norm_target), empty_span);
+	}
+}
+
+/// @brief Materializes active `inplace_to` sources once and scans multiple flattened targets from an `ibuffer_view`.
+template <::std::integral char_type, typename... Targets>
+struct inplace_to_multi_target_active_continuation
+{
+	::fast_io::containers::tuple<Targets *...> target_ptrs;
+
+	template <::std::size_t... I>
+	inline constexpr void scan_span(
+		char_type const *first, char_type const *last, ::std::index_sequence<I...>) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		char_type dummy{};
+		char_type const *const safe_first{first == last && first == nullptr ? __builtin_addressof(dummy) : first};
+		char_type const *const safe_last{first == last && first == nullptr ? __builtin_addressof(dummy) : last};
+		::fast_io::basic_ibuffer_view<char_type> view(safe_first, safe_last);
+		::fast_io::operations::scan_explicit(view, *::fast_io::containers::get<I>(target_ptrs)...);
+	}
+
+	inline constexpr void operator()() const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		scan_span(nullptr, nullptr, ::std::make_index_sequence<sizeof...(Targets)>{});
+	}
+
+	template <typename... ActiveSources>
+		requires(sizeof...(ActiveSources) != 0u)
+	inline constexpr void operator()(ActiveSources &&...active) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		constexpr bool all_static_reserves{
+			(::fast_io::reserve_printable<char_type, ::std::remove_cvref_t<ActiveSources>> && ...)};
+		if constexpr (sizeof...(ActiveSources) == 1u &&
+					  (::fast_io::details::to_named_scatter_printable_v<char_type, ::std::remove_cvref_t<ActiveSources>> && ...))
+		{
+			auto emit_single = [&](auto &src) FAST_IO_HERBCEPTIONS_THROWS {
+				auto const sc{print_scatter_define(
+					::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<decltype(src)>>, src)};
+				scan_span(sc.base, ::fast_io::details::scan_scatter_end(sc.base, sc.len),
+						  ::std::make_index_sequence<sizeof...(Targets)>{});
+			};
+			(emit_single(active), ...);
+		}
+		else if constexpr (all_static_reserves)
+		{
+			constexpr ::std::size_t total_size{
+				::fast_io::details::decay::calculate_scatter_reserve_size<
+					char_type, ::std::remove_cvref_t<ActiveSources>...>()};
+			if constexpr (::fast_io::details::decay::print_stack_buffer_size_within_limit<total_size, char_type>)
+			{
+				char_type buffer[total_size == 0u ? 1u : total_size];
+				auto const last{::fast_io::details::to_impl_with_static_reserve_recursive(buffer, active...)};
+				scan_span(buffer, last, ::std::make_index_sequence<sizeof...(Targets)>{});
+			}
+			else
+			{
+				::fast_io::details::local_operator_new_array_ptr<char_type> buffer(total_size);
+				auto const last{::fast_io::details::to_impl_with_static_reserve_recursive(buffer.ptr, active...)};
+				scan_span(buffer.ptr, last, ::std::make_index_sequence<sizeof...(Targets)>{});
+			}
+		}
+		else
+		{
+			::fast_io::basic_dynamic_output_buffer<char_type> buffer;
+			decltype(auto) ref = ::fast_io::operations::output_stream_ref(buffer);
+			::fast_io::operations::decay::print_freestanding_decay_impl<false>(ref, active...);
+			scan_span(buffer.begin_ptr, buffer.curr_ptr, ::std::make_index_sequence<sizeof...(Targets)>{});
+		}
+	}
+};
 
 /// @brief Shared public source boundary for every character-domain `inplace_to` facade.
 /// @details The false arm is exactly the historical alias/forward/decay expression. Consequently an unknown value pays
 ///          no proxy construction, size query, or extra output pass; only a proven true optimizer query enters the
 ///          optional replacement arm. Forbidden raw output sources are diagnosed here before either strategy is formed.
 template <::std::integral char_type, typename T, typename... Args>
-#if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
-// GCC 11--17 otherwise outline this source-query boundary for an existing target. A literal dynamic-precision source
-// then reaches the same native formatter graph as its unknown peer, while forcing this forwarding-only edge lets the
-// already-proved materializer erase that graph; the unknown-value continuation remains the historical decay call.
+#if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
+	(defined(__clang__) && 17 <= __clang_major__)
+// GCC 11--17 and Clang 17--24 otherwise outline this source-query or single-target semantic expansion boundary.
+// Forcing this forwarding-only edge lets semantic target/source flattening fold completely in registers.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void inplace_to_compiler_constant_checked_entry(
-	T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void inplace_to_compiler_constant_checked_entry(
+		T &&target, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr bool has_raw_source{
 		::fast_io::details::has_raw_print_arg<Args...>};
@@ -2033,42 +2439,101 @@ inline constexpr void inplace_to_compiler_constant_checked_entry(
 	}
 	else if constexpr (ordinary_available)
 	{
-		// Enter the optional source replacement only when its normalized scan and status semantics have been proved.
-		if constexpr (
-			::fast_io::details::inplace_to_compiler_constant_source_available<
-				char_type, T, Args &&...>())
+		if constexpr (::fast_io::details::is_composite_semantic_scan_target_v<::std::remove_cvref_t<T>>)
 		{
-			if (::fast_io::operations::decay::
-					print_compiler_constant_pre_normalization_gate<char_type>(args...))
-			{
-				::fast_io::details::inplace_to_compiler_constant_source_materialized<
-					char_type>(::std::forward<T>(target),
-							   ::std::forward<Args>(args)...);
-				return;
-			}
+			auto run_targets = [&](auto &&...flat_targets) FAST_IO_HERBCEPTIONS_THROWS -> void {
+				if constexpr (sizeof...(flat_targets) == 0u)
+				{
+					::fast_io::io_null_t sink{};
+					::fast_io::details::inplace_to_compiler_constant_checked_entry<char_type>(
+						sink, ::std::forward<Args>(args)...);
+				}
+				else if constexpr (sizeof...(flat_targets) == 1u)
+				{
+					(::fast_io::details::inplace_to_compiler_constant_checked_entry<char_type>(
+						 flat_targets, ::std::forward<Args>(args)...),
+					 ...);
+				}
+				else
+				{
+					using cont_t = ::fast_io::details::inplace_to_multi_target_active_continuation<
+						char_type, ::std::remove_reference_t<decltype(flat_targets)>...>;
+					cont_t cont{::fast_io::details::decay::print_semantic_pack_pointer_tuple(
+						__builtin_addressof(flat_targets)...)};
+					if constexpr (::fast_io::details::to_semantic_source_run_v<char_type, Args...>)
+					{
+						::fast_io::details::to_semantic_expand_active_sources<char_type>(
+							cont, ::std::forward<Args>(args)...);
+					}
+					else
+					{
+						auto own_and_run = [&](auto... norm_sources) FAST_IO_HERBCEPTIONS_THROWS {
+							cont(norm_sources...);
+						};
+						own_and_run(::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(args))...);
+					}
+				}
+			};
+			::fast_io::operations::decay::scan_semantic_targets_expand(
+				run_targets, ::std::forward<T>(target));
+			return;
 		}
-		using normalized_target_expression = decltype(
-			::fast_io::io_scan_forward<char_type>(
-				::fast_io::io_scan_alias(target)));
-		if constexpr (::std::is_lvalue_reference_v<normalized_target_expression>)
+		else if constexpr (::fast_io::details::to_semantic_source_run_v<char_type, Args...>)
 		{
-			// A customization-authored lvalue is already owned by the public target. Borrow that exact object, but keep
-			// the source pack's ordinary by-value decay boundary.
-			::fast_io::basic_inplace_to_decay_borrowed_target<char_type>(
-				::fast_io::io_scan_forward<char_type>(
-					::fast_io::io_scan_alias(target)),
-				::fast_io::io_print_forward<char_type>(
-					::fast_io::io_print_alias(args))...);
+			decltype(auto) norm_target{
+				::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(target))};
+			auto run_active_sources = [&norm_target](auto &&...active_sources) FAST_IO_HERBCEPTIONS_THROWS -> void {
+				if constexpr (sizeof...(active_sources) == 0u)
+				{
+					::fast_io::details::inplace_to_apply_empty_active_spelling<char_type>(norm_target);
+				}
+				else
+				{
+					::fast_io::basic_inplace_to_decay_borrowed<char_type>(norm_target, active_sources...);
+				}
+			};
+			::fast_io::details::to_semantic_expand_active_sources<char_type>(
+				run_active_sources, ::std::forward<Args>(args)...);
+			return;
 		}
 		else
 		{
-			// A normalized prvalue is initialized directly into the decayed parameter, preserving both ownership and
-			// the target ABI's value classification without an intervening reference parameter.
-			::fast_io::basic_inplace_to_decay<char_type>(
-				::fast_io::io_scan_forward<char_type>(
-					::fast_io::io_scan_alias(target)),
-				::fast_io::io_print_forward<char_type>(
-					::fast_io::io_print_alias(args))...);
+			// Enter the optional source replacement only when its normalized scan and status semantics have been proved.
+			if constexpr (
+				::fast_io::details::inplace_to_compiler_constant_source_available<
+					char_type, T, Args &&...>())
+			{
+				if (::fast_io::operations::decay::
+						print_compiler_constant_pre_normalization_gate<char_type>(args...))
+				{
+					::fast_io::details::inplace_to_compiler_constant_source_materialized<
+						char_type>(::std::forward<T>(target),
+								   ::std::forward<Args>(args)...);
+					return;
+				}
+			}
+			using normalized_target_expression = decltype(::fast_io::io_scan_forward<char_type>(
+				::fast_io::io_scan_alias(target)));
+			if constexpr (::std::is_lvalue_reference_v<normalized_target_expression>)
+			{
+				// A customization-authored lvalue is already owned by the public target. Borrow that exact object, but keep
+				// the source pack's ordinary by-value decay boundary.
+				::fast_io::basic_inplace_to_decay_borrowed_target<char_type>(
+					::fast_io::io_scan_forward<char_type>(
+						::fast_io::io_scan_alias(target)),
+					::fast_io::io_print_forward<char_type>(
+						::fast_io::io_print_alias(args))...);
+			}
+			else
+			{
+				// A normalized prvalue is initialized directly into the decayed parameter, preserving both ownership and
+				// the target ABI's value classification without an intervening reference parameter.
+				::fast_io::basic_inplace_to_decay<char_type>(
+					::fast_io::io_scan_forward<char_type>(
+						::fast_io::io_scan_alias(target)),
+					::fast_io::io_print_forward<char_type>(
+						::fast_io::io_print_alias(args))...);
+			}
 		}
 	}
 	else
@@ -2085,13 +2550,13 @@ inline namespace io
 
 /// @brief Applies the shared compiler-constant source gate to an explicit character-domain inplace conversion.
 template <::std::integral char_type, typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This character-domain forwarding edge is jointly required with the checked boundary below: leaving either outlined
 // hides the public source value from GCC's builtin query. It contains no formatting strategy or target-side mutation.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void basic_inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void basic_inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::details::inplace_to_compiler_constant_checked_entry<char_type>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2099,13 +2564,13 @@ inline constexpr void basic_inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIO
 
 /// @brief Converts printable narrow-character fragments into an existing scan target.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // Final narrow-character source-expression edge for GCC's inplace conversion query. The constant arm becomes
 // formatter-free on GCC 11--17, and the unknown arm retains the ordinary inplace conversion graph.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::basic_inplace_to<char>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2113,13 +2578,13 @@ inline constexpr void inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THR
 
 /// @brief Converts printable wide-character fragments into an existing scan target.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This is the wchar_t instantiation of the same forwarding-only public edge proved for `inplace_to`; without forced
 // placement GCC 11--17 may move the builtin query below an opaque parameter boundary. No formatter is selected here.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void winplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void winplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::basic_inplace_to<wchar_t>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2127,13 +2592,13 @@ inline constexpr void winplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_TH
 
 /// @brief Converts printable UTF-8 code-unit fragments into an existing scan target.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This is the char8_t instantiation of the measured public source edge. The attribute exposes the original expression
 // to the IO-level gate only; the successful and unknown-value formatting strategies remain owned by that gate.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void u8inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void u8inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::basic_inplace_to<char8_t>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2141,13 +2606,13 @@ inline constexpr void u8inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_T
 
 /// @brief Converts printable UTF-16 code-unit fragments into an existing scan target.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This char16_t facade has the same single forwarding expression as the narrow measured edge. Forced placement is
 // needed to prevent GCC's parameter boundary from making every source appear unknown to the builtin query.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void u16inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void u16inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::basic_inplace_to<char16_t>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2155,13 +2620,13 @@ inline constexpr void u16inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_
 
 /// @brief Converts printable UTF-32 code-unit fragments into an existing scan target.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<T>) && (!::fast_io::async::annotated_operand<Args> && ...)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This char32_t facade is a type-domain projection of the measured edge and contains no algorithmic work. Inlining it
 // preserves the caller expression for the shared query while the false arm remains the ordinary runtime conversion.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void u32inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr void u32inplace_to(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::basic_inplace_to<char32_t>(
 		::std::forward<T>(t), ::std::forward<Args>(args)...);
@@ -2223,7 +2688,7 @@ inline constexpr T basic_to_decay(Args... args) FAST_IO_HERBCEPTIONS_THROWS
 		else
 		{
 			static_assert(available,
-				"the normalized arguments are not printable to the to() conversion strategy");
+						  "the normalized arguments are not printable to the to() conversion strategy");
 			return T();
 		}
 	}
@@ -2248,7 +2713,7 @@ template <::std::integral char_type, typename T, typename... Args>
 // therefore required. The unknown-value continuation remains the unchanged `basic_to_decay` expression.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr T to_compiler_constant_checked_entry(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr T to_compiler_constant_checked_entry(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// An empty conversion has no source boundary and preserves the historical default-construction semantics directly.
 	if constexpr (sizeof...(Args) == 0u)
@@ -2272,25 +2737,74 @@ inline constexpr T to_compiler_constant_checked_entry(Args &&...args) FAST_IO_HE
 		}
 		else if constexpr (ordinary_available)
 		{
-			// The compiler-constant arm is available only when replacing sources preserves the exact selected scan strategy.
-			if constexpr (
-				::fast_io::details::inplace_to_compiler_constant_source_available<
-					char_type, T, Args &&...>())
+			if constexpr (::fast_io::details::to_semantic_source_run_v<char_type, Args...>)
 			{
-				if (::fast_io::operations::decay::
-						print_compiler_constant_pre_normalization_gate<char_type>(args...))
-				{
-					return ::fast_io::details::
-						to_compiler_constant_source_materialized<
-							char_type, T>(
-							::fast_io::operations::decay::
-								print_compiler_constant_pre_normalization_plain_true_forward<
-									false, char_type>(::std::forward<Args>(args))...);
-				}
+				auto build_from_active = [](auto &&...active_sources) FAST_IO_HERBCEPTIONS_THROWS -> T {
+					if constexpr (sizeof...(active_sources) == 0u)
+					{
+						if constexpr (::std::is_scalar_v<T>)
+						{
+							T v{};
+							::fast_io::details::inplace_to_apply_empty_active_spelling<char_type>(
+								::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)));
+							return v;
+						}
+						else
+						{
+							T v;
+							::fast_io::details::inplace_to_apply_empty_active_spelling<char_type>(
+								::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)));
+							return v;
+						}
+					}
+					else if constexpr (
+						sizeof...(active_sources) == 1u &&
+						::fast_io::c_space_free_fragment_constructible_scan_target<char_type, T> &&
+						(::fast_io::c_space_free_print_fragment<char_type, ::std::remove_cvref_t<decltype(active_sources)>> && ...))
+					{
+						return ::fast_io::details::decay::basic_general_concat_phase1_decay_ref_impl<
+							false, char_type, T>(active_sources...);
+					}
+					else if constexpr (::std::is_scalar_v<T>)
+					{
+						T v{};
+						::fast_io::basic_inplace_to_decay_borrowed<char_type>(
+							::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)), active_sources...);
+						return v;
+					}
+					else
+					{
+						T v;
+						::fast_io::basic_inplace_to_decay_borrowed<char_type>(
+							::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)), active_sources...);
+						return v;
+					}
+				};
+				return ::fast_io::details::to_semantic_expand_active_sources<char_type>(
+					build_from_active, ::std::forward<Args>(args)...);
 			}
-			return ::fast_io::decay::basic_to_decay<char_type, T>(
-				::fast_io::io_print_forward<char_type>(
-					::fast_io::io_print_alias(args))...);
+			else
+			{
+				// The compiler-constant arm is available only when replacing sources preserves the exact selected scan strategy.
+				if constexpr (
+					::fast_io::details::inplace_to_compiler_constant_source_available<
+						char_type, T, Args &&...>())
+				{
+					if (::fast_io::operations::decay::
+							print_compiler_constant_pre_normalization_gate<char_type>(args...))
+					{
+						return ::fast_io::details::
+							to_compiler_constant_source_materialized<
+								char_type, T>(
+								::fast_io::operations::decay::
+									print_compiler_constant_pre_normalization_plain_true_forward<
+										false, char_type>(::std::forward<Args>(args))...);
+					}
+				}
+				return ::fast_io::decay::basic_to_decay<char_type, T>(
+					::fast_io::io_print_forward<char_type>(
+						::fast_io::io_print_alias(args))...);
+			}
 		}
 		else
 		{
@@ -2312,7 +2826,7 @@ inline namespace io
 ///          can select a shorter parsing path at compile time. Empty argument packs use default construction.
 /// @see bounded_to_scannable
 template <::std::integral char_type, typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // Paired source-query facade edge. Deleting it after forcing the checked entry leaves GCC 15 callers as a two-
@@ -2320,7 +2834,7 @@ template <::std::integral char_type, typename T, typename... Args>
 // policy and only forwards the exact public expression into the IO-level availability/query boundary.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr T basic_to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr T basic_to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::details::to_compiler_constant_checked_entry<char_type, T>(
 		::std::forward<Args>(args)...);
@@ -2328,7 +2842,7 @@ inline constexpr T basic_to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 /// @brief Constructs a target by formatting and scanning narrow-character source fragments.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // Final source-expression edge. Without it GCC 15 leaves the literal caller as a jump to `to`, so the paired IO
@@ -2336,63 +2850,63 @@ template <typename T, typename... Args>
 // no facade makes a formatting decision, and an unknown source continues into the unchanged false arm.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr T to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr T to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::basic_to<char, T>(::std::forward<Args>(args)...);
 }
 
 /// @brief Constructs a target by formatting and scanning wide-character source fragments.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // The wchar_t facade is the same forwarding-only edge as `to`; the character type changes only the downstream
 // instantiation. Forced placement preserves the public expression for the shared query and adds no format policy.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr T wto(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr T wto(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::basic_to<wchar_t, T>(::std::forward<Args>(args)...);
 }
 
 /// @brief Constructs a target by formatting and scanning UTF-8 code-unit source fragments.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // The char8_t facade contains only the measured forwarding expression. Keeping that expression in the caller prevents
 // the GCC 11--17 and Clang 21--23 query boundary from degrading a literal into an opaque function parameter.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr T u8to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr T u8to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::basic_to<char8_t, T>(::std::forward<Args>(args)...);
 }
 
 /// @brief Constructs a target by formatting and scanning UTF-16 code-unit source fragments.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // The char16_t facade is structurally identical to the measured narrow edge and performs no formatting itself. Forced
 // placement exposes only the original source expression; the IO-level gate still owns both result strategies.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr T u16to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr T u16to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::basic_to<char16_t, T>(::std::forward<Args>(args)...);
 }
 
 /// @brief Constructs a target by formatting and scanning UTF-32 code-unit source fragments.
 template <typename T, typename... Args>
-	requires (!::fast_io::async::annotated_operand<Args> && ...)
+	requires(!::fast_io::async::annotated_operand<Args> && ...)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 // The char32_t facade is the final forwarding-only projection of the measured source edge. Inlining avoids an opaque
 // parameter at the builtin query without duplicating or changing either the constant or runtime formatter graph.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr T u32to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline constexpr T u32to(Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::basic_to<char32_t, T>(::std::forward<Args>(args)...);
 }

@@ -6,17 +6,88 @@
 
 namespace fast_io::details
 {
+template <>
+struct iec559_traits<software_float16>
+{
+	using mantissa_type = ::std::uint_least16_t;
+	inline static constexpr ::std::size_t mbits{10};
+	inline static constexpr ::std::size_t ebits{5};
+	inline static constexpr ::std::uint_least32_t m10digits{5};
+	inline static constexpr ::std::uint_least32_t m2hexdigits{3};
+	inline static constexpr ::std::uint_least32_t e10digits{2};
+	inline static constexpr ::std::uint_least32_t e2hexdigits{2};
+	inline static constexpr ::std::uint_least32_t e10max{4};
+};
+
+template <>
+struct iec559_traits<software_bfloat16>
+{
+	using mantissa_type = ::std::uint_least16_t;
+	inline static constexpr ::std::size_t mbits{7};
+	inline static constexpr ::std::size_t ebits{8};
+	inline static constexpr ::std::uint_least32_t m10digits{4};
+	inline static constexpr ::std::uint_least32_t m2hexdigits{2};
+	inline static constexpr ::std::uint_least32_t e10digits{2};
+	inline static constexpr ::std::uint_least32_t e2hexdigits{3};
+	inline static constexpr ::std::uint_least32_t e10max{38};
+};
+
+template <>
+struct iec559_traits<software_float32>
+{
+	using mantissa_type = ::std::uint_least32_t;
+	inline static constexpr ::std::size_t mbits{23};
+	inline static constexpr ::std::size_t ebits{8};
+	inline static constexpr ::std::uint_least32_t m10digits{9};
+	inline static constexpr ::std::uint_least32_t m2hexdigits{6};
+	inline static constexpr ::std::uint_least32_t e10digits{2};
+	inline static constexpr ::std::uint_least32_t e2hexdigits{3};
+	inline static constexpr ::std::uint_least32_t e10max{38};
+};
+
+template <>
+struct iec559_traits<software_float64>
+{
+	using mantissa_type = ::std::uint_least64_t;
+	inline static constexpr ::std::size_t mbits{52};
+	inline static constexpr ::std::size_t ebits{11};
+	inline static constexpr ::std::uint_least32_t m10digits{17};
+	inline static constexpr ::std::uint_least32_t m2hexdigits{13};
+	inline static constexpr ::std::uint_least32_t e10digits{3};
+	inline static constexpr ::std::uint_least32_t e2hexdigits{4};
+	inline static constexpr ::std::uint_least32_t e10max{308};
+};
+
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+template <>
+struct iec559_traits<software_float128>
+{
+	using mantissa_type = __uint128_t;
+	inline static constexpr ::std::size_t mbits{112};
+	inline static constexpr ::std::size_t ebits{15};
+	inline static constexpr ::std::uint_least32_t m10digits{37};
+	inline static constexpr ::std::uint_least32_t m2hexdigits{28};
+	inline static constexpr ::std::uint_least32_t e10digits{4};
+	inline static constexpr ::std::uint_least32_t e2hexdigits{5};
+	inline static constexpr ::std::uint_least32_t e10max{4966};
+};
+#endif
+
 template <typename T>
-concept software_binary_value = is_software_binary<T>;
+concept software_binary_value = is_software_binary<::std::remove_cvref_t<T>>;
 
 template <binary_format F>
 using binary_io_native = ::std::conditional_t<F == binary_format::binary16, float16,
 											  ::std::conditional_t<F == binary_format::bfloat16, bfloat16, ::std::conditional_t<F == binary_format::binary32, float32, ::std::conditional_t<F == binary_format::binary64, float64, float128>>>>;
 
 /// @brief Tests the actual field layout of a native I/O backend, including its significand storage.
+/// @details `software_bfloat16` always uses the exact integer-field interchange path so targets without
+/// hardware BF16 conversion instructions never emit `__truncsfbf2` libcalls and `AVX512-BF16` never flushes subnormals.
 template <software_binary_value T>
-inline constexpr bool binary_io_native_available = scan_decfloat_supported_floating_point<binary_io_native<T::format>> &&
-												   sizeof(T) == sizeof(binary_io_native<T::format>);
+inline constexpr bool binary_io_native_available =
+	T::format != binary_format::bfloat16 &&
+	scan_decfloat_supported_floating_point<binary_io_native<T::format>> &&
+	sizeof(T) == sizeof(binary_io_native<T::format>);
 
 template <software_binary_value T>
 struct interchange_floating_traits<T>
@@ -575,7 +646,9 @@ template <::std::integral C, details::binary_text_field M>
 constexpr ::std::size_t print_reserve_size(io_reserve_type_t<C, M>, M field) noexcept
 {
 	using P = details::binary_text_policy<M>;
-	if constexpr (details::binary_io_native_available<typename P::value_type>)
+	using T = typename P::value_type;
+	using L = details::binary_interchange_layout<T::format>;
+	if constexpr (details::binary_io_native_available<T>)
 	{
 		auto n{details::binary_native_field(field)};
 		if constexpr (requires { print_reserve_size(io_reserve_type<C, decltype(n)>, n); })
@@ -590,12 +663,21 @@ constexpr ::std::size_t print_reserve_size(io_reserve_type_t<C, M>, M field) noe
 	else if constexpr (P::flags.floating == manipulators::floating_format::hexfloat)
 	{
 		// Sign, prefix, radix, leading digit, exponent, and the exact fraction all fit this bound.
-		constexpr auto exact{static_cast<::std::size_t>((details::binary_interchange_layout<P::value_type::format>::mbits + 3u) / 4u + 12u)};
+		constexpr auto exact{static_cast<::std::size_t>((L::mbits + 3u) / 4u + 12u)};
 		if constexpr (P::form == details::binary_text_form::precision && details::floating_precision_preserves_trailing_zero<P::flags.precision>)
 		{
 			return details::intrinsics::add_or_overflow_die(exact, field.precision);
 		}
 		return exact;
+	}
+	else if constexpr (P::form == details::binary_text_form::shortest &&
+					   (L::bits <= 64u
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+						|| (L::bits == 128u && P::flags.floating != manipulators::floating_format::fixed)
+#endif
+							))
+	{
+		return details::print_rsv_cache<T, P::flags.floating> + 20u;
 	}
 	else
 	{
@@ -608,25 +690,144 @@ constexpr ::std::size_t print_reserve_size(io_reserve_type_t<C, M>, M field) noe
 	}
 }
 
+namespace details
+{
+template <bool exact_bounds, ::std::integral C, binary_text_field M>
+inline constexpr C *binary_software_print_define_impl(C *out, M field) noexcept
+{
+	using P = binary_text_policy<M>;
+	using T = typename P::value_type;
+	using L = binary_interchange_layout<T::format>;
+	if constexpr (binary_io_native_available<T>)
+	{
+		auto n{binary_native_field(field)};
+		if constexpr (exact_bounds && requires {
+						  print_reserve_precise_size(::fast_io::io_reserve_type<C, decltype(n)>, n);
+						  print_reserve_precise_define(::fast_io::io_reserve_type<C, decltype(n)>, out, ::std::size_t{}, n);
+					  })
+		{
+			auto const sz{print_reserve_precise_size(::fast_io::io_reserve_type<C, decltype(n)>, n)};
+			return print_reserve_precise_define(::fast_io::io_reserve_type<C, decltype(n)>, out, sz, n);
+		}
+		else
+		{
+			return print_reserve_define(::fast_io::io_reserve_type<C, decltype(n)>, out, n);
+		}
+	}
+	else if constexpr (P::flags.floating == manipulators::floating_format::hexfloat)
+	{
+		return binary_hex_write(out, field);
+	}
+	else if constexpr (P::form == binary_text_form::shortest && L::bits <= 64u)
+	{
+		using trait = iec559_traits<T>;
+		using mantissa_type = typename trait::mantissa_type;
+		auto const raw{static_cast<mantissa_type>(field.reference.to_bits())};
+		constexpr mantissa_type m_mask{(static_cast<mantissa_type>(1u) << L::mbits) - 1u};
+		constexpr ::std::uint_least32_t e_mask{(1u << L::ebits) - 1u};
+		auto const mantissa{static_cast<mantissa_type>(raw & m_mask)};
+		auto const exponent{static_cast<::std::uint_least32_t>((raw >> L::mbits) & e_mask)};
+		bool const sign{((raw >> (L::mbits + L::ebits)) & 1u) != 0u};
+		return print_rsvflt_fields_define_impl<
+			P::flags.showpos, P::flags.uppercase, P::flags.uppercase_e, P::flags.comma,
+			P::flags.floating, P::flags.rounding, P::flags.nan_show_sign,
+			P::flags.nan_show_type, P::flags.json_float, T, exact_bounds>(
+			out, mantissa, exponent, sign);
+	}
+#if defined(__SIZEOF_INT128__) && __SIZEOF_INT128__ == 16
+	else if constexpr (P::form == binary_text_form::shortest && L::bits == 128u &&
+					   P::flags.floating != manipulators::floating_format::fixed &&
+					   P::flags.rounding != manipulators::floating_rounding::current_environment)
+	{
+		__uint128_t const raw{field.reference.to_bits()};
+		constexpr __uint128_t m_mask{(static_cast<__uint128_t>(1u) << 112u) - 1u};
+		__uint128_t const mantissa{raw & m_mask};
+		auto const exponent{static_cast<::std::uint_least32_t>((raw >> 112u) & 0x7fffu)};
+		bool const sign{(raw >> 127u) != 0u};
+		if (exponent == 0x7fffu)
+		{
+			return prsv_fp_nan_impl<
+				P::flags.showpos, P::flags.uppercase, P::flags.nan_show_sign,
+				P::flags.nan_show_type, 112u>(out, mantissa, sign);
+		}
+		out = print_rsv_fp_sign_impl<P::flags.showpos>(out, sign);
+		if (mantissa == 0u && exponent == 0u)
+		{
+			if constexpr (P::flags.floating == manipulators::floating_format::scientific)
+			{
+				return prsv_fp_dece0<P::flags.uppercase>(out);
+			}
+			*out++ = ::fast_io::char_literal_v<u8'0', C>;
+			if constexpr (P::flags.json_float)
+			{
+				return print_rsv_fp_append_json_float_zero<P::flags.comma>(out);
+			}
+			return out;
+		}
+		auto const dec{wide_shortest_from_binary<T, P::flags.rounding>(mantissa, exponent, sign)};
+		if (!dec.success)
+		{
+			::fast_io::fast_terminate();
+		}
+		return print_rsvflt_decimal_define_impl<
+			T, P::flags.comma, P::flags.uppercase_e, P::flags.floating, P::flags.json_float>(
+			out, dec.m10, dec.e10);
+	}
+#endif
+	else
+	{
+		auto plan{binary_text_plan(field)};
+		return decimal_write<P::flags>(out, plan.value, plan.layout);
+	}
+}
+} // namespace details
+
 /// @brief Emits the original bit pattern using its declared binary format and rounding policy.
 template <::std::integral C, details::binary_text_field M>
 constexpr C *print_reserve_define(io_reserve_type_t<C, M>, C *out, M field) noexcept
 {
+	return details::binary_software_print_define_impl<false>(out, field);
+}
+
+template <::std::integral C, details::binary_text_field M>
+constexpr ::std::size_t print_reserve_precise_size(io_reserve_type_t<C, M> tag, M field) noexcept
+{
 	using P = details::binary_text_policy<M>;
-	if constexpr (details::binary_io_native_available<typename P::value_type>)
+	using T = typename P::value_type;
+	if constexpr (details::binary_io_native_available<T>)
 	{
 		auto n{details::binary_native_field(field)};
-		return print_reserve_define(io_reserve_type<C, decltype(n)>, out, n);
+		if constexpr (requires { print_reserve_precise_size(io_reserve_type<C, decltype(n)>, n); })
+		{
+			return print_reserve_precise_size(io_reserve_type<C, decltype(n)>, n);
+		}
 	}
-	else if constexpr (P::flags.floating == manipulators::floating_format::hexfloat)
+	auto const rsv{print_reserve_size(tag, field)};
+	if (rsv <= 128u)
 	{
-		return details::binary_hex_write(out, field);
+		C scratch[128u];
+		auto *const end{details::binary_software_print_define_impl<true>(scratch, field)};
+		return static_cast<::std::size_t>(end - scratch);
 	}
-	else
+	auto plan{details::binary_text_plan(field)};
+	auto const sign{static_cast<::std::size_t>(P::flags.showpos || plan.value.negative)};
+	if (plan.value.category == details::decimal_class::infinity)
 	{
-		auto plan{details::binary_text_plan(field)};
-		return details::decimal_write<P::flags>(out, plan.value, plan.layout);
+		return 3u + sign;
 	}
+	if (plan.value.category != details::decimal_class::finite)
+	{
+		return 3u + (P::flags.nan_show_sign ? sign : 0u) +
+			   ((P::flags.nan_show_type && plan.value.category == details::decimal_class::signaling_nan) ? 6u : 0u);
+	}
+	return details::intrinsics::add_or_overflow_die(
+		details::decimal_spelling_size(plan.value, plan.layout), sign);
+}
+
+template <::std::integral C, details::binary_text_field M>
+constexpr C *print_reserve_precise_define(io_reserve_type_t<C, M>, C *out, ::std::size_t, M field) noexcept
+{
+	return details::binary_software_print_define_impl<true>(out, field);
 }
 
 /// @brief Supplies bounded lexical state sufficient for the longest binary rounding midpoint.
@@ -717,25 +918,106 @@ constexpr parse_code scan_context_eof_define(io_reserve_type_t<C, M>, typename d
 	}
 }
 
-/// @brief Uses the matching native parser's contiguous path and commits only a complete token.
+/// @brief Uses the matching native parser's contiguous path or software fast path and commits only a complete token.
 template <::std::integral C, details::binary_text_input M>
-	requires details::binary_io_native_available<typename details::binary_input_policy<M>::value_type>
-constexpr parse_result<C const *> scan_contiguous_define(io_reserve_type_t<C, M>, C const *first, C const *last, M field) noexcept
+constexpr parse_result<C const *> scan_contiguous_define(io_reserve_type_t<C, M> tag, C const *first, C const *last, M field) noexcept
 {
-	using T = typename details::binary_input_policy<M>::value_type;
-	details::binary_io_native<T::format> value{};
-	auto bridge{details::binary_native_input(field, value)};
-	auto result{scan_contiguous_define(io_reserve_type<C, decltype(bridge)>, first, last, bridge)};
-	details::binary_native_publish(field.reference, value, result.code);
-	return result;
+	using P = details::binary_input_policy<M>;
+	using T = typename P::value_type;
+	if constexpr (details::binary_io_native_available<T>)
+	{
+		details::binary_io_native<T::format> value{};
+		auto bridge{details::binary_native_input(field, value)};
+		auto result{scan_contiguous_define(io_reserve_type<C, decltype(bridge)>, first, last, bridge)};
+		details::binary_native_publish(field.reference, value, result.code);
+		return result;
+	}
+	else
+	{
+		/*
+		Theorem SoftBin-Double-FastPath (Double-Rounding-Free Binary64 Narrowing for Software Narrow16):
+		Every IEEE binary16 (`p=11, e in [-24, 15]`) and bfloat16 (`p=8, e in [-133, 127]`) value and
+		exact midpoint is exact in IEEE binary64 (`p=53`) with >= 41 trailing fraction bits. When the
+		nearest-even binary64 parse `d` lies strictly inside the normal exponent range `[1 - bias, bias - 2]`
+		and its low `52 - mbits` bits avoid the solitary boundary residue (`1 << (51 - mbits)` for nearest
+		modes, `0` for directed modes), the real input `x` and `d` lie strictly on the same side of every
+		target rounding boundary, making 1-step narrowing of `d` 100% mathematically identical to exact
+		arbitrary-precision decimal conversion. Boundary hits (`< 2^-41`) fall through to `scan_context_define`.
+		*/
+		if constexpr (!P::precision && P::flags.floating != manipulators::floating_format::hexfloat &&
+					  P::flags.rounding != manipulators::floating_rounding::current_environment &&
+					  (T::format == binary_format::binary16 || T::format == binary_format::bfloat16) &&
+					  sizeof(double) == 8u && ::std::numeric_limits<double>::digits == 53)
+		{
+			using L = details::binary_interchange_layout<T::format>;
+			constexpr auto d_flags{details::set_floating_rounding_flag(
+				P::flags, manipulators::floating_rounding::nearest_to_even)};
+			double d_val{};
+			manipulators::scalar_manip_t<d_flags, double &> d_manip{d_val};
+			auto const d_res{scan_contiguous_define(io_reserve_type<C, decltype(d_manip)>, first, last, d_manip)};
+			if (d_res.code == parse_code::ok)
+			{
+				auto const d_bits{::fast_io::bit_cast<::std::uint_least64_t>(d_val)};
+				unsigned const exp64{static_cast<unsigned>((d_bits >> 52u) & 0x7ffu)};
+				::std::uint_least64_t const frac64{d_bits & ((UINT64_C(1) << 52u) - 1u)};
+				bool const neg{(d_bits >> 63u) != 0u};
+				int const unbiased_e{static_cast<int>(exp64) - 1023};
+				if (exp64 == 0u && frac64 == 0u)
+				{
+					field.reference = T::from_bits(static_cast<typename T::storage_type>(neg ? 0x8000u : 0u));
+					return d_res;
+				}
+				if (exp64 != 0u && exp64 != 0x7ffu &&
+					(1 - L::bias) <= unbiased_e && unbiased_e <= (L::bias - 2)) [[likely]]
+				{
+					constexpr unsigned shift{52u - L::mbits};
+					constexpr ::std::uint_least64_t low_mask{(UINT64_C(1) << shift) - 1u};
+					constexpr ::std::uint_least64_t mid_bit{UINT64_C(1) << (shift - 1u)};
+					::std::uint_least64_t const rem{frac64 & low_mask};
+					if constexpr (details::scan_decfloat_nearest_rounding<P::flags.rounding>)
+					{
+						if (rem != mid_bit) [[likely]]
+						{
+							::std::uint_least64_t const kept{
+								((UINT64_C(1) << L::mbits) | (frac64 >> shift)) +
+								static_cast<::std::uint_least64_t>(rem > mid_bit)};
+							field.reference = details::binary_interchange_from_words<T>(
+								details::binary_words_pack(L::mbits, L::ebits, neg, {kept, 0u}, unbiased_e));
+							return d_res;
+						}
+					}
+					else
+					{
+						if (rem != 0u) [[likely]]
+						{
+							::std::uint_least64_t const kept{
+								((UINT64_C(1) << L::mbits) | (frac64 >> shift)) +
+								static_cast<::std::uint_least64_t>(
+									details::scan_decfloat_directed_round_up<P::flags.rounding>(neg))};
+							field.reference = details::binary_interchange_from_words<T>(
+								details::binary_words_pack(L::mbits, L::ebits, neg, {kept, 0u}, unbiased_e));
+							return d_res;
+						}
+					}
+				}
+			}
+		}
+		typename decltype(scan_context_type(tag))::type state{};
+		auto result{scan_context_define(tag, state, first, last, field)};
+		if (result.code == parse_code::partial)
+		{
+			result.code = scan_context_eof_define(tag, state, field);
+		}
+		return result;
+	}
 }
 
 /** @brief Relays the native borrowed-terminal transaction when the bridge provides it. */
 template <::std::integral C, details::binary_text_input M,
-	typename T = typename details::binary_input_policy<M>::value_type>
+		  typename T = typename details::binary_input_policy<M>::value_type>
 	requires(details::binary_io_native_available<T> &&
 			 terminal_prefix_context_scannable<C, decltype(details::binary_native_input(
-				 ::std::declval<M>(), ::std::declval<details::binary_io_native<T::format> &>()))>)
+													  ::std::declval<M>(), ::std::declval<details::binary_io_native<T::format> &>()))>)
 [[nodiscard]] inline constexpr C const *scan_context_try_terminal_define(
 	io_reserve_type_t<C, M>, C const *first, C const *last, M field) noexcept
 {
@@ -760,4 +1042,371 @@ constexpr ::std::size_t scan_context_eof_rewind_size(io_reserve_type_t<C, M>, ty
 	auto bridge{details::binary_native_input(field, value)};
 	return scan_context_eof_rewind_size(io_reserve_type<C, decltype(bridge)>, state, bridge);
 }
+
+template <details::software_binary_value T>
+[[nodiscard]] inline constexpr ::std::remove_cv_t<T>
+canonicalize_floating(T value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	using L = details::binary_interchange_layout<clean_type::format>;
+	auto words{details::binary_interchange_words(value)};
+	unsigned const exp{details::decimal_field(words, L::mbits, L::ebits)};
+	auto const frac{details::decimal_low_bits(words, L::mbits)};
+	if (exp == ((1u << L::ebits) - 1u) && details::binary_words_nonzero(frac))
+	{
+		return details::binary_interchange_from_words<clean_type>(
+			details::binary_words_special(L::mbits, L::ebits, false, false, {}));
+	}
+	return value;
+}
+
+namespace details
+{
+
+template <software_binary_value T>
+[[nodiscard]] inline constexpr bool
+to_chars_software_binary_is_integer(T value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	using L = binary_interchange_layout<clean_type::format>;
+	auto const w{binary_interchange_words(value)};
+	unsigned const exp{decimal_field(w, L::mbits, L::ebits)};
+	if (exp == ((1u << L::ebits) - 1u))
+	{
+		return false;
+	}
+	auto const frac{decimal_low_bits(w, L::mbits)};
+	if (exp == 0u)
+	{
+		return !binary_words_nonzero(frac);
+	}
+	int const bin_exp{static_cast<int>(exp) - L::bias - static_cast<int>(L::mbits)};
+	if (bin_exp >= 0)
+	{
+		return true;
+	}
+	unsigned const disc{static_cast<unsigned>(-bin_exp)};
+	if (disc > L::mbits)
+	{
+		return false;
+	}
+	auto sig{frac};
+	decimal_set_field(sig, L::mbits, 1u, 1u);
+	return !binary_words_nonzero(decimal_low_bits(sig, disc));
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  bool shortest_general = false,
+		  software_binary_value T,
+		  ::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_software_binary_fixed(char_type *first, char_type *last, T value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	if constexpr (binary_io_native_available<clean_type> &&
+				  !::fast_io::details::print_floating_requires_object_field_capture<binary_io_native<clean_type::format>>)
+	{
+		using N = binary_io_native<clean_type::format>;
+		auto bits{value.to_bits()};
+		if constexpr (::std::same_as<decltype(bits), binary128_words>)
+		{
+			bits = binary_native_word_order(bits);
+		}
+		else
+		{
+			using L = binary_interchange_layout<clean_type::format>;
+			bits = fp_translate_nan_encoding<L::mbits, L::ebits>(bits);
+		}
+		auto const nval{::fast_io::bit_cast<N>(bits)};
+		if constexpr (shortest_general)
+		{
+			return ::fast_io::to_chars<rounding>(first, last, nval);
+		}
+		else
+		{
+			return ::fast_io::to_chars<rounding>(first, last, nval, format);
+		}
+	}
+	else
+	{
+		if constexpr (format == ::fast_io::chars_format::fixed && !shortest_general)
+		{
+			if (to_chars_software_binary_is_integer(value))
+			{
+				return to_chars_software_binary_precision_fixed<::fast_io::chars_format::fixed, rounding>(
+					first, last, value, 0u);
+			}
+		}
+		else if constexpr (shortest_general)
+		{
+			if (to_chars_software_binary_is_integer(value))
+			{
+				constexpr auto s_flags{
+					::fast_io::details::to_chars_floating_flags<::fast_io::chars_format::general, true, rounding>()};
+				constexpr auto f_flags{
+					::fast_io::details::to_chars_floating_precision_flags<::fast_io::chars_format::fixed, rounding>()};
+				::fast_io::manipulators::scalar_manip_t<s_flags, clean_type> s_src{value};
+				::fast_io::manipulators::scalar_manip_precision_t<f_flags, clean_type> f_src{value, 0u};
+				auto const s_len{print_reserve_precise_size(::fast_io::io_reserve_type<char_type, decltype(s_src)>, s_src)};
+				auto const f_len{print_reserve_precise_size(::fast_io::io_reserve_type<char_type, decltype(f_src)>, f_src)};
+				if (f_len <= s_len)
+				{
+					return ::fast_io::details::to_chars_floating_emit(first, last, f_src);
+				}
+			}
+		}
+		constexpr auto flags{
+			::fast_io::details::to_chars_floating_flags<format, shortest_general, rounding>()};
+		::fast_io::manipulators::scalar_manip_t<flags, clean_type> const source{value};
+		return ::fast_io::details::to_chars_floating_emit(first, last, source);
+	}
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  software_binary_value T,
+		  ::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars_software_binary_precision_fixed(
+	char_type *first, char_type *last, T value, ::std::size_t precision) noexcept
+{
+	constexpr auto flags{
+		::fast_io::details::to_chars_floating_precision_flags<format, rounding>()};
+	::fast_io::manipulators::scalar_manip_precision_t<flags, ::std::remove_cv_t<T>> const source{value, precision};
+	return ::fast_io::details::to_chars_floating_emit(first, last, source);
+}
+
+template <::fast_io::chars_format format,
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  software_binary_value T,
+		  ::fast_io::details::character char_type>
+[[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>
+from_chars_software_binary_fixed(char_type const *first, char_type const *last, T &value) noexcept
+{
+	using clean_type = ::std::remove_cv_t<T>;
+	if constexpr (binary_io_native_available<clean_type>)
+	{
+		binary_io_native<clean_type::format> native_val{};
+		auto const res{::fast_io::details::from_chars_floating_fixed<format, rounding>(first, last, native_val)};
+		if (res.ec == ::fast_io::charconv_errc{})
+		{
+			binary_native_publish(value, native_val, ::fast_io::parse_code::ok);
+		}
+		return res;
+	}
+	else
+	{
+		constexpr auto flags{
+			::fast_io::details::from_chars_floating_flags<format, rounding>()};
+		clean_type temporary{};
+		::fast_io::manipulators::scalar_manip_t<flags, clean_type &> manip{temporary};
+		auto parsed{scan_contiguous_define(::fast_io::io_reserve_type<char_type, decltype(manip)>, first, last, manip)};
+		if constexpr (format == ::fast_io::chars_format::general)
+		{
+			if ((parsed.code == ::fast_io::parse_code::partial || parsed.code == ::fast_io::parse_code::invalid) &&
+				::fast_io::details::from_chars_decimal_has_incomplete_exponent_suffix(first, last))
+			{
+				constexpr auto fixed_flags{
+					::fast_io::details::from_chars_floating_flags<::fast_io::chars_format::fixed, rounding>()};
+				::fast_io::manipulators::scalar_manip_t<fixed_flags, clean_type &> fixed_manip{temporary};
+				parsed = scan_contiguous_define(
+					::fast_io::io_reserve_type<char_type, decltype(fixed_manip)>, first, last, fixed_manip);
+			}
+		}
+		else if constexpr (format == ::fast_io::chars_format::hex)
+		{
+			if (parsed.code == ::fast_io::parse_code::invalid && first != last)
+			{
+				char_type const *p_pos{first};
+				for (; p_pos != last; ++p_pos)
+				{
+					if (*p_pos == ::fast_io::char_literal_v<u8'p', char_type> ||
+						*p_pos == ::fast_io::char_literal_v<u8'P', char_type>)
+					{
+						break;
+					}
+				}
+				char_type const *const sig_end{p_pos};
+				if (sig_end != first && static_cast<::std::size_t>(sig_end - first) <= 120u)
+				{
+					char_type synth[124u];
+					auto const sig_len{static_cast<::std::size_t>(sig_end - first)};
+					::fast_io::details::non_overlapped_copy_n(first, sig_len, synth);
+					synth[sig_len] = ::fast_io::char_literal_v<u8'p', char_type>;
+					synth[sig_len + 1u] = ::fast_io::char_literal_v<u8'0', char_type>;
+					auto const synth_res{scan_contiguous_define(
+						::fast_io::io_reserve_type<char_type, decltype(manip)>, synth, synth + sig_len + 2u, manip)};
+					if (synth_res.code == ::fast_io::parse_code::ok &&
+						synth_res.iter == synth + sig_len + 2u)
+					{
+						parsed = {sig_end, ::fast_io::parse_code::ok};
+					}
+					else if (synth_res.code == ::fast_io::parse_code::overflow)
+					{
+						parsed = {sig_end, ::fast_io::parse_code::overflow};
+					}
+				}
+			}
+		}
+		auto const result{::fast_io::details::from_chars_floating_map_result(parsed, first)};
+		if (result.ec == ::fast_io::charconv_errc{})
+		{
+			value = temporary;
+		}
+		return result;
+	}
+}
+
+} // namespace details
+
+template <::fast_io::details::character char_type, details::binary_text_field M>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, M value) noexcept
+{
+	return ::fast_io::details::to_chars_floating_emit(first, last, value);
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	details::software_binary_value T,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, T value) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value);
+		}
+	}
+	else
+	{
+		return ::fast_io::details::to_chars_software_binary_fixed<::fast_io::chars_format::general, rounding, true>(
+			first, last, value);
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	details::software_binary_value T,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, T value, ::fast_io::chars_format format) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value, format);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value, format);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value, format);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value, format);
+		}
+	}
+	else
+	{
+		switch (format)
+		{
+		case ::fast_io::chars_format::general:
+			return ::fast_io::details::to_chars_software_binary_fixed<::fast_io::chars_format::general, rounding>(first, last, value);
+		case ::fast_io::chars_format::scientific:
+			return ::fast_io::details::to_chars_software_binary_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value);
+		case ::fast_io::chars_format::fixed:
+			return ::fast_io::details::to_chars_software_binary_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value);
+		case ::fast_io::chars_format::hex:
+			return ::fast_io::details::to_chars_software_binary_fixed<::fast_io::chars_format::hex, rounding>(first, last, value);
+		default:
+			return {first, ::fast_io::charconv_errc::invalid_argument};
+		}
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	details::software_binary_value T,
+	::fast_io::details::character char_type>
+inline constexpr ::fast_io::basic_to_chars_result<char_type>
+to_chars(char_type *first, char_type *last, T value, ::fast_io::chars_format format, int precision) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
+	{
+		switch (::fast_io::details::current_floating_rounding())
+		{
+		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_plus_infinity>(first, last, value, format, precision);
+		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_minus_infinity>(first, last, value, format, precision);
+		case ::fast_io::manipulators::floating_rounding::toward_zero:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::toward_zero>(first, last, value, format, precision);
+		default:
+			return ::fast_io::to_chars<::fast_io::manipulators::floating_rounding::nearest_to_even>(first, last, value, format, precision);
+		}
+	}
+	else
+	{
+		if (precision < 0)
+		{
+			if (format == ::fast_io::chars_format::hex)
+			{
+				return ::fast_io::to_chars<rounding>(first, last, value, format);
+			}
+			precision = 6;
+		}
+		auto const uprec{static_cast<::std::size_t>(precision)};
+		switch (format)
+		{
+		case ::fast_io::chars_format::general:
+			return ::fast_io::details::to_chars_software_binary_precision_fixed<::fast_io::chars_format::general, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::scientific:
+			return ::fast_io::details::to_chars_software_binary_precision_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::fixed:
+			return ::fast_io::details::to_chars_software_binary_precision_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value, uprec);
+		case ::fast_io::chars_format::hex:
+			return ::fast_io::details::to_chars_software_binary_precision_fixed<::fast_io::chars_format::hex, rounding>(first, last, value, uprec);
+		default:
+			return {first, ::fast_io::charconv_errc::invalid_argument};
+		}
+	}
+}
+
+template <
+	::fast_io::manipulators::floating_rounding rounding =
+		::fast_io::manipulators::floating_rounding::nearest_to_even,
+	details::software_binary_value T,
+	::fast_io::details::character char_type>
+[[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>
+from_chars(char_type const *first, char_type const *last, T &value,
+		   ::fast_io::chars_format format = ::fast_io::chars_format::general) noexcept
+{
+	switch (format)
+	{
+	case ::fast_io::chars_format::general:
+		return ::fast_io::details::from_chars_software_binary_fixed<::fast_io::chars_format::general, rounding>(first, last, value);
+	case ::fast_io::chars_format::scientific:
+		return ::fast_io::details::from_chars_software_binary_fixed<::fast_io::chars_format::scientific, rounding>(first, last, value);
+	case ::fast_io::chars_format::fixed:
+		return ::fast_io::details::from_chars_software_binary_fixed<::fast_io::chars_format::fixed, rounding>(first, last, value);
+	case ::fast_io::chars_format::hex:
+		return ::fast_io::details::from_chars_software_binary_fixed<::fast_io::chars_format::hex, rounding>(first, last, value);
+	default:
+		return {first, ::fast_io::charconv_errc::invalid_argument};
+	}
+}
+
 } // namespace fast_io

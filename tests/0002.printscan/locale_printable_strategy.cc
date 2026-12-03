@@ -127,14 +127,14 @@ inline void write_all_overflow_define(
 	sink.storage->append(first, last);
 }
 
-inline void scatter_write_all_overflow_define(
-	capture_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	capture_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	++*sink.scatter_calls;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		sink.storage->append(scatters[index].base, scatters[index].len);
+		sink.storage->append(static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 
@@ -171,7 +171,7 @@ inline void print_define(
 	++value.counts->directs;
 	static constexpr char character{'K'};
 	write_all_overflow_define(sink, __builtin_addressof(character),
-						  __builtin_addressof(character) + 1u);
+							  __builtin_addressof(character) + 1u);
 }
 
 inline ::std::size_t print_define_internal_shift(
@@ -431,7 +431,8 @@ struct locale_status_source
 {
 	locale_status_counts *counts;
 
-	locale_status_source(locale_status_counts *value) noexcept : counts(value) {}
+	locale_status_source(locale_status_counts *value) noexcept : counts(value)
+	{}
 	locale_status_source(locale_status_source const &) = delete;
 	locale_status_source &operator=(locale_status_source const &) = delete;
 	locale_status_source(locale_status_source &&) = default;
@@ -491,8 +492,7 @@ struct concat_direct_text
 	protocol_counts *counts;
 };
 
-using string_output_ref = decltype(
-	::fast_io::io_strlike_ref(::fast_io::io_alias, ::std::declval<::std::string &>()));
+using string_output_ref = decltype(::fast_io::io_strlike_ref(::fast_io::io_alias, ::std::declval<::std::string &>()));
 
 // Concat is also an output-specific direct protocol: its customization is valid for the actual string reference and
 // deliberately absent for both the dummy sink and unrelated output objects.
@@ -689,7 +689,7 @@ static_assert(::fast_io::lc_dynamic_reserve_printable<char, ordinary_stable_pack
 using const_parameter_type = ::fast_io::parameter<locale_const_text>;
 static_assert(::fast_io::lc_dynamic_reserve_printable<char, const_parameter_type const &>);
 static_assert(::fast_io::details::lc_direct_printable_to<
-	char, capture_sink, const_parameter_type const &>);
+			  char, capture_sink, const_parameter_type const &>);
 static_assert(::fast_io::lc_printable_internal_shift<char, const_parameter_type const &>);
 static_assert(::fast_io::dynamic_reserve_printable<char, ordinary_move_only_text &>);
 using locale_boolalpha_type = decltype(::fast_io::mnp::boolalpha(true));
@@ -699,7 +699,7 @@ static_assert(::fast_io::lc_borrowed_scatter_source<char, locale_am_pm_type>);
 static_assert(!::fast_io::lc_printable<char, actual_direct_text>);
 static_assert(::fast_io::details::lc_direct_printable_to<char, capture_sink, actual_direct_text>);
 static_assert(::fast_io::details::lc_direct_printable_to<
-	char, identity_observer, identity_direct_text>);
+			  char, identity_observer, identity_direct_text>);
 static_assert(::fast_io::lc_printable<char, dummy_only_text>);
 static_assert(!::fast_io::details::lc_direct_printable_to<char, capture_sink, dummy_only_text>);
 static_assert(!::fast_io::lc_printable<char, concat_direct_text>);
@@ -711,13 +711,13 @@ static_assert(::fast_io::buffer_strlike<char, cursor_only_string>);
 static_assert(!has_char_range_construction<cursor_only_string>);
 static_assert(::fast_io::strlike<char, construct_with_misleading_ref>);
 static_assert(!::fast_io::details::decay::lc_concat_custom_destination_ok<
-	false, char, construct_with_misleading_ref, staging_locale_only_text>);
+			  false, char, construct_with_misleading_ref, staging_locale_only_text>);
 static_assert(!::fast_io::details::decay::lc_concat_custom_destination_ok<
-	false, char, construct_with_misleading_ref, ordinary_reserve_text>);
+			  false, char, construct_with_misleading_ref, ordinary_reserve_text>);
 static_assert(::fast_io::details::decay::lc_status_print_output_run_okay<
-	false, char, locale_concat_buffer_ref, staging_locale_only_text>);
+			  false, char, locale_concat_buffer_ref, staging_locale_only_text>);
 static_assert(::fast_io::operations::decay::defines::has_complete_output_stream_mutex_protocol<
-	locked_capture_sink>);
+			  locked_capture_sink>);
 
 [[noreturn]] inline void fail() noexcept
 {
@@ -756,9 +756,9 @@ int main()
 	auto const copied_yes{print_scatter_define(
 		__builtin_addressof(copied_locale.all), ::fast_io::mnp::boolalpha(true))};
 	require(copied_yes.base == copied_locale.data_storage.chars.data() +
-							 copied_locale.all.messages.yesstr.rva);
+								   copied_locale.all.messages.yesstr.rva);
 	require(copied_yes.base != locale.data_storage.chars.data() +
-						 locale.all.messages.yesstr.rva);
+								   locale.all.messages.yesstr.rva);
 
 	::fast_io::lc_object copy_assigned_locale;
 	copy_assigned_locale = locale;
@@ -773,7 +773,7 @@ int main()
 	auto const moved_yes{print_scatter_define(
 		__builtin_addressof(moved_locale.all), ::fast_io::mnp::boolalpha(true))};
 	require(moved_yes.base == moved_locale.data_storage.chars.data() +
-						   moved_locale.all.messages.yesstr.rva);
+								  moved_locale.all.messages.yesstr.rva);
 
 	::fast_io::lc_object move_assign_source{locale};
 	::fast_io::lc_object move_assigned_locale;
@@ -799,15 +799,15 @@ int main()
 	// and internal-placement protocols. A mutable-only bridge here would make the concept probe and executed call
 	// disagree and could mutate a formatter that the enclosing strategy deliberately exposed as const.
 	const_protocol_counts const_counts{};
-	const const_parameter_type const_parameter{locale_const_text{__builtin_addressof(const_counts)}};
+	const_parameter_type const const_parameter{locale_const_text{__builtin_addressof(const_counts)}};
 	char const_buffer[1u]{};
 	require(print_reserve_size(__builtin_addressof(locale.all), const_parameter) == 1u);
 	require(print_reserve_define(
-			__builtin_addressof(locale.all), const_buffer, const_parameter) ==
-		const_buffer + 1u);
+				__builtin_addressof(locale.all), const_buffer, const_parameter) ==
+			const_buffer + 1u);
 	require(const_buffer[0u] == 'K');
 	require(print_define_internal_shift(
-			__builtin_addressof(locale.all), const_parameter) == 1u);
+				__builtin_addressof(locale.all), const_parameter) == 1u);
 	print_define(__builtin_addressof(locale.all), sink, const_parameter);
 	require(output == "K");
 	require(const_counts.sizes == 1u && const_counts.defines == 1u &&
@@ -821,8 +821,7 @@ int main()
 	::std::size_t ordinary_sizes{};
 	::std::size_t ordinary_defines{};
 	ordinary_move_only_text ordinary_lvalue{
-		{'L', 'V', 'L'}, __builtin_addressof(observed_ordinary),
-		__builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)};
+		{'L', 'V', 'L'}, __builtin_addressof(observed_ordinary), __builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)};
 	::fast_io::print(::fast_io::imbue(locale, sink), ordinary_lvalue);
 	require(output == "LVL");
 	require(observed_ordinary == __builtin_addressof(ordinary_lvalue));
@@ -834,8 +833,7 @@ int main()
 	::fast_io::print(
 		::fast_io::imbue(locale, sink),
 		ordinary_move_only_text{
-			{'R', 'V', 'L'}, __builtin_addressof(observed_ordinary),
-			__builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)});
+			{'R', 'V', 'L'}, __builtin_addressof(observed_ordinary), __builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)});
 	require(output == "RVL");
 	require(observed_ordinary != nullptr);
 	output.clear();
@@ -846,10 +844,9 @@ int main()
 	ordinary_sizes = ordinary_defines = 0u;
 	auto normalized_move_only{::fast_io::io_print_forward<char>(
 		::fast_io::io_print_alias(ordinary_move_only_text{
-			{'D', 'E', 'C'}, __builtin_addressof(observed_ordinary),
-			__builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)}))};
+			{'D', 'E', 'C'}, __builtin_addressof(observed_ordinary), __builtin_addressof(ordinary_sizes), __builtin_addressof(ordinary_defines)}))};
 	require(::fast_io::basic_lc_concat_decay<::std::string>(
-			__builtin_addressof(locale.all), ::std::move(normalized_move_only)) == "DEC");
+				__builtin_addressof(locale.all), ::std::move(normalized_move_only)) == "DEC");
 	require(observed_ordinary != nullptr);
 
 	// A nested pack stores aliases before character-aware status forwarding. Forwarding its move-only locale proxy in
@@ -952,8 +949,8 @@ int main()
 	require(print_reserve_size(__builtin_addressof(locale.all), ordered_pack) == 2u);
 	require(ordered_sizes == 2u);
 	require(print_reserve_define(
-			__builtin_addressof(locale.all), ordered_output, ordered_pack) ==
-		ordered_output + 2u);
+				__builtin_addressof(locale.all), ordered_output, ordered_pack) ==
+			ordered_output + 2u);
 	require(ordered_defines == 2u);
 	require(::std::string_view(ordered_output, 2u) == "AB");
 
@@ -965,10 +962,10 @@ int main()
 			ordinary_stable_scatter{"S", 1u}, ordinary_stable_scatter{"T", 1u}}};
 	char ordinary_stable_output[2u]{};
 	require(print_reserve_size(
-			__builtin_addressof(locale.all), ordinary_stable_pack) == 2u);
+				__builtin_addressof(locale.all), ordinary_stable_pack) == 2u);
 	require(print_reserve_define(
-			__builtin_addressof(locale.all), ordinary_stable_output,
-			ordinary_stable_pack) == ordinary_stable_output + 2u);
+				__builtin_addressof(locale.all), ordinary_stable_output,
+				ordinary_stable_pack) == ordinary_stable_output + 2u);
 	require(::std::string_view(ordinary_stable_output, 2u) == "ST");
 
 	// Both rotating buffers outlive the operation, but observation is deliberately non-repeatable. The negative marker
@@ -980,7 +977,7 @@ int main()
 	require(rotating_first.base != rotating_second.base);
 
 	::fast_io::print(::fast_io::imbue(locale, sink), dynamic, scatter,
-		actual_direct_text{__builtin_addressof(counts)}, dummy, ordinary_reserve_text{});
+					 actual_direct_text{__builtin_addressof(counts)}, dummy, ordinary_reserve_text{});
 	require(output == "DYNSCTDIRORDRSV");
 
 	output.clear();

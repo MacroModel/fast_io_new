@@ -20,13 +20,13 @@ inline constexpr capture_sink output_stream_ref_define(capture_sink sink) noexce
 	return sink;
 }
 
-inline void scatter_write_all_overflow_define(
-	capture_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	capture_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count)
 {
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		sink.output->append(scatters[index].base, scatters[index].len);
+		sink.output->append(static_cast<char const *>(scatters[index].base), scatters[index].len);
 	}
 }
 

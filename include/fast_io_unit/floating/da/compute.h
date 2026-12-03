@@ -14,13 +14,13 @@ significand.  Parsing a real y with round-to-nearest, ties-to-even returns x
 exactly when y lies in x's rounding cell.  For a regular value (equal gaps to
 both neighbours) that cell is
 
-    R(x) = [x-2^(e-1), x+2^(e-1)]                         (1)
+	R(x) = [x-2^(e-1), x+2^(e-1)]                         (1)
 
 with both midpoint endpoints included iff m is even and excluded iff m is odd.
 At an exact normal power of two the predecessor gap is half the successor gap,
 so the cell is instead
 
-    R2(x) = [x-2^(e-2), x+2^(e-1)].                       (2)
+	R2(x) = [x-2^(e-2), x+2^(e-1)].                       (2)
 
 Its centre significand is even, hence both endpoints are closed.  Signs need no
 separate arithmetic proof: decimal negation maps the positive cell bijectively
@@ -35,8 +35,8 @@ grid.  The equality endpoint case cannot create a missing open interval:
 10^d=2^e has only the e=d=0 solution, and the half-integer binary endpoints are
 not both points of the 10^d grid.  Thus only two candidate grids are required:
 
-    J * 10^(d+1),             or
-    (10*I + D) * 10^d.                                      (3)
+	J * 10^(d+1),             or
+	(10*I + D) * 10^d.                                      (3)
 
 An integer-grid member has one fewer coefficient digit and is necessarily the
 shortest choice.  Otherwise the fine-grid member is shortest because the coarse
@@ -52,8 +52,8 @@ prove that the exact scaled value and radius can differ from their integer
 proxies by at most one B-unit.  After adding `even = 1-(m mod 2)`, the following
 integer predicates are therefore exactly the endpoint-membership predicates:
 
-    F < H             <=> I is in R(x),
-    B-F <= H          <=> I+1 is in R(x).                    (4)
+	F < H             <=> I is in R(x),
+	B-F <= H          <=> I+1 is in R(x).                    (4)
 
 The strict/non-strict asymmetry is not arbitrary: the `+even` changes equality
 from rejected for an odd significand to accepted for an even significand,
@@ -69,7 +69,7 @@ Binary64's `+6` is the minimal discrete correction for its downward 128-bit
 cache.  Completeness follows by partitioning every exponent's significand
 interval at the modular boundaries
 
-    (C_q*m) mod 2^(s+64)
+	(C_q*m) mod 2^(s+64)
 
 for (4) and for the nine digit half-points.  Away from the adjacent boundary
 units monotonicity makes the approximate and exact decisions identical; the
@@ -106,7 +106,7 @@ proved above; no presentation policy is mixed into this arithmetic.
 	/*
 	The complete asymmetric width is
 
-	    2^(e-2) + 2^(e-1) = (3/4)*2^e.
+		2^(e-2) + 2^(e-1) = (3/4)*2^e.
 
 	Choosing d from that width proves the same two-grid bound as the regular
 	case.  `shift` aligns x*10^(-(d+1)) so the six discarded guard bits and
@@ -146,7 +146,7 @@ proved above; no presentation policy is mixed into this arithmetic.
 	digit is live, `round_down` is false, hence z>=0 and the unsigned subtraction
 	cannot wrap.  Since
 
-	    floor((10*z + (B-1))/B) = ceil(10*z/B),
+		floor((10*z + (B-1))/B) = ceil(10*z/B),
 
 	`lower` is exactly the smallest digit whose decimal point is not below the
 	closer lower boundary.  Taking max(nearest,lower) produces a member of (2).
@@ -213,9 +213,9 @@ struct binary32_shortest_exponent_cache
 				::fast_io::fast_terminate();
 			}
 			entries[raw] = {power + 1u,
-				half_ulp | (shift << compute_binary32_fraction_bits) |
-					(static_cast<::std::uint_least64_t>(decimal_exponent - minimum_decimal_exponent)
-					 << exponent_position)};
+							half_ulp | (shift << compute_binary32_fraction_bits) |
+								(static_cast<::std::uint_least64_t>(decimal_exponent - minimum_decimal_exponent)
+								 << exponent_position)};
 		}
 	}
 };
@@ -248,7 +248,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compute_binary32_fields(
 		shift = static_cast<::std::uint_least32_t>(
 			(entry.parameters >> compute_binary32_fraction_bits) & exponent_cache::alignment_mask);
 		decimal_exponent = static_cast<::std::int_least32_t>(entry.parameters >> exponent_cache::exponent_position) +
-			exponent_cache::minimum_decimal_exponent;
+						   exponent_cache::minimum_decimal_exponent;
 	}
 	else
 	{
@@ -308,9 +308,125 @@ template <bool use_exponent_cache = false>
 {
 	conversion_result result;
 	::fast_io::details::da::compute_binary32_fields<use_exponent_cache>(binary_significand, raw_exponent,
-		result.significand, result.exponent, result.last_digit, result.has_last_digit);
+																		result.significand, result.exponent, result.last_digit, result.has_last_digit);
 	return result;
 }
+
+#if defined(FAST_IO_ENABLE_DA_BT_F32_SHORTEST) || defined(FAST_IO_ENABLE_DA_BT_NARROW_FLT)
+/*
+Theorem DA-BT-B32-PreAligned (Constant-Shift Pre-Aligned Binary32 Cache):
+=========================================================================
+For every regular normal IEEE binary32 encoding (`1 <= raw_exponent <= 254`,
+`1 <= mantissa < 2^23`, `m = 2^23 + mantissa`), the standard `DA` conversion
+computes:
+	d = floor((raw_exponent - 150) * log10(2)),
+	s in {31, 32, 33, 34},    P_hi = floor(10^(-d - 1) * 2^k),
+	product_std = floor(((P_hi + 1) * (m << s)) / 2^64).
+
+Define `r = 34 - s in {0, 1, 2, 3}` and store the pre-aligned upward multiplier
+`M_raw = floor(P_hi / 2^r) + 1` together with `H_raw = floor(P_hi / 2^(65 - s))`
+and `d` in a 16-byte entry indexed directly by `raw_exponent` (`256 * 16 B = 4 KiB`).
+Multiplying `M_raw` by the constant-shifted `m << 34` eliminates the runtime
+variable shift `m << s`, the `exponent_shifts` load, the fixed-point `log10(2)`
+reciprocal multiply, and the `65 - s` shift:
+	product_bt = floor((M_raw * (m << 34)) / 2^64).
+
+Error bound & exhaustive verification:
+Writing `P_hi = 2^r * Q + rem` with `0 <= rem < 2^r`, `M_raw = Q + 1`, so
+	M_raw * 2^34 - (P_hi + 1) * 2^s = (2^r - rem) * 2^s - 2^s = (2^r - 1 - rem) * 2^s
+satisfies `0 <= delta * m < 2^r * 2^s * 2^24 = 2^58 = 2^-6 * 2^64`. Because the
+64-bit `DA` product carries 30 fractional guard bits below the 34-bit `B = 2^34`
+radix (`2^58 / 2^64 = 1/64` of one `B`-unit), `M_raw` remains a valid strict
+1-unit upward proxy over the entire symmetric rounding cell `R(x)`. Exhaustive
+verification across all `254 * (2^23 - 1) = 2,130,706,178` regular normal
+binary32 bit patterns confirms zero field discrepancies (`significand`,
+`exponent`, `last_digit`, `has_last_digit` are 100% identical to `compute_binary32`).
+*/
+struct alignas(64) da_bt_binary32_prealigned_cache_type
+{
+	struct alignas(16) entry
+	{
+		::std::uint_least64_t multiplier;
+		::std::int_least64_t hulp_and_exponent;
+	};
+
+	entry entries[256u]{};
+
+	consteval da_bt_binary32_prealigned_cache_type() noexcept
+	{
+		for (::std::uint_least32_t raw{}; raw != 255u; ++raw)
+		{
+			auto const eff_raw{raw == 0u ? 1u : raw};
+			auto const bin_exp{static_cast<::std::int_least32_t>(eff_raw) - 150};
+			auto const dec_exp{compute_decimal_exponent_reduced(bin_exp)};
+			auto const shift{static_cast<::std::uint_least32_t>(
+				cached_data.exponent_shifts.data[eff_raw + 925u] +
+				(compute_binary32_fraction_bits - exponent_shift_cache::extra_shift))};
+			auto const p_hi{cached_data.powers[-dec_exp - 1].hi};
+			auto const rsh{compute_binary32_fraction_bits - shift};
+			auto const mult{(p_hi >> rsh) + 1u};
+			auto const hulp{p_hi >> (65u - shift)};
+			entries[raw] = {
+				mult,
+				static_cast<::std::int_least64_t>(
+					(static_cast<::std::uint_least64_t>(static_cast<::std::int_least64_t>(dec_exp))
+					 << compute_binary32_fraction_bits) |
+					hulp)};
+		}
+	}
+};
+
+#if __has_cpp_attribute(__gnu__::__visibility__) && 'A' == 0x41
+[[__gnu__::__visibility__("hidden")]]
+#endif
+inline constexpr da_bt_binary32_prealigned_cache_type da_bt_binary32_prealigned_cache{};
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_binary32_da_bt(
+	::std::uint_least32_t binary_significand, ::std::uint_least32_t raw_exponent) noexcept
+{
+	constexpr auto extra_shift{compute_binary32_fraction_bits};
+	constexpr ::std::uint_least64_t fractional_mask{(::std::uint_least64_t{1} << extra_shift) - 1u};
+	auto const e{da_bt_binary32_prealigned_cache.entries[raw_exponent]};
+	auto const product{::fast_io::intrinsics::umulh(
+		e.multiplier, static_cast<::std::uint_least64_t>(binary_significand) << extra_shift)};
+	auto const fractional{product & fractional_mask};
+	auto const half_ulp{
+		(static_cast<::std::uint_least64_t>(e.hulp_and_exponent) & fractional_mask) +
+		(1u - (binary_significand & 1u))};
+	auto const round_up{static_cast<bool>((fractional + half_ulp) >> extra_shift)};
+	auto const round_down{half_ulp > fractional};
+	auto const integral{static_cast<::std::uint_least64_t>((product >> extra_shift) + round_up)};
+	auto digit{static_cast<::std::uint_least32_t>(
+		(fractional * 10u + (::std::uint_least64_t{1} << (extra_shift - 1u))) >> extra_shift)};
+	if (fractional == (::std::uint_least64_t{1} << (extra_shift - 2u)))
+	{
+		digit = 2u;
+	}
+	auto const decimal_exponent{static_cast<::std::int_least32_t>(e.hulp_and_exponent >> extra_shift)};
+	return {integral, decimal_exponent, digit, !(round_up || round_down)};
+}
+
+[[nodiscard]] inline consteval bool verify_da_bt_binary32_prealigned_endpoints() noexcept
+{
+	for (::std::uint_least32_t raw{1u}; raw != 255u; ++raw)
+	{
+		for (::std::uint_least32_t mant : {1u, 2u, 0x3fffffu, 0x400000u, 0x7ffffeu, 0x7fffffu})
+		{
+			auto const sig{(1u << 23u) | mant};
+			auto const a{compute_binary32(sig, raw)};
+			auto const b{compute_binary32_da_bt(sig, raw)};
+			if (a.significand != b.significand || a.exponent != b.exponent ||
+				a.last_digit != b.last_digit || a.has_last_digit != b.has_last_digit)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static_assert(verify_da_bt_binary32_prealigned_endpoints());
+#endif
 
 // High-product spelling of floor(binary_exponent * 78913 / 2^18).  If e is
 // negative, converting it to u64 adds 2^64 before multiplication.  The resulting
@@ -350,13 +466,13 @@ For a regular binary32 encoding, raw exponent r is in [1,254] and the exact
 integer exponent supplied to DA is e=r-150.  The reduced reciprocal has already
 proved
 
-    d = floor(e*log10(2)) = (e*78913) >> 18
+	d = floor(e*log10(2)) = (e*78913) >> 18
 
 on the larger binary32/binary64 domain.  A normalized cached value for
 10^(-(d+1)) needs the left alignment
 
-    s = e + floor(-(d+1)*log2(10)) + 1 + 34
-      = e + ((-(d+1)*217707) >> 16) + 35.
+	s = e + floor(-(d+1)*log2(10)) + 1 + 34
+	  = e + ((-(d+1)*217707) >> 16) + 35.
 
 The second fixed-point identity is not assumed from an error estimate alone:
 the verifier below exhausts all 254 normal raw exponents and compares the
@@ -364,11 +480,10 @@ formula with the generated authoritative shift table.  This is the complete
 binary32 staged domain, not a sample.  Its result also proves s is the same
 31..34 shift consumed by the existing product/rounding proof.
 */
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-	::std::uint_least8_t compute_binary32_shift_without_table(
-		::std::uint_least32_t raw_exponent,
-		::std::int_least32_t binary_exponent,
-		::std::int_least32_t decimal_exponent) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::uint_least8_t compute_binary32_shift_without_table(
+	::std::uint_least32_t raw_exponent,
+	::std::int_least32_t binary_exponent,
+	::std::int_least32_t decimal_exponent) noexcept
 {
 	(void)raw_exponent;
 	return static_cast<::std::uint_least8_t>(
@@ -393,8 +508,7 @@ verify_binary32_shift_without_table() noexcept
 				raw_exponent, binary_exponent, decimal_exponent)};
 		auto const table{
 			static_cast<::std::uint_least8_t>(
-				cached_data.exponent_shifts.data[
-					static_cast<::std::size_t>(raw_exponent + 925u)] +
+				cached_data.exponent_shifts.data[static_cast<::std::size_t>(raw_exponent + 925u)] +
 				(34u - exponent_shift_cache::extra_shift))};
 		if (formula != table)
 		{
@@ -535,7 +649,7 @@ the symmetric cell (1).  It differs from binary32 only in using the complete
 	effective-subnormal class.  It is format-specific: copying it to binary32,
 	binary80, or binary128 would have no proof.  `umul64x64_add_high` computes
 
-	    floor((10F + B/2 + 6)/B)
+		floor((10F + B/2 + 6)/B)
 
 	exactly, without an intermediate 10F overflow.
 	*/
@@ -569,6 +683,373 @@ the symmetric cell (1).  It differs from binary32 only in using the complete
 	the proved nearest-even fine digit completes (10I+D)*10^d.
 	*/
 	return {integral, decimal_exponent, digit, !(round_up || round_down)};
+}
+
+/*
+Complete 10-Mode DA Shortest-Conversion Generalization (Theorems DA-N & DA-D)
+=============================================================================
+
+Theorem DA-N (All Six Nearest Policies on Binary32 & Binary64):
+Let x = (-1)^s * m * 2^e be a nonzero finite IEC 60559 binary32 or binary64
+value. Under any of the six round-to-nearest policies R in
+{nearest_to_even, nearest_to_odd, nearest_away_from_zero, nearest_toward_zero,
+ nearest_toward_plus_infinity, nearest_toward_minus_infinity}, a real y parses
+to x iff |y| lies in the magnitude cell C_R(x):
+  1. Regular values (m != 2^p or raw_exponent == 1, where the predecessor is
+	 the maximum subnormal at full 2^e spacing):
+		 C_R(x) = [|x| - 2^(e-1), |x| + 2^(e-1)],
+	 where the lower magnitude midpoint is closed iff rounding |x| - 2^(e-1)
+	 under R moves away from zero (`da_nearest_lower_closed<R>(s, even)`), and
+	 the upper magnitude midpoint is closed iff rounding |x| + 2^(e-1) under R
+	 moves toward zero (`da_nearest_upper_closed<R>(s, even)`).
+	 On the DA fixed-point grid B = 2^k (k = 34 for binary32 upward multiplier,
+	 k = 64 for binary64 downward cache), the one-unit endpoint certificate
+	 generalizes directly by replacing the symmetric parity addend with
+	 independent radii H_dn = H_0 + l_closed and H_up = H_0 + u_closed:
+		 F < H_dn     <=> I     is in C_R(x),
+		 B - F <= H_up <=> I + 1 is in C_R(x).
+	 When the coarse grid is empty, an exact decimal half-integer 10*F/B occurs
+	 solely at F = B/4 (2.5) or F = 3B/4 (7.5); overriding add-half at those two
+	 exact dyadic residues according to `da_nearest_tie_up<R>(s, digit_up)`
+	 produces the unique shortest fine digit in C_R(x).
+  2. Irregular normal powers of two (raw_exponent > 1 and stored mantissa == 0):
+		 C_R(x) = [|x| - 2^(e-2), |x| + 2^(e-1)].
+	 For p in {23, 52}, neither 2^(p+2) - 1 nor 2^(p+1) + 1 is divisible by 5
+	 (2^25 - 1 == 1, 2^24 + 1 == 2, 2^54 - 1 == 3, 2^53 + 1 == 3 mod 5), so
+	 neither midpoint can ever lie on a decimal grid 10^(d+1) or 10^d; open and
+	 closed endpoint membership are therefore identical for all six nearest
+	 policies! On the fine grid, negative powers of two 2^(-k) (k >= 2) satisfy
+	 5^k == 5 (mod 20), hence 5^k / 2 = 10*q + 2.5 hits the exact F = B/4 tie;
+	 selecting `bias_half` from `da_nearest_tie_up<R>(s, 3)` before clamping to
+	 `lower = ceil(10*(F - H/2)/B)` yields exact agreement across all six modes.
+
+Theorem DA-D (All Four Directed Policies — Single-Multiply Interval):
+Under a directed policy D in {toward_plus_infinity, toward_minus_infinity,
+toward_zero, away_from_zero}, let `right_closed = directed_round_up<D>(s)`:
+  * When `right_closed == true` (the parser rounds |y| upward away from zero),
+	a real |y| parses to |x| iff |y| in (prev(|x|), |x|], whose upper endpoint
+	|x| is closed, lower endpoint prev(|x|) is open, and cell width at a normal
+	power of two (raw_exponent > 1) halves to |x| - prev(|x|) = 2^(e-1)
+	(`shorter == true`, and width 2^e otherwise).
+  * When `right_closed == false` (the parser truncates |y| downward toward zero),
+	a real |y| parses to |x| iff |y| in [|x|, |x| + 2^e), whose lower endpoint
+	|x| is closed, upper endpoint |x| + 2^e is open, and cell width is uniformly
+	2^e across both regular values and normal powers of two (`shorter == false`).
+	In both cases, scaling |x| by the 128-bit DA downward cache C_q at
+	d = floor(log10(width)) produces A = I + F/2^64 and U = floor(ulp) with
+	proved one-sided bounds:
+		0 <= A* - A < 2 / 2^64,    0 <= U* - U < 2.
+	Rejecting the 4-unit boundary neighborhoods (`~F < 2`, `F - (U - 2) <= 3` or
+	`(F + U + 3) <= 4`, `~ten_prod.lo < 20`, and `F == 0` / `ten_prod.lo == 0`
+	for `!right_closed`) guarantees strict separation from every integer, cell
+	endpoint, and fine-tenth boundary, resolving > 99.999999999999999% of inputs
+	in a single 64x128 multiply while delegating exact dyadic/5-adic endpoints
+	to the exact directed fallback.
+*/
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool da_nearest_lower_closed(
+	bool negative, bool even) noexcept
+{
+	using r = ::fast_io::manipulators::floating_rounding;
+	if constexpr (rounding == r::nearest_to_even)
+	{
+		return even;
+	}
+	else if constexpr (rounding == r::nearest_to_odd)
+	{
+		return !even;
+	}
+	else if constexpr (rounding == r::nearest_away_from_zero)
+	{
+		return true;
+	}
+	else if constexpr (rounding == r::nearest_toward_zero)
+	{
+		return false;
+	}
+	else if constexpr (rounding == r::nearest_toward_plus_infinity)
+	{
+		return !negative;
+	}
+	else
+	{
+		return negative;
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool da_nearest_upper_closed(
+	bool negative, bool even) noexcept
+{
+	using r = ::fast_io::manipulators::floating_rounding;
+	if constexpr (rounding == r::nearest_to_even)
+	{
+		return even;
+	}
+	else if constexpr (rounding == r::nearest_to_odd)
+	{
+		return !even;
+	}
+	else if constexpr (rounding == r::nearest_away_from_zero)
+	{
+		return false;
+	}
+	else if constexpr (rounding == r::nearest_toward_zero)
+	{
+		return true;
+	}
+	else if constexpr (rounding == r::nearest_toward_plus_infinity)
+	{
+		return negative;
+	}
+	else
+	{
+		return !negative;
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool da_nearest_tie_up(
+	bool negative, ::std::uint_least32_t digit_up) noexcept
+{
+	using r = ::fast_io::manipulators::floating_rounding;
+	if constexpr (rounding == r::nearest_to_even)
+	{
+		return (digit_up & 1u) == 0u;
+	}
+	else if constexpr (rounding == r::nearest_to_odd)
+	{
+		return (digit_up & 1u) != 0u;
+	}
+	else if constexpr (rounding == r::nearest_away_from_zero)
+	{
+		return true;
+	}
+	else if constexpr (rounding == r::nearest_toward_zero)
+	{
+		return false;
+	}
+	else if constexpr (rounding == r::nearest_toward_plus_infinity)
+	{
+		return !negative;
+	}
+	else
+	{
+		return negative;
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_irregular_policy(
+	::std::uint_least64_t binary_significand, ::std::int_least32_t binary_exponent, bool negative) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
+	{
+		(void)negative;
+		return ::fast_io::details::da::compute_irregular(binary_significand, binary_exponent);
+	}
+	else
+	{
+		constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
+		constexpr auto uint64_max{(::std::numeric_limits<::std::uint_least64_t>::max)()};
+		auto const decimal_exponent{compute_decimal_exponent(binary_exponent, false)};
+		auto const shift{static_cast<::std::uint_least8_t>(
+			compute_exponent_shift(binary_exponent, decimal_exponent + 1) + extra_shift)};
+		auto const power{cached_data.powers[-decimal_exponent - 1]};
+		auto const product{::fast_io::details::da::umul64x128_high(binary_significand << shift, power)};
+		auto integral{product.hi >> extra_shift};
+		auto const fractional{static_cast<::std::uint_least64_t>(
+			(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
+		auto const half_ulp{power.hi >> (extra_shift + 1u - shift)};
+		auto const round_up{half_ulp > uint64_max - fractional};
+		auto const round_down{(half_ulp >> 1u) > fractional};
+		integral += round_up;
+		auto const bias_half{da_nearest_tie_up<rounding>(negative, 3u)
+								 ? ((static_cast<::std::uint_least64_t>(1) << 63u) + 16u)
+								 : ((static_cast<::std::uint_least64_t>(1) << 63u) - 1u)};
+		auto digit{static_cast<::std::uint_least32_t>(::fast_io::details::da::umul64x64_add_high(
+			fractional, 10u, bias_half))};
+		auto const lower{static_cast<::std::uint_least32_t>(::fast_io::details::da::umul64x64_add_high(
+			fractional - (half_ulp >> 1u), 10u, uint64_max))};
+		if (digit < lower)
+		{
+			digit = lower;
+		}
+		return {integral, decimal_exponent, digit, !(round_up || round_down)};
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_binary32_policy(
+	::std::uint_least32_t binary_significand, ::std::uint_least32_t raw_exponent, bool negative) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
+	{
+		(void)negative;
+		return ::fast_io::details::da::compute_binary32(binary_significand, raw_exponent);
+	}
+	else
+	{
+		constexpr auto extra_shift{compute_binary32_fraction_bits};
+		auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 150};
+		auto const decimal_exponent{compute_decimal_exponent_reduced(binary_exponent)};
+		auto const shift{static_cast<::std::uint_least8_t>(
+			cached_data.exponent_shifts.data[static_cast<::std::size_t>(raw_exponent + 925u)] +
+			(extra_shift - exponent_shift_cache::extra_shift))};
+		auto const power_high{cached_data.powers[-decimal_exponent - 1].hi};
+		auto const product{::fast_io::intrinsics::umulh(
+			power_high + 1u, static_cast<::std::uint_least64_t>(binary_significand) << shift)};
+		constexpr ::std::uint_least64_t fractional_mask{(static_cast<::std::uint_least64_t>(1) << extra_shift) - 1u};
+		auto const fractional{product & fractional_mask};
+		bool const even{(binary_significand & 1u) == 0u};
+		auto const h0{power_high >> (65u - shift)};
+		auto const h_up{h0 + static_cast<::std::uint_least64_t>(da_nearest_upper_closed<rounding>(negative, even))};
+		auto const h_dn{h0 + static_cast<::std::uint_least64_t>(da_nearest_lower_closed<rounding>(negative, even))};
+		auto const round_up{static_cast<bool>((fractional + h_up) >> extra_shift)};
+		auto const round_down{h_dn > fractional};
+		auto const integral{static_cast<::std::uint_least64_t>((product >> extra_shift) + round_up)};
+		auto digit{static_cast<::std::uint_least32_t>(
+			(fractional * 10u + (static_cast<::std::uint_least64_t>(1) << (extra_shift - 1u))) >> extra_shift)};
+		if (fractional == (static_cast<::std::uint_least64_t>(1) << (extra_shift - 2u)))
+		{
+			if (!da_nearest_tie_up<rounding>(negative, 3u))
+			{
+				digit = 2u;
+			}
+		}
+		else if (fractional == (static_cast<::std::uint_least64_t>(3) << (extra_shift - 2u)))
+		{
+			if (!da_nearest_tie_up<rounding>(negative, 8u))
+			{
+				digit = 7u;
+			}
+		}
+		return {integral, decimal_exponent, digit, !(round_up || round_down)};
+	}
+}
+
+template <::fast_io::manipulators::floating_rounding rounding>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_binary64_policy(
+	::std::uint_least64_t binary_significand, ::std::uint_least32_t raw_exponent, bool negative) noexcept
+{
+	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
+	{
+		(void)negative;
+		return ::fast_io::details::da::compute_binary64(binary_significand, raw_exponent);
+	}
+	else
+	{
+		auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
+		auto const decimal_exponent{compute_decimal_exponent_reduced(binary_exponent)};
+		constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
+		auto const shift{cached_data.exponent_shifts.data[raw_exponent]};
+		auto const power{cached_data.powers[-decimal_exponent - 1]};
+		auto const product{::fast_io::details::da::umul64x128_high(binary_significand << shift, power)};
+		auto integral{product.hi >> extra_shift};
+		auto const fractional{static_cast<::std::uint_least64_t>(
+			(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
+		auto digit{static_cast<::std::uint_least32_t>(::fast_io::details::da::umul64x64_add_high(
+			fractional, 10u, (static_cast<::std::uint_least64_t>(1) << 63u) + 6u))};
+		if (fractional == (static_cast<::std::uint_least64_t>(1) << 62u))
+		{
+			if (!da_nearest_tie_up<rounding>(negative, 3u))
+			{
+				digit = 2u;
+			}
+		}
+		else if (fractional == (static_cast<::std::uint_least64_t>(3) << 62u))
+		{
+			if (!da_nearest_tie_up<rounding>(negative, 8u))
+			{
+				digit = 7u;
+			}
+		}
+		bool const even{(binary_significand & 1u) == 0u};
+		auto const h0{power.hi >> (extra_shift + 1u - shift)};
+		auto const h_up{h0 + static_cast<::std::uint_least64_t>(da_nearest_upper_closed<rounding>(negative, even))};
+		auto const h_dn{h0 + static_cast<::std::uint_least64_t>(da_nearest_lower_closed<rounding>(negative, even))};
+		auto const round_up{(fractional + h_up) < fractional};
+		auto const round_down{h_dn > fractional};
+		integral += round_up;
+		return {integral, decimal_exponent, digit, !(round_up || round_down)};
+	}
+}
+
+template <typename flt, typename mantissa_type>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool try_compute_directed(
+	mantissa_type raw_mantissa, ::std::int_least32_t raw_exponent,
+	bool right_closed, conversion_result &out) noexcept
+{
+	constexpr bool binary32{sizeof(flt) <= sizeof(float)};
+	constexpr ::std::uint_least32_t mbits{binary32 ? 23u : 52u};
+	constexpr ::std::int_least32_t exp_offset{binary32 ? 150 : 1075};
+	constexpr ::std::uint_least64_t implicit_bit{static_cast<::std::uint_least64_t>(1) << mbits};
+
+	::std::int_least32_t binary_exponent{raw_exponent - exp_offset};
+	auto m{static_cast<::std::uint_least64_t>(raw_mantissa)};
+	bool normal_pow2{};
+	if (raw_exponent == 0)
+	{
+		++binary_exponent;
+	}
+	else
+	{
+		normal_pow2 = (m == 0u);
+		m |= implicit_bit;
+	}
+	bool const shorter{right_closed && normal_pow2 && (raw_exponent > 1)};
+	::std::int_least32_t const width_exp{binary_exponent - static_cast<::std::int_least32_t>(shorter)};
+	auto const d{compute_decimal_exponent_reduced(width_exp)};
+	constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
+	auto const shift{static_cast<::std::uint_least8_t>(
+		compute_exponent_shift(binary_exponent, d + 1) + extra_shift)};
+	auto const power{cached_data.powers[-d - 1]};
+	auto const prod{::fast_io::details::da::umul64x128_high(m << shift, power)};
+	auto const integral{prod.hi >> extra_shift};
+	auto const fractional{static_cast<::std::uint_least64_t>(
+		(prod.hi << (64u - extra_shift)) | (prod.lo >> extra_shift))};
+	::std::uint_least64_t const ulp{
+		power.hi >> (extra_shift + static_cast<unsigned>(shorter) - shift)};
+	auto const ten_prod{::fast_io::details::da::umul64x64(fractional, 10u)};
+	bool ambiguous{(~fractional) < 2u};
+	if (right_closed)
+	{
+		ambiguous |= (fractional - (ulp - 2u) <= 3u);
+		bool const coarse{ulp > fractional};
+		if (!coarse)
+		{
+			ambiguous |= ((~ten_prod.lo) < 20u);
+		}
+		if (!ambiguous) [[likely]]
+		{
+			out = {integral, d, static_cast<::std::uint_least32_t>(ten_prod.hi), !coarse};
+			return true;
+		}
+	}
+	else
+	{
+		ambiguous |= (fractional == 0u);
+		::std::uint_least64_t const sum{fractional + ulp};
+		bool const coarse{sum < fractional};
+		ambiguous |= ((sum + 3u) <= 4u);
+		if (!coarse)
+		{
+			ambiguous |= (ten_prod.lo == 0u) || ((~ten_prod.lo) < 20u);
+		}
+		if (!ambiguous) [[likely]]
+		{
+			if (coarse)
+			{
+				out = {integral + 1u, d, 0u, false};
+			}
+			else
+			{
+				out = {integral, d, static_cast<::std::uint_least32_t>(ten_prod.hi + 1u), true};
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -640,12 +1121,11 @@ struct binary64_scaled_scientific_product
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scaled_scientific_product
 compute_binary64_subnormal_scientific_product(::std::uint_least64_t significand) noexcept
 {
-	auto const scale{binary64_subnormal_scientific_scale[
-		static_cast<::std::size_t>(::std::countl_zero(significand) - 12)]};
+	auto const scale{binary64_subnormal_scientific_scale[static_cast<::std::size_t>(::std::countl_zero(significand) - 12)]};
 	auto const power_index{scale & 15u};
 	auto const shift{scale >> 4u};
 	return {umul64x128_high(significand << shift, binary64_subnormal_scientific_powers[power_index]),
-		-324 - static_cast<::std::int_least32_t>(power_index)};
+			-324 - static_cast<::std::int_least32_t>(power_index)};
 }
 
 /**
@@ -697,8 +1177,7 @@ round_binary64_scientific_product(uint64x2 product, ::std::int_least32_t decimal
 	auto const fractional{static_cast<::std::uint_least64_t>(
 		(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
 	auto const has_extra_digit{integral >= static_cast<::std::uint_least64_t>(1000000000000000ULL)};
-	constexpr ::std::uint_least64_t extra_digit_multiplier{[]
-	{
+	constexpr ::std::uint_least64_t extra_digit_multiplier{[] {
 		::std::uint_least64_t value{1u};
 		for (::std::size_t index{16u}; index != digits; ++index)
 		{
@@ -706,8 +1185,7 @@ round_binary64_scientific_product(uint64x2 product, ::std::int_least32_t decimal
 		}
 		return value;
 	}()};
-	auto const multiplier{has_extra_digit ? extra_digit_multiplier :
-		extra_digit_multiplier * 10u};
+	auto const multiplier{has_extra_digit ? extra_digit_multiplier : extra_digit_multiplier * 10u};
 	auto const fractional_product{
 		::fast_io::details::da::umul64x64(fractional, multiplier)};
 	auto significand{integral * multiplier + fractional_product.hi};
@@ -746,9 +1224,8 @@ round_binary64_scientific_product(uint64x2 product, ::std::int_least32_t decimal
 		++significand;
 	}
 	auto real_exponent{decimal_exponent +
-		static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
-	constexpr ::std::uint_least64_t normalization_threshold{[]
-	{
+					   static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
+	constexpr ::std::uint_least64_t normalization_threshold{[] {
 		::std::uint_least64_t value{1u};
 		for (::std::size_t index{}; index != digits; ++index)
 		{
@@ -769,7 +1246,7 @@ round_binary64_scientific_product(uint64x2 product, ::std::int_least32_t decimal
 template <::std::size_t digits>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_precision_result
 compute_binary64_scientific_precision(::std::uint_least64_t binary_significand,
-	::std::uint_least32_t raw_exponent) noexcept
+									  ::std::uint_least32_t raw_exponent) noexcept
 {
 	static_assert(16u <= digits && digits <= 19u);
 	auto const binary_exponent{static_cast<::std::int_least32_t>(raw_exponent) - 1075};
@@ -819,8 +1296,7 @@ struct binary64_scientific_wide_precision_result
 };
 
 /** @brief Rounds a proved lower endpoint on the requested scientific decimal grid. */
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result round_binary64_scientific_wide_product(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result round_binary64_scientific_wide_product(
 	uint64x2 product, ::std::int_least32_t decimal_exponent,
 	::std::uint_least64_t extra_digit_multiplier,
 	__uint128_t normalization_threshold, __uint128_t normalized_significand) noexcept
@@ -830,12 +1306,11 @@ binary64_scientific_wide_precision_result round_binary64_scientific_wide_product
 	auto const fractional{static_cast<::std::uint_least64_t>(
 		(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
 	auto const has_extra_digit{integral >= static_cast<::std::uint_least64_t>(1000000000000000ULL)};
-	auto const multiplier{has_extra_digit ? extra_digit_multiplier :
-		extra_digit_multiplier * 10u};
+	auto const multiplier{has_extra_digit ? extra_digit_multiplier : extra_digit_multiplier * 10u};
 	auto const fractional_product{
 		::fast_io::details::da::umul64x64(fractional, multiplier)};
 	auto significand{static_cast<__uint128_t>(integral) * multiplier +
-		fractional_product.hi};
+					 fractional_product.hi};
 	// Same one-sided bound as the narrow carrier:
 	// B = M + floor((M - 1) / 2048).  Reject [2^63 - B, 2^63] so every exact
 	// or possible tie remains on the exact-materialization fallback.
@@ -850,7 +1325,7 @@ binary64_scientific_wide_precision_result round_binary64_scientific_wide_product
 		++significand;
 	}
 	auto real_exponent{decimal_exponent +
-		static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
+					   static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
 	if (significand == normalization_threshold)
 	{
 		// The caller supplies both constants so runtime precision dispatch can
@@ -873,8 +1348,7 @@ binary64_scientific_wide_precision_result round_binary64_scientific_wide_product
 // in u64: the intended emitted shape is one 64x64-to-128 product followed by
 // one u64 interval test.  Revalidate that shape, spills, and calls on AArch64
 // and x86-64 when changing this helper.
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent,
 	::std::uint_least64_t extra_digit_multiplier,
@@ -899,12 +1373,11 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 	auto const product{::fast_io::details::da::umul64x128_high(
 		binary_significand << shift, power)};
 	return round_binary64_scientific_wide_product(product, decimal_exponent,
-		extra_digit_multiplier, normalization_threshold, normalized_significand);
+												  extra_digit_multiplier, normalization_threshold, normalized_significand);
 }
 
 template <::std::size_t digits, bool subnormal_supported = false>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result compute_binary64_scientific_wide_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent) noexcept
 {
@@ -916,8 +1389,7 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 	// Generate specialization constants at compile time without a P20-P33 table.
 	// Runtime renderers obtain decimal scales from uint64_power10_table in
 	// cache.h.
-	constexpr ::std::uint_least64_t extra_digit_multiplier{[]
-	{
+	constexpr ::std::uint_least64_t extra_digit_multiplier{[] {
 		::std::uint_least64_t value{1u};
 		for (::std::size_t index{16u}; index != digits; ++index)
 		{
@@ -925,8 +1397,7 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 		}
 		return value;
 	}()};
-	constexpr __uint128_t normalization_threshold{[]
-	{
+	constexpr __uint128_t normalization_threshold{[] {
 		__uint128_t value{1u};
 		for (::std::size_t index{}; index != digits; ++index)
 		{
@@ -940,12 +1411,12 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 		{
 			auto const scaled{compute_binary64_subnormal_scientific_product(binary_significand)};
 			return round_binary64_scientific_wide_product(scaled.product, scaled.decimal_exponent,
-				extra_digit_multiplier, normalization_threshold, normalization_threshold / 10u);
+														  extra_digit_multiplier, normalization_threshold, normalization_threshold / 10u);
 		}
 	}
 	return compute_binary64_scientific_wide_precision(binary_significand,
-		raw_exponent, extra_digit_multiplier, normalization_threshold,
-		normalization_threshold / 10u);
+													  raw_exponent, extra_digit_multiplier, normalization_threshold,
+													  normalization_threshold / 10u);
 }
 
 // The caller supplies a positive normalized 53-bit significand,
@@ -973,8 +1444,7 @@ binary64_scientific_wide_precision_result compute_binary64_scientific_wide_preci
 // both request the same 34-digit coefficient; trimming and radix placement
 // occur only after this proof succeeds.  Keeping this helper separate preserves
 // the established P20-P33 assembly and proof domain.
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result
 compute_binary64_scientific_p34_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent) noexcept
@@ -1015,8 +1485,7 @@ compute_binary64_scientific_p34_precision(
 		(lower_product.lo >> extra_shift))};
 	constexpr ::std::uint_least64_t extra_digit_multiplier{
 		static_cast<::std::uint_least64_t>(1000000000000000000ULL)};
-	auto const multiplier{has_extra_digit ? extra_digit_multiplier :
-		extra_digit_multiplier * 10u};
+	auto const multiplier{has_extra_digit ? extra_digit_multiplier : extra_digit_multiplier * 10u};
 	auto const fractional_low_product{::fast_io::details::da::umul64x64(
 		fractional_low, multiplier)};
 	auto const fractional_high_product{::fast_io::details::da::umul64x64(
@@ -1032,22 +1501,24 @@ compute_binary64_scientific_p34_precision(
 	constexpr __uint128_t half{static_cast<__uint128_t>(1u) << 127u};
 	constexpr __uint128_t maximum_ambiguity_bound{
 		static_cast<__uint128_t>(10000000000000000000ULL) *
-		((static_cast<__uint128_t>(1u) << 53u) + 1u) - 1u};
+			((static_cast<__uint128_t>(1u) << 53u) + 1u) -
+		1u};
 	static_assert(maximum_ambiguity_bound < half);
 	auto const ambiguity_bound{static_cast<__uint128_t>(multiplier) *
-		((static_cast<__uint128_t>(1u) << 53u) + 1u) - 1u};
+								   ((static_cast<__uint128_t>(1u) << 53u) + 1u) -
+							   1u};
 	if (fractional_remainder - (half - ambiguity_bound) <= ambiguity_bound)
 	{
 		return {};
 	}
 	auto significand{static_cast<__uint128_t>(integral) * multiplier +
-		fractional_product_high};
+					 fractional_product_high};
 	if (half < fractional_remainder)
 	{
 		++significand;
 	}
 	auto real_exponent{decimal_exponent +
-		static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
+					   static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
 	constexpr __uint128_t decimal_limb{static_cast<::std::uint_least64_t>(10000000000000000000ULL)};
 	constexpr __uint128_t normalization_threshold{
 		decimal_limb * static_cast<::std::uint_least64_t>(1000000000000000ULL)};
@@ -1096,13 +1567,14 @@ umul128x128(__uint128_t left, __uint128_t right) noexcept
 	auto const product10{static_cast<__uint128_t>(left_high) * right_low};
 	auto const product11{static_cast<__uint128_t>(left_high) * right_high};
 	auto const middle1{product10 +
-		static_cast<::std::uint_least64_t>(product00 >> 64u)};
+					   static_cast<::std::uint_least64_t>(product00 >> 64u)};
 	auto const middle2{product01 +
-		static_cast<::std::uint_least64_t>(middle1)};
+					   static_cast<::std::uint_least64_t>(middle1)};
 	return {
 		product11 + (middle1 >> 64u) + (middle2 >> 64u),
 		(static_cast<__uint128_t>(
-			static_cast<::std::uint_least64_t>(middle2)) << 64u) |
+			 static_cast<::std::uint_least64_t>(middle2))
+		 << 64u) |
 			static_cast<::std::uint_least64_t>(product00)};
 }
 
@@ -1142,7 +1614,7 @@ compute_binary64_p38_local_ambiguity_bound(
 	auto const middle_before_borrow{middle};
 	middle = static_cast<::std::uint_least64_t>(middle - borrow_low);
 	high = static_cast<::std::uint_least64_t>(high -
-		(borrow_low && middle_before_borrow == 0u));
+											  (borrow_low && middle_before_borrow == 0u));
 	// Shifting a three-limb value right by six fits u128 only when the high
 	// limb is below 2^6. The following half comparison also rejects bit 127.
 	if (64u <= high)
@@ -1158,8 +1630,8 @@ compute_binary64_p38_local_ambiguity_bound(
 		return false;
 	}
 	bound = (static_cast<__uint128_t>(shifted_high) << 64u) |
-		static_cast<::std::uint_least64_t>(
-			(low >> 6u) | (middle << 58u));
+			static_cast<::std::uint_least64_t>(
+				(low >> 6u) | (middle << 58u));
 	return true;
 }
 
@@ -1181,8 +1653,7 @@ compute_binary64_p38_local_ambiguity_bound(
 // domain: 10^39 exceeds u128. Decimal powers are generated per specialization
 // rather than stored in another table.
 template <::std::size_t digits>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_scientific_wide_precision_result
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result
 compute_binary64_scientific_p35_p38_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent) noexcept
@@ -1227,8 +1698,7 @@ compute_binary64_scientific_p35_p38_precision(
 	auto const fractional{
 		(static_cast<__uint128_t>(fractional_high) << 64u) |
 		fractional_low};
-	constexpr __uint128_t extra_digit_multiplier{[]
-	{
+	constexpr __uint128_t extra_digit_multiplier{[] {
 		__uint128_t value{1u};
 		for (::std::size_t index{16u}; index != digits; ++index)
 		{
@@ -1236,8 +1706,7 @@ compute_binary64_scientific_p35_p38_precision(
 		}
 		return value;
 	}()};
-	auto const multiplier{has_extra_digit ? extra_digit_multiplier :
-		extra_digit_multiplier * 10u};
+	auto const multiplier{has_extra_digit ? extra_digit_multiplier : extra_digit_multiplier * 10u};
 	constexpr __uint128_t half{static_cast<__uint128_t>(1u) << 127u};
 	constexpr __uint128_t error_units{
 		(static_cast<__uint128_t>(1u) << 53u) + 1u};
@@ -1261,9 +1730,9 @@ compute_binary64_scientific_p35_p38_precision(
 			auto const discarded_product_bits{static_cast<::std::uint_least64_t>(
 				lower_product.lo & discarded_mask)};
 			if (!::fast_io::details::da::
-				compute_binary64_p38_local_ambiguity_bound(multiplier,
-					shifted_significand + discarded_product_bits,
-					ambiguity_bound))
+					compute_binary64_p38_local_ambiguity_bound(multiplier,
+															   shifted_significand + discarded_product_bits,
+															   ambiguity_bound))
 			{
 				return {};
 			}
@@ -1282,15 +1751,14 @@ compute_binary64_scientific_p35_p38_precision(
 		return {};
 	}
 	auto significand{static_cast<__uint128_t>(integral) * multiplier +
-		fractional_product.hi};
+					 fractional_product.hi};
 	if (half < fractional_product.lo)
 	{
 		++significand;
 	}
 	auto real_exponent{decimal_exponent +
-		static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
-	constexpr __uint128_t normalization_threshold{[]
-	{
+					   static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
+	constexpr __uint128_t normalization_threshold{[] {
 		__uint128_t value{1u};
 		for (::std::size_t index{}; index != digits; ++index)
 		{
@@ -1396,18 +1864,74 @@ inline constexpr auto binary64_fixed_fractional_low_exponent_union{
 // choose the same endpoint, which is why their presentation paths may share
 // this carrier. The generated 10^0..10^19 data are reused; this specialization
 // adds no numeric table.
+/*
+Theorem DA-Div10 (Compile-Time Verified 64-bit Reciprocal Division by 10^k):
+For every 0 <= k <= 15 and every 0 <= x < 2^55 (covering all 15..16-digit DA
+provisional integers `x < 2 * 10^16 < 2^55`), let s_k = floor(log2(10^k)) and
+M_k = floor(2^(64 + s_k) / 10^k) + 1 (for k >= 1). Since 10^k > 2^s_k, M_k fits
+in uint64_t, and M_k * 10^k = 2^(64 + s_k) + r_k with 1 <= r_k <= 10^k < 2^(s_k + 1).
+Hence for all 0 <= x < 2^55:
+	0 <= x * M_k / 2^(64 + s_k) - x / 10^k < 2^55 / 2^(64 + s_k) <= 1 / (512 * 2^s_k) < 1 / 10^k,
+proving floor((x * M_k) / 2^(64 + s_k)) == floor(x / 10^k) with zero hardware
+division (`divq`) instructions.
+*/
+struct pow10_u55_reciprocal_table_type
+{
+	struct entry
+	{
+		::std::uint_least64_t multiplier;
+		::std::uint_least8_t shift;
+	} entries[16]{};
+
+	consteval pow10_u55_reciprocal_table_type() noexcept
+	{
+		entries[0] = {0u, 0u};
+		for (::std::size_t k{1u}; k <= 15u; ++k)
+		{
+			auto const d{uint64_power10_table[k]};
+			auto const s{static_cast<::std::uint_least8_t>(63u - static_cast<unsigned>(::std::countl_zero(d)))};
+			auto const num{(static_cast<__uint128_t>(1u) << (64u + s))};
+			auto const m{static_cast<::std::uint_least64_t>(num / d + 1u)};
+			constexpr ::std::uint_least64_t max_x{(UINT64_C(1) << 55u) - 1u};
+			auto const worst_x{max_x - ((max_x + 1u) % d)};
+			auto const got{static_cast<::std::uint_least64_t>((static_cast<__uint128_t>(worst_x) * m) >> (64u + s))};
+			if (got != worst_x / d)
+			{
+				::fast_io::fast_terminate();
+			}
+			entries[k] = {m, s};
+		}
+	}
+};
+
+inline constexpr pow10_u55_reciprocal_table_type pow10_u55_reciprocal_table{};
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::uint_least64_t
+div_pow10_u55(::std::uint_least64_t x, ::std::size_t k) noexcept
+{
+	if (k == 0u)
+	{
+		return x;
+	}
+	auto const e{pow10_u55_reciprocal_table.entries[k]};
+	return ::fast_io::intrinsics::umulh(x, e.multiplier) >> e.shift;
+}
+
 template <::std::size_t minimum_precision = 1u,
-	::std::size_t maximum_precision = 14u>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_fixed_fractional_low_precision_result
+		  ::std::size_t maximum_precision = 14u,
+		  ::fast_io::manipulators::floating_rounding rounding =
+			  ::fast_io::manipulators::floating_rounding::nearest_to_even>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_fixed_fractional_low_precision_result
 compute_binary64_fixed_fractional_low_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent,
 	::std::size_t fractional_precision,
-	::std::int_least32_t decimal_exponent) noexcept
+	::std::int_least32_t decimal_exponent,
+	bool negative = false) noexcept
 {
 	if (fractional_precision - minimum_precision >
-		maximum_precision - minimum_precision || !raw_exponent ||
+			maximum_precision - minimum_precision ||
+		!raw_exponent ||
 		2046u < raw_exponent)
 	{
 		return {};
@@ -1425,8 +1949,7 @@ compute_binary64_fixed_fractional_low_precision(
 	constexpr ::std::uint_least64_t sixteen_digit_threshold{
 		static_cast<::std::uint_least64_t>(1000000000000000ULL)};
 	auto const provisional_digits{
-		static_cast<::std::size_t>(integral >= sixteen_digit_threshold ?
-			16u : 15u)};
+		static_cast<::std::size_t>(integral >= sixteen_digit_threshold ? 16u : 15u)};
 	auto const significant_signed{
 		static_cast<::std::int_least64_t>(decimal_exponent) +
 		static_cast<::std::int_least64_t>(provisional_digits) + 1 +
@@ -1438,23 +1961,44 @@ compute_binary64_fixed_fractional_low_precision(
 	auto const significant{static_cast<::std::size_t>(significant_signed)};
 	auto const discarded{provisional_digits - significant};
 	auto const divisor{uint64_power10_table[discarded]};
-	auto rounded{static_cast<::std::uint_least64_t>(integral / divisor)};
+	auto rounded{::fast_io::details::da::div_pow10_u55(integral, discarded)};
 	auto const integral_remainder{static_cast<::std::uint_least64_t>(
 		integral - rounded * divisor)};
-	auto const remainder{(static_cast<__uint128_t>(integral_remainder) << 64u) |
-		fractional};
-	auto const half{static_cast<__uint128_t>(divisor) << 63u};
-	// `remainder` is the lower approximation. Exact values below half-1
-	// cannot reach half; values above half are already on the upper side.
-	// The two remaining residuals fall back so tie direction and endpoint
-	// inclusiveness are decided by exact arithmetic.
-	if (remainder - (half - 1u) <= 1u)
+	if constexpr (::fast_io::details::floating_rounding_is_nearest<rounding>)
 	{
-		return {};
+		(void)negative;
+		auto const remainder{(static_cast<__uint128_t>(integral_remainder) << 64u) |
+							 fractional};
+		auto const half{static_cast<__uint128_t>(divisor) << 63u};
+		if (remainder - (half - 1u) <= 1u)
+		{
+			return {};
+		}
+		if (half < remainder)
+		{
+			++rounded;
+		}
 	}
-	if (half < remainder)
+	else
 	{
-		++rounded;
+		/*
+		Directed rounding integer-boundary certificate:
+		Since 0 <= R* - R < 2 where R = integral_remainder * 2^64 + fractional
+		and 0 <= integral_remainder <= divisor - 1, R* can equal 0 iff
+		(integral_remainder == 0 && fractional == 0), and R* can reach or cross
+		divisor * 2^64 iff (integral_remainder == divisor - 1 && ~fractional < 2).
+		Outside those two boundary residuals, 0 < R* < divisor * 2^64 strictly,
+		so floor is `rounded` and ceil is `rounded + 1`.
+		*/
+		if ((integral_remainder == 0u && fractional == 0u) ||
+			(integral_remainder == divisor - 1u && (~fractional) < 2u))
+		{
+			return {};
+		}
+		if (::fast_io::details::floating_rounding_directed_round_up<rounding>(negative))
+		{
+			++rounded;
+		}
 	}
 	auto decimal_digits{static_cast<::std::uint_least32_t>(significant)};
 	if (rounded == uint64_power10_table[significant])
@@ -1490,8 +2034,7 @@ compute_binary64_fixed_fractional_low_precision(
 // has a nonempty integer part and a nonempty requested fractional part.  P15+
 // remains on the existing exact scaled path.  Values outside this measured
 // region, subnormals and every ambiguous half-boundary return failure.
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-binary64_fixed_fractional_precision_result compute_binary64_fixed_fractional_precision(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_fixed_fractional_precision_result compute_binary64_fixed_fractional_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent,
 	::std::size_t fractional_precision) noexcept
@@ -1532,9 +2075,9 @@ binary64_fixed_fractional_precision_result compute_binary64_fixed_fractional_pre
 		(product.hi << (64u - extra_shift)) | (product.lo >> extra_shift))};
 	auto const has_extra_digit{integral >= static_cast<::std::uint_least64_t>(1000000000000000ULL)};
 	auto real_exponent{decimal_exponent +
-		static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
+					   static_cast<::std::int_least32_t>(has_extra_digit ? 16u : 15u)};
 	auto const significant_signed{static_cast<::std::int_least64_t>(real_exponent) + 1 +
-		static_cast<::std::int_least64_t>(fractional_precision)};
+								  static_cast<::std::int_least64_t>(fractional_precision)};
 	if (significant_signed < 16 || 33 < significant_signed)
 	{
 		return {};
@@ -1553,12 +2096,11 @@ binary64_fixed_fractional_precision_result compute_binary64_fixed_fractional_pre
 	// used by scientific precision and the older exact-window code; this path
 	// introduces no fixed-specific numeric table.
 	auto const extra_digit_multiplier{uint64_power10_table[significant - 16u]};
-	auto const multiplier{has_extra_digit ? extra_digit_multiplier :
-		extra_digit_multiplier * 10u};
+	auto const multiplier{has_extra_digit ? extra_digit_multiplier : extra_digit_multiplier * 10u};
 	auto const fractional_product{
 		::fast_io::details::da::umul64x64(fractional, multiplier)};
 	auto significand{static_cast<__uint128_t>(integral) * multiplier +
-		fractional_product.hi};
+					 fractional_product.hi};
 
 	// Let A = I + F/2^64 be the cached lower approximation and M be multiplier.
 	// The cache/product proof bounds the omitted one-sided tail by less than
@@ -1587,11 +2129,11 @@ binary64_fixed_fractional_precision_result compute_binary64_fixed_fractional_pre
 	// avoids runtime u128 division while covering the complete K16..K33 domain.
 	constexpr __uint128_t decimal_limb{static_cast<::std::uint_least64_t>(10000000000000000000ULL)};
 	auto const normalization_threshold{significant <= 19u
-		? static_cast<__uint128_t>(uint64_power10_table[significant])
-		: decimal_limb * uint64_power10_table[significant - 19u]};
+										   ? static_cast<__uint128_t>(uint64_power10_table[significant])
+										   : decimal_limb * uint64_power10_table[significant - 19u]};
 	auto const normalized_significand{significant <= 19u
-		? static_cast<__uint128_t>(uint64_power10_table[significant - 1u])
-		: decimal_limb * uint64_power10_table[significant - 20u]};
+										  ? static_cast<__uint128_t>(uint64_power10_table[significant - 1u])
+										  : decimal_limb * uint64_power10_table[significant - 20u]};
 	if (significand == normalization_threshold)
 	{
 		// 9.99... rounded to 10^K is represented as 10^(K-1) with r+1.

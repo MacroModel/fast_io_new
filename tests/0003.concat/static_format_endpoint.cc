@@ -305,8 +305,8 @@ inline void write_all_overflow_define(
 	}
 }
 
-inline void scatter_write_all_overflow_define(
-	scatter_sink sink, ::fast_io::basic_io_scatter_t<char> const *scatters,
+inline void scatter_write_all_bytes_overflow_define(
+	scatter_sink sink, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t count) noexcept
 {
 	auto &state{*sink.state};
@@ -314,9 +314,9 @@ inline void scatter_write_all_overflow_define(
 	state.count = count;
 	for (::std::size_t index{}; index != count; ++index)
 	{
-		state.sources[index] = scatters[index].base;
+		state.sources[index] = static_cast<char const *>(scatters[index].base);
 		state.sizes[index] = scatters[index].len;
-		for (auto first{scatters[index].base},
+		for (auto first{static_cast<char const *>(scatters[index].base)},
 			 last{first + scatters[index].len};
 			 first != last; ++first)
 		{

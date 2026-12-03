@@ -366,6 +366,336 @@ inline constexpr char_type *print_floating_sparse_ibm_double_double(
 }
 #endif
 
+#if defined(__SIZEOF_INT128__)
+/*
+Theorem Exact-U128 (Direct 128-bit Exact Decimal Materialization):
+Let x = S * 2^e2 be the finite nonzero value after cancelling min(v2(S), max(0, -e2))
+common factors of two, so that S is odd whenever e2 < 0.
+1. Nonnegative binary exponent (e2 >= 0): if bit_width(S) + e2 <= 128, then
+   M = S << e2 < 2^128 is the exact integer value of x with decimal exponent 0.
+   Stripping trailing decimal zeros of M yields the unique canonical exact decimal
+   representation (m10, e10) without multi-precision limbs.
+2. Moderate negative binary exponent (-55 <= e2 < 0): let k = -e2 in [1, 55].
+   Then 5^k < 2^128 is stored in `exact_decimal_pow5_u128_table[k]`. Because S is
+   odd, M = S * 5^k is odd and therefore not divisible by 10, so (M, -k) has zero
+   trailing decimal zeros. Whenever bit_width(S) + ceil(k * log2(5)) <= 128 (in
+   particular all k <= 32 for binary64 and all k <= 44 for binary32), M fits in a
+   single `__uint128_t` and is emitted directly via `jeaiii` without allocating
+   radix-10^9 limbs or numeric digit arrays.
+*/
+struct exact_decimal_pow5_u128_table_type
+{
+	__uint128_t values[56]{};
+	::std::uint_least8_t bit_widths[56]{};
+
+	consteval exact_decimal_pow5_u128_table_type() noexcept
+	{
+		values[0] = 1u;
+		bit_widths[0] = 1u;
+		for (::std::size_t k{1u}; k <= 55u; ++k)
+		{
+			values[k] = values[k - 1u] * 5u;
+			auto const hi{static_cast<::std::uint_least64_t>(values[k] >> 64u)};
+			auto const lo{static_cast<::std::uint_least64_t>(values[k])};
+			bit_widths[k] = static_cast<::std::uint_least8_t>(
+				hi ? (128u - static_cast<unsigned>(::std::countl_zero(hi)))
+				   : (64u - static_cast<unsigned>(::std::countl_zero(lo))));
+		}
+	}
+};
+
+inline constexpr exact_decimal_pow5_u128_table_type exact_decimal_pow5_u128_table{};
+
+template <typename flt>
+struct exact_decimal_u128_carrier_proxy
+{
+	using mantissa_type = __uint128_t;
+	inline static constexpr ::std::size_t mbits{112u};
+	inline static constexpr ::std::size_t ebits{15u};
+	inline static constexpr ::std::uint_least32_t e10digits{
+		::fast_io::details::iec559_traits<flt>::e10digits};
+};
+
+template <::fast_io::manipulators::scalar_flags flags, typename flt, ::std::integral char_type>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+print_exact_decimal_u128_carrier(
+	char_type *iter, __uint128_t m10, ::std::int_least32_t e10) noexcept
+{
+	auto const len{static_cast<::std::int_least32_t>(
+		::fast_io::details::chars_len<10u, false>(m10))};
+	auto const real_exp{static_cast<::std::int_least32_t>(e10 + len - 1)};
+	auto emit_scientific = [&]() constexpr noexcept -> char_type * {
+		if (len == 1)
+		{
+			*iter++ = ::fast_io::char_literal_add<char_type>(
+				static_cast<::std::uint_least32_t>(m10));
+		}
+		else
+		{
+			auto *const itp1{iter + 1};
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				itp1, m10, static_cast<::std::uint_least32_t>(len));
+			*iter = *itp1;
+			*itp1 = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), char_type>;
+			iter = itp1 + len;
+		}
+		return ::fast_io::details::print_rsv_fp_e_impl<flt, flags.uppercase_e>(
+			iter, real_exp);
+	};
+	auto emit_fixed = [&]() constexpr noexcept -> char_type * {
+		if (len <= real_exp)
+		{
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				iter, m10, static_cast<::std::uint_least32_t>(len));
+			iter += len;
+			iter = ::fast_io::details::fill_zeros_impl(
+				iter, static_cast<::std::size_t>(real_exp + 1 - len));
+			if constexpr (flags.json_float)
+			{
+				return ::fast_io::details::print_rsv_fp_append_json_float_zero<flags.comma>(iter);
+			}
+			return iter;
+		}
+		if (0 <= real_exp)
+		{
+			auto const epos{real_exp + 1};
+			if (len == epos)
+			{
+				::fast_io::details::jeaiii::jeaiii_main_len<false>(
+					iter, m10, static_cast<::std::uint_least32_t>(len));
+				iter += len;
+				if constexpr (flags.json_float)
+				{
+					return ::fast_io::details::print_rsv_fp_append_json_float_zero<flags.comma>(iter);
+				}
+				return iter;
+			}
+			auto *const tmp{iter};
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				iter + 1, m10, static_cast<::std::uint_least32_t>(len));
+			iter += len + 1;
+			::fast_io::details::my_copy_n(tmp + 1, static_cast<::std::uint_least32_t>(epos), tmp);
+			tmp[epos] = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), char_type>;
+			return iter;
+		}
+		iter = ::fast_io::details::fill_zero_point_impl<flags.comma>(iter);
+		iter = ::fast_io::details::fill_zeros_impl(
+			iter, static_cast<::std::size_t>(-real_exp - 1));
+		::fast_io::details::jeaiii::jeaiii_main_len<false>(
+			iter, m10, static_cast<::std::uint_least32_t>(len));
+		return iter + len;
+	};
+
+	if constexpr (flags.floating == ::fast_io::manipulators::floating_format::fixed)
+	{
+		return emit_fixed();
+	}
+	else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+	{
+		return emit_scientific();
+	}
+	else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::general)
+	{
+		return (-4 <= real_exp && real_exp < 6) ? emit_fixed() : emit_scientific();
+	}
+	else
+	{
+		::std::uint_least32_t fixed_length{};
+		if (len <= real_exp)
+		{
+			fixed_length = static_cast<::std::uint_least32_t>(real_exp + 1) +
+						   (flags.json_float ? 2u : 0u);
+		}
+		else if (0 <= real_exp)
+		{
+			fixed_length = static_cast<::std::uint_least32_t>(len + 2) -
+						   static_cast<::std::uint_least32_t>(len == real_exp + 1) +
+						   ((flags.json_float && len == real_exp + 1) ? 2u : 0u);
+		}
+		else
+		{
+			fixed_length = static_cast<::std::uint_least32_t>(-real_exp) +
+						   static_cast<::std::uint_least32_t>(len) + 1u;
+		}
+		auto const scientific_length{
+			::fast_io::details::print_rsv_fp_scientific_length(
+				real_exp, static_cast<::std::size_t>(len))};
+		return (scientific_length < fixed_length) ? emit_scientific() : emit_fixed();
+	}
+}
+
+template <::fast_io::manipulators::scalar_flags flags, typename flt, ::std::integral char_type>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+try_print_floating_exact_decimal_u128(
+	char_type *iter,
+	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
+	::std::uint_least32_t exponent) noexcept
+{
+	using trait = ::fast_io::details::iec559_traits<flt>;
+	using mantissa_type = typename trait::mantissa_type;
+	constexpr ::std::int_least32_t bias{
+		(static_cast<::std::int_least32_t>(1u) << (trait::ebits - 1u)) - 1};
+	::std::int_least32_t e2{};
+	if (exponent)
+	{
+		mantissa |= static_cast<mantissa_type>(static_cast<mantissa_type>(1u) << trait::mbits);
+		e2 = static_cast<::std::int_least32_t>(exponent) - bias -
+			 static_cast<::std::int_least32_t>(trait::mbits);
+	}
+	else
+	{
+		e2 = 1 - bias - static_cast<::std::int_least32_t>(trait::mbits);
+	}
+	::fast_io::details::exact_precision_cancel_binary_factors(mantissa, e2);
+	auto const s_u128{static_cast<__uint128_t>(mantissa)};
+	auto const s_hi{static_cast<::std::uint_least64_t>(s_u128 >> 64u)};
+	unsigned const s_bw{s_hi
+							? (128u - static_cast<unsigned>(::std::countl_zero(s_hi)))
+							: (64u - static_cast<unsigned>(::std::countl_zero(static_cast<::std::uint_least64_t>(s_u128) | 1u)))};
+	if (0 <= e2)
+	{
+		if (s_bw + static_cast<unsigned>(e2) > 128u)
+		{
+			return nullptr;
+		}
+		__uint128_t m10{s_u128 << static_cast<unsigned>(e2)};
+		::std::int_least32_t e10{};
+		if ((m10 >> 64u) == 0u)
+		{
+			auto const [trimmed, tz]{::fast_io::bitops::rtz_iec559(static_cast<::std::uint_least64_t>(m10))};
+			m10 = trimmed;
+			e10 = static_cast<::std::int_least32_t>(tz);
+		}
+		else
+		{
+			while ((static_cast<::std::uint_least64_t>(m10) & 1u) == 0u)
+			{
+				auto const [q1, r1]{::fast_io::details::wide_ryu_divmod10_u128(m10)};
+				if (r1 != 0u)
+				{
+					break;
+				}
+				m10 = q1;
+				++e10;
+			}
+		}
+		return ::fast_io::details::print_exact_decimal_u128_carrier<flags, flt>(iter, m10, e10);
+	}
+	auto const k{static_cast<unsigned>(-e2)};
+	if (k <= 55u)
+	{
+		if (s_bw + exact_decimal_pow5_u128_table.bit_widths[k] <= 128u)
+		{
+			__uint128_t const m10{s_u128 * exact_decimal_pow5_u128_table.values[k]};
+			return ::fast_io::details::print_exact_decimal_u128_carrier<flags, flt>(iter, m10, e2);
+		}
+		if constexpr (sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
+		{
+			/*
+			192-bit exact fast path for 33 <= k <= 55 on binary64/binary32:
+			S < 2^53 and 5^k < 2^128 give S * 5^k < 2^181 < 10^55 (at most 3 base-10^19 limbs).
+			Two 64x64 multiplies form the exact 192-bit product (p_hi, p_lo), and two
+			limb divisions extract the exact decimal digits directly into a tiny 64-byte
+			local decimal without allocating 88 limbs or zeroing 792 bytes.
+			*/
+			auto const s64{static_cast<::std::uint_least64_t>(s_u128)};
+			auto const p5{exact_decimal_pow5_u128_table.values[k]};
+			auto const p5_lo{static_cast<::std::uint_least64_t>(p5)};
+			auto const p5_hi{static_cast<::std::uint_least64_t>(p5 >> 64u)};
+			auto const prod0{static_cast<__uint128_t>(s64) * p5_lo};
+			auto const prod1{static_cast<__uint128_t>(s64) * p5_hi + (prod0 >> 64u)};
+			auto const p_hi{static_cast<::std::uint_least64_t>(prod1 >> 64u)};
+			if (p_hi == 0u)
+			{
+				__uint128_t const m10{(prod1 << 64u) | static_cast<::std::uint_least64_t>(prod0)};
+				return ::fast_io::details::print_exact_decimal_u128_carrier<flags, flt>(iter, m10, e2);
+			}
+			auto const div1{::fast_io::details::exact_precision_window_divide_128_by_decimal_limb(
+				p_hi, static_cast<::std::uint_least64_t>(prod1))};
+			auto const div0{::fast_io::details::exact_precision_window_divide_128_by_decimal_limb(
+				div1.remainder, static_cast<::std::uint_least64_t>(prod0))};
+			__uint128_t const q_top{(static_cast<__uint128_t>(div1.quotient) << 64u) | div0.quotient};
+			char_type ascii_buf[64];
+			char_type *end_ptr{::fast_io::details::jeaiii::jeaiii_main<false>(ascii_buf, q_top)};
+			auto const top_len{static_cast<::std::size_t>(end_ptr - ascii_buf)};
+			::fast_io::details::jeaiii::jeaiii_main_len<false, true>(end_ptr, div0.remainder, 19u);
+			auto const total_len{static_cast<::std::int_least32_t>(top_len + 19u)};
+			auto const real_exp{static_cast<::std::int_least32_t>(e2 + total_len - 1)};
+
+			auto emit_buf_sci = [&]() constexpr noexcept -> char_type * {
+				*iter++ = ascii_buf[0];
+				if (total_len > 1)
+				{
+					*iter++ = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), char_type>;
+					::fast_io::details::non_overlapped_copy_n(
+						ascii_buf + 1, static_cast<::std::size_t>(total_len - 1), iter);
+					iter += total_len - 1;
+				}
+				return ::fast_io::details::print_rsv_fp_e_impl<flt, flags.uppercase_e>(iter, real_exp);
+			};
+			auto emit_buf_fix = [&]() constexpr noexcept -> char_type * {
+				if (0 <= real_exp)
+				{
+					auto const epos{static_cast<::std::size_t>(real_exp + 1)};
+					::fast_io::details::non_overlapped_copy_n(ascii_buf, epos, iter);
+					iter += epos;
+					if (static_cast<::std::int_least32_t>(epos) < total_len)
+					{
+						*iter++ = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), char_type>;
+						auto const rem_len{static_cast<::std::size_t>(total_len) - epos};
+						::fast_io::details::non_overlapped_copy_n(ascii_buf + epos, rem_len, iter);
+						iter += rem_len;
+					}
+					else if constexpr (flags.json_float)
+					{
+						return ::fast_io::details::print_rsv_fp_append_json_float_zero<flags.comma>(iter);
+					}
+					return iter;
+				}
+				iter = ::fast_io::details::fill_zero_point_impl<flags.comma>(iter);
+				iter = ::fast_io::details::fill_zeros_impl(
+					iter, static_cast<::std::size_t>(-real_exp - 1));
+				::fast_io::details::non_overlapped_copy_n(
+					ascii_buf, static_cast<::std::size_t>(total_len), iter);
+				return iter + total_len;
+			};
+			if constexpr (flags.floating == ::fast_io::manipulators::floating_format::fixed)
+			{
+				return emit_buf_fix();
+			}
+			else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+			{
+				return emit_buf_sci();
+			}
+			else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::general)
+			{
+				return (-4 <= real_exp && real_exp < 6) ? emit_buf_fix() : emit_buf_sci();
+			}
+			else
+			{
+				::std::uint_least32_t fixed_length{};
+				if (0 <= real_exp)
+				{
+					fixed_length = static_cast<::std::uint_least32_t>(total_len + 2) -
+								   static_cast<::std::uint_least32_t>(total_len == real_exp + 1) +
+								   ((flags.json_float && total_len == real_exp + 1) ? 2u : 0u);
+				}
+				else
+				{
+					fixed_length = static_cast<::std::uint_least32_t>(-real_exp) +
+								   static_cast<::std::uint_least32_t>(total_len) + 1u;
+				}
+				auto const scientific_length{
+					::fast_io::details::print_rsv_fp_scientific_length(
+						real_exp, static_cast<::std::size_t>(total_len))};
+				return (scientific_length < fixed_length) ? emit_buf_sci() : emit_buf_fix();
+			}
+		}
+	}
+	return nullptr;
+}
+#endif
+
 template <::fast_io::manipulators::scalar_flags flags, typename flt,
 		  ::std::integral char_type>
 	requires(::fast_io::details::print_floating_exact_decimal_supported<flags, flt>)
@@ -401,6 +731,14 @@ inline constexpr char_type *print_floating_exact_decimal_fields_define(
 		}
 		return iter;
 	}
+#if defined(__SIZEOF_INT128__)
+	if (auto *const fast_end{
+			::fast_io::details::try_print_floating_exact_decimal_u128<flags, flt>(
+				iter, mantissa, exponent)}) [[likely]]
+	{
+		return fast_end;
+	}
+#endif
 	auto const decimal{
 		::fast_io::details::exact_decimal_from_binary<flt>(mantissa, exponent)};
 	/* The materializer has already removed decimal trailing zeroes.  Supplying
@@ -2094,16 +2432,16 @@ print_reserve_size(io_reserve_type_t<char_type, manipulators::scalar_manip_t<fla
 		constexpr bool uses_da_ascii_staging{
 			::std::same_as<char_type, char> &&
 			::fast_io::details::is_ascii<char_type> &&
-			(flags.rounding == manipulators::floating_rounding::nearest_to_even ||
-			 flags.rounding == manipulators::floating_rounding::current_environment) &&
 			flags.floating != manipulators::floating_format::fixed};
 		constexpr ::std::size_t da_ascii_staging_extra{
 			uses_da_ascii_staging
 				? (::fast_io::details::print_floating_decimal_via_float<flt>
 					   ? 4u
-					   : (trait::mbits <= 23u && trait::ebits <= 8u
-							  ? 4u
-							  : (trait::mbits == 52u && trait::ebits == 11u ? 3u : 0u)))
+					   : (trait::mbits < 23u && trait::ebits <= 8u
+							  ? (::fast_io::details::big_table::da_bt_narrow_flt ? 8u : 4u)
+							  : (trait::mbits == 23u && trait::ebits == 8u
+									 ? 4u
+									 : (trait::mbits == 52u && trait::ebits == 11u ? 3u : 0u))))
 				: 0u};
 		constexpr ::std::size_t decimal_capacity_extra{
 			decimal_extra < da_ascii_staging_extra ? da_ascii_staging_extra : decimal_extra};
@@ -2181,7 +2519,7 @@ inline constexpr char_type *print_reserve_define(
 	if (exponent == exponent_mask) [[unlikely]]
 	{
 		return ::fast_io::details::prsv_fp_nan_impl<flags.showpos, flags.uppercase, flags.nan_show_sign,
-			flags.nan_show_type, trait::mbits>(iter, mantissa, sign);
+													flags.nan_show_type, trait::mbits>(iter, mantissa, sign);
 	}
 	iter = ::fast_io::details::print_rsv_fp_sign_impl<flags.showpos>(iter, sign);
 	if constexpr (flags.showbase)
@@ -2199,7 +2537,7 @@ inline constexpr char_type *print_reserve_define(
 		iter, exponent != 0u, static_cast<typename trait::mantissa_type>(mantissa << padding), e2, precision);
 }
 
-#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&                         \
 	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
 	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
 namespace details
@@ -2226,7 +2564,7 @@ template <::fast_io::manipulators::scalar_flags flags, typename flt>
 	iter = ::fast_io::details::print_rsv_fp_sign_impl<flags.showpos>(iter, sign);
 	return ::fast_io::details::print_rsvflt_decimal_define_impl<
 		flt, flags.comma, flags.uppercase_e, manipulators::floating_format::scientific, false>(
-			iter, carrier.m10, carrier.e10);
+		iter, carrier.m10, carrier.e10);
 }
 
 } // namespace details
@@ -2247,28 +2585,128 @@ struct print_fixed_external_overstore_traits<
 	inline static constexpr bool available{
 		::std::same_as<char_type, char> && ::fast_io::details::is_ascii<char_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, flt> &&
-		(flags.rounding == manipulators::floating_rounding::nearest_to_even ||
-		 flags.rounding == manipulators::floating_rounding::current_environment) &&
 		(::fast_io::details::print_floating_decimal_via_float<flt> ||
 		 (trait::mbits <= 23u && trait::ebits <= 8u) ||
 		 (trait::mbits == 52u && trait::ebits == 11u))};
 
-#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&                         \
 	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
 	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
-	// Fixed notation is common when values cluster around one. Retain the
-	// existing binary64 ASCII renderer for the non-scientific exponent range.
-#if __has_cpp_attribute(__gnu__::__noinline__)
-	[[__gnu__::__noinline__]]
-#endif
-	static inline constexpr char_type *define_binary64_staged(
+	// Fixed notation is the hot path for ordinary floating magnitudes in [1e-4, 1e16). Inline the 27-byte local stage
+	// so GCC and Clang keep it in registers/L1 without an outlined call, and outline the cold scientific DA fallback.
+	FAST_IO_GNU_ALWAYS_INLINE static inline char *copy_exact_le32_no_plt(
+		char const *scratch, ::std::size_t len, char *iter) noexcept
+	{
+		if (len >= 8u) [[likely]]
+		{
+			if (len <= 16u) [[likely]]
+			{
+				::std::uint_least64_t head, tail;
+				__builtin_memcpy(&head, scratch, 8u);
+				__builtin_memcpy(&tail, scratch + len - 8u, 8u);
+				__builtin_memcpy(iter, &head, 8u);
+				__builtin_memcpy(iter + len - 8u, &tail, 8u);
+				return iter + len;
+			}
+			using v16c [[__gnu__::__vector_size__(16), __gnu__::__may_alias__]] = char;
+			v16c head, tail;
+			__builtin_memcpy(&head, scratch, 16u);
+			__builtin_memcpy(&tail, scratch + len - 16u, 16u);
+			__builtin_memcpy(iter, &head, 16u);
+			__builtin_memcpy(iter + len - 16u, &tail, 16u);
+			return iter + len;
+		}
+		if (len >= 4u)
+		{
+			::std::uint_least32_t head, tail;
+			__builtin_memcpy(&head, scratch, 4u);
+			__builtin_memcpy(&tail, scratch + len - 4u, 4u);
+			__builtin_memcpy(iter, &head, 4u);
+			__builtin_memcpy(iter + len - 4u, &tail, 4u);
+			return iter + len;
+		}
+		if (len != 0u)
+		{
+			iter[0] = scratch[0];
+			iter[len >> 1u] = scratch[len >> 1u];
+			iter[len - 1u] = scratch[len - 1u];
+		}
+		return iter + len;
+	}
+
+	FAST_IO_GNU_ALWAYS_INLINE static inline constexpr char_type *define_binary64_staged(
 		char_type *iter, manipulators::scalar_manip_t<flags, flt> const &value) noexcept
 	{
 		constexpr auto tag{::fast_io::io_reserve_type<char_type, manipulators::scalar_manip_t<flags, flt>>};
+		if (!::std::is_constant_evaluated())
+		{
+			constexpr ::std::size_t rsv_sz{print_reserve_size(tag)};
+			static_assert(rsv_sz <= 32u);
+			alignas(16)::std::uint_least64_t scratch_words[4];
+			auto *const scratch{reinterpret_cast<char *>(scratch_words)};
+			auto const end{::fast_io::details::print_rsvflt_define_impl<
+				flags.showpos, flags.uppercase, flags.uppercase_e, flags.comma,
+				flags.floating, flags.rounding, flags.nan_show_sign,
+				flags.nan_show_type, flags.json_float>(scratch, static_cast<double>(value.reference))};
+			return copy_exact_le32_no_plt(scratch, static_cast<::std::size_t>(end - scratch), iter);
+		}
 		char_type scratch[print_reserve_size(tag)];
 		auto const end{print_reserve_define(tag, scratch, value)};
 		return ::fast_io::details::non_overlapped_copy_n(
 			scratch, static_cast<::std::size_t>(end - scratch), iter);
+	}
+
+#if __has_cpp_attribute(__gnu__::__noinline__)
+	[[__gnu__::__noinline__]]
+#endif
+	static inline constexpr char_type *define_scientific_cold(
+		char_type *iter, manipulators::scalar_manip_t<flags, flt> const &value,
+		typename trait::mantissa_type mantissa, ::std::uint_least32_t exponent, ::std::size_t sign) noexcept
+	{
+		constexpr auto scientific{[]() constexpr {
+			auto mode{flags};
+			mode.floating = manipulators::floating_format::scientific;
+			return mode;
+		}()};
+		auto const converted{[&] {
+			if constexpr (trait::mbits == 23u)
+			{
+				constexpr bool use_exponent_cache{
+#if defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__
+					true
+#else
+					false
+#endif
+				};
+				return ::fast_io::details::da::compute_binary32<use_exponent_cache>(
+					mantissa | (1u << 23u), exponent);
+			}
+			else
+			{
+				return ::fast_io::details::da::compute_binary64(mantissa | (UINT64_C(1) << 52u), exponent);
+			}
+		}()};
+		*iter = sign || !flags.showpos ? '-' : '+';
+		auto result{::fast_io::details::da::print_ascii_shortest_fields<
+			flt, scientific, false, ::fast_io::details::da::ascii_x86_cached_bcd_constants_default, true>(
+			iter + (flags.showpos ? 1u : sign),
+			converted.significand, converted.exponent, converted.last_digit,
+			converted.has_last_digit)};
+		if (result) [[likely]]
+		{
+			return result;
+		}
+		if constexpr (trait::mbits == 52u)
+		{
+			return define_binary64_staged(iter, value);
+		}
+		else
+		{
+			return ::fast_io::details::print_rsvflt_exact_bounds_define_impl<
+				flags.showpos, flags.uppercase, flags.uppercase_e, flags.comma,
+				flags.floating, flags.rounding, flags.nan_show_sign,
+				flags.nan_show_type, flags.json_float>(iter, value.reference);
+		}
 	}
 
 	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE static inline constexpr char_type *define_exact(
@@ -2288,55 +2726,23 @@ struct print_fixed_external_overstore_traits<
 			auto const exponent{static_cast<::std::uint_least32_t>(raw >> trait::mbits) & max_exponent};
 			if constexpr (trait::mbits == 23u && !flags.json_float)
 			{
-				if (exponent - 118u <= 24u && mantissa)
+				if (exponent - 118u <= 24u && mantissa) [[likely]]
 				{
 					return ::fast_io::details::da::print_ascii_binary32_shortest_fixed<
 						flags.showpos, flags.comma, true>(
-							iter, mantissa, exponent, (raw >> 31u) != 0u);
+						iter, mantissa, exponent, (raw >> 31u) != 0u);
 				}
-				if (!exponent && mantissa)
+				if (!exponent && mantissa) [[unlikely]]
 				{
 					return ::fast_io::details::print_rsvflt_binary32_subnormal_shortest<flags, flt>(
 						iter, mantissa, (raw >> 31u) != 0u);
 				}
 			}
 			if (exponent < max_exponent && mantissa &&
-				::fast_io::details::print_rsvflt_da_scientific_is_strictly_shorter<flt>(exponent))
+				::fast_io::details::print_rsvflt_da_scientific_is_strictly_shorter<flt>(exponent)) [[unlikely]]
 			{
-				constexpr auto scientific{[]() constexpr {
-					auto mode{flags};
-					mode.floating = manipulators::floating_format::scientific;
-					return mode;
-				}()};
-				auto const converted{[&] {
-					if constexpr (trait::mbits == 23u)
-					{
-						constexpr bool use_exponent_cache{
-#if defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__
-							true
-#else
-							false
-#endif
-						};
-						return ::fast_io::details::da::compute_binary32<use_exponent_cache>(
-							mantissa | (1u << 23u), exponent);
-					}
-					else
-					{
-						return ::fast_io::details::da::compute_binary64(mantissa | (UINT64_C(1) << 52u), exponent);
-					}
-				}()};
 				auto const sign{static_cast<::std::size_t>(raw >> (trait::mbits + trait::ebits))};
-				*iter = sign || !flags.showpos ? '-' : '+';
-				auto result{::fast_io::details::da::print_ascii_shortest_fields<
-					flt, scientific, false, ::fast_io::details::da::ascii_x86_cached_bcd_constants_default, true>(
-					iter + (flags.showpos ? 1u : sign),
-					converted.significand, converted.exponent, converted.last_digit,
-					converted.has_last_digit)};
-				if (result)
-				{
-					return result;
-				}
+				return define_scientific_cold(iter, value, mantissa, exponent, sign);
 			}
 		}
 		if constexpr (trait::mbits == 52u)
@@ -2371,11 +2777,23 @@ inline constexpr ::std::true_type print_fragment_c_space_free(
 template <::std::integral char_type, manipulators::scalar_flags flags, details::my_floating_point flt>
 	requires(::fast_io::details::print_floating_scalar_supported<flags, flt> &&
 			 !::fast_io::details::print_floating_decimal_requires_integer_transport<flt>)
-inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, manipulators::scalar_manip_t<flags, flt>>,
-											 char_type *iter,
-											 ::fast_io::details::floating_value_or_field_parameter_t<
-													 manipulators::scalar_manip_t<flags, flt>, flt>
-													 f) noexcept
+inline constexpr ::std::true_type print_extended_bounded_passive_companion_safe(
+	io_reserve_type_t<char_type, manipulators::scalar_manip_t<flags, flt>>) noexcept
+{
+	return {};
+}
+
+template <::std::integral char_type, manipulators::scalar_flags flags, details::my_floating_point flt>
+	requires(::fast_io::details::print_floating_scalar_supported<flags, flt> &&
+			 !::fast_io::details::print_floating_decimal_requires_integer_transport<flt>)
+#if !defined(__clang__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, manipulators::scalar_manip_t<flags, flt>>,
+													 char_type *iter,
+													 ::fast_io::details::floating_value_or_field_parameter_t<
+														 manipulators::scalar_manip_t<flags, flt>, flt>
+														 f) noexcept
 {
 	static_assert(manipulators::floating_format::general == flags.floating ||
 				  manipulators::floating_format::scientific == flags.floating ||
@@ -2420,7 +2838,7 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, ma
 		{
 			return details::print_rsvhexfloat_define_impl<flags.showbase, flags.uppercase_showbase, flags.showpos,
 														  flags.uppercase, flags.uppercase_e, flags.comma,
-																  flags.nan_show_sign, flags.nan_show_type>(iter, f.reference);
+														  flags.nan_show_sign, flags.nan_show_type>(iter, f.reference);
 		}
 	}
 	else
@@ -2585,7 +3003,8 @@ print_floating_exact_decimal_reserve_size() noexcept
 	constexpr ::std::size_t denominator_power{bias + trait::mbits - 1u};
 	constexpr ::std::size_t fixed_capacity{
 		(::fast_io::details::fp_floating_point_is_ibm_double_double<flt>
-			 ? 309u + 1074u : denominator_power) +
+			 ? 309u + 1074u
+			 : denominator_power) +
 		2u + (json_float ? 2u : 0u)};
 	/* One radix point plus `e-` and a conservative decimal exponent width.
 	The digit capacity is the proved coefficient bound used by the materializer. */
@@ -3074,7 +3493,7 @@ inline constexpr char_type *print_reserve_define(
 			{
 				return ::fast_io::details::prsv_fp_nan_impl<
 					flags.showpos, flags.uppercase, flags.nan_show_sign, flags.nan_show_type, 23u>(
-						iter, mantissa, sign);
+					iter, mantissa, sign);
 			}
 #if !defined(__SIZEOF_INT128__)
 			if (exponent <= 190u)
@@ -3130,12 +3549,12 @@ inline constexpr char_type *print_reserve_define(
 				flags.nan_show_type, trait::mbits>(iter, mantissa, sign);
 		}
 		if constexpr (::fast_io::details::print_short_decimal_precision_supported<
-			flags.floating, flags.precision, flags.rounding>)
+						  flags.floating, flags.precision, flags.rounding>)
 		{
 			auto const end{::fast_io::details::try_print_short_decimal_precision<
 				float, flags.showpos, flags.comma, flags.uppercase_e,
 				flags.floating, flags.precision, flags.json_float>(
-					iter, mantissa, exponent, sign, f.precision)};
+				iter, mantissa, exponent, sign, f.precision)};
 			if (end) [[likely]]
 			{
 				return end;
@@ -3146,8 +3565,8 @@ inline constexpr char_type *print_reserve_define(
 				static_cast<::std::uint_least32_t>(mantissa), exponent, sign)};
 #if defined(__SIZEOF_INT128__) && !defined(__OPTIMIZE_SIZE__)
 		if constexpr (flags.floating == manipulators::floating_format::scientific &&
-			::fast_io::details::floating_precision_preserves_trailing_zero<flags.precision> &&
-			flags.rounding == manipulators::floating_rounding::nearest_to_even)
+					  ::fast_io::details::floating_precision_preserves_trailing_zero<flags.precision> &&
+					  flags.rounding == manipulators::floating_rounding::nearest_to_even)
 		{
 			// Preserve the binary32 value exactly in the binary64 fields. The
 			// 25-digit interval then rounds the same real value on the same
@@ -3159,7 +3578,7 @@ inline constexpr char_type *print_reserve_define(
 				auto const fields{::fast_io::details::get_punned_result(widened)};
 				auto const result{::fast_io::details::print_rsvflt_binary64_scientific_wide_precision_impl<
 					25u, flags.comma, flags.uppercase_e>(
-						iter + (flags.showpos || sign), fields.mantissa, fields.exponent)};
+					iter + (flags.showpos || sign), fields.mantissa, fields.exponent)};
 				if (result) [[likely]]
 				{
 					if (flags.showpos || sign)
@@ -3504,7 +3923,8 @@ inline constexpr ::std::size_t print_reserve_size(
 	io_reserve_type_t<char_type,
 					  manipulators::floating_scalar_precision_range_manip_t<flags, flt>>,
 	::fast_io::details::floating_native_capture_parameter_t<
-		manipulators::floating_scalar_precision_range_manip_t<flags, flt>, flt> value) noexcept
+		manipulators::floating_scalar_precision_range_manip_t<flags, flt>, flt>
+		value) noexcept
 {
 	return ::fast_io::details::print_floating_precision_range_reserve_size<
 		flags, flt>(value.minimum_precision, value.maximum_precision);
@@ -3584,11 +4004,11 @@ inline constexpr char_type *print_reserve_define(
 						flags.floating, mode, flags.rounding>(decimal, plan.precision, negative)};
 					return ::fast_io::details::print_rsvflt_rounded_precision_define_impl<
 						floating_type, flags.comma, flags.uppercase_e, flags.floating, mode, flags.json_float>(
-							iter, decimal, plan.precision, significant);
+						iter, decimal, plan.precision, significant);
 				};
 				return plan.preserve
-					? emit.template operator()<manipulators::floating_precision::significant_preserve_trailing_zero>()
-					: emit.template operator()<manipulators::floating_precision::significant>();
+						   ? emit.template operator()<manipulators::floating_precision::significant_preserve_trailing_zero>()
+						   : emit.template operator()<manipulators::floating_precision::significant>();
 			}
 		}
 #endif
@@ -3882,14 +4302,14 @@ inline constexpr char_type *print_reserve_define(
 {
 	auto const field{print_alias_define(::fast_io::io_alias, value)};
 	return ::fast_io::print_reserve_define(::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<decltype(field)>>,
-		iter, field);
+										   iter, field);
 }
 
 template <::std::integral char_type, manipulators::scalar_flags flags,
 		  details::my_floating_point flt>
 inline constexpr ::std::true_type single_pass_bounded_materialization_preferred(
 	io_reserve_type_t<char_type,
-						  manipulators::floating_scalar_precision_range_manip_t<flags, flt>>) noexcept
+					  manipulators::floating_scalar_precision_range_manip_t<flags, flt>>) noexcept
 {
 	return {};
 }
@@ -3958,5 +4378,6 @@ inline constexpr ::std::size_t single_pass_bounded_materialization_size(
 
 #include "precise_size.h"
 #include "compiler_constant.h"
+#include "canonicalize.h"
 #include "../../fast_io_core_impl/charconv/float_from_chars.h"
 #include "../../fast_io_core_impl/charconv/float_to_chars.h"

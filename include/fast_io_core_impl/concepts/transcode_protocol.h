@@ -1,6 +1,37 @@
 #pragma once
 
-/** @file @brief Direction-changing transform steps and their provider-owned wire windows. */
+/**
+ * @file
+ * @brief Direction-changing transform steps, multi-stage transcoder algebra, and wire-window proofs.
+ *
+ * Formal Specification of Stream Transcoders & Protocol Engines:
+ * --------------------------------------------------------------
+ * 1. Endofunctor Closure on Stream Domains:
+ *    Let S_in, S_out, and S_io = S_in n S_out denote the input, output, and duplex
+ *    stream domains. A single-stage transcoder tau or multi-stage pipeline
+ *    Pi = tau_k o ... o tau_1 acts on S without leaving the stream domain:
+ *      D in S_in  => Pi(D) in S_in,
+ *      D in S_out => Pi(D) in S_out,
+ *      D in S_io  => M(D)  in S_io   (duplex protocol engine, e.g., TLS 1.3).
+ *    Therefore every transcoded endpoint is accepted identically by `print`, `scan`,
+ *    and `transmit` (both synchronous and `async<Selectors...>`-wrapped).
+ *
+ * 2. Prefix-Finish Homomorphism & Associative Fusion in `transmit`:
+ *    Each stage tau = (Q, q_0, delta_step, delta_finish) satisfies chunk-partition
+ *    invariance: for any input x = u_1 ++ ... ++ u_m,
+ *      fold(delta_step, q_0, [u_1, ..., u_m]) ++ delta_finish(q_m) == [[tau]](x),
+ *    and any invalid input fails at the unique minimal offending prefix without
+ *    retracting previously published authenticated windows (`coalescible_transcode_result`).
+ *    When `transmit(tau_out(S_out), tau_in(S_in))` is invoked, `prepare_transcode_transfer`
+ *    projects both chains and executes the associative composite `tau_out o tau_in`
+ *    directly over bounded staging windows, proving semantic equivalence to sequential
+ *    intermediate streams while eliminating redundant materialization.
+ *
+ * 3. Duplex Protocol State Machine (`transcode_protocol_engine`, e.g., TLS):
+ *    Models full-duplex record/handshake state where one logical application action
+ *    (`handshake`, `read`, `write`, `close_write`, `shutdown`) may alternate between
+ *    `need_read` and `need_write` wire transitions until `done` or `failed`.
+ */
 namespace fast_io
 {
 /**

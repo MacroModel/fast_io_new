@@ -159,19 +159,6 @@ inline void read_all_bytes_underflow_define(unlocked_io_ref stream, ::std::byte 
 	observe(stream, primitive_kind::read_all_bytes);
 }
 
-inline ::fast_io::io_scatter_status_t scatter_read_some_underflow_define(
-	unlocked_io_ref stream, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t count) noexcept
-{
-	observe(stream, primitive_kind::scatter_read_some);
-	return {count, 0u};
-}
-
-inline void scatter_read_all_underflow_define(unlocked_io_ref stream,
-											 ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_read_all);
-}
-
 inline ::fast_io::io_scatter_status_t scatter_read_some_bytes_underflow_define(
 	unlocked_io_ref stream, ::fast_io::io_scatter_t const *, ::std::size_t count) noexcept
 {
@@ -180,13 +167,13 @@ inline ::fast_io::io_scatter_status_t scatter_read_some_bytes_underflow_define(
 }
 
 inline void scatter_read_all_bytes_underflow_define(unlocked_io_ref stream, ::fast_io::io_scatter_t const *,
-												   ::std::size_t) noexcept
+													::std::size_t) noexcept
 {
 	observe(stream, primitive_kind::scatter_read_all_bytes);
 }
 
 inline char *pread_some_underflow_define(unlocked_io_ref stream, char *, char *last,
-											::fast_io::intfpos_t) noexcept
+										 ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pread_some);
 	return last;
@@ -205,24 +192,9 @@ inline ::std::byte *pread_some_bytes_underflow_define(unlocked_io_ref stream, ::
 }
 
 inline void pread_all_bytes_underflow_define(unlocked_io_ref stream, ::std::byte *, ::std::byte *,
-												::fast_io::intfpos_t) noexcept
+											 ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pread_all_bytes);
-}
-
-inline ::fast_io::io_scatter_status_t scatter_pread_some_underflow_define(
-	unlocked_io_ref stream, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t count,
-	::fast_io::intfpos_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_pread_some);
-	return {count, 0u};
-}
-
-inline void scatter_pread_all_underflow_define(unlocked_io_ref stream,
-											  ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t,
-											  ::fast_io::intfpos_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_pread_all);
 }
 
 inline ::fast_io::io_scatter_status_t scatter_pread_some_bytes_underflow_define(
@@ -234,7 +206,7 @@ inline ::fast_io::io_scatter_status_t scatter_pread_some_bytes_underflow_define(
 }
 
 inline void scatter_pread_all_bytes_underflow_define(unlocked_io_ref stream, ::fast_io::io_scatter_t const *,
-													::std::size_t, ::fast_io::intfpos_t) noexcept
+													 ::std::size_t, ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::scatter_pread_all_bytes);
 }
@@ -256,29 +228,16 @@ inline void output_stream_char_put_overflow_define(unlocked_io_ref stream, char)
 }
 
 inline ::std::byte const *write_some_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *,
-													   ::std::byte const *last) noexcept
+														   ::std::byte const *last) noexcept
 {
 	observe(stream, primitive_kind::write_some_bytes);
 	return last;
 }
 
 inline void write_all_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *,
-											   ::std::byte const *) noexcept
+											::std::byte const *) noexcept
 {
 	observe(stream, primitive_kind::write_all_bytes);
-}
-
-inline ::fast_io::io_scatter_status_t scatter_write_some_overflow_define(
-	unlocked_io_ref stream, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t count) noexcept
-{
-	observe(stream, primitive_kind::scatter_write_some);
-	return {count, 0u};
-}
-
-inline void scatter_write_all_overflow_define(unlocked_io_ref stream,
-											  ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_write_all);
 }
 
 inline ::fast_io::io_scatter_status_t scatter_write_some_bytes_overflow_define(
@@ -295,45 +254,30 @@ inline void scatter_write_all_bytes_overflow_define(unlocked_io_ref stream, ::fa
 }
 
 inline char const *pwrite_some_overflow_define(unlocked_io_ref stream, char const *, char const *last,
-											  ::fast_io::intfpos_t) noexcept
+											   ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pwrite_some);
 	return last;
 }
 
 inline void pwrite_all_overflow_define(unlocked_io_ref stream, char const *, char const *,
-										  ::fast_io::intfpos_t) noexcept
+									   ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pwrite_all);
 }
 
 inline ::std::byte const *pwrite_some_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *,
-														::std::byte const *last,
-														::fast_io::intfpos_t) noexcept
+															::std::byte const *last,
+															::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pwrite_some_bytes);
 	return last;
 }
 
 inline void pwrite_all_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *, ::std::byte const *,
-												 ::fast_io::intfpos_t) noexcept
+											 ::fast_io::intfpos_t) noexcept
 {
 	observe(stream, primitive_kind::pwrite_all_bytes);
-}
-
-inline ::fast_io::io_scatter_status_t scatter_pwrite_some_overflow_define(
-	unlocked_io_ref stream, ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t count,
-	::fast_io::intfpos_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_pwrite_some);
-	return {count, 0u};
-}
-
-inline void scatter_pwrite_all_overflow_define(unlocked_io_ref stream,
-											   ::fast_io::basic_io_scatter_t<char> const *, ::std::size_t,
-											   ::fast_io::intfpos_t) noexcept
-{
-	observe(stream, primitive_kind::scatter_pwrite_all);
 }
 
 inline ::fast_io::io_scatter_status_t scatter_pwrite_some_bytes_overflow_define(
@@ -505,17 +449,17 @@ int main()
 	expect_one_guard(state, primitive_kind::read_all_bytes, [&] {
 		::fast_io::operations::read_all_bytes(stream, bytes.data(), bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_some, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_read_some(stream, character_scatters.data(),
-															  character_scatters.size())};
+																   character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_all, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&] {
 		::fast_io::operations::scatter_read_all(stream, character_scatters.data(), character_scatters.size());
 	});
 	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_read_some_bytes(stream, byte_scatters.data(),
-																byte_scatters.size())};
+																		 byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
 	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&] {
@@ -525,7 +469,7 @@ int main()
 	constexpr ::fast_io::intfpos_t offset{17};
 	expect_one_guard(state, primitive_kind::pread_some, [&] {
 		require(::fast_io::operations::pread_some(stream, characters.data(), characters.data() + characters.size(),
-													 offset) == characters.data() + characters.size());
+												  offset) == characters.data() + characters.size());
 	});
 	expect_one_guard(state, primitive_kind::pread_all, [&] {
 		::fast_io::operations::pread_all(stream, characters.data(), characters.data() + characters.size(), offset);
@@ -537,12 +481,12 @@ int main()
 	expect_one_guard(state, primitive_kind::pread_all_bytes, [&] {
 		::fast_io::operations::pread_all_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_some, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_pread_some(
 			stream, character_scatters.data(), character_scatters.size(), offset)};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_all, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pread_all_bytes, [&] {
 		::fast_io::operations::scatter_pread_all(stream, character_scatters.data(), character_scatters.size(), offset);
 	});
 	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&] {
@@ -570,17 +514,17 @@ int main()
 	expect_one_guard(state, primitive_kind::write_all_bytes, [&] {
 		::fast_io::operations::write_all_bytes(stream, bytes.data(), bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_some, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_write_some(stream, character_scatters.data(),
-															   character_scatters.size())};
+																	character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_all, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&] {
 		::fast_io::operations::scatter_write_all(stream, character_scatters.data(), character_scatters.size());
 	});
 	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_write_some_bytes(stream, byte_scatters.data(),
-																 byte_scatters.size())};
+																		  byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
 	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&] {
@@ -589,7 +533,7 @@ int main()
 
 	expect_one_guard(state, primitive_kind::pwrite_some, [&] {
 		require(::fast_io::operations::pwrite_some(stream, characters.data(), characters.data() + characters.size(),
-													  offset) == characters.data() + characters.size());
+												   offset) == characters.data() + characters.size());
 	});
 	expect_one_guard(state, primitive_kind::pwrite_all, [&] {
 		::fast_io::operations::pwrite_all(stream, characters.data(), characters.data() + characters.size(), offset);
@@ -601,12 +545,12 @@ int main()
 	expect_one_guard(state, primitive_kind::pwrite_all_bytes, [&] {
 		::fast_io::operations::pwrite_all_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_some, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&] {
 		auto const result{::fast_io::operations::scatter_pwrite_some(
 			stream, character_scatters.data(), character_scatters.size(), offset)};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_all, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pwrite_all_bytes, [&] {
 		::fast_io::operations::scatter_pwrite_all(stream, character_scatters.data(), character_scatters.size(), offset);
 	});
 	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&] {

@@ -69,14 +69,15 @@ inline void write_all_overflow_define(test_sink<policy> sink, char const *first,
 
 template <sink_policy policy>
 	requires(policy != sink_policy::fallback && policy != sink_policy::fallback_heap)
-inline void scatter_write_all_overflow_define(test_sink<policy> sink,
-											  fast_io::basic_io_scatter_t<char> const *scatters,
-											  std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(test_sink<policy> sink,
+													::fast_io::io_scatter_t const *scatters,
+													std::size_t count)
 {
 	++sink.state->scatter_calls;
 	for (std::size_t i{}; i != count; ++i)
 	{
-		auto const [base, size] = scatters[i];
+		auto const [raw_base, size]{scatters[i]};
+		auto const *base{static_cast<char const *>(raw_base)};
 		sink.state->output.append(base, size);
 	}
 }

@@ -76,7 +76,8 @@ struct move_only_plan_value
 	char value{};
 
 	constexpr move_only_plan_value() noexcept = default;
-	constexpr explicit move_only_plan_value(char ch) noexcept : value(ch) {}
+	constexpr explicit move_only_plan_value(char ch) noexcept : value(ch)
+	{}
 	move_only_plan_value(move_only_plan_value const &) = delete;
 	move_only_plan_value &operator=(move_only_plan_value const &) = delete;
 	constexpr move_only_plan_value(move_only_plan_value &&) noexcept = default;
@@ -286,14 +287,14 @@ static_assert(
 	::fast_io::details::decay::compiled_scatter_plan_print_output<
 		char, const_plan_sink const &>());
 
-inline void scatter_write_all_overflow_define(plan_sink sink,
-											  fast_io::basic_io_scatter_t<char> const *scatters,
-											  std::size_t count)
+inline void scatter_write_all_bytes_overflow_define(plan_sink sink,
+													::fast_io::io_scatter_t const *scatters,
+													std::size_t count)
 {
 	*sink.scatter_count = count;
 	for (std::size_t i{}; i != count; ++i)
 	{
-		sink.output->append(scatters[i].base, scatters[i].len);
+		sink.output->append(static_cast<char const *>(scatters[i].base), scatters[i].len);
 	}
 }
 
@@ -307,24 +308,24 @@ inline void scatter_write_all_overflow_define(plan_sink sink,
 	FAST_IO_COMPILED_SCATTER_TEST_STATIC_SEVEN, fast_io::mnp::scatter_literal<"|">, \
 		FAST_IO_COMPILED_SCATTER_TEST_STATIC_SEVEN, fast_io::mnp::scatter_dynamic<index>
 
-#define FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index)      \
-	fast_io::mnp::scatter_dynamic<index>,                    \
-		fast_io::mnp::scatter_dynamic<index>,                  \
-		fast_io::mnp::scatter_dynamic<index>,                  \
-		fast_io::mnp::scatter_dynamic<index>,                  \
-		fast_io::mnp::scatter_dynamic<index>,                  \
-		fast_io::mnp::scatter_dynamic<index>,                  \
-		fast_io::mnp::scatter_dynamic<index>,                  \
+#define FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index) \
+	fast_io::mnp::scatter_dynamic<index>,             \
+		fast_io::mnp::scatter_dynamic<index>,         \
+		fast_io::mnp::scatter_dynamic<index>,         \
+		fast_io::mnp::scatter_dynamic<index>,         \
+		fast_io::mnp::scatter_dynamic<index>,         \
+		fast_io::mnp::scatter_dynamic<index>,         \
+		fast_io::mnp::scatter_dynamic<index>,         \
 		fast_io::mnp::scatter_dynamic<index>
 
 #define FAST_IO_COMPILED_SCATTER_DYNAMIC_SIXTY_FOUR(index) \
-	FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),           \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
-		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
+	FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),         \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
+		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index),     \
 		FAST_IO_COMPILED_SCATTER_DYNAMIC_EIGHT(index)
 
 } // namespace
@@ -369,7 +370,7 @@ int main()
 	static_assert(!bound_plan_callable<decltype(one_dynamic_plan), incomplete_bound_source>);
 	static_assert(!direct_plan_invalid_sink_callable<decltype(one_dynamic_plan), fast_io::basic_io_scatter_t<char>>);
 	static_assert(!plan_emit_callable<decltype(one_dynamic_plan),
-		::fast_io::containers::tuple<unretained_plan_value>>);
+									  ::fast_io::containers::tuple<unretained_plan_value>>);
 	using one_dynamic_tuple =
 		::fast_io::containers::tuple<::fast_io::basic_io_scatter_t<char>>;
 	using one_dynamic_array = ::fast_io::basic_io_scatter_t<char>[1u];
@@ -406,17 +407,17 @@ int main()
 	static_assert(direct_plan_two_values_callable<decltype(out_of_range_plan), fast_io::basic_io_scatter_t<char>>);
 	static_assert(bound_plan_two_values_callable<decltype(out_of_range_plan), fast_io::basic_io_scatter_t<char>>);
 	static_assert(direct_plan_pair_callable<decltype(out_of_range_plan), observed_plan_hole,
-		fast_io::basic_io_scatter_t<char>>);
+											fast_io::basic_io_scatter_t<char>>);
 	static_assert(bound_plan_pair_callable<decltype(out_of_range_plan), observed_plan_hole,
-		fast_io::basic_io_scatter_t<char>>);
+										   fast_io::basic_io_scatter_t<char>>);
 	static_assert(direct_plan_pair_callable<decltype(out_of_range_plan), deleted_alias_plan_hole,
-		fast_io::basic_io_scatter_t<char>>);
+											fast_io::basic_io_scatter_t<char>>);
 	static_assert(bound_plan_pair_callable<decltype(out_of_range_plan), deleted_alias_plan_hole,
-		fast_io::basic_io_scatter_t<char>>);
+										   fast_io::basic_io_scatter_t<char>>);
 	static_assert(!plan_emit_callable<decltype(out_of_range_plan),
-		::fast_io::containers::tuple<fast_io::basic_io_scatter_t<char>>>);
+									  ::fast_io::containers::tuple<fast_io::basic_io_scatter_t<char>>>);
 	static_assert(plan_emit_callable<decltype(out_of_range_plan),
-		::fast_io::containers::tuple<fast_io::basic_io_scatter_t<char>, fast_io::basic_io_scatter_t<char>>>);
+									 ::fast_io::containers::tuple<fast_io::basic_io_scatter_t<char>, fast_io::basic_io_scatter_t<char>>>);
 	using forged_out_of_range_bound = ::fast_io::details::decay::compiled_scatter_plan_bound<
 		::std::remove_cvref_t<decltype(out_of_range_plan)>, fast_io::basic_io_scatter_t<char>>;
 	static_assert(!::fast_io::printable<char, forged_out_of_range_bound>);
@@ -437,7 +438,7 @@ int main()
 	observed_plan_hole hole{&hole_observations};
 	output.clear();
 	out_of_range_plan.print(plan_sink{&output, &scatter_count}, hole,
-		fast_io::basic_io_scatter_t<char>{name, 7u});
+							fast_io::basic_io_scatter_t<char>{name, 7u});
 	assert(hole_observations == 0u);
 	assert(output == "liyinan");
 

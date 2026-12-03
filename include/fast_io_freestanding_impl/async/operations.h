@@ -9,10 +9,18 @@ namespace details
 template <typename T>
 consteval bool needs_scheduler() noexcept
 {
-	using stream = ::std::remove_reference_t<T>;
+	using stream = ::std::remove_cvref_t<T>;
+	if constexpr (requires { typename stream::decorated_stream_type; })
+	{
+		return needs_scheduler<typename stream::decorated_stream_type>();
+	}
+	else if constexpr (requires { typename stream::buffered_stream_type; })
+	{
+		return needs_scheduler<typename stream::buffered_stream_type>();
+	}
 	if constexpr (input_device<T>)
 	{
-		using ref = decltype(::fast_io::operations::input_stream_ref(::std::declval<stream &>()));
+		using ref = decltype(::fast_io::operations::input_stream_ref(::std::declval<::std::remove_reference_t<T> &>()));
 		if constexpr (!immediate_input<ref>)
 		{
 			return true;
@@ -20,7 +28,7 @@ consteval bool needs_scheduler() noexcept
 	}
 	if constexpr (output_device<T>)
 	{
-		using ref = decltype(::fast_io::operations::output_stream_ref(::std::declval<stream &>()));
+		using ref = decltype(::fast_io::operations::output_stream_ref(::std::declval<::std::remove_reference_t<T> &>()));
 		if constexpr (!immediate_output<ref>)
 		{
 			return true;
@@ -54,10 +62,18 @@ constexpr decltype(auto) select_endpoint(T &&stream)
 	{
 		constexpr auto enable{stream_scheduler<T>()};
 		if constexpr (!::std::is_same_v<::std::remove_cv_t<decltype(enable)>, ::std::nullptr_t>)
-			if (!::std::is_constant_evaluated() && enable != nullptr) enable();
+		{
+			if (!::std::is_constant_evaluated() && enable != nullptr)
+			{
+				enable();
+			}
+		}
 		return device<T, Path>{static_cast<T &&>(stream)};
 	}
-	else return static_cast<T &&>(stream);
+	else
+	{
+		return static_cast<T &&>(stream);
+	}
 }
 } // namespace details
 
@@ -108,16 +124,20 @@ template <typename T>
 using unwrapped_ref_t = decltype(value_operand(::std::declval<T>()));
 template <typename T>
 using unannotated_t = ::std::conditional_t<::std::is_rvalue_reference_v<unwrapped_ref_t<T>>,
-	::std::remove_reference_t<unwrapped_ref_t<T>>, unwrapped_ref_t<T>>;
+										   ::std::remove_reference_t<unwrapped_ref_t<T>>, unwrapped_ref_t<T>>;
 
 /** @brief Only a marked occurrence contributes its value provider's milestones to this invocation. */
 template <bool Scan, typename C, typename T>
 consteval auto describe_operand()
 {
 	if constexpr (annotated_operand<T>)
-		return describe_value<Scan,C,unannotated_t<T>>();
+	{
+		return describe_value<Scan, C, unannotated_t<T>>();
+	}
 	else
+	{
 		return default_value_points<false>{};
+	}
 }
 
 /** @brief Proves logical input and output can transfer complete, equal-width public elements. */
@@ -145,7 +165,7 @@ concept transfer_pair = input_device<operand_type<I>> && output_device<operand_t
 #endif
 }
 
- } // namespace details
+} // namespace details
 } // namespace fast_io::async
 #include "decorated_io.h"
 #include "transcode_composition.h"
@@ -180,9 +200,9 @@ inline decltype(auto) direct_transfer_request(I &input, O &output) FAST_IO_ASYNC
 template <typename I, typename O>
 inline task<::fast_io::transmit_result> transfer_native(capture<I> input, capture<O> output) FAST_IO_ASYNC_THROWS
 {
-	constexpr bool standard{!direct_transfer<input_ref_type<I>,output_ref_type<O>> &&
-		transfer_composable_layers<true,I,input_ref_type<I>>() && transfer_composable_layers<false,O,output_ref_type<O>>()};
-	auto plan{::fast_io::details::prepare_transcode_transfer<true,standard>(captured_operand(input),captured_operand(output))};
+	constexpr bool standard{!direct_transfer<input_ref_type<I>, output_ref_type<O>> &&
+							transfer_composable_layers<true, I, input_ref_type<I>>() && transfer_composable_layers<false, O, output_ref_type<O>>()};
+	auto plan{::fast_io::details::prepare_transcode_transfer<true, standard>(captured_operand(input), captured_operand(output))};
 	auto &&source{plan.input.endpoint()};
 	auto &&destination{plan.output.endpoint()};
 	decltype(auto) in{::fast_io::operations::input_stream_ref(source)};
@@ -195,7 +215,10 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 	::fast_io::transmit_result result{};
 	layer_activity receipt;
 	if constexpr (uses_selected_io_layers<true, I, input_ref_type<I>> ||
-		uses_selected_io_layers<false, O, output_ref_type<O>>) co_await receipt;
+				  uses_selected_io_layers<false, O, output_ref_type<O>>)
+	{
+		co_await receipt;
+	}
 	if constexpr (direct_transfer<decltype(in), decltype(out)>)
 	{
 		auto const direct{co_await direct_transfer_request(in, out)};
@@ -207,7 +230,10 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 		}
 		if (direct.complete)
 		{
-			if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
+			if constexpr (output_guard::checked_finish)
+			{
+				co_await finish_output_guard(guard);
+			}
 			co_return result;
 		}
 	}
@@ -242,29 +268,37 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 			auto *p{reinterpret_cast<::std::byte *>(buffer.ptr)};
 			::std::size_t n{};
 			if constexpr (!marked_device<O> && !layered_device<O> &&
-				::std::same_as<input_char, output_char> && verified_transfer_window<::std::remove_cvref_t<decltype(in)>> &&
-				!requires { async_layer_read_define(io_type<typename I::layer_path>,
-					::std::integral_constant<::std::size_t, 0>{}, in, p, capacity, receipt.activity); } &&
-				coalescible_transmit_output<output_ref_type<O>>)
+						  ::std::same_as<input_char, output_char> && verified_transfer_window<::std::remove_cvref_t<decltype(in)>> &&
+						  !requires { async_layer_read_define(io_type<typename I::layer_path>,
+															  ::std::integral_constant<::std::size_t, 0>{}, in, p, capacity, receipt.activity); } &&
+						  coalescible_transmit_output<output_ref_type<O>>)
 			{
 				if (destination_can_coalesce && current_loop && current_loop->standalone_root &&
 					current_loop->ready.empty() && !transfer_input_tie_active(source, in))
 				{
-					if (!(co_await refill_layer<typename I::layer_path, 0, true>(in, receipt.activity))) break;
+					if (!(co_await refill_layer<typename I::layer_path, 0, true>(in, receipt.activity)))
+					{
+						break;
+					}
 					if (current_loop && current_loop->standalone_root && current_loop->ready.empty() &&
 						!transfer_input_tie_active(source, in))
 					{
 						auto const block{prepare_verified_transfer_block(*in.ptr, capacity)};
-						if (block.size) destination_can_coalesce = async_output_can_coalesce_transmit_define(out);
+						if (block.size)
+						{
+							destination_can_coalesce = async_output_can_coalesce_transmit_define(out);
+						}
 						if (block.size && destination_can_coalesce)
 						{
 							::fast_io::freestanding::my_memcpy(p, in.ptr->public_buffer.buffer_curr, block.first);
 							::fast_io::freestanding::my_memcpy(p + block.first, in.ptr->transform_buffer.buffer_curr,
-								block.size - block.first);
+															   block.size - block.first);
 							auto done{async_write_transmit_window_define(out, p, block.size)};
 							// Reject an inconsistent completion before using its byte count as a cursor.
 							if (done.error.raise ? done.transferred >= block.size : done.transferred != block.size)
+							{
 								raise_invalid_progress(0);
+							}
 							transmit_integer_add_define(progress, commit_verified_transfer_block(*in.ptr, block, done));
 							if (done.error.raise)
 							{
@@ -278,11 +312,16 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 				}
 			}
 			if (!n)
+			{
 				n = co_await read_layer<typename I::layer_path, 0, true>(in, p, capacity * sizeof(input_char), receipt.activity);
+			}
 			while (n % sizeof(input_char))
 			{
 				auto next{co_await read_layer<typename I::layer_path, 0>(in, p + n, sizeof(input_char) - n % sizeof(input_char), receipt.activity)};
-				if (!next) raise_truncated_element(0);
+				if (!next)
+				{
+					raise_truncated_element(0);
+				}
 				n += next;
 			}
 			elements = n / sizeof(input_char);
@@ -338,7 +377,7 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 		if constexpr (uses_selected_io_layers<false, O, output_ref_type<O>>)
 		{
 			co_await write_layer<typename O::layer_path, 0, layer_action::write>(out,
-				reinterpret_cast<::std::byte const *>(buffer.ptr), elements * sizeof(input_char), receipt.activity);
+																				 reinterpret_cast<::std::byte const *>(buffer.ptr), elements * sizeof(input_char), receipt.activity);
 		}
 		else if constexpr (marked_device<O> && awaitable_output<output_ref_type<O>>)
 		{
@@ -372,7 +411,7 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 #endif
 						= output_char const *;
 					write_observed(out, reinterpret_cast<alias_pointer>(buffer.ptr),
-																		   reinterpret_cast<alias_pointer>(buffer.ptr + elements));
+								   reinterpret_cast<alias_pointer>(buffer.ptr + elements));
 				}
 			};
 			// Backpressure on an unmarked synchronous sink can require a consumer on this same issuer.
@@ -384,7 +423,7 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 			{
 				bool committed{};
 				if constexpr (!marked_device<O> && ::std::same_as<input_char, output_char> &&
-					issuer_range_output<output_ref_type<O>, output_char>)
+							  issuer_range_output<output_ref_type<O>, output_char>)
 				{
 					if (current_loop && current_loop->standalone_root && current_loop->ready.empty())
 					{
@@ -399,15 +438,23 @@ inline task<::fast_io::transmit_result> transfer_native(capture<I> input, captur
 						}
 					}
 				}
-				if (!committed) co_await invoke_blocking(write_block);
+				if (!committed)
+				{
+					co_await invoke_blocking(write_block);
+				}
 			}
 		}
 		transmit_integer_add_define(progress, elements);
 	}
-	co_await publish_observation{observation_history::input_closed,1};
+	co_await publish_observation{observation_history::input_closed, 1};
 	if constexpr (output_guard::checked_finish && uses_selected_io_layers<false, O, output_ref_type<O>>)
+	{
 		co_await write_layer<typename O::layer_path, 0, layer_action::finish>(out, nullptr, 0, receipt.activity);
-	else if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
+	}
+	else if constexpr (output_guard::checked_finish)
+	{
+		co_await finish_output_guard(guard);
+	}
 	co_return result;
 }
 
@@ -445,7 +492,7 @@ public:
 	 * line ending, before selecting this overload. Only the initialized prefix is published.
 	 */
 	template <::std::size_t Bound, typename Emit>
-		requires (Bound <= inline_record_capacity)
+		requires(Bound <= inline_record_capacity)
 	FAST_IO_GNU_ALWAYS_INLINE void spell_inline(Emit emit) noexcept
 	{
 		size = static_cast<::std::size_t>(emit(local) - local);
@@ -526,7 +573,9 @@ public:
 	{
 		auto &from{source.staging};
 		if (from.begin_ptr == from.buffer)
+		{
 			staging.curr_ptr = ::fast_io::details::non_overlapped_copy(from.buffer, from.curr_ptr, staging.buffer);
+		}
 		else
 		{
 			staging.begin_ptr = from.begin_ptr;
@@ -539,8 +588,14 @@ public:
 	}
 
 	/** @brief Returns the initialized range for a short write or the consuming join. */
-	Char const *begin() const noexcept { return staging.begin_ptr; }
-	Char const *end() const noexcept { return staging.curr_ptr; }
+	Char const *begin() const noexcept
+	{
+		return staging.begin_ptr;
+	}
+	Char const *end() const noexcept
+	{
+		return staging.curr_ptr;
+	}
 };
 
 /** @brief Proves that a complete normalized print record is represented by destination-independent formatting CPOs. */
@@ -606,14 +661,19 @@ inline bool try_write_record(Output &out, Char const *first, Char const *last) n
 	}
 	else
 	{
-		if (first == last) { return true; }
+		if (first == last)
+		{
+			return true;
+		}
 		auto *dest{output_stream_try_reserve_define(out, static_cast<::std::size_t>(last - first))};
-		if (dest == nullptr) { return false; }
+		if (dest == nullptr)
+		{
+			return false;
+		}
 		output_stream_commit_reserved_define(out, ::fast_io::details::non_overlapped_copy(first, last, dest));
 		return true;
 	}
 }
-
 
 
 /** @brief Hands an ordered span to the selected layers and finishes a temporary owner only after the last span. */
@@ -625,9 +685,11 @@ inline task<void> emit_decorated(Guard &guard, C const *first, C const *last) FA
 	using path = typename O::layer_path;
 	auto &out{guard.ref()};
 	co_await write_layer<path, 0, layer_action::write>(out, reinterpret_cast<::std::byte const *>(first),
-		static_cast<::std::size_t>(last - first) * sizeof(C), receipt.activity);
+													   static_cast<::std::size_t>(last - first) * sizeof(C), receipt.activity);
 	if constexpr (Final && Guard::checked_finish)
+	{
 		co_await write_layer<path, 0, layer_action::finish>(out, nullptr, 0, receipt.activity);
+	}
 }
 
 /** @brief Emits an owned record and checked-finishes the destination only after complete output. */
@@ -646,7 +708,12 @@ inline task<void> emit_record(capture<O> output, print_record<Char> record) FAST
 		auto &out{guard.ref()};
 		// An empty raw record has no write request. Checked decorator finish is still honored below.
 		if constexpr (native_output<output_ref_type<O>>)
-			if (record.begin()==record.end()) co_await unused_point(output_point<0>);
+		{
+			if (record.begin() == record.end())
+			{
+				co_await unused_point(output_point<0>);
+			}
+		}
 		bool accepted{};
 		if constexpr (immediate_output_range<output_ref_type<O>> || immediate_output_reserve<output_ref_type<O>>)
 		{
@@ -658,7 +725,10 @@ inline task<void> emit_record(capture<O> output, print_record<Char> record) FAST
 			if constexpr (points::count == 1 && describes_start<points>(0) && points::kind(0) == point_kind::transport)
 			{
 				// Ordinary fields were captured at issue. Enter this file's selected transport only on a miss.
-				if (!accepted && record.begin() != record.end()) co_await start_point(output_point<0>);
+				if (!accepted && record.begin() != record.end())
+				{
+					co_await start_point(output_point<0>);
+				}
 			}
 		}
 		if constexpr (AsyncDevice && issuer_record_output<output_ref_type<O>, Char>)
@@ -706,7 +776,10 @@ inline task<void> emit_record(capture<O> output, print_record<Char> record) FAST
 				co_await invoke_blocking([&] { write_observed(out, record.begin(), record.end()); });
 			}
 		}
-		if constexpr (output_guard::checked_finish) co_await finish_output_guard(guard);
+		if constexpr (output_guard::checked_finish)
+		{
+			co_await finish_output_guard(guard);
+		}
 	}
 }
 
@@ -718,13 +791,15 @@ inline task<void> emit_buffered_record(capture<Ref> ref, Record record) FAST_IO_
 	if (!try_write_record(out, record.begin(), record.end()))
 	{
 		if constexpr (::std::same_as<NativePath, void>)
+		{
 			co_await invoke_device<immediate_output<::std::remove_reference_t<Ref>>>([&] { write_observed(out, record.begin(), record.end()); });
+		}
 		else
 		{
 			layer_activity receipt{};
 			co_await receipt;
 			co_await write_layer<NativePath, 0, layer_action::write>(out, reinterpret_cast<::std::byte const *>(record.begin()),
-				static_cast<::std::size_t>(record.end() - record.begin()) * sizeof(*record.begin()), receipt.activity);
+																	 static_cast<::std::size_t>(record.end() - record.begin()) * sizeof(*record.begin()), receipt.activity);
 		}
 	}
 }
@@ -739,7 +814,8 @@ struct buffered_record
 	record_type record;
 
 	/** @brief Takes the stable normalized observer without touching its output cursor. */
-	explicit buffered_record(Ref &&ref) : sink(static_cast<Ref &&>(ref)) {}
+	explicit buffered_record(Ref &&ref) : sink(static_cast<Ref &&>(ref))
+	{}
 
 	/** @brief Commits all staged code units if they fit in the device's available put area. */
 	bool operator()(::std::true_type) noexcept
@@ -763,13 +839,53 @@ using normalized_input = decltype(::fast_io::operations::input_stream_ref(::std:
 /** @brief Recognizes a borrowed resident output whose original slow path accepts the complete record. */
 template <typename O>
 concept buffered_record_output = ::std::is_lvalue_reference_v<operand_type<O>> && (immediate_output_range<output_ref_type<O>> || immediate_output_reserve<output_ref_type<O>>) &&
-	!awaitable_output<output_ref_type<O>> && ::std::is_nothrow_move_constructible_v<capture<normalized_output<O>>> && requires {
-		{ ::fast_io::operations::output_stream_ref(::std::declval<operand_type<O>>()) } noexcept;
-	};
+								 !awaitable_output<output_ref_type<O>> && ::std::is_nothrow_move_constructible_v<capture<normalized_output<O>>> && requires {
+									 { ::fast_io::operations::output_stream_ref(::std::declval<operand_type<O>>()) } noexcept;
+								 };
 
 /** @brief Stores one bounded, value-semantic formatting operand, including an array's complete code units. */
 template <typename Value>
-struct record_argument { Value value; };
+struct record_argument
+{
+	Value value;
+};
+
+template <typename T>
+inline constexpr bool value_owned_scalar_manip_v = false;
+
+template <auto Flags, typename U>
+inline constexpr bool value_owned_scalar_manip_v<::fast_io::manipulators::scalar_manip_t<Flags, U>> =
+	!::std::is_reference_v<U> && !::std::is_pointer_v<U> &&
+	(::std::integral<::std::remove_cv_t<U>> || ::std::floating_point<::std::remove_cv_t<U>>);
+
+template <typename T>
+inline constexpr bool value_snapshottable_width_v = false;
+
+template <::fast_io::manipulators::scalar_placement Placement, typename RefT>
+inline constexpr bool value_snapshottable_width_v<::fast_io::manipulators::width_t<Placement, RefT>> = []() consteval {
+	using raw_ref = ::std::remove_cvref_t<RefT>;
+	if constexpr (::std::integral<raw_ref> || ::std::floating_point<raw_ref> || value_owned_scalar_manip_v<raw_ref>)
+	{
+		return true;
+	}
+	else if constexpr (requires { typename raw_ref::value_type; })
+	{
+		using inner_v = ::std::remove_cvref_t<typename raw_ref::value_type>;
+		return ::std::same_as<raw_ref, ::fast_io::parameter<typename raw_ref::value_type>> &&
+			   (::std::integral<inner_v> || ::std::floating_point<inner_v>);
+	}
+	else
+	{
+		return false;
+	}
+}();
+
+template <typename T>
+inline constexpr bool value_snapshottable_width_ch_v = false;
+
+template <::fast_io::manipulators::scalar_placement Placement, typename RefT, ::std::integral Ch>
+inline constexpr bool value_snapshottable_width_ch_v<::fast_io::manipulators::width_ch_t<Placement, RefT, Ch>> =
+	value_snapshottable_width_v<::fast_io::manipulators::width_t<Placement, RefT>>;
 
 /** @brief Takes the snapshot required by a named output job before its input operands may change. */
 template <typename T>
@@ -781,6 +897,37 @@ inline constexpr auto capture_record_argument(T &&value) noexcept
 		record_argument<V> result;
 		::fast_io::details::non_overlapped_copy_n(value, ::std::extent_v<V>, result.value);
 		return result;
+	}
+	else if constexpr (value_snapshottable_width_v<V>)
+	{
+		if constexpr (requires { value.reference.reference; })
+		{
+			using val_t = ::std::remove_cvref_t<decltype(value.reference.reference)>;
+			using owned_width_t = ::fast_io::manipulators::width_t<V::placement, val_t>;
+			return record_argument<owned_width_t>{{value.reference.reference, value.width}};
+		}
+		else
+		{
+			using val_t = ::std::remove_cvref_t<decltype(value.reference)>;
+			using owned_width_t = ::fast_io::manipulators::width_t<V::placement, val_t>;
+			return record_argument<owned_width_t>{{value.reference, value.width}};
+		}
+	}
+	else if constexpr (value_snapshottable_width_ch_v<V>)
+	{
+		using ch_t = ::std::remove_cvref_t<decltype(value.ch)>;
+		if constexpr (requires { value.reference.reference; })
+		{
+			using val_t = ::std::remove_cvref_t<decltype(value.reference.reference)>;
+			using owned_width_t = ::fast_io::manipulators::width_ch_t<V::placement, val_t, ch_t>;
+			return record_argument<owned_width_t>{{value.reference.reference, value.width, value.ch}};
+		}
+		else
+		{
+			using val_t = ::std::remove_cvref_t<decltype(value.reference)>;
+			using owned_width_t = ::fast_io::manipulators::width_ch_t<V::placement, val_t, ch_t>;
+			return record_argument<owned_width_t>{{value.reference, value.width, value.ch}};
+		}
 	}
 	else
 	{
@@ -798,6 +945,10 @@ consteval ::std::size_t record_argument_bound() noexcept
 	{
 		return outside;
 	}
+	else if constexpr (::std::same_as<V, ::fast_io::io_null_t>)
+	{
+		return 0u;
+	}
 	else if constexpr (::std::is_bounded_array_v<V> && ::std::same_as<::std::remove_extent_t<V>, Char> &&
 					   ::std::is_const_v<::std::remove_extent_t<::std::remove_reference_t<Arg>>>)
 	{
@@ -809,11 +960,12 @@ consteval ::std::size_t record_argument_bound() noexcept
 		// The structural node retains its syntax identity; its stored integer supplies a conservative bound.
 		return record_argument_bound<Char, decltype(V::get())>();
 	}
-	else if constexpr (::fast_io::async::snapshot_printable<Char, V> && requires(Char *p, V const &v) {
+	else if constexpr ((::fast_io::async::snapshot_printable<Char, V> || ::std::floating_point<V> || value_owned_scalar_manip_v<V>) &&
+					   requires(Char *p, V const &v) {
 						   typename ::std::integral_constant<::std::size_t, print_reserve_size(io_reserve_type<Char, V>)>;
 
 #if defined(__HERBCEPTIONS__)
-						   requires (!throws((print_reserve_define(io_reserve_type<Char, V>, p, v))));
+						   requires(!throws((print_reserve_define(io_reserve_type<Char, V>, p, v))));
 #endif
 						   { print_reserve_define(io_reserve_type<Char, V>, p, v) } noexcept -> ::std::same_as<Char *>;
 					   })
@@ -821,13 +973,13 @@ consteval ::std::size_t record_argument_bound() noexcept
 		return print_reserve_size(io_reserve_type<Char, V>);
 	}
 	else if constexpr (::std::integral<V> && requires(Char *first, V value) {
-		{ print_reserve_size(io_reserve_type<Char, V>) } -> ::std::convertible_to<::std::size_t>;
+						   { print_reserve_size(io_reserve_type<Char, V>) } -> ::std::convertible_to<::std::size_t>;
 
 #if defined(__HERBCEPTIONS__)
-		requires (!throws((print_reserve_define(io_reserve_type<Char, V>, first, value))));
+						   requires(!throws((print_reserve_define(io_reserve_type<Char, V>, first, value))));
 #endif
-		{ print_reserve_define(io_reserve_type<Char, V>, first, value) } noexcept;
-	})
+						   { print_reserve_define(io_reserve_type<Char, V>, first, value) } noexcept;
+					   })
 	{
 		// The ordinary formatter supplies the upper bound, including its sign, base and character policies.
 		return print_reserve_size(io_reserve_type<Char, V>);
@@ -841,8 +993,10 @@ consteval ::std::size_t record_argument_bound() noexcept
 /** @brief Recognizes a captured operand with a nonthrowing value-dependent length or scatter extent. */
 template <typename Char, typename Arg>
 concept sized_record_snapshot = !::std::is_volatile_v<::std::remove_reference_t<Arg>> &&
-								::fast_io::async::snapshot_printable<Char, ::std::remove_cvref_t<Arg>> &&
-								(requires(Char *p, ::std::remove_cvref_t<Arg> const &v) {
+								((value_snapshottable_width_v<::std::remove_cvref_t<Arg>> ||
+								  value_snapshottable_width_ch_v<::std::remove_cvref_t<Arg>>) ||
+								 (::fast_io::async::snapshot_printable<Char, ::std::remove_cvref_t<Arg>> &&
+								  (requires(Char *p, ::std::remove_cvref_t<Arg> const &v) {
 
 #if defined(__HERBCEPTIONS__)
 		requires (!throws((print_reserve_size(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, v))));
@@ -852,13 +1006,12 @@ concept sized_record_snapshot = !::std::is_volatile_v<::std::remove_reference_t<
 #if defined(__HERBCEPTIONS__)
 		requires (!throws((print_reserve_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, p, v))));
 #endif
-		{ print_reserve_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, p, v) } noexcept -> ::std::same_as<Char *>;
-	} || requires(::std::remove_cvref_t<Arg> const &v) {
+		{ print_reserve_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, p, v) } noexcept -> ::std::same_as<Char *>; } || requires(::std::remove_cvref_t<Arg> const &v) {
 
 #if defined(__HERBCEPTIONS__)
 		requires (!throws((print_scatter_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, v))));
 #endif
-		{ print_scatter_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, v) } noexcept -> ::std::same_as<::fast_io::basic_io_scatter_t<Char>>; });
+		{ print_scatter_define(io_reserve_type<Char, ::std::remove_cvref_t<Arg>>, v) } noexcept -> ::std::same_as<::fast_io::basic_io_scatter_t<Char>>; })));
 
 /** @brief Limits total captured operand storage independently from the number of emitted code units. */
 template <typename Char, typename... Args>
@@ -887,15 +1040,20 @@ inline constexpr ::std::size_t record_size(T const &v) noexcept
 	{
 		return bound;
 	}
+	else if constexpr (value_snapshottable_width_v<T> || value_snapshottable_width_ch_v<T>)
+	{
+		constexpr auto child_bound{record_argument_bound<Char, decltype(v.reference)>()};
+		return v.width > child_bound ? v.width : child_bound;
+	}
 	else if constexpr (requires(Char *p) {
 
 #if defined(__HERBCEPTIONS__)
-						   requires (!throws((print_reserve_size(io_reserve_type<Char, T>, v))));
+						   requires(!throws((print_reserve_size(io_reserve_type<Char, T>, v))));
 #endif
 						   { print_reserve_size(io_reserve_type<Char, T>, v) } noexcept -> ::std::same_as<::std::size_t>;
 
 #if defined(__HERBCEPTIONS__)
-						   requires (!throws((print_reserve_define(io_reserve_type<Char, T>, p, v))));
+						   requires(!throws((print_reserve_define(io_reserve_type<Char, T>, p, v))));
 #endif
 						   { print_reserve_define(io_reserve_type<Char, T>, p, v) } noexcept -> ::std::same_as<Char *>;
 					   })
@@ -967,11 +1125,13 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr Char *emit_reserved_snapshot(Char *de
 				using U = ::std::make_unsigned_t<T>;
 				auto magnitude{static_cast<U>(field)};
 				if constexpr (::std::signed_integral<T>)
+				{
 					if (field < 0)
 					{
 						*dest = ::fast_io::char_literal_v<u8'-', Char>;
 						magnitude = static_cast<U>(U{} - magnitude);
 					}
+				}
 				do
 				{
 					*--digit = static_cast<Char>(::fast_io::char_literal_v<u8'0', Char> + magnitude % 10u);
@@ -990,7 +1150,10 @@ template <bool Line, typename Ref, typename Char, typename Fields>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void commit_reserved_snapshots(Ref &out, Char *dest, Fields &fields) noexcept
 {
 	fields([&](auto const &...values) { ((dest = emit_reserved_snapshot(dest, values)), ...); });
-	if constexpr (Line) *dest++ = ::fast_io::char_literal_v<u8'\n', Char>;
+	if constexpr (Line)
+	{
+		*dest++ = ::fast_io::char_literal_v<u8'\n', Char>;
+	}
 	output_stream_commit_reserved_define(out, dest);
 }
 
@@ -1003,11 +1166,11 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_reserved_print(O &&device, Args &&...
 	using NativePath = native_buffer_path_t<false, O, output_ref_type<O>>;
 	constexpr auto capacity{inline_record_bound<Line, Char, Args...>()};
 	constexpr bool fixed_snapshots{capacity <= inline_record_capacity &&
-		(::fast_io::details::decay::print_fixed_public_source_available<Char, Args>() && ...)};
+								   (::fast_io::details::decay::print_fixed_public_source_available<Char, Args>() && ...)};
 	auto fields = [... items = capture_record_argument(static_cast<Args &&>(args))](auto function) -> decltype(auto) {
 		return function(items.value...);
 	};
-	if constexpr (immediate_output<::std::remove_reference_t<Ref>> && ::fast_io::direct_obuffer_copy_safe<Char, Ref> &&
+	if constexpr (!layered_device<O> && immediate_output<::std::remove_reference_t<Ref>> && ::fast_io::direct_obuffer_copy_safe<Char, Ref> &&
 				  ::fast_io::deferred_obuffer_commit_safe<Char, Ref> &&
 				  ::fast_io::operations::defines::print_freestanding_okay_for_line<Line, operand_type<O>, Args...>)
 	{
@@ -1124,6 +1287,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_reserved_print(O &&device, Args &&...
 template <bool Line, typename O, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE inline auto make_buffered_print(O &&device, Args &&...args)
 {
+	using Char = typename output_ref_type<O>::output_char_type;
 	using work_type = buffered_record<normalized_output<O>, true, native_buffer_path_t<false, O, output_ref_type<O>>>;
 	resident_operation<void, work_type> op{::std::in_place, ::fast_io::operations::output_stream_ref(operand(static_cast<O &&>(device)))};
 	auto &record{op.staging().record};
@@ -1131,20 +1295,46 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_buffered_print(O &&device, Args &&...
 	try
 #endif
 	{
+		if constexpr ((::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+						   Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+					   ...))
+		{
+			::std::size_t total{Line ? 1u : 0u};
+			(::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<Char>(
+				 total, inline_record_capacity, args),
+			 ...);
+			if (total <= inline_record_capacity) [[likely]]
+			{
+				record.staging.curr_ptr =
+					::fast_io::operations::decay::print_semantic_emit_unchecked_run<Line>(
+						record.staging.buffer,
+						::fast_io::details::decay::print_semantic_input_forward<Char>(args)...);
+				return op;
+			}
+		}
 		::fast_io::details::print_snapshot_fields<Line>(record.staging, static_cast<Args &&>(args)...);
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws(::std::error failure) { op.creation_error(failure); }
+	catch throws(::std::error failure)
+	{
+		op.creation_error(failure);
+	}
 #endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	catch (...) { op.creation_exception(); }
+	catch (...)
+	{
+		op.creation_exception();
+	}
 #endif
 	return op;
 }
 
 
 /** @brief Supplies a result after an indivisible custom print has already consumed all its arguments. */
-inline task<void> printed_during_issue() { co_return; }
+inline task<void> printed_during_issue()
+{
+	co_return;
+}
 
 /** @brief Selects the existing print planner before a native submission or inside an opaque stream operation. */
 template <bool Line, typename O, typename... Args>
@@ -1157,14 +1347,39 @@ FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&.
 		// Format while compiler-known values and the caller's temporary payloads are still visible.
 		print_record<Char> record;
 		constexpr auto bound{inline_record_bound<Line, Char, Args...>()};
-		if constexpr (kernel_byte_output<ref> && bound <= inline_record_capacity &&
+		if constexpr (bound <= inline_record_capacity &&
 					  (::fast_io::details::decay::print_fixed_public_source_available<Char, Args>() && ...))
 		{
 			record.template spell_inline<bound>([&](Char *cursor) noexcept {
 				((cursor = emit_reserved_snapshot(cursor, args)), ...);
-				if constexpr (Line) *cursor++ = ::fast_io::char_literal_v<u8'\n', Char>;
+				if constexpr (Line)
+				{
+					*cursor++ = ::fast_io::char_literal_v<u8'\n', Char>;
+				}
 				return cursor;
 			});
+		}
+		else if constexpr ((::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+								Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+							...))
+		{
+			::std::size_t total{Line ? 1u : 0u};
+			(::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<Char>(
+				 total, inline_record_capacity, args),
+			 ...);
+			if (total != SIZE_MAX) [[likely]]
+			{
+				record.template spell_inline<inline_record_capacity>([&](Char *cursor) noexcept {
+					return ::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+						Line, Char, true, false>(cursor, static_cast<Args &&>(args)...);
+				});
+			}
+			else
+			{
+				typename print_record<Char>::base staging;
+				::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<Args &&>(args)...);
+				record.adopt(staging);
+			}
 		}
 		else
 		{
@@ -1177,16 +1392,18 @@ FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&.
 	else
 	{
 		// Keep the whole destination-specific protocol. Proven value snapshots can cross suspension.
-		if constexpr (((record_argument_bound<Char,Args>() <= inline_record_capacity) && ...))
+		if constexpr (((record_argument_bound<Char, Args>() <= inline_record_capacity) && ...))
+		{
 			return invoke_device<immediate_output<ref>>([stream = capture<O>(static_cast<O &&>(output)),
-					... values = capture_record_argument(static_cast<Args &&>(args))]() mutable FAST_IO_ASYNC_THROWS {
-				::fast_io::details::print_snapshot_fields<Line>(captured_operand(stream),values.value...);
+														 ... values = capture_record_argument(static_cast<Args &&>(args))]() mutable FAST_IO_ASYNC_THROWS {
+				::fast_io::details::print_snapshot_fields<Line>(captured_operand(stream), values.value...);
 			});
+		}
 		else
 		{
 			// A value with writable aliases cannot be retained by an opaque customization.
 			// Execute the canonical group while its arguments still refer to the issue-time state.
-			::fast_io::details::print_snapshot_fields<Line>(operand(static_cast<O &&>(output)),static_cast<Args &&>(args)...);
+			::fast_io::details::print_snapshot_fields<Line>(operand(static_cast<O &&>(output)), static_cast<Args &&>(args)...);
 			return printed_during_issue();
 		}
 	}
@@ -1242,14 +1459,23 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto print_marked(O &&output, Args &&...args) F
 template <bool Line, typename O, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE inline auto make_print(O &&output, Args &&...args)
 {
-	if constexpr (!layered_device<O> && buffered_record_output<O> && staged_print<Line, O, Args...>)
+	if constexpr ((!layered_device<O> || requires(output_ref_type<O> &r) { r.iobptr->output_buffer.buffer_curr; }) &&
+				  buffered_record_output<O> && staged_print<Line, O, Args...>)
 	{
-		if constexpr (reservable_record<Line,O,Args...>)
-			return make_reserved_print<Line,O,Args...>(static_cast<O &&>(output),static_cast<Args &&>(args)...);
-		else return make_buffered_print<Line,O,Args...>(static_cast<O &&>(output),static_cast<Args &&>(args)...);
+		if constexpr (reservable_record<Line, O, Args...>)
+		{
+			return make_reserved_print<Line, O, Args...>(static_cast<O &&>(output), static_cast<Args &&>(args)...);
+		}
+		else
+		{
+			return make_buffered_print<Line, O, Args...>(static_cast<O &&>(output), static_cast<Args &&>(args)...);
+		}
 	}
-	else return make_io_operation(
-		print_marked<Line,O,Args...>, static_cast<O &&>(output), static_cast<Args &&>(args)...);
+	else
+	{
+		return make_io_operation(
+			print_marked<Line, O, Args...>, static_cast<O &&>(output), static_cast<Args &&>(args)...);
+	}
 }
 
 /** @brief Scans a captured buffer through its selected native refill, preserving field order. */
@@ -1271,12 +1497,57 @@ struct resident_scan_field
 	auto operator()(::std::false_type) FAST_IO_ASYNC_THROWS
 	{
 		if constexpr (::std::same_as<NativePath, void>)
+		{
 			return invoke_device<::fast_io::async::immediate_input<::std::remove_reference_t<Ref>>>(
 				[work = static_cast<resident_scan_field &&>(*this)]() mutable FAST_IO_ASYNC_THROWS {
 					return scan_marked_ref(work.source.get(), work.argument.get());
 				});
+		}
 		else
+		{
 			return scan_native_buffer<NativePath>(static_cast<capture<Ref> &&>(source), static_cast<capture<Target> &&>(argument));
+		}
+	}
+};
+
+template <typename Ref, typename NativePath, bool ImmediateDev, typename... Targets>
+struct resident_scan_pack
+{
+	capture<Ref> source;
+	::fast_io::containers::tuple<capture<Targets>...> values;
+
+	template <::std::size_t... I>
+	FAST_IO_GNU_ALWAYS_INLINE bool probe_impl(::std::index_sequence<I...>) noexcept
+	{
+		return input_stream_try_scan_define(source.get(), ::fast_io::containers::get<I>(values).get()...);
+	}
+
+	FAST_IO_GNU_ALWAYS_INLINE bool operator()(::std::true_type) noexcept
+	{
+		return probe_impl(::std::index_sequence_for<Targets...>{});
+	}
+
+	template <::std::size_t... I>
+	auto fallback_impl(::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS
+	{
+		if constexpr (!::std::same_as<NativePath, void>)
+		{
+			return scan_native_buffer<NativePath>(
+				static_cast<capture<Ref> &&>(source),
+				static_cast<capture<Targets> &&>(::fast_io::containers::get<I>(values))...);
+		}
+		else
+		{
+			return invoke_device<ImmediateDev>(
+				[work = static_cast<resident_scan_pack &&>(*this)]() mutable FAST_IO_ASYNC_THROWS {
+					return scan_marked_ref(work.source.get(), ::fast_io::containers::get<I>(work.values).get()...);
+				});
+		}
+	}
+
+	auto operator()(::std::false_type) FAST_IO_ASYNC_THROWS
+	{
+		return fallback_impl(::std::index_sequence_for<Targets...>{});
 	}
 };
 
@@ -1287,16 +1558,16 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_scan(I &&input, Args &&...args)
 {
 	using namespace ::fast_io::async::details;
 	using Path = typename ::std::remove_cvref_t<I>::layer_path;
-	constexpr bool native_refill{buffer_needs_native_completion<true, Path, input_ref_type<I>>};
-	if constexpr (::fast_io::async::immediate_input<input_ref_type<I>> && ::std::is_lvalue_reference_v<operand_type<I>> &&
-					   ((::std::is_lvalue_reference_v<Args> || ::std::is_trivially_copyable_v<Args>) && ...))
+	constexpr bool native_refill{uses_selected_io_layers<true, I, input_ref_type<I>>};
+	if constexpr (!layered_device<I> && ::fast_io::async::immediate_input<input_ref_type<I>> && ::std::is_lvalue_reference_v<operand_type<I>> &&
+				  ((::std::is_lvalue_reference_v<Args> || ::std::is_trivially_copyable_v<Args>) && ...))
 	{
 		return make_immediate_call([source = capture<I>(static_cast<I &&>(input)),
 									... values = capture<Args>(static_cast<Args &&>(args))]() mutable FAST_IO_ASYNC_THROWS {
 			auto &&device{captured_operand(source)};
 			decltype(auto) ref{::fast_io::operations::input_stream_ref(device)};
 			if constexpr (::fast_io::async::immediate_input_scan<input_ref_type<I>, Args...> &&
-				(sizeof...(Args) > 1 || !::fast_io::async::parse_code_input_scan<input_ref_type<I>, ::std::remove_reference_t<Args>...>))
+						  (sizeof...(Args) > 1 || !::fast_io::async::parse_code_input_scan<input_ref_type<I>, ::std::remove_reference_t<Args>...>))
 			{
 				// A declined transaction leaves the cursor and targets available to the canonical scanner.
 				if (input_stream_try_scan_define(ref, values.get()...))
@@ -1308,46 +1579,34 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_scan(I &&input, Args &&...args)
 		});
 	}
 	else if constexpr (::std::is_lvalue_reference_v<operand_type<I>> && ::fast_io::async::immediate_input_scan<input_ref_type<I>, Args...> &&
-				  ::std::is_nothrow_move_constructible_v<capture<normalized_input<I>>> &&
-				  (::std::is_nothrow_move_constructible_v<capture<Args>> && ...) && requires {
-		{ ::fast_io::operations::input_stream_ref(::std::declval<operand_type<I>>()) } noexcept;
-	})
+					   ::std::is_nothrow_move_constructible_v<capture<normalized_input<I>>> &&
+					   (::std::is_nothrow_move_constructible_v<capture<Args>> && ...) && requires {
+						   { ::fast_io::operations::input_stream_ref(::std::declval<operand_type<I>>()) } noexcept;
+					   })
 	{
 		using Ref = normalized_input<I>;
 		if constexpr (sizeof...(Args) == 1)
 		{
 			using Work = resident_scan_field<Ref, Args..., ::std::conditional_t<native_refill, Path, void>>;
 			return resident_operation<void, Work>{::std::in_place,
-				Work{capture<Ref>(::fast_io::operations::input_stream_ref(operand(static_cast<I &&>(input)))),
-					capture<Args>(static_cast<Args &&>(args))...}};
+												  Work{capture<Ref>(::fast_io::operations::input_stream_ref(operand(static_cast<I &&>(input)))),
+													   capture<Args>(static_cast<Args &&>(args))...}};
 		}
 		else
 		{
-			auto work = [source = capture<Ref>(::fast_io::operations::input_stream_ref(operand(static_cast<I &&>(input)))),
-						 ... values = capture<Args>(static_cast<Args &&>(args))]<bool Probe>(::std::bool_constant<Probe>) mutable
-#if defined(__HERBCEPTIONS__)
-				throws(!Probe)
-#else
-				noexcept(Probe)
+			using Work = resident_scan_pack<Ref, ::std::conditional_t<native_refill, Path, void>,
+											::fast_io::async::immediate_input<input_ref_type<I>>, Args...>;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
 #endif
-			{
-				if constexpr (Probe)
-				{
-					return input_stream_try_scan_define(source.get(), values.get()...);
-				}
-				else
-				{
-					// The fallback owns the references independently of the public awaitable's lifetime.
-					if constexpr (native_refill)
-						return scan_native_buffer<Path>(static_cast<capture<Ref> &&>(source), static_cast<capture<Args> &&>(values)...);
-					else
-						return invoke_device<::fast_io::async::immediate_input<input_ref_type<I>>>([input = static_cast<capture<Ref> &&>(source),
-																						 ... args = static_cast<capture<Args> &&>(values)]() mutable FAST_IO_ASYNC_THROWS {
-							return scan_marked_ref(input.get(), args.get()...);
-						});
-				}
-			};
-			return resident_operation<void, decltype(work)>{::std::in_place, static_cast<decltype(work) &&>(work)};
+			return resident_operation<void, Work>{
+				::std::in_place,
+				Work{capture<Ref>(::fast_io::operations::input_stream_ref(operand(static_cast<I &&>(input)))),
+					 {capture<Args>(static_cast<Args &&>(args))...}}};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 		}
 	}
 	else if constexpr (native_refill)
@@ -1357,8 +1616,8 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_scan(I &&input, Args &&...args)
 		});
 	}
 	else if constexpr (requires(input_ref_type<I> &ref) {
-					  { input_stream_scan_ready_define(ref, ::fast_io::io_type<::std::remove_cvref_t<Args>>...) } noexcept -> ::std::same_as<bool>;
-				  })
+						   { input_stream_scan_ready_define(ref, ::fast_io::io_type<::std::remove_cvref_t<Args>>...) } noexcept -> ::std::same_as<bool>;
+					   })
 	{
 		return make_io_operation([&]() FAST_IO_ASYNC_THROWS {
 			return scan_buffered(capture<I>(static_cast<I &&>(input)), capture<Args>(static_cast<Args &&>(args))...);
@@ -1389,9 +1648,9 @@ inline constexpr auto make_transmit(I &&input, O &&output)
 {
 	using namespace ::fast_io::async::details;
 	if constexpr (native_transfer_pair<I, O> || uses_selected_io_layers<true, I, input_ref_type<I>> ||
-		uses_selected_io_layers<false, O, output_ref_type<O>> ||
-		(describe_file<true,input_ref_type<I>>().count > 1 && describe_file<true,input_ref_type<I>>().kind(0) == point_kind::decorator) ||
-		(describe_file<false,output_ref_type<O>>().count > 1 && describe_file<false,output_ref_type<O>>().kind(0) == point_kind::decorator))
+				  uses_selected_io_layers<false, O, output_ref_type<O>> ||
+				  (describe_file<true, input_ref_type<I>>().count > 1 && describe_file<true, input_ref_type<I>>().kind(0) == point_kind::decorator) ||
+				  (describe_file<false, output_ref_type<O>>().count > 1 && describe_file<false, output_ref_type<O>>().kind(0) == point_kind::decorator))
 	{
 		return make_io_operation([&]() FAST_IO_ASYNC_THROWS {
 			return transfer_native(capture<I>(static_cast<I &&>(input)), capture<O>(static_cast<O &&>(output)));
@@ -1424,25 +1683,25 @@ inline constexpr auto make_transmit(I &&input, O &&output)
 namespace fast_io::async::details
 {
 template <typename O>
-using out_levels = decltype(describe_file<false,output_ref_type<O>>());
+using out_levels = decltype(describe_file<false, output_ref_type<O>>());
 template <typename I>
-using in_levels = decltype(describe_file<true,input_ref_type<I>>());
+using in_levels = decltype(describe_file<true, input_ref_type<I>>());
 /** @brief Adds only value providers whose owned protocol can publish the selected argument independently. */
-template <typename Base,bool... Fields>
-using with_value_points=::std::conditional_t<(Fields || ...),argument_points<Base,Fields...>,Base>;
-template <typename Base,typename C,bool Scan,typename... Args>
-using value_graph=typename compose_value_points<
-	with_value_points<Base,decltype(describe_operand<Scan,C,Args>())::observe_field...>,
-	decltype(describe_operand<Scan,C,Args>())...>::type;
-template <typename O,typename... Args>
-using print_graph=value_graph<operation_points<algorithm::print,no_file_points,out_levels<O>>,
-	typename output_ref_type<O>::output_char_type,false,Args...>;
-template <typename O,typename... Args>
-using format_graph=value_graph<operation_points<algorithm::format,no_file_points,out_levels<O>>,
-	typename output_ref_type<O>::output_char_type,false,Args...>;
-template <typename I,typename... Args>
-using scan_graph=value_graph<operation_points<algorithm::scan,in_levels<I>,no_file_points>,
-	typename input_ref_type<I>::input_char_type,true,Args...>;
+template <typename Base, bool... Fields>
+using with_value_points = ::std::conditional_t<(Fields || ...), argument_points<Base, Fields...>, Base>;
+template <typename Base, typename C, bool Scan, typename... Args>
+using value_graph = typename compose_value_points<
+	with_value_points<Base, decltype(describe_operand<Scan, C, Args>())::observe_field...>,
+	decltype(describe_operand<Scan, C, Args>())...>::type;
+template <typename O, typename... Args>
+using print_graph = value_graph<operation_points<algorithm::print, no_file_points, out_levels<O>>,
+								typename output_ref_type<O>::output_char_type, false, Args...>;
+template <typename O, typename... Args>
+using format_graph = value_graph<operation_points<algorithm::format, no_file_points, out_levels<O>>,
+								 typename output_ref_type<O>::output_char_type, false, Args...>;
+template <typename I, typename... Args>
+using scan_graph = value_graph<operation_points<algorithm::scan, in_levels<I>, no_file_points>,
+							   typename input_ref_type<I>::input_char_type, true, Args...>;
 
 /** @brief Checks the observer requirement of every field that a synchronous semantic object can select.
  *  @details Expanding a pack, choosing a condition arm, or adding padding can expose a direct
@@ -1456,7 +1715,9 @@ consteval bool field_needs_real_output()
 	namespace d = ::fast_io::details::decay;
 	using Char = typename Ref::output_char_type;
 	if constexpr (::fast_io::print_requires_exact_ref<Char, Ref, Field>)
+	{
 		return true;
+	}
 	else if constexpr (d::print_semantic_node<Field>)
 	{
 		using Node = ::std::remove_reference_t<decltype(d::print_semantic_node_ref(::std::declval<Field &>()))>;
@@ -1465,16 +1726,25 @@ consteval bool field_needs_real_output()
 			return field_needs_real_output<Ref, normalized>();
 		};
 		if constexpr (::fast_io::details::print_pack<Node>)
+		{
 			return [&]<::std::size_t... I>(::std::index_sequence<I...>) {
 				return (child.template operator()<decltype(::fast_io::containers::get<I>(::std::declval<Node &>().storage))>() || ...);
 			}(::std::make_index_sequence<Node::size>{});
+		}
 		else if constexpr (d::print_semantic_condition_v<::std::remove_cv_t<Node>>)
+		{
 			return child.template operator()<decltype((::std::declval<Node &>().t1))>() ||
-				child.template operator()<decltype((::std::declval<Node &>().t2))>();
+				   child.template operator()<decltype((::std::declval<Node &>().t2))>();
+		}
 		else
+		{
 			return child.template operator()<decltype((::std::declval<Node &>().reference))>();
+		}
 	}
-	else return false;
+	else
+	{
+		return false;
+	}
 }
 
 /**
@@ -1487,101 +1757,142 @@ consteval bool field_needs_real_output()
  */
 template <bool Line, typename Ref, bool UnderLock = false, typename... Original, typename... Normalized>
 consteval bool accepts_staged_fields(::fast_io::operations::defines::print_freestanding_named_normalized_run<Original...> *original,
-	::fast_io::operations::defines::print_freestanding_named_normalized_run<Normalized...> *normalized)
+									 ::fast_io::operations::defines::print_freestanding_named_normalized_run<Normalized...> *normalized)
 {
 	namespace caps = ::fast_io::operations::decay::defines;
 	if constexpr (caps::has_indivisible_status_print<Line, Ref, Normalized...> ||
-		((!annotated_operand<Original> && field_needs_real_output<Ref, Normalized>()) || ...))
+				  ((!annotated_operand<Original> && field_needs_real_output<Ref, Normalized>()) || ...))
+	{
 		return false;
+	}
 	else if constexpr (caps::has_output_or_io_stream_mutex_ref_define<Ref>)
 	{
 		if constexpr (caps::has_complete_output_stream_mutex_protocol<Ref>)
 		{
-			using unlocked = ::std::remove_reference_t<decltype(
-				::fast_io::operations::decay::output_stream_unlocked_ref_decay(::std::declval<Ref &>()))>;
+			using unlocked = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(::std::declval<Ref &>()))>;
 			return accepts_staged_fields<Line, unlocked, true>(original, normalized);
 		}
-		else return false;
+		else
+		{
+			return false;
+		}
 	}
-	else return (!UnderLock && awaitable_output<Ref>) || caps::writable<Ref> || caps::bytes_writable<Ref>;
+	else
+	{
+		return (!UnderLock && awaitable_output<Ref>) || caps::writable<Ref> || caps::bytes_writable<Ref>;
+	}
 }
 
 /** @brief Admits ordinary fields through their synchronous formatter and marked fields through their owned producer. */
-template <bool Line,typename O,typename... Args>
+template <bool Line, typename O, typename... Args>
 consteval bool async_print_pack()
 {
-	using R=output_ref_type<O>;
-	using C=typename R::output_char_type;
+	using R = output_ref_type<O>;
+	using C = typename R::output_char_type;
 	if constexpr (!(annotated_operand<Args> || ...))
-		return marked_printable<Line,device<O>,Args...>;
-	else if constexpr (!((annotated_operand<Args> ? async_printable<C,unannotated_t<Args>> :
-		::fast_io::operations::defines::print_freestanding_okay_for_line<false,typename print_record<C>::base &,
-			decltype(text_operand<C>(::std::declval<Args>()))>) && ...))
+	{
+		return marked_printable<Line, device<O>, Args...>;
+	}
+	else if constexpr (!((annotated_operand<Args> ? async_printable<C, unannotated_t<Args>> : ::fast_io::operations::defines::print_freestanding_okay_for_line<false, typename print_record<C>::base &, decltype(text_operand<C>(::std::declval<Args>()))>) && ...))
+	{
 		return false;
+	}
 	else
 	{
-		using normalized_run=::fast_io::operations::defines::print_freestanding_named_normalized_run_t<C,unannotated_t<Args>...>;
+		using normalized_run = ::fast_io::operations::defines::print_freestanding_named_normalized_run_t<C, unannotated_t<Args>...>;
 		using sources = ::fast_io::operations::defines::print_freestanding_named_normalized_run<Args...>;
 		return accepts_staged_fields<Line, R>(static_cast<sources *>(nullptr), static_cast<normalized_run *>(nullptr));
 	}
 }
 
 /** @brief Names the ordinary scanner proxy for the same named target used by synchronous scan. */
-template <typename C,typename T>
+template <typename C, typename T>
 using sync_scan_proxy = ::std::remove_reference_t<decltype(::fast_io::io_scan_forward<C>(
 	::fast_io::io_scan_alias(::std::declval<T &>())))>;
 
 /** @brief Checks the actual target protocol and rejects arithmetic temporaries with no destination to update. */
-template <typename C,typename T>
+template <typename C, typename T>
 consteval bool accepts_scan_field()
 {
-	if constexpr (annotated_operand<T>) return async_scannable<C,unannotated_t<T>>;
-	else if constexpr (::std::is_arithmetic_v<::std::remove_cvref_t<T>>)
-		return ::std::is_lvalue_reference_v<T> && !::std::is_const_v<::std::remove_reference_t<T>>;
-	else if constexpr (async_scan_reusable<C,T>) return true;
-	else if constexpr (requires { typename sync_scan_proxy<C,T>; })
+	if constexpr (annotated_operand<T>)
 	{
-		using S=sync_scan_proxy<C,T>;
-		return ::fast_io::precise_reserve_scannable<C,S> || ::fast_io::context_scannable<C,S> ||
-			::fast_io::contiguous_scannable<C,S> || ::fast_io::contiguous_padding_scannable_protocol<C,S>;
+		return async_scannable<C, unannotated_t<T>>;
 	}
-	else return false;
+	else if constexpr (::fast_io::details::decay::scan_semantic_target_argument_v<T>)
+	{
+		return ::fast_io::details::decay::scan_semantic_terminal_admissible<C, T>();
+	}
+	else if constexpr (::std::is_arithmetic_v<::std::remove_cvref_t<T>>)
+	{
+		return ::std::is_lvalue_reference_v<T> && !::std::is_const_v<::std::remove_reference_t<T>>;
+	}
+	else if constexpr (async_scan_reusable<C, T>)
+	{
+		return true;
+	}
+	else if constexpr (requires { typename sync_scan_proxy<C, T>; })
+	{
+		using S = sync_scan_proxy<C, T>;
+		return ::fast_io::precise_reserve_scannable<C, S> || ::fast_io::context_scannable<C, S> ||
+			   ::fast_io::contiguous_scannable<C, S> || ::fast_io::terminal_contiguous_padding_scannable<C, S>;
+	}
+	else
+	{
+		return false;
+	}
 }
 
 /** @brief A mixed record binds marked targets and invokes each ordinary scanner when its field is reached. */
-template <typename I,typename... Args>
+template <typename I, typename... Args>
 consteval bool async_scan_pack()
 {
-	using R=input_ref_type<I>;
-	using C=typename R::input_char_type;
-	constexpr bool incremental{((annotated_operand<Args> && async_scan_consumer<C,unannotated_t<Args>>) || ...)};
-	constexpr bool group_status{::fast_io::operations::decay::defines::has_status_scan_define<R,sync_scan_proxy<C,unannotated_t<Args>> &...>};
+	using R = input_ref_type<I>;
+	using C = typename R::input_char_type;
+	constexpr bool incremental{((annotated_operand<Args> && async_scan_consumer<C, unannotated_t<Args>>) || ...)};
+	constexpr bool group_status{::fast_io::operations::decay::defines::has_status_scan_define<R, sync_scan_proxy<C, unannotated_t<Args>> &...>};
 	if constexpr (!incremental && group_status)
-		return ((!annotated_operand<Args> || async_scan_reusable<C,unannotated_t<Args>>) && ...);
-	else if constexpr (!(accepts_scan_field<C,Args>() && ...)) return false;
+	{
+		return ((!annotated_operand<Args> || async_scan_reusable<C, unannotated_t<Args>>) && ...);
+	}
+	else if constexpr (!(accepts_scan_field<C, Args>() && ...))
+	{
+		return false;
+	}
 	else if constexpr (incremental)
+	{
 		// A per-field parser cannot bypass a mutex or split an indivisible group-status customization.
 		return !group_status && !::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<R> &&
-			::fast_io::operations::decay::defines::has_ibuffer_basic_operations<R>;
-	else return true;
+			   ::fast_io::operations::decay::defines::has_ibuffer_basic_operations<R>;
+	}
+	else
+	{
+		return true;
+	}
 }
-template <typename I,typename O>
-using transfer_graph = operation_points<algorithm::transmit,in_levels<I>,out_levels<O>>;
+template <typename I, typename O>
+using transfer_graph = operation_points<algorithm::transmit, in_levels<I>, out_levels<O>>;
 
 /** @brief Creates the file-selected work for one record under its ADL-selected binding. */
-template <bool Line,typename P,typename O,typename... Args>
+template <bool Line, typename P, typename O, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE inline auto issue_print(O &&out, Args &&...args)
 {
-	using L = print_graph<O,Args...>;
-	using B = bound_points<P,L>;
+	using L = print_graph<O, Args...>;
+	using B = bound_points<P, L>;
 	auto factory = [&] {
-		if constexpr (requires { async_print_work_define(::std::bool_constant<Line>{},io_type<B>,static_cast<O &&>(out),static_cast<Args &&>(args)...); })
-			return make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_print_work_define(::std::bool_constant<Line>{},io_type<B>,static_cast<O &&>(out),static_cast<Args &&>(args)...); });
+		if constexpr (requires { async_print_work_define(::std::bool_constant<Line>{}, io_type<B>, static_cast<O &&>(out), static_cast<Args &&>(args)...); })
+		{
+			return make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_print_work_define(::std::bool_constant<Line>{}, io_type<B>, static_cast<O &&>(out), static_cast<Args &&>(args)...); });
+		}
 		else if constexpr ((annotated_operand<Args> || ...))
-			return issue_print_values<Line,B,kernel_only_output<B>>(select_endpoint<B::async_output,typename B::output>(static_cast<O &&>(out)),static_cast<Args &&>(args)...);
-		else return make_print<Line>(select_endpoint<true,typename B::output>(static_cast<O &&>(out)),static_cast<Args &&>(args)...);
+		{
+			return issue_print_values<Line, B, kernel_only_output<B>>(select_endpoint<B::async_output, typename B::output>(static_cast<O &&>(out)), static_cast<Args &&>(args)...);
+		}
+		else
+		{
+			return make_print<Line>(select_endpoint<true, typename B::output>(static_cast<O &&>(out)), static_cast<Args &&>(args)...);
+		}
 	};
-	return async_operation<observed_graph<L,B>,decltype(factory())>{io_type<B>,factory};
+	return async_operation<observed_graph<L, B>, decltype(factory())>{io_type<B>, factory};
 }
 } // namespace fast_io::async::details
 
@@ -1590,21 +1901,21 @@ namespace fast_io::async
 namespace details
 {
 /** @brief Resolves unmarked operands to the empty selection used by an operation-local request. */
-template <typename T,bool Annotated=annotated_operand<T>>
+template <typename T, bool Annotated = annotated_operand<T>>
 struct selection_of
 {
-	using type=no_point_selection;
+	using type = no_point_selection;
 };
 
 /** @brief Extracts the selected points from a marked operand. */
 template <typename T>
-struct selection_of<T,true>
+struct selection_of<T, true>
 {
-	using type=typename ::std::remove_cvref_t<T>::selection_type;
+	using type = typename ::std::remove_cvref_t<T>::selection_type;
 };
 
 template <typename T>
-using selection_of_t=typename selection_of<T>::type;
+using selection_of_t = typename selection_of<T>::type;
 
 /** @brief Binds only this object's named points, then recursively binds its stored child in the same direction. */
 template <bool Input, typename T>
@@ -1614,43 +1925,68 @@ consteval auto endpoint_selection()
 	using local = selection_of_t<T>;
 	using child = typename decltype([] {
 		if constexpr (requires { typename owner::decorated_stream_type; })
+		{
 			return ::std::type_identity<typename owner::decorated_stream_type>{};
+		}
 		else if constexpr (requires { typename owner::buffered_stream_type; })
 		{
 			using underlying = typename owner::buffered_stream_type;
 			if constexpr (contains_annotation<underlying>() || requires { typename underlying::decorated_stream_type; })
+			{
 				return ::std::type_identity<underlying>{};
-			else return ::std::type_identity<void>{};
+			}
+			else
+			{
+				return ::std::type_identity<void>{};
+			}
 		}
-		else return ::std::type_identity<void>{};
+		else
+		{
+			return ::std::type_identity<void>{};
+		}
 	}())::type;
 	if constexpr (!::std::is_void_v<child>)
 	{
 		using nested = decltype(endpoint_selection<Input, child>());
 		constexpr auto size = []<typename File> {
-			if constexpr (Input) return in_levels<File>::count;
-			else return out_levels<File>::count;
+			if constexpr (Input)
+			{
+				return in_levels<File>::count;
+			}
+			else
+			{
+				return out_levels<File>::count;
+			}
 		};
 		constexpr auto child_size{size.template operator()<unannotated_t<child>>()};
 		using description = typename decltype([] {
-			if constexpr (Input) return ::std::type_identity<in_levels<owner>>{};
-			else return ::std::type_identity<out_levels<owner>>{};
+			if constexpr (Input)
+			{
+				return ::std::type_identity<in_levels<owner>>{};
+			}
+			else
+			{
+				return ::std::type_identity<out_levels<owner>>{};
+			}
 		}())::type;
 		static_assert(description::wrapped_child::count == child_size);
 		return decorated_point_selection<local, description::local_count, nested, child_size>{};
 	}
-	else return local{};
+	else
+	{
+		return local{};
+	}
 }
 
 template <typename O, typename... Args>
-using output_request = operation_request<no_point_selection,decltype(endpoint_selection<false,O>()),selection_of_t<Args>...>;
+using output_request = operation_request<no_point_selection, decltype(endpoint_selection<false, O>()), selection_of_t<Args>...>;
 template <typename I, typename... Args>
-using input_request = operation_request<decltype(endpoint_selection<true,I>()),no_point_selection,selection_of_t<Args>...>;
+using input_request = operation_request<decltype(endpoint_selection<true, I>()), no_point_selection, selection_of_t<Args>...>;
 template <typename I, typename O>
-using transmit_request = operation_request<decltype(endpoint_selection<true,I>()),decltype(endpoint_selection<false,O>())>;
+using transmit_request = operation_request<decltype(endpoint_selection<true, I>()), decltype(endpoint_selection<false, O>())>;
 /** @brief Detects an opt-in annotation on an endpoint or any operation argument. */
-template <typename Endpoint,typename... Values>
-inline constexpr bool has_annotation=contains_annotation<Endpoint>() || (annotated_operand<Values> || ... || false);
+template <typename Endpoint, typename... Values>
+inline constexpr bool has_annotation = contains_annotation<Endpoint>() || (annotated_operand<Values> || ... || false);
 
 /** @brief Checks the value provider and its local selectors for one character domain and use.
  * @details An explicit capture or binding may supply zero independently observable points. It
@@ -1659,12 +1995,18 @@ inline constexpr bool has_annotation=contains_annotation<Endpoint>() || (annotat
 template <bool Input, typename C, typename T, typename Selection>
 consteval bool accepts_value_marker() noexcept
 {
-	if constexpr (Input ? !async_scannable<C,T> : !async_printable<C,T>) return false;
-	else if constexpr (Selection::all) return true;
+	if constexpr (Input ? !async_scannable<C, T> : !async_printable<C, T>)
+	{
+		return false;
+	}
+	else if constexpr (Selection::all)
+	{
+		return true;
+	}
 	else
 	{
-		using D = decltype(describe_value<Input,C,T>());
-		return valid_point_selection<Selection, D::count + D::observe_field>() && valid_selection_domain<Selection,D>();
+		using D = decltype(describe_value<Input, C, T>());
+		return valid_point_selection<Selection, D::count + D::observe_field>() && valid_selection_domain<Selection, D>();
 	}
 }
 
@@ -1672,35 +2014,44 @@ consteval bool accepts_value_marker() noexcept
 template <bool Input, typename T, typename Selection>
 consteval bool accepts_file_marker() noexcept
 {
-	if constexpr (Input ? !input_device<T> : !output_device<T>) return false;
+	if constexpr (Input ? !input_device<T> : !output_device<T>)
+	{
+		return false;
+	}
 	else
 	{
-		using path = decltype(endpoint_selection<Input, basic_async<Selection,T>>());
-		if constexpr (Input) return valid_file_selection<path,in_levels<T>>();
-		else return valid_file_selection<path,out_levels<T>>();
+		using path = decltype(endpoint_selection<Input, basic_async<Selection, T>>());
+		if constexpr (Input)
+		{
+			return valid_file_selection<path, in_levels<T>>();
+		}
+		else
+		{
+			return valid_file_selection<path, out_levels<T>>();
+		}
 	}
 }
 
 /** @brief Admits a marker if one possible role supports the selection. The consuming operation resolves the actual role. */
 template <typename T, typename Selection, typename C>
-concept value_marker_in = accepts_value_marker<false,C,T,Selection>() || accepts_value_marker<true,C,T,Selection>();
+concept value_marker_in = accepts_value_marker<false, C, T, Selection>() || accepts_value_marker<true, C, T, Selection>();
 
 /** @brief Stops at the first supported role and character domain without instantiating an I/O coroutine. */
 template <typename T, typename Selection>
-concept selectable_operand = accepts_file_marker<false,T,Selection>() || accepts_file_marker<true,T,Selection>() ||
-	value_marker_in<T,Selection,char> || value_marker_in<T,Selection,wchar_t> || value_marker_in<T,Selection,char8_t> ||
-	value_marker_in<T,Selection,char16_t> || value_marker_in<T,Selection,char32_t> ||
-	value_marker_in<T,Selection,unsigned char> || value_marker_in<T,Selection,signed char> ||
-	value_marker_in<T,Selection,unsigned short> || value_marker_in<T,Selection,short> ||
-	value_marker_in<T,Selection,unsigned int> || value_marker_in<T,Selection,int> ||
-	value_marker_in<T,Selection,unsigned long> || value_marker_in<T,Selection,long> ||
-	value_marker_in<T,Selection,unsigned long long> || value_marker_in<T,Selection,long long> || value_marker_in<T,Selection,bool>
+concept selectable_operand = accepts_file_marker<false, T, Selection>() || accepts_file_marker<true, T, Selection>() ||
+							 value_marker_in<T, Selection, char> || value_marker_in<T, Selection, wchar_t> || value_marker_in<T, Selection, char8_t> ||
+							 value_marker_in<T, Selection, char16_t> || value_marker_in<T, Selection, char32_t> ||
+							 value_marker_in<T, Selection, unsigned char> || value_marker_in<T, Selection, signed char> ||
+							 value_marker_in<T, Selection, unsigned short> || value_marker_in<T, Selection, short> ||
+							 value_marker_in<T, Selection, unsigned int> || value_marker_in<T, Selection, int> ||
+							 value_marker_in<T, Selection, unsigned long> || value_marker_in<T, Selection, long> ||
+							 value_marker_in<T, Selection, unsigned long long> || value_marker_in<T, Selection, long long> || value_marker_in<T, Selection, bool>
 #if defined(__SIZEOF_INT128__)
-	|| (::std::integral<__int128_t> && value_marker_in<T,Selection,__int128_t>) ||
-	(::std::integral<__uint128_t> && value_marker_in<T,Selection,__uint128_t>)
+							 || (::std::integral<__int128_t> && value_marker_in<T, Selection, __int128_t>) ||
+							 (::std::integral<__uint128_t> && value_marker_in<T, Selection, __uint128_t>)
 #endif
 	;
-}
+} // namespace details
 
 /** @brief Marks a locally supported asynchronous operand; an empty selector pack selects all its work.
  * @details The marker borrows a named object or owns a temporary. An explicit numeric index must exist
@@ -1708,11 +2059,11 @@ concept selectable_operand = accepts_file_marker<false,T,Selection>() || accepts
  * direction, character type and value category again when it binds the complete expression.
  */
 template <auto... Indices, typename T>
-	requires (valid_point_selector<Indices> && ...) && (!annotated_operand<T>) && details::capturable<T> && point_selection<Indices...>::well_formed &&
-		details::selectable_operand<T, point_selection<Indices...>>
+	requires(valid_point_selector<Indices> && ...) && (!annotated_operand<T>) && details::capturable<T> && point_selection<Indices...>::well_formed &&
+			details::selectable_operand<T, point_selection<Indices...>>
 [[nodiscard]] inline constexpr auto async(T &&value)
 {
-	return basic_async<point_selection<Indices...>,T>{static_cast<T &&>(value)};
+	return basic_async<point_selection<Indices...>, T>{static_cast<T &&>(value)};
 }
 } // namespace fast_io::async
 
@@ -1723,31 +2074,38 @@ namespace fast_io::async::details
  * @details There is no Boolean reporting mode for asynchronous scan. EOF, invalid input, and overflow propagate as
  * C++ exceptions in a conventional C++ build and as deterministic Herbceptions in an HC build.
  */
-template <typename Request, typename I,typename... Args>
-	requires binds_points<Request,scan_graph<I,Args...>> &&
-		(async_scan_pack<I,Args...>())
-FAST_IO_GNU_ALWAYS_INLINE inline auto issue_scan(I &&in,Args &&...args)
+template <typename Request, typename I, typename... Args>
+	requires binds_points<Request, scan_graph<I, Args...>> &&
+			 (async_scan_pack<I, Args...>())
+FAST_IO_GNU_ALWAYS_INLINE inline auto issue_scan(I &&in, Args &&...args)
 {
 	namespace op = ::fast_io::async::details;
-	using L=op::scan_graph<I,Args...>;
-	using B=op::bound_points<Request,L>;
+	using L = op::scan_graph<I, Args...>;
+	using B = op::bound_points<Request, L>;
 	auto factory = [&] {
-		if constexpr (requires { async_scan_work_define(io_type<B>,static_cast<I &&>(in),static_cast<Args &&>(args)...); })
-			return op::make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_scan_work_define(io_type<B>,static_cast<I &&>(in),static_cast<Args &&>(args)...); });
-		else if constexpr ((requires { typename B::input::child_selection; } && B::async_input && (requires(input_ref_type<I> &r) { r.ptr->transcode_engine;
-	} || requires(input_ref_type<I> &r) { r.iobptr->input_buffer.buffer_curr; })) || ((annotated_operand<Args> && async_scan_consumer<typename input_ref_type<I>::input_char_type,unannotated_t<Args>>) || ...))
-			return op::issue_scan_values<B>(op::select_endpoint<B::async_input,typename B::input>(static_cast<I &&>(in)),static_cast<Args &&>(args)...);
+		if constexpr (requires { async_scan_work_define(io_type<B>, static_cast<I &&>(in), static_cast<Args &&>(args)...); })
+		{
+			return op::make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_scan_work_define(io_type<B>, static_cast<I &&>(in), static_cast<Args &&>(args)...); });
+		}
+		else if constexpr ((requires { typename B::input::child_selection; } && B::async_input && ((requires(input_ref_type<I> &r) { r.ptr->transcode_engine; } || requires(input_ref_type<I> &r) { r.iobptr->input_buffer.buffer_curr; }) && !(B::input::selects(0) && ::std::is_lvalue_reference_v<operand_type<decltype(op::select_endpoint<true, typename B::input>(::std::declval<I>()))>> && ::fast_io::async::immediate_input_scan<input_ref_type<I>, decltype(value_operand(::std::declval<Args>()))...> && !((annotated_operand<Args> || decltype(describe_operand<true, typename input_ref_type<I>::input_char_type, Args>())::observe_field) || ...)))) || ((annotated_operand<Args> && async_scan_consumer<typename input_ref_type<I>::input_char_type, unannotated_t<Args>>) || ...))
+		{
+			return op::issue_scan_values<B>(op::select_endpoint<B::async_input, typename B::input>(static_cast<I &&>(in)), static_cast<Args &&>(args)...);
+		}
 		else if constexpr (!B::async_input)
+		{
 			return op::make_io_operation([&]() FAST_IO_ASYNC_THROWS {
-				return op::invoke_immediate([source=op::capture<I>(static_cast<I &&>(in)),... vals=op::capture<unannotated_t<Args>>(value_operand(static_cast<Args &&>(args)))]() mutable FAST_IO_ASYNC_THROWS {
-					decltype(auto) ref=::fast_io::operations::input_stream_ref(source.get());
-					return op::scan_marked_ref(ref,vals.get()...);
+				return op::invoke_immediate([source = op::capture<I>(static_cast<I &&>(in)), ... vals = op::capture<unannotated_t<Args>>(value_operand(static_cast<Args &&>(args)))]() mutable FAST_IO_ASYNC_THROWS {
+					decltype(auto) ref = ::fast_io::operations::input_stream_ref(source.get());
+					return op::scan_marked_ref(ref, vals.get()...);
 				});
 			});
+		}
 		else
-			return op::make_scan(op::select_endpoint<true,typename B::input>(static_cast<I &&>(in)),value_operand(static_cast<Args &&>(args))...);
+		{
+			return op::make_scan(op::select_endpoint<true, typename B::input>(static_cast<I &&>(in)), value_operand(static_cast<Args &&>(args))...);
+		}
 	};
-	return ::fast_io::async::async_operation<observed_graph<L,B>,decltype(factory())>{io_type<B>,factory};
+	return ::fast_io::async::async_operation<observed_graph<L, B>, decltype(factory())>{io_type<B>, factory};
 }
 
 /**
@@ -1755,22 +2113,26 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto issue_scan(I &&in,Args &&...args)
  * @details The operation retains independent endpoint selections and obeys only dependencies declared by their
  * point graph. Errors propagate through the conventional C++ or Herbceptions ABI selected for the build.
  */
-template <typename Request,typename I,typename O>
-	requires async::details::transfer_pair<I,O> && binds_points<Request,async::details::transfer_graph<I,O>>
-inline auto issue_transmit(I &&in,O &&out)
+template <typename Request, typename I, typename O>
+	requires async::details::transfer_pair<I, O> && binds_points<Request, async::details::transfer_graph<I, O>>
+inline auto issue_transmit(I &&in, O &&out)
 {
 	namespace op = ::fast_io::async::details;
-	using L=op::transfer_graph<I,O>;
-	using B=op::bound_points<Request,L>;
-	constexpr bool custom=requires { async_transmit_work_define(io_type<B>,static_cast<I &&>(in),static_cast<O &&>(out)); };
+	using L = op::transfer_graph<I, O>;
+	using B = op::bound_points<Request, L>;
+	constexpr bool custom = requires { async_transmit_work_define(io_type<B>, static_cast<I &&>(in), static_cast<O &&>(out)); };
 	auto factory = [&] {
 		if constexpr (custom)
-			return op::make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_transmit_work_define(io_type<B>,static_cast<I &&>(in),static_cast<O &&>(out)); });
+		{
+			return op::make_io_operation([&]() FAST_IO_ASYNC_THROWS { return async_transmit_work_define(io_type<B>, static_cast<I &&>(in), static_cast<O &&>(out)); });
+		}
 		else
-			return op::make_transmit(op::select_endpoint<B::async_input,typename B::input>(static_cast<I &&>(in)),
-				op::select_endpoint<B::async_output,typename B::output>(static_cast<O &&>(out)));
+		{
+			return op::make_transmit(op::select_endpoint<B::async_input, typename B::input>(static_cast<I &&>(in)),
+									 op::select_endpoint<B::async_output, typename B::output>(static_cast<O &&>(out)));
+		}
 	};
-	return ::fast_io::async::async_operation<observed_graph<L,B>,decltype(factory())>{io_type<B>,factory};
+	return ::fast_io::async::async_operation<observed_graph<L, B>, decltype(factory())>{io_type<B>, factory};
 }
 
 } // namespace fast_io::async::details
@@ -1780,67 +2142,67 @@ namespace fast_io
 inline namespace io
 {
 /** @brief Preserves the original synchronous transmit call when neither endpoint is annotated. */
-template <typename I,typename O>
-	requires (!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) && async::details::transfer_pair<I,O>
+template <typename I, typename O>
+	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) && async::details::transfer_pair<I, O>
 #if defined(__HERBCEPTIONS__)
-	&& (!::fast_io::details::uses_checked_transmit_eof<false,true,O,I>)
+																									  && (!::fast_io::details::uses_checked_transmit_eof<false, true, O, I>)
 #endif
-inline constexpr auto transmit(I &&in,O &&out)
+inline constexpr auto transmit(I &&in, O &&out)
 {
-	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out),static_cast<I &&>(in));
+	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out), static_cast<I &&>(in));
 }
 #if defined(__HERBCEPTIONS__)
-template <typename I,typename O>
-	requires (!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
-		async::details::transfer_pair<I,O> && ::fast_io::details::uses_checked_transmit_eof<false,true,O,I>
-inline constexpr auto transmit(I &&in,O &&out) throws
+template <typename I, typename O>
+	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
+			async::details::transfer_pair<I, O> && ::fast_io::details::uses_checked_transmit_eof<false, true, O, I>
+inline constexpr auto transmit(I &&in, O &&out) throws
 {
-	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out),static_cast<I &&>(in));
+	return ::fast_io::operations::transmit_until_eof(static_cast<O &&>(out), static_cast<I &&>(in));
 }
 #endif
 
 /** @brief Formats a record using the selections attached to its file and original values. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O,Args...> && async::output_device<async::details::unannotated_t<O>> &&
-		async::details::binds_points<async::details::output_request<O,Args...>,async::details::print_graph<async::details::unannotated_t<O>,Args...>> &&
-		(async::details::async_print_pack<false,async::details::unannotated_t<O>,Args...>())
-inline auto print(O &&out,Args &&...args)
+	requires async::details::has_annotation<O, Args...> && async::output_device<async::details::unannotated_t<O>> &&
+			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
+			 (async::details::async_print_pack<false, async::details::unannotated_t<O>, Args...>())
+inline auto print(O &&out, Args &&...args)
 {
-	return async::details::issue_print<false,async::details::output_request<O,Args...>>(
-		async::details::value_operand(static_cast<O &&>(out)),static_cast<Args &&>(args)...);
+	return async::details::issue_print<false, async::details::output_request<O, Args...>>(
+		async::details::value_operand(static_cast<O &&>(out)), static_cast<Args &&>(args)...);
 }
 
 /** @brief Appends the newline to the same owned record before submitting it to the output. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O,Args...> && async::output_device<async::details::unannotated_t<O>> &&
-		async::details::binds_points<async::details::output_request<O,Args...>,async::details::print_graph<async::details::unannotated_t<O>,Args...>> &&
-		(async::details::async_print_pack<true,async::details::unannotated_t<O>,Args...>())
-inline auto println(O &&out,Args &&...args)
+	requires async::details::has_annotation<O, Args...> && async::output_device<async::details::unannotated_t<O>> &&
+			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
+			 (async::details::async_print_pack<true, async::details::unannotated_t<O>, Args...>())
+inline auto println(O &&out, Args &&...args)
 {
-	return async::details::issue_print<true,async::details::output_request<O,Args...>>(
-		async::details::value_operand(static_cast<O &&>(out)),static_cast<Args &&>(args)...);
+	return async::details::issue_print<true, async::details::output_request<O, Args...>>(
+		async::details::value_operand(static_cast<O &&>(out)), static_cast<Args &&>(args)...);
 }
 
 /** @brief Binds scan targets at issue. Joining the result completes with void or raises the first failure. */
-template <typename I,typename... Args>
-	requires async::details::has_annotation<I,Args...> && async::input_device<async::details::unannotated_t<I>> &&
-		async::details::binds_points<async::details::input_request<I,Args...>,async::details::scan_graph<async::details::unannotated_t<I>,Args...>> &&
-		(async::details::async_scan_pack<async::details::unannotated_t<I>,Args...>())
-inline auto scan(I &&in,Args &&...args)
+template <typename I, typename... Args>
+	requires async::details::has_annotation<I, Args...> && async::input_device<async::details::unannotated_t<I>> &&
+			 async::details::binds_points<async::details::input_request<I, Args...>, async::details::scan_graph<async::details::unannotated_t<I>, Args...>> &&
+			 (async::details::async_scan_pack<async::details::unannotated_t<I>, Args...>())
+inline auto scan(I &&in, Args &&...args)
 {
-	return async::details::issue_scan<async::details::input_request<I,Args...>>(
-		async::details::value_operand(static_cast<I &&>(in)),static_cast<Args &&>(args)...);
+	return async::details::issue_scan<async::details::input_request<I, Args...>>(
+		async::details::value_operand(static_cast<I &&>(in)), static_cast<Args &&>(args)...);
 }
 
 /** @brief Drains the input until EOF with independently selected input and output drivers. */
-template <typename I,typename O>
-	requires (async::details::contains_annotation<I>() || async::details::contains_annotation<O>()) &&
-		async::details::transfer_pair<async::details::unannotated_t<I>,async::details::unannotated_t<O>> &&
-		async::details::binds_points<async::details::transmit_request<I,O>,async::details::transfer_graph<async::details::unannotated_t<I>,async::details::unannotated_t<O>>>
-inline auto transmit(I &&in,O &&out)
+template <typename I, typename O>
+	requires(async::details::contains_annotation<I>() || async::details::contains_annotation<O>()) &&
+			async::details::transfer_pair<async::details::unannotated_t<I>, async::details::unannotated_t<O>> &&
+			async::details::binds_points<async::details::transmit_request<I, O>, async::details::transfer_graph<async::details::unannotated_t<I>, async::details::unannotated_t<O>>>
+inline auto transmit(I &&in, O &&out)
 {
-	return async::details::issue_transmit<async::details::transmit_request<I,O>>(
-		async::details::value_operand(static_cast<I &&>(in)),async::details::value_operand(static_cast<O &&>(out)));
+	return async::details::issue_transmit<async::details::transmit_request<I, O>>(
+		async::details::value_operand(static_cast<I &&>(in)), async::details::value_operand(static_cast<O &&>(out)));
 }
 } // namespace io
 } // namespace fast_io

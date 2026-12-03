@@ -66,7 +66,7 @@ inline constexpr decimal_notation decimal_notation_for(Decimal &value, ::std::si
 	}
 
 	if constexpr (mode == decimal_print_mode::precision &&
-		flags.precision == policy::fractional_preserve_trailing_zero)
+				  flags.precision == policy::fractional_preserve_trailing_zero)
 	{
 		// These fields lie on the requested grid already. The writer can
 		// append its padding directly, including coefficient trailing zeroes.
@@ -278,6 +278,512 @@ inline constexpr bool decimal_fractional_bound_supported{
 	 decimal_print_traits<M>::flags.floating == ::fast_io::manipulators::floating_format::scientific)};
 
 /**
+ * Theorem Dec-Direct (Static Reserve Bound & Direct Integer-Carrier Emission for Decimal Floats):
+ * 1. In `shortest` mode (`scalar_manip_t` and `exact_decimal_manip_t`) with `floating != fixed`,
+ *    every finite or non-finite IEEE 754 decimal32/64/128 spelling is bounded by:
+ *      - `scientific` / `decimal`: sign(1) + P digits + radix(1) + 'e+'(2) + 4-digit exp = P + 8;
+ *      - `general`: fixed only when -4 <= X < 6, so at most sign(1) + "0.000"(5) + P + ".0"(2) = P + 8;
+ *      - `hexfloat` (%Da): fixed only when -(P + 5) <= q <= 0, so at most sign(1) + "0."(2) + P + 5 = P + 8;
+ *      - non-finite `sNaN` with sign and type suffix: 1 + 3 + 6 = 10 <= P + 10.
+ *    Hence `P + 10` is a tight compile-time `reserve_printable` upper bound, eliminating the
+ *    redundant first `decimal_plan` pass in `print`/`println`/`concat`.
+ * 2. For finite `shortest` (`floating != hexfloat`), decoding the BID binary integer or DPD
+ *    declets directly into `uint32_t` / `uint64_t` / `__uint128_t`, stripping trailing zeros in
+ *    O(1) via `rtz_iec559` / 128-bit reciprocal division, and emitting directly via `jeaiii_main_len`
+ *    writes zero bytes past the logical end (preserving `precise_reserve_printable` exact bounds)
+ *    while bypassing intermediate digit-array materialization.
+ */
+template <decimal_printable M>
+inline constexpr bool decimal_static_bound_supported{
+	decimal_print_traits<M>::mode == decimal_print_mode::shortest &&
+	decimal_print_traits<M>::flags.floating != ::fast_io::manipulators::floating_format::fixed};
+
+#if defined(__SIZEOF_INT128__)
+struct decimal_divmod128_result
+{
+	__uint128_t quot{};
+	::std::uint_least32_t rem{};
+};
+
+[[nodiscard]] inline constexpr decimal_divmod128_result decimal_divmod1e8_u128(__uint128_t v) noexcept
+{
+	constexpr ::std::uint_least64_t inv5_8_hi{0xabcc77118461cefdULL};
+	constexpr ::std::uint_least64_t inv5_8_lo{0x05a77b46380fb81cULL};
+	__uint128_t const vs{v >> 8u};
+	auto const vs_lo{static_cast<::std::uint_least64_t>(vs)};
+	auto const vs_hi{static_cast<::std::uint_least64_t>(vs >> 64u)};
+	__uint128_t const p00{static_cast<__uint128_t>(vs_lo) * inv5_8_lo};
+	__uint128_t const p01{static_cast<__uint128_t>(vs_lo) * inv5_8_hi};
+	__uint128_t const p10{static_cast<__uint128_t>(vs_hi) * inv5_8_lo};
+	__uint128_t const p11{static_cast<__uint128_t>(vs_hi) * inv5_8_hi};
+	__uint128_t const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01) + static_cast<::std::uint_least64_t>(p10)};
+	__uint128_t const hi{p11 + (p01 >> 64u) + (p10 >> 64u) + (mid >> 64u)};
+	__uint128_t const q{hi >> 18u};
+	auto const r{static_cast<::std::uint_least32_t>(
+		static_cast<::std::uint_least64_t>(v) - static_cast<::std::uint_least64_t>(q) * UINT64_C(100000000))};
+	return {q, r};
+}
+
+[[nodiscard]] inline constexpr decimal_divmod128_result decimal_divmod10_u128(__uint128_t v) noexcept
+{
+	constexpr ::std::uint_least64_t inv5_hi{0xccccccccccccccccULL};
+	constexpr ::std::uint_least64_t inv5_lo{0xcccccccccccccccdULL};
+	__uint128_t const vs{v >> 1u};
+	auto const vs_lo{static_cast<::std::uint_least64_t>(vs)};
+	auto const vs_hi{static_cast<::std::uint_least64_t>(vs >> 64u)};
+	__uint128_t const p00{static_cast<__uint128_t>(vs_lo) * inv5_lo};
+	__uint128_t const p01{static_cast<__uint128_t>(vs_lo) * inv5_hi};
+	__uint128_t const p10{static_cast<__uint128_t>(vs_hi) * inv5_lo};
+	__uint128_t const p11{static_cast<__uint128_t>(vs_hi) * inv5_hi};
+	__uint128_t const mid{(p00 >> 64u) + static_cast<::std::uint_least64_t>(p01) + static_cast<::std::uint_least64_t>(p10)};
+	__uint128_t const hi{p11 + (p01 >> 64u) + (p10 >> 64u) + (mid >> 64u)};
+	__uint128_t const q{hi >> 2u};
+	auto const r{static_cast<::std::uint_least32_t>(
+		static_cast<::std::uint_least64_t>(v) - static_cast<::std::uint_least64_t>(q) * UINT64_C(10))};
+	return {q, r};
+}
+#endif
+
+template <::fast_io::manipulators::scalar_flags flags, ::std::integral Char, ::fast_io::details::my_unsigned_integral U>
+[[nodiscard]]
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline constexpr Char *
+decimal_write_shortest_carrier(Char *out, bool negative, U m10, int e10) noexcept
+{
+	out = print_rsv_fp_sign_impl<flags.showpos>(out, negative);
+	if (m10 == 0u)
+	{
+		if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+		{
+			*out++ = ::fast_io::char_literal_v<u8'0', Char>;
+			*out++ = ::fast_io::char_literal_v<(flags.uppercase_e ? u8'E' : u8'e'), Char>;
+			*out++ = ::fast_io::char_literal_v<u8'+', Char>;
+			*out++ = ::fast_io::char_literal_v<u8'0', Char>;
+			*out++ = ::fast_io::char_literal_v<u8'0', Char>;
+			return out;
+		}
+		*out++ = ::fast_io::char_literal_v<u8'0', Char>;
+		if constexpr (flags.json_float)
+		{
+			return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+		}
+		return out;
+	}
+
+	auto const len{static_cast<int>(::fast_io::details::chars_len<10u, false>(m10))};
+	auto const adjusted{e10 + len - 1};
+
+	auto emit_scientific = [&]() constexpr noexcept -> Char * {
+		if (len == 1)
+		{
+			*out++ = ::fast_io::char_literal_add<Char>(static_cast<::std::uint_least32_t>(m10));
+		}
+		else
+		{
+			auto *const p1{out + 1};
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				p1, m10, static_cast<::std::uint_least32_t>(len));
+			*out = *p1;
+			*p1 = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), Char>;
+			out = p1 + len;
+		}
+		*out++ = ::fast_io::char_literal_v<(flags.uppercase_e ? u8'E' : u8'e'), Char>;
+		*out++ = adjusted < 0 ? ::fast_io::char_literal_v<u8'-', Char> : ::fast_io::char_literal_v<u8'+', Char>;
+		auto const mag{static_cast<unsigned>(adjusted < 0 ? -adjusted : adjusted)};
+		return prt_rsv_exponent_impl<4u, true>(out, mag);
+	};
+
+	auto emit_fixed = [&]() constexpr noexcept -> Char * {
+		if (len <= adjusted)
+		{
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				out, m10, static_cast<::std::uint_least32_t>(len));
+			out += len;
+			out = fill_zeros_impl(out, static_cast<::std::size_t>(adjusted + 1 - len));
+			if constexpr (flags.json_float)
+			{
+				return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+			}
+			return out;
+		}
+		if (0 <= adjusted)
+		{
+			auto const epos{adjusted + 1};
+			if (len == epos)
+			{
+				::fast_io::details::jeaiii::jeaiii_main_len<false>(
+					out, m10, static_cast<::std::uint_least32_t>(len));
+				out += len;
+				if constexpr (flags.json_float)
+				{
+					return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+				}
+				return out;
+			}
+			auto *const tmp{out};
+			::fast_io::details::jeaiii::jeaiii_main_len<false>(
+				out + 1, m10, static_cast<::std::uint_least32_t>(len));
+			out += len + 1;
+			::fast_io::details::my_copy_n(tmp + 1, static_cast<::std::uint_least32_t>(epos), tmp);
+			tmp[epos] = ::fast_io::char_literal_v<(flags.comma ? u8',' : u8'.'), Char>;
+			return out;
+		}
+		out = fill_zero_point_impl<flags.comma>(out);
+		out = fill_zeros_impl(out, static_cast<::std::size_t>(-adjusted - 1));
+		::fast_io::details::jeaiii::jeaiii_main_len<false>(
+			out, m10, static_cast<::std::uint_least32_t>(len));
+		return out + len;
+	};
+
+	if constexpr (flags.floating == ::fast_io::manipulators::floating_format::fixed)
+	{
+		return emit_fixed();
+	}
+	else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+	{
+		return emit_scientific();
+	}
+	else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::general)
+	{
+		return (-4 <= adjusted && adjusted < 6) ? emit_fixed() : emit_scientific();
+	}
+	else
+	{
+		auto const fixed_fraction{e10 < 0 ? static_cast<::std::size_t>(-e10)
+										  : (flags.json_float ? ::std::size_t{1u} : ::std::size_t{0u})};
+		auto const fixed_int{adjusted < 0 ? ::std::size_t{1u} : static_cast<::std::size_t>(adjusted) + 1u};
+		auto const fixed_sz{fixed_fraction ? (fixed_int + 1u + fixed_fraction) : fixed_int};
+		auto const sci_field{len > 1 ? static_cast<::std::size_t>(len + 1) : ::std::size_t{1u}};
+		auto const sci_sz{sci_field + 2u + decimal_exponent_digits(adjusted, false)};
+		return (fixed_sz <= sci_sz) ? emit_fixed() : emit_scientific();
+	}
+}
+
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) && defined(__SIZEOF_INT128__) && \
+	(!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)) && ('0' == 0x30)
+/*
+Theorem DA-BT-DecFloat64 (Register-Resident Radix-10000 128-Bit Shift Emitter):
+For `m10 in [1, 10^16 - 1]` with `len in [1, 16]` decimal digits, four lookups in
+the shared 39.06 KiB `shared_radix10000_ascii_storage` materialize all 16 padded
+ASCII bytes in one `__uint128_t` register pair `raw16`. Right-shifting `raw16` by
+`(16 - len) * 8` bits aligns `[d_0, d_1, ..., d_{len-1}]` to bit 0:
+  - Scientific: `out[0] = char(digits)`, `out[1] = radix`, `memcpy(out + 2, &(digits >> 8), 16)`,
+	eliminating both `jeaiii` cascades and the `*out = *p1` store-to-load stall.
+  - Fixed (`0 <= adjusted < len - 1`, `epos = adjusted + 1`): two 16-byte stores
+	`memcpy(out, &digits, 16)` and `memcpy(out + epos + 1, &(digits >> (epos * 8)), 16)`
+	plus `out[epos] = radix` eliminate `my_copy_n` and radix-position branching.
+*/
+template <::fast_io::manipulators::scalar_flags flags>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#endif
+[[nodiscard]] inline char *
+decimal_write_shortest_u64_da_bt(char *out, bool negative, ::std::uint_least64_t m10, int e10) noexcept
+{
+	out = print_rsv_fp_sign_impl<flags.showpos>(out, negative);
+	if (m10 == 0u) [[unlikely]]
+	{
+		if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+		{
+			out[0] = '0';
+			out[1] = flags.uppercase_e ? 'E' : 'e';
+			out[2] = '+';
+			out[3] = '0';
+			out[4] = '0';
+			return out + 5;
+		}
+		*out++ = '0';
+		if constexpr (flags.json_float)
+		{
+			return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+		}
+		return out;
+	}
+
+	auto const hi8{static_cast<::std::uint_least32_t>(
+		(static_cast<__uint128_t>(m10) * 0xabcc77118461cefdULL) >> 90u)};
+	auto const lo8{static_cast<::std::uint_least32_t>(m10 - static_cast<::std::uint_least64_t>(hi8) * 100000000ULL)};
+	auto const c0{static_cast<::std::uint_least32_t>((static_cast<::std::uint_least64_t>(hi8) * 109951163ULL) >> 40u)};
+	auto const c1{hi8 - c0 * 10000u};
+	auto const c2{static_cast<::std::uint_least32_t>((static_cast<::std::uint_least64_t>(lo8) * 109951163ULL) >> 40u)};
+	auto const c3{lo8 - c2 * 10000u};
+
+	auto const a_hi{
+		static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(c0)) |
+		(static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(c1)) << 32u)};
+	auto const a_lo{
+		static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(c2)) |
+		(static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(c3)) << 32u)};
+
+	auto const nz_hi{a_hi ^ 0x3030303030303030ULL};
+	auto const nz_lo{(a_lo ^ 0x3030303030303030ULL) | (UINT64_C(1) << 56u)};
+	auto const lead_zeros{nz_hi ? (static_cast<unsigned>(::std::countr_zero(nz_hi)) >> 3u)
+								: (8u + (static_cast<unsigned>(::std::countr_zero(nz_lo)) >> 3u))};
+	auto const len{static_cast<int>(16u - lead_zeros)};
+	__uint128_t const raw16{(static_cast<__uint128_t>(a_lo) << 64u) | a_hi};
+	__uint128_t const digits{raw16 >> (lead_zeros * 8u)};
+	auto const adjusted{e10 + len - 1};
+
+	auto emit_sci_bt = [&]() noexcept -> char * {
+		out[0] = static_cast<char>(digits);
+		if (len > 1)
+		{
+			out[1] = flags.comma ? ',' : '.';
+			__uint128_t const tail{digits >> 8u};
+			::fast_io::freestanding::my_memcpy(out + 2, __builtin_addressof(tail), 16u);
+			out += len + 1;
+		}
+		else
+		{
+			++out;
+		}
+		if (::fast_io::details::da::ascii_exponent_cache::minimum <= adjusted &&
+			adjusted <= ::fast_io::details::da::ascii_exponent_cache::maximum) [[likely]]
+		{
+			auto exp_data{::fast_io::details::da::ascii_exponents.data[static_cast<::std::size_t>(
+				adjusted - ::fast_io::details::da::ascii_exponent_cache::minimum)]};
+			if constexpr (flags.uppercase_e)
+			{
+				exp_data ^= static_cast<::std::uint_least64_t>(u8'e' ^ u8'E');
+			}
+			auto const exp_len{static_cast<unsigned>(exp_data >> 56u)};
+			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(exp_data), 8u);
+			return out + exp_len;
+		}
+		*out++ = flags.uppercase_e ? 'E' : 'e';
+		*out++ = adjusted < 0 ? '-' : '+';
+		auto const mag{static_cast<unsigned>(adjusted < 0 ? -adjusted : adjusted)};
+		return prt_rsv_exponent_impl<4u, true>(out, mag);
+	};
+
+	auto emit_fixed_bt = [&]() noexcept -> char * {
+		if (len <= adjusted)
+		{
+			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(digits), 16u);
+			out += len;
+			out = fill_zeros_impl(out, static_cast<::std::size_t>(adjusted + 1 - len));
+			if constexpr (flags.json_float)
+			{
+				return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+			}
+			return out;
+		}
+		if (0 <= adjusted)
+		{
+			auto const epos{adjusted + 1};
+			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(digits), 16u);
+			if (len == epos)
+			{
+				out += len;
+				if constexpr (flags.json_float)
+				{
+					return print_rsv_fp_append_json_float_zero<flags.comma>(out);
+				}
+				return out;
+			}
+			out[epos] = flags.comma ? ',' : '.';
+			__uint128_t const frac_digits{digits >> (static_cast<unsigned>(epos) * 8u)};
+			::fast_io::freestanding::my_memcpy(out + epos + 1, __builtin_addressof(frac_digits), 16u);
+			return out + len + 1;
+		}
+		out[0] = '0';
+		out[1] = flags.comma ? ',' : '.';
+		out += 2;
+		out = fill_zeros_impl(out, static_cast<::std::size_t>(-adjusted - 1));
+		::fast_io::freestanding::my_memcpy(out, __builtin_addressof(digits), 16u);
+		return out + len;
+	};
+
+	if constexpr (flags.floating == ::fast_io::manipulators::floating_format::scientific)
+	{
+		return emit_sci_bt();
+	}
+	else if constexpr (flags.floating == ::fast_io::manipulators::floating_format::general)
+	{
+		return (-4 <= adjusted && adjusted < 6) ? emit_fixed_bt() : emit_sci_bt();
+	}
+	else
+	{
+		auto const fixed_fraction{e10 < 0 ? static_cast<::std::size_t>(-e10)
+										  : (flags.json_float ? ::std::size_t{1u} : ::std::size_t{0u})};
+		auto const fixed_int{adjusted < 0 ? ::std::size_t{1u} : static_cast<::std::size_t>(adjusted) + 1u};
+		auto const fixed_sz{fixed_fraction ? (fixed_int + 1u + fixed_fraction) : fixed_int};
+		auto const sci_field{len > 1 ? static_cast<::std::size_t>(len + 1) : ::std::size_t{1u}};
+		auto const sci_sz{sci_field + 2u + decimal_exponent_digits(adjusted, false)};
+		return (fixed_sz <= sci_sz) ? emit_fixed_bt() : emit_sci_bt();
+	}
+}
+#endif
+
+template <bool exact_bounds = false, ::std::integral Char, decimal_printable M>
+	requires(decimal_print_traits<M>::mode == decimal_print_mode::shortest &&
+			 decimal_print_traits<M>::flags.floating != manipulators::floating_format::hexfloat &&
+			 (decimal_interchange_binding<decltype(::std::declval<M>().reference)>::bits <= 64u
+#if defined(__SIZEOF_INT128__)
+			  || decimal_interchange_binding<decltype(::std::declval<M>().reference)>::bits == 128u
+#endif
+			  ))
+[[nodiscard]] inline constexpr Char *decimal_try_write_shortest_fast(Char *out, M object) noexcept
+{
+	using layout = decimal_interchange_binding<decltype(object.reference)>;
+	constexpr auto flags{decimal_print_traits<M>::flags};
+	auto const words{decimal_bits(object.reference)};
+	auto const combination{decimal_field(words, layout::bits - 6u, 5u)};
+	if (30u <= combination) [[unlikely]]
+	{
+		return nullptr;
+	}
+	auto const steered{24u <= combination};
+	auto const negative{decimal_field(words, layout::bits - 1u, 1u) != 0u};
+	unsigned biased{};
+	if constexpr (layout::encoding == decimal_encoding::bid)
+	{
+		auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+		biased = decimal_field(words, stored, layout::continuation + 2u);
+	}
+	else
+	{
+		auto const high{steered ? (combination >> 1u) & 3u : combination >> 3u};
+		biased = (high << layout::continuation) | decimal_field(words, layout::declets * 10u, layout::continuation);
+	}
+	int quantum{static_cast<int>(biased) - layout::bias};
+
+	auto decode_dpd_code = [](unsigned code) constexpr noexcept -> unsigned {
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) || defined(FAST_IO_ENABLE_ATOF_BT_DECFLOAT)
+		return decimal_declets.from_dpd_binary[code];
+#else
+		auto const packed{decimal_declets.from_dpd[code]};
+		return 100u * (packed >> 8u) + 10u * ((packed >> 4u) & 15u) + (packed & 15u);
+#endif
+	};
+
+	if constexpr (layout::bits <= 64u)
+	{
+		using carrier_uint = ::std::conditional_t<layout::bits == 32u, ::std::uint_least32_t, ::std::uint_least64_t>;
+		carrier_uint coefficient{};
+		if constexpr (layout::encoding == decimal_encoding::bid)
+		{
+			auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
+			auto const raw{(words.low & ((UINT64_C(1) << stored) - 1u)) |
+						   (static_cast<::std::uint_least64_t>(steered) << layout::bid_coefficient)};
+			constexpr auto limit{layout::bits == 32u ? UINT64_C(10000000) : UINT64_C(10000000000000000)};
+			coefficient = (raw < limit) ? static_cast<carrier_uint>(raw) : carrier_uint{0u};
+		}
+		else
+		{
+			auto const lead{steered ? 8u + (combination & 1u) : combination & 7u};
+			if constexpr (layout::bits == 32u)
+			{
+				auto const middle{decode_dpd_code((words.low >> 10u) & 1023u)};
+				auto const low{decode_dpd_code(words.low & 1023u)};
+				coefficient = static_cast<carrier_uint>((lead * 1000u + middle) * 1000u + low);
+			}
+			else
+			{
+				::std::uint_least64_t acc{lead};
+				for (auto i{layout::declets}; i; --i)
+				{
+					auto const packed{static_cast<unsigned>(words.low >> ((i - 1u) * 10u)) & 1023u};
+					acc = acc * 1000u + decode_dpd_code(packed);
+				}
+				coefficient = acc;
+			}
+		}
+		if (coefficient != 0u)
+		{
+			if ((coefficient & 1u) == 0u && coefficient % 10u == 0u) [[unlikely]]
+			{
+				auto const [trimmed, tz]{::fast_io::bitops::rtz_iec559(coefficient)};
+				coefficient = trimmed;
+				quantum += static_cast<int>(tz);
+			}
+		}
+		else
+		{
+			quantum = 0;
+		}
+#if defined(FAST_IO_ENABLE_DA_BT_DECFLOAT) && defined(__SIZEOF_INT128__) && \
+	(!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)) && ('0' == 0x30)
+		if constexpr (!exact_bounds && ::std::same_as<Char, char> && ::fast_io::details::is_ascii<Char> &&
+					  flags.floating != ::fast_io::manipulators::floating_format::fixed)
+		{
+			if (!::std::is_constant_evaluated())
+			{
+				return decimal_write_shortest_u64_da_bt<flags>(
+					out, negative, static_cast<::std::uint_least64_t>(coefficient), quantum);
+			}
+		}
+#endif
+		return decimal_write_shortest_carrier<flags>(out, negative, coefficient, quantum);
+	}
+#if defined(__SIZEOF_INT128__)
+	else
+	{
+		__uint128_t coefficient{};
+		if constexpr (layout::encoding == decimal_encoding::bid)
+		{
+			if (!steered) [[likely]]
+			{
+				auto const raw_words{decimal_low_bits(words, layout::bid_coefficient)};
+				auto const raw{(static_cast<__uint128_t>(raw_words.high) << 64u) | raw_words.low};
+				constexpr __uint128_t limit128{::fast_io::details::compile_pow10<__uint128_t, 34>};
+				coefficient = (raw < limit128) ? raw : __uint128_t{0u};
+			}
+		}
+		else
+		{
+			__uint128_t acc{steered ? 8u + (combination & 1u) : combination & 7u};
+			for (auto i{layout::declets}; i; --i)
+			{
+				auto const packed{decimal_field(words, (i - 1u) * 10u, 10u)};
+				acc = acc * 1000u + decode_dpd_code(packed);
+			}
+			coefficient = acc;
+		}
+		if (coefficient != 0u)
+		{
+			while ((static_cast<::std::uint_least64_t>(coefficient) & 1u) == 0u)
+			{
+				if ((static_cast<::std::uint_least64_t>(coefficient) & 0xffu) == 0u) [[unlikely]]
+				{
+					auto const [q8, r8]{decimal_divmod1e8_u128(coefficient)};
+					if (r8 == 0u)
+					{
+						coefficient = q8;
+						quantum += 8;
+						continue;
+					}
+				}
+				auto const [q1, r1]{decimal_divmod10_u128(coefficient)};
+				if (r1 != 0u)
+				{
+					break;
+				}
+				coefficient = q1;
+				++quantum;
+			}
+			if ((coefficient >> 64u) == 0u)
+			{
+				return decimal_write_shortest_carrier<flags>(
+					out, negative, static_cast<::std::uint_least64_t>(coefficient), quantum);
+			}
+		}
+		else
+		{
+			quantum = 0;
+			return decimal_write_shortest_carrier<flags>(
+				out, negative, ::std::uint_least64_t{0u}, 0);
+		}
+		return decimal_write_shortest_carrier<flags>(out, negative, coefficient, quantum);
+	}
+#endif
+}
+
+/**
  * @brief Writes small exact decimal fields already on the requested fixed grid.
  * @details Such a field needs neither digit rounding nor trailing-zero
  *          adjustment. A canonical finite coefficient has at most sixteen
@@ -320,7 +826,7 @@ template <::std::integral Char, decimal_printable M>
 	{
 		auto const stored{layout::bid_coefficient - (steered ? 2u : 0u)};
 		coefficient = (words.low & ((UINT64_C(1) << stored) - 1u)) |
-			(static_cast<::std::uint_least64_t>(steered) << layout::bid_coefficient);
+					  (static_cast<::std::uint_least64_t>(steered) << layout::bid_coefficient);
 		constexpr auto limit{layout::bits == 32u ? UINT64_C(10000000) : UINT64_C(10000000000000000)};
 		if (limit <= coefficient)
 		{
@@ -428,7 +934,7 @@ inline constexpr ::std::size_t single_pass_bounded_materialization_size(
 				constexpr auto trailing{binding::declets * 10u};
 				auto const high{24u <= combination ? (combination >> 1u) & 3u : combination >> 3u};
 				return (high << binding::continuation) |
-					details::decimal_field(words, trailing, binding::continuation);
+					   details::decimal_field(words, trailing, binding::continuation);
 			}
 		}()};
 		if constexpr (flags.json_float)
@@ -440,7 +946,7 @@ inline constexpr ::std::size_t single_pass_bounded_materialization_size(
 		}
 		auto const integer{static_cast<int>(biased) - binding::bias + static_cast<int>(binding::precision) + 1};
 		overhead = (integer <= 1 ? 1u : static_cast<::std::size_t>(integer)) +
-			1u + static_cast<unsigned>(fractional != 0u);
+				   1u + static_cast<unsigned>(fractional != 0u);
 	}
 	if (overhead <= capacity && fractional <= capacity - overhead)
 	{
@@ -468,7 +974,15 @@ inline constexpr ::std::true_type print_single_pass_bounded_direct_put_area_safe
 }
 
 template <::std::integral Char, details::decimal_printable M>
-inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M>, M object) noexcept
+	requires(details::decimal_static_bound_supported<M>)
+inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M>) noexcept
+{
+	using binding = details::decimal_interchange_binding<decltype(::std::declval<M>().reference)>;
+	return binding::precision + (::fast_io::details::big_table::da_bt_decfloat ? 20u : 10u);
+}
+
+template <::std::integral Char, details::decimal_printable M>
+inline constexpr ::std::size_t decimal_exact_reserve_size_impl(io_reserve_type_t<Char, M>, M object) noexcept
 {
 	constexpr auto flags{details::decimal_print_traits<M>::flags};
 	auto const plan{details::decimal_plan(object)};
@@ -486,8 +1000,22 @@ inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M>, M 
 }
 
 template <::std::integral Char, details::decimal_printable M>
-inline constexpr Char *print_reserve_define(io_reserve_type_t<Char, M>, Char *out, M object) noexcept
+	requires(!details::decimal_static_bound_supported<M>)
+inline constexpr ::std::size_t print_reserve_size(io_reserve_type_t<Char, M> tag, M object) noexcept
 {
+	return decimal_exact_reserve_size_impl(tag, object);
+}
+
+template <bool exact_bounds, ::std::integral Char, details::decimal_printable M>
+inline constexpr Char *decimal_print_reserve_define_impl(Char *out, M object) noexcept
+{
+	if constexpr (requires { details::decimal_try_write_shortest_fast<exact_bounds>(out, object); })
+	{
+		if (auto const end{details::decimal_try_write_shortest_fast<exact_bounds>(out, object)}) [[likely]]
+		{
+			return end;
+		}
+	}
 	if constexpr (requires { details::decimal_try_write_fixed_small(out, object); })
 	{
 		if (auto const end{details::decimal_try_write_fixed_small(out, object)})
@@ -500,15 +1028,21 @@ inline constexpr Char *print_reserve_define(io_reserve_type_t<Char, M>, Char *ou
 }
 
 template <::std::integral Char, details::decimal_printable M>
-inline constexpr ::std::size_t print_reserve_precise_size(io_reserve_type_t<Char, M> tag, M object) noexcept
+inline constexpr Char *print_reserve_define(io_reserve_type_t<Char, M>, Char *out, M object) noexcept
 {
-	return print_reserve_size(tag, object);
+	return decimal_print_reserve_define_impl<false>(out, object);
 }
 
 template <::std::integral Char, details::decimal_printable M>
-inline constexpr Char *print_reserve_precise_define(io_reserve_type_t<Char, M> tag, Char *out, ::std::size_t, M object) noexcept
+inline constexpr ::std::size_t print_reserve_precise_size(io_reserve_type_t<Char, M> tag, M object) noexcept
 {
-	return print_reserve_define(tag, out, object);
+	return decimal_exact_reserve_size_impl(tag, object);
+}
+
+template <::std::integral Char, details::decimal_printable M>
+inline constexpr Char *print_reserve_precise_define(io_reserve_type_t<Char, M>, Char *out, ::std::size_t, M object) noexcept
+{
+	return decimal_print_reserve_define_impl<true>(out, object);
 }
 
 } // namespace fast_io

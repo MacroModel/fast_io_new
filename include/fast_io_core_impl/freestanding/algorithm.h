@@ -346,6 +346,11 @@ inline
 		(dest, src, count);
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 inline void *my_memset(void *dest, int ch, ::std::size_t count) noexcept
 {
 	return
@@ -356,6 +361,9 @@ inline void *my_memset(void *dest, int ch, ::std::size_t count) noexcept
 #endif
 		(dest, ch, count);
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 inline
 #if FAST_IO_HAS_BUILTIN(__builtin_memcmp)

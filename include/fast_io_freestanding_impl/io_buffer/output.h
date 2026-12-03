@@ -135,7 +135,7 @@ inline constexpr void write_all_nullptr_case(optstmtype &optstm, basic_io_buffer
 											: 0u)},
 			{reinterpret_cast<::std::byte const *>(first),
 			 static_cast<::std::size_t>(reinterpret_cast<::std::byte const *>(last) -
-										 reinterpret_cast<::std::byte const *>(first))}};
+										reinterpret_cast<::std::byte const *>(first))}};
 		::fast_io::operations::decay::scatter_write_all_bytes_decay_dispatch(optstm, scatters, 2);
 	}
 	else
@@ -250,25 +250,6 @@ inline constexpr void pwrite_all_overflow_define(basic_io_buffer_ref<io_buffer_t
 {
 	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
 	::fast_io::operations::decay::pwrite_all_decay_dispatch(outref, first, last, off);
-}
-
-template <typename io_buffer_type>
-inline constexpr ::fast_io::io_scatter_status_t
-scatter_pwrite_some_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
-									::fast_io::basic_io_scatter_t<typename io_buffer_type::output_char_type> pscatters,
-									::std::size_t n, ::fast_io::intfpos_t off)
-{
-	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
-	return ::fast_io::operations::decay::scatter_pwrite_some_decay_dispatch(outref, pscatters, n, off);
-}
-
-template <typename io_buffer_type>
-inline constexpr void scatter_pwrite_all_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
-														 ::fast_io::basic_io_scatter_t<typename io_buffer_type::output_char_type> pscatters,
-														 ::std::size_t n, ::fast_io::intfpos_t off)
-{
-	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
-	::fast_io::operations::decay::scatter_pwrite_all_decay_dispatch(outref, pscatters, n, off);
 }
 
 template <typename io_buffer_type>

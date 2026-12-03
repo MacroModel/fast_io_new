@@ -95,26 +95,9 @@ pwrite_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type c
 	{
 		return pwrite_some_overflow_define(outsm, first, last, off);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>)
-	{
-		::std::size_t const len{
-			::fast_io::details::output_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		auto const progress{::fast_io::scatter_status_one_size(
-			scatter_pwrite_some_overflow_define(
-				outsm, __builtin_addressof(sc), 1, off), len)};
-		return ::fast_io::details::output_pointer_advance(first, progress);
-	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype>)
 	{
 		pwrite_all_overflow_define(outsm, first, last, off);
-		return last;
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype>)
-	{
-		basic_io_scatter_t<char_type> sc{
-			first, ::fast_io::details::output_pointer_range_size(first, last)};
-		scatter_pwrite_all_overflow_define(outsm, __builtin_addressof(sc), 1, off);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outstmtype> ||
@@ -166,9 +149,7 @@ pwrite_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type c
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
@@ -212,7 +193,8 @@ inline constexpr ::std::byte const *pwrite_some_bytes_cold_impl(outstmtype &outs
 		io_scatter_t sc{first, len};
 		auto const progress{::fast_io::scatter_status_one_size(
 			scatter_pwrite_some_bytes_overflow_define(
-				outsm, __builtin_addressof(sc), 1, off), len)};
+				outsm, __builtin_addressof(sc), 1, off),
+			len)};
 		return ::fast_io::details::output_pointer_advance(first, progress);
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
@@ -224,24 +206,8 @@ inline constexpr ::std::byte const *pwrite_some_bytes_cold_impl(outstmtype &outs
 #endif
 			= char_type const *;
 		auto const result{pwrite_some_overflow_define(outsm, reinterpret_cast<char_type_const_ptr>(first),
-											  reinterpret_cast<char_type_const_ptr>(last), off)};
+													  reinterpret_cast<char_type_const_ptr>(last), off)};
 		return reinterpret_cast<::std::byte const *>(result);
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>)
-	{
-		using char_type_const_ptr
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-			[[__gnu__::__may_alias__]]
-#endif
-			= char_type const *;
-		::std::size_t const len{
-			::fast_io::details::output_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{reinterpret_cast<char_type_const_ptr>(first), len};
-		auto const progress{::fast_io::scatter_status_one_size(
-			scatter_pwrite_some_overflow_define(
-				outsm, __builtin_addressof(sc), 1, off), len)};
-		return ::fast_io::details::output_pointer_advance(first, progress);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outstmtype>)
 	{
@@ -267,19 +233,6 @@ inline constexpr ::std::byte const *pwrite_some_bytes_cold_impl(outstmtype &outs
 								   reinterpret_cast<char_type_const_ptr>(last), off);
 		return last;
 	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype>)
-	{
-		using char_type_const_ptr
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-			[[__gnu__::__may_alias__]]
-#endif
-			= char_type const *;
-		basic_io_scatter_t<char_type> sc{reinterpret_cast<char_type_const_ptr>(first),
-										 ::fast_io::details::output_pointer_range_size(first, last)};
-		scatter_pwrite_all_overflow_define(outsm, __builtin_addressof(sc), 1, off);
-		return last;
-	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
 						::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<
@@ -297,9 +250,7 @@ inline constexpr ::std::byte const *pwrite_some_bytes_cold_impl(outstmtype &outs
 	else if constexpr (sizeof(char_type) == 1 &&
 					   ::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
@@ -321,13 +272,6 @@ inline constexpr void pwrite_all_cold_impl(outstmtype &outsm, typename outstmtyp
 	{
 		pwrite_all_overflow_define(outsm, first, last, off);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype>)
-	{
-		::std::size_t const len{
-			::fast_io::details::output_pointer_range_size(first, last)};
-		basic_io_scatter_t<char_type> sc{first, len};
-		scatter_pwrite_all_overflow_define(outsm, __builtin_addressof(sc), 1, off);
-	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>)
 	{
 		do
@@ -335,22 +279,6 @@ inline constexpr void pwrite_all_cold_impl(outstmtype &outsm, typename outstmtyp
 			auto nit{pwrite_some_overflow_define(outsm, first, last, off)};
 			off = ::fast_io::fposoffadd_nonegative(
 				off, ::fast_io::details::output_pointer_distance(first, nit));
-			first = nit;
-		} while (first != last);
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype>)
-	{
-		do
-		{
-			::std::size_t const len{
-				::fast_io::details::output_pointer_range_size(first, last)};
-			basic_io_scatter_t<char_type> sc{first, len};
-			auto ret{scatter_pwrite_some_overflow_define(outsm, __builtin_addressof(sc), 1, off)};
-			auto const progress{
-				::fast_io::scatter_status_one_size(ret, len)};
-			auto nit{
-				::fast_io::details::output_pointer_advance(first, progress)};
-			off = ::fast_io::fposoffadd_nonegative(off, progress);
 			first = nit;
 		} while (first != last);
 	}
@@ -367,9 +295,7 @@ inline constexpr void pwrite_all_cold_impl(outstmtype &outsm, typename outstmtyp
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
@@ -429,7 +355,8 @@ inline constexpr void pwrite_all_bytes_cold_impl(outstmtype &outsm, ::std::byte 
 			io_scatter_t sc{first, len};
 			auto const progress{::fast_io::scatter_status_one_size(
 				scatter_pwrite_some_bytes_overflow_define(
-					outsm, __builtin_addressof(sc), 1, off), len)};
+					outsm, __builtin_addressof(sc), 1, off),
+				len)};
 			auto nit{
 				::fast_io::details::output_pointer_advance(first, progress)};
 			off = ::fast_io::fposoffadd_nonegative(off, progress);
@@ -438,9 +365,7 @@ inline constexpr void pwrite_all_bytes_cold_impl(outstmtype &outsm, ::std::byte 
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
 					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pwrite_all_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
 		using char_type_const_ptr
 #if __has_cpp_attribute(__gnu__::__may_alias__)
@@ -466,9 +391,7 @@ inline constexpr void pwrite_all_bytes_cold_impl(outstmtype &outsm, ::std::byte 
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
 					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_overflow_define<outstmtype>))
+						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
 	{
 		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
@@ -516,8 +439,8 @@ pwrite_some_impl(outstmtype &outsm, typename outstmtype::output_char_type const 
 				outsm, first_bytes, reinterpret_cast<::std::byte const *>(last), off)};
 			return ::fast_io::details::output_pointer_advance(
 				first, static_cast<::std::size_t>(
-					::fast_io::details::output_pointer_distance(
-						first_bytes, result)));
+						   ::fast_io::details::output_pointer_distance(
+							   first_bytes, result)));
 		}
 		return ::fast_io::details::pwrite_some_cold_impl(outsm, first, last, off);
 	}

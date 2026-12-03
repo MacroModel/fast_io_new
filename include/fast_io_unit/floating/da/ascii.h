@@ -46,9 +46,9 @@ inline constexpr ::std::uint_least64_t ascii_div10_multiplier{static_cast<::std:
 // constants.  Moving the transition requires whole-caller constant-load, spill,
 // call, dependency-chain and linked-text-size evidence.
 inline constexpr bool ascii_x86_cached_bcd_constants_default{
-	// The unselected configuration does not instantiate the opaque cached-address
-	// dependency.  It computes the same quotients and emits the same bytes.
-#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+// The unselected configuration does not instantiate the opaque cached-address
+// dependency.  It computes the same quotients and emits the same bytes.
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&              \
 	defined(__GNUC__) && !defined(__clang__) && 13 <= __GNUC__ && __GNUC__ < 16 && \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	true
@@ -297,7 +297,7 @@ make_ascii_digit_block_simd(::std::uint_least64_t value) noexcept
 // footprint, frames and spills before changing this predicate.  Other x86
 // targets use the byte-identical scalar backend.
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 using ascii_x86_i8x16 [[gnu::vector_size(16)]] = signed char;
 using ascii_x86_c8x16 [[gnu::vector_size(16)]] = char;
@@ -311,7 +311,7 @@ using ascii_x86_u64x2 [[gnu::vector_size(16)]] = unsigned long long;
 struct alignas(16) ascii_x86_bcd_constant_cache
 {
 	ascii_x86_u16x8 div100;
-	ascii_x86_u32x4 neg100;
+	ascii_x86_u16x8 neg100;
 	ascii_x86_u16x8 div10;
 	ascii_x86_u16x8 neg10;
 };
@@ -327,7 +327,7 @@ struct alignas(16) ascii_x86_bcd_constant_cache
 #endif
 inline constexpr ascii_x86_bcd_constant_cache ascii_x86_bcd_constants{
 	{5243, 0, 5243, 0, 5243, 0, 5243, 0},
-	{65436u, 65436u, 65436u, 65436u},
+	{65436, 0, 65436, 0, 65436, 0, 65436, 0},
 	{6554, 6554, 6554, 6554, 6554, 6554, 6554, 6554},
 	{246, 246, 246, 246, 246, 246, 246, 246}};
 
@@ -353,6 +353,18 @@ ascii_x86_mul_low_u32_to_u64(ascii_x86_u32x4 left, ascii_x86_u32x4 right) noexce
 														__builtin_bit_cast(ascii_x86_i32x4, right)));
 }
 
+/*
+Theorem DA-VPMULLW-BCD4x4 (16-Bit Lane Split Without 10-Cycle VPMULLD):
+For each 32-bit lane `value[k] = v_k in [0, 9999]`, the odd 16-bit halfword
+`u16[2k + 1]` is zero and `u16[2k] = v_k`. Multiplying high by `5243` and right-
+shifting by 3 yields `q_k = floor(v_k * 5243 / 2^19) = floor(v_k / 100) in [0, 99]`
+in `hundreds[2k]` with `hundreds[2k + 1] == 0`. Using 16-bit `VPMULLW` (5 cycles
+on Golden Cove / Raptor Cove vs 10 cycles for 32-bit `VPMULLD`) with `65436 == -100
+(mod 2^16)` in even lanes gives `rem[2k] = (v_k - 100 * q_k) mod 2^16 = v_k mod 100`
+and `rem[2k + 1] == 0`. Shifting `hundreds` left by 16 bits within each 32-bit lane
+and combining via bitwise OR places `(v_k mod 100, floor(v_k / 100))` in
+`(u16[2k], u16[2k + 1])`, bit-for-bit identical to the 32-bit `65436u` product.
+*/
 template <bool use_cached_constants = ascii_x86_cached_bcd_constants_default>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ascii_x86_u8x16
 ascii_x86_bcd4x4(ascii_x86_u32x4 value) noexcept
@@ -360,44 +372,33 @@ ascii_x86_bcd4x4(ascii_x86_u32x4 value) noexcept
 	if constexpr (use_cached_constants)
 	{
 		auto constants{__builtin_addressof(ascii_x86_bcd_constants)};
-		// Code-generation barrier only: keep the four divisor vectors behind
-		// one opaque base address.  This function is not constexpr, so every
-		// invocation is a runtime invocation; an is_constant_evaluated guard is
-		// both redundant and diagnosed as tautological by GCC 13-15 under
-		// -Werror.  Arithmetic is unchanged.  Revalidate loads, spills and calls
-		// before removing the barrier itself.
 #if !defined(_MSC_VER) && \
 	(defined(__clang__) || (defined(__GNUC__) && !defined(__clang__)))
-		// GNU extended assembly is unavailable in native MSVC and is not part of
-		// the clang-cl source contract audited here.  Omitting this empty barrier
-		// can only rematerialize the address; it cannot change a divisor or digit.
 		__asm__("" : "+r"(constants));
 #endif
-		auto const hundreds_words{::fast_io::details::da::ascii_x86_mul_high_u16(
-			__builtin_bit_cast(ascii_x86_u16x8, value),
-			constants->div100)};
-		auto const hundreds{__builtin_bit_cast(ascii_x86_u32x4, hundreds_words) >> 3u};
-		auto const pairs{value + hundreds * constants->neg100};
-		auto const tens{::fast_io::details::da::ascii_x86_mul_high_u16(
-			__builtin_bit_cast(ascii_x86_u16x8, pairs),
-			constants->div10)};
-		return __builtin_bit_cast(ascii_x86_u8x16,
-			__builtin_bit_cast(ascii_x86_u16x8, pairs) +
-				tens * constants->neg10);
+		auto const val_u16{__builtin_bit_cast(ascii_x86_u16x8, value)};
+		auto const hundreds{::fast_io::details::da::ascii_x86_mul_high_u16(
+								val_u16, constants->div100) >>
+							3u};
+		auto const rem100{val_u16 + hundreds * constants->neg100};
+		auto const pairs{rem100 | __builtin_bit_cast(
+									  ascii_x86_u16x8, __builtin_bit_cast(ascii_x86_u32x4, hundreds) << 16u)};
+		auto const tens{::fast_io::details::da::ascii_x86_mul_high_u16(pairs, constants->div10)};
+		return __builtin_bit_cast(ascii_x86_u8x16, pairs + tens * constants->neg10);
 	}
 	else
 	{
-		auto const hundreds_words{::fast_io::details::da::ascii_x86_mul_high_u16(
-			__builtin_bit_cast(ascii_x86_u16x8, value),
-			ascii_x86_u16x8{5243, 0, 5243, 0, 5243, 0, 5243, 0})};
-		auto const hundreds{__builtin_bit_cast(ascii_x86_u32x4, hundreds_words) >> 3u};
-		auto const pairs{value + hundreds * ascii_x86_u32x4{65436u, 65436u, 65436u, 65436u}};
+		auto const val_u16{__builtin_bit_cast(ascii_x86_u16x8, value)};
+		auto const hundreds{::fast_io::details::da::ascii_x86_mul_high_u16(
+								val_u16, ascii_x86_u16x8{5243, 0, 5243, 0, 5243, 0, 5243, 0}) >>
+							3u};
+		auto const rem100{val_u16 + hundreds * ascii_x86_u16x8{65436, 0, 65436, 0, 65436, 0, 65436, 0}};
+		auto const pairs{rem100 | __builtin_bit_cast(
+									  ascii_x86_u16x8, __builtin_bit_cast(ascii_x86_u32x4, hundreds) << 16u)};
 		auto const tens{::fast_io::details::da::ascii_x86_mul_high_u16(
-			__builtin_bit_cast(ascii_x86_u16x8, pairs),
-			ascii_x86_u16x8{6554, 6554, 6554, 6554, 6554, 6554, 6554, 6554})};
+			pairs, ascii_x86_u16x8{6554, 6554, 6554, 6554, 6554, 6554, 6554, 6554})};
 		return __builtin_bit_cast(ascii_x86_u8x16,
-								  __builtin_bit_cast(ascii_x86_u16x8, pairs) +
-									  tens * ascii_x86_u16x8{246, 246, 246, 246, 246, 246, 246, 246});
+								  pairs + tens * ascii_x86_u16x8{246, 246, 246, 246, 246, 246, 246, 246});
 	}
 }
 
@@ -420,9 +421,8 @@ make_ascii_digit_data_x86(::std::uint_least64_t value) noexcept
 		auto const unshuffled{::fast_io::details::da::ascii_x86_bcd4x4<use_cached_constants>(
 			pair_lanes)};
 		auto const raw{__builtin_bit_cast(ascii_x86_u64x2, unshuffled)[0]};
-		auto const span{raw ? static_cast<::std::uint_least32_t>(
-								  8u - (static_cast<::std::uint_least32_t>(::std::countr_zero(raw)) >> 3u))
-							: 0u};
+		auto const span{static_cast<::std::uint_least32_t>(
+			8u - (static_cast<::std::uint_least32_t>(::std::countr_zero(raw | (UINT64_C(1) << 63u))) >> 3u))};
 		return {{::fast_io::byte_swap(raw) + ascii_zeroes, 0u, span}, unshuffled};
 	}
 	else
@@ -451,11 +451,11 @@ make_ascii_digit_data_x86(::std::uint_least64_t value) noexcept
 		auto const unshuffled{::fast_io::details::da::ascii_x86_bcd4x4<use_cached_constants>(
 			__builtin_bit_cast(ascii_x86_u32x4, pairs))};
 		auto const nonzero_mask{static_cast<::std::uint_least32_t>(
-			__builtin_ia32_pmovmskb128(__builtin_bit_cast(ascii_x86_c8x16,
-														  __builtin_bit_cast(ascii_x86_i8x16, unshuffled) > 0)))};
-		auto const span{nonzero_mask ? static_cast<::std::uint_least32_t>(
-										   16u - static_cast<::std::uint_least32_t>(::std::countr_zero(nonzero_mask)))
-									 : 0u};
+									__builtin_ia32_pmovmskb128(__builtin_bit_cast(ascii_x86_c8x16,
+																				  __builtin_bit_cast(ascii_x86_i8x16, unshuffled) > 0))) |
+								0x8000u};
+		auto const span{static_cast<::std::uint_least32_t>(
+			16u - static_cast<::std::uint_least32_t>(::std::countr_zero(nonzero_mask)))};
 		auto const shuffled{__builtin_bit_cast(ascii_x86_u8x16,
 											   __builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, unshuffled),
 																		ascii_x86_c8x16{15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0}))};
@@ -559,7 +559,7 @@ struct ascii_fixed_layout_cache
 	// changes require checking address generation and cache footprint in assembly.
 	inline static constexpr ::std::size_t entry_alignment{
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		64u
 #else
@@ -573,7 +573,7 @@ struct ascii_fixed_layout_cache
 		// Their absence on other targets halves each metadata entry and avoids an
 		// unused architecture-specific table payload.
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		::std::uint_least8_t binary64_shuffle[2][16]{};
 		::std::uint_least8_t binary64_last_digit_position[2]{};
@@ -596,7 +596,7 @@ struct ascii_fixed_layout_cache
 			// writer.  Compiling this loop elsewhere would create dead table data;
 			// the scalar metadata below is generated for every target.
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 			for (::std::uint_least32_t extra{}; extra != 2u; ++extra)
 			{
@@ -689,9 +689,9 @@ inline constexpr ascii_fixed_layout_cache ascii_fixed_layouts{};
 // canonical layout. Change either transition only after whole-caller latency,
 // text/data size, loads and spills are re-audited.
 #if (((defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__) && \
-	  (defined(__clang__) || defined(__GNUC__))) || \
-	 (defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	  defined(__clang__) && __clang_major__ == 23 && \
+	  (defined(__clang__) || defined(__GNUC__))) ||                              \
+	 (defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&          \
+	  defined(__clang__) && __clang_major__ >= 23 &&                             \
 	  !(defined(__arm64ec__) || defined(_M_ARM64EC))))
 struct ascii_decimal_fixed_mask_cache
 {
@@ -727,10 +727,10 @@ inline constexpr ascii_decimal_fixed_mask_cache ascii_decimal_fixed_masks{};
 // is a byte-for-byte proof object for both ISAs.  The table exists only when at
 // least one proved consumer is compiled, preventing a 512-byte payload on
 // scalar-only targets.
-#if (((defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__) && \
-	  (defined(__clang__) || defined(__GNUC__))) || \
+#if (((defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__) &&               \
+	  (defined(__clang__) || defined(__GNUC__))) ||                                            \
 	 ((defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	  (defined(__GNUC__) || defined(__clang__)) && \
+	  (defined(__GNUC__) || defined(__clang__)) &&                                             \
 	  !(defined(__arm64ec__) || defined(_M_ARM64EC))))
 struct ascii_binary32_scientific_cache
 {
@@ -869,7 +869,7 @@ template <typename flt, bool comma, bool json_float>
 // one-shuffle binary64 assembly shape; binary32 continues through the scalar
 // layout because its shorter block does not use this shuffle metadata.
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	if constexpr (sizeof(flt) > sizeof(float))
 	{
@@ -1077,8 +1077,8 @@ print_ascii_scientific_aarch64_binary32(
 	auto source{__builtin_bit_cast(
 		ascii_u64x2,
 		unshuffled + ascii_u8x16{
-			48, 48, 48, 48, 48, 48, 48, 48,
-			48, 48, 48, 48, 48, 48, 48, 48})};
+						 48, 48, 48, 48, 48, 48, 48, 48,
+						 48, 48, 48, 48, 48, 48, 48, 48})};
 	/*
 	The high 64-bit lane is scratch after digit conversion.  Overwriting it with
 	the four exponent bytes followed by optional digit and point constructs the
@@ -1118,7 +1118,7 @@ print_ascii_scientific_aarch64_binary32(
 // the whole vector. Exact output stores the coefficient within that length,
 // then writes the four exponent bytes into their final positions.
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 template <bool comma, bool uppercase_e, bool exact_bounds = false>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_scientific_x86_binary32(
@@ -1182,7 +1182,7 @@ template <bool comma, bool uppercase_e, bool exact_bounds = false>
 }
 #endif
 
-#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&                         \
 	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
 	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
 
@@ -1200,9 +1200,15 @@ struct ascii_binary32_fixed_cache
 			{
 				int source;
 				if (0 < point)
-					source = position < point ? position : position == point ? 9 : position - 1;
+				{
+					source = position < point ? position : position == point ? 9
+																			 : position - 1;
+				}
 				else
-					source = position == 1 ? 9 : position < 2 - point ? 10 : position - (2 - point);
+				{
+					source = position == 1 ? 9 : position < 2 - point ? 10
+																	  : position - (2 - point);
+				}
 				row[position] = static_cast<unsigned char>(source <= 10 ? source : 128);
 			}
 		}
@@ -1233,7 +1239,7 @@ template <bool showpos, bool comma, bool exact_bounds>
 	if (converted.significand < 1000000u) [[unlikely]]
 	{
 		converted.significand = converted.significand * 10u +
-			(converted.has_last_digit ? converted.last_digit : 0u);
+								(converted.has_last_digit ? converted.last_digit : 0u);
 		converted.has_last_digit = false;
 		--converted.exponent;
 	}
@@ -1255,10 +1261,10 @@ template <bool showpos, bool comma, bool exact_bounds>
 	{
 		ascii_x86_c8x16 shuffle;
 		::fast_io::freestanding::my_memcpy(__builtin_addressof(shuffle),
-			ascii_binary32_fixed_layouts.shuffle[point + 2], 16u);
+										   ascii_binary32_fixed_layouts.shuffle[point + 2], 16u);
 		placed = __builtin_bit_cast(ascii_x86_u64x2,
-			__builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, source),
-				shuffle));
+									__builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, source),
+															 shuffle));
 		length = size + static_cast<unsigned>(0 < point ? 1 : 2 - point);
 	}
 	*destination = negative || !showpos ? '-' : '+';
@@ -1328,7 +1334,7 @@ template <typename flt, bool comma, bool uppercase_e, bool exact_bounds = false>
 		auto buffer{destination + extra};
 		::fast_io::details::da::store_ascii_digits<flt>(buffer, digits, false);
 		buffer[block_size] = static_cast<char>(u8'0' + last_digit);
-		destination[0] = destination[1];
+		destination[0] = static_cast<char>(digits.low >> (has_extra_digit ? 0u : 8u));
 		destination[1] = static_cast<char>(comma ? u8',' : u8'.');
 		if constexpr (uppercase_e)
 		{
@@ -1347,7 +1353,17 @@ template <typename flt, bool comma, bool uppercase_e, bool exact_bounds = false>
 	::fast_io::details::da::store_ascii_digits<flt>(buffer, digits, false);
 	buffer[block_size] = static_cast<char>(u8'0' + last_digit);
 	buffer += has_last_digit ? block_size + 1u : digits.span;
-	destination[0] = destination[1];
+	/*
+	Extract the leading digit directly from the register `digits.low` instead of
+	re-loading `destination[1]` from memory immediately after the 8-byte store to
+	`buffer` (`destination` or `destination + 1`), eliminating a 12-cycle partial
+	store-to-load forwarding stall on out-of-order pipelines. Because
+	`store_ascii_digits` writes `little_endian(digits.low)` at `buffer`, byte 0 of
+	`buffer` is `digits.low & 0xff` (`has_extra_digit == true`) and byte 1 of
+	`buffer` is `(digits.low >> 8) & 0xff` (`has_extra_digit == false`) on both
+	little-endian and big-endian hosts.
+	*/
+	destination[0] = static_cast<char>(digits.low >> (has_extra_digit ? 0u : 8u));
 	destination[1] = static_cast<char>(comma ? u8',' : u8'.');
 	buffer -= static_cast<::std::uint_least32_t>(buffer == destination + 2u);
 	return ::fast_io::details::da::print_ascii_exponent<uppercase_e>(buffer, exponent);
@@ -1365,7 +1381,7 @@ template <typename flt, bool comma, bool uppercase_e, bool exact_bounds = false>
 // The AArch64 and x86 forms preserve their audited SIMD instruction shapes; the
 // scalar form is the correctness reference for unsupported ISA feature sets.
 template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged_emission = false,
-	bool use_cached_constants = ascii_x86_cached_bcd_constants_default, bool exact_bounds = false>
+		  bool use_cached_constants = ascii_x86_cached_bcd_constants_default, bool exact_bounds = false>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_shortest_fields(
 	char *destination, ::std::uint_least64_t significand,
 	::std::int_least32_t converted_exponent, ::std::uint_least32_t last_digit,
@@ -1378,7 +1394,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 	// through exponent 6 and delegate larger fixed fields to the extended writer.
 	constexpr ::std::int_least32_t fast_fixed_maximum{
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                             \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 		binary32 ? ascii_fixed_layout_cache::compact_maximum : ascii_fixed_layout_cache::binary64_shuffle_maximum
 #else
@@ -1437,8 +1453,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 	// stable cross-frontend ABI contract.
 #if (defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__) && \
 	(defined(__clang__) || defined(__GNUC__))
-	auto const digit_data{[&]() noexcept
-	{
+	auto const digit_data{[&]() noexcept {
 		if constexpr (binary32)
 		{
 			return ::fast_io::details::da::
@@ -1461,7 +1476,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 	}()};
 	auto const digits{digit_data.digits};
 #elif (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                               \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	auto const digit_data{[&]() noexcept {
 #if defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__
@@ -1473,7 +1488,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 			auto const raw{::fast_io::byte_swap(bcd)};
 			auto const span{8u - static_cast<::std::uint_least32_t>(::std::countr_zero(raw) >> 3u)};
 			return ascii_x86_digit_data{{bcd + ascii_zeroes, 0u, span},
-				__builtin_bit_cast(ascii_x86_u8x16, ascii_x86_u64x2{raw, 0u})};
+										__builtin_bit_cast(ascii_x86_u8x16, ascii_x86_u64x2{raw, 0u})};
 		}
 		else
 #endif
@@ -1487,8 +1502,8 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 #endif
 	auto const has_extra_digit{significand >= extra_digit_threshold};
 	auto const digit_count{has_last_digit
-								? block_size + static_cast<::std::uint_least32_t>(has_extra_digit)
-								: digits.span - 1u + static_cast<::std::uint_least32_t>(has_extra_digit)};
+							   ? block_size + static_cast<::std::uint_least32_t>(has_extra_digit)
+							   : digits.span - 1u + static_cast<::std::uint_least32_t>(has_extra_digit)};
 	auto const exponent{static_cast<::std::int_least32_t>(
 		converted_exponent + (binary32 ? 7 : 15) +
 		static_cast<::std::int_least32_t>(has_extra_digit))};
@@ -1525,27 +1540,24 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 			same projection was neutral-to-negative on M4, so it retains the
 			canonical entry and lets the fixed branch reuse that address.
 			*/
-			auto const fixed_mask{[&]() noexcept
-			{
+			auto const fixed_mask{[&]() noexcept {
 				if constexpr (binary32)
 				{
-					return ascii_decimal_fixed_masks.data[
-						static_cast<::std::size_t>(
-							exponent -
-							ascii_fixed_layout_cache::minimum)];
+					return ascii_decimal_fixed_masks.data[static_cast<::std::size_t>(
+						exponent -
+						ascii_fixed_layout_cache::minimum)];
 				}
 				else
 				{
-					return ascii_fixed_layouts.data[
-						static_cast<::std::size_t>(
-							exponent -
-							ascii_fixed_layout_cache::minimum)]
+					return ascii_fixed_layouts.data[static_cast<::std::size_t>(
+														exponent -
+														ascii_fixed_layout_cache::minimum)]
 						.decimal_fixed_mask;
 				}
 			}()};
 #elif defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
-	  defined(__clang__) && __clang_major__ == 23 && \
-	  !(defined(__arm64ec__) || defined(_M_ARM64EC))
+	defined(__clang__) && __clang_major__ >= 23 &&                      \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 			auto const fixed_mask{ascii_decimal_fixed_masks.data[static_cast<::std::size_t>(
 				exponent - ascii_fixed_layout_cache::minimum)]};
 #else
@@ -1608,21 +1620,15 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 		return ::fast_io::details::da::
 			print_ascii_scientific_aarch64_binary32<
 				flags.comma, flags.uppercase_e>(
-					destination, digit_data.unshuffled,
-					digits.span, exponent, has_extra_digit,
-					last_digit, has_last_digit);
+				destination, digit_data.unshuffled,
+				digits.span, exponent, has_extra_digit,
+				last_digit, has_last_digit);
 	}
 #elif (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
-	(defined(__GNUC__) || defined(__clang__)) && \
+	(defined(__GNUC__) || defined(__clang__)) &&                                               \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 	if constexpr (binary32)
 	{
-		// Both placements feed the same carrier fields to the same pshufb writer,
-		// so the returned pointer and bytes are semantically identical.  Paired
-		// x86 measurements and assembly inspection established the non-staged
-		// placement for Clang 23 and the staged placement for GCC 16.0.1.  Other
-		// compiler majors selected by these open family branches inherit the
-		// polarity as an unmeasured code-generation hypothesis.
 #if defined(__clang__)
 		if constexpr (!staged_emission || exact_bounds)
 #else
@@ -1642,13 +1648,13 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 }
 
 template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged_emission = false,
-	bool use_cached_constants = ascii_x86_cached_bcd_constants_default>
+		  bool use_cached_constants = ascii_x86_cached_bcd_constants_default>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_shortest(
 	char *destination, conversion_result converted) noexcept
 {
 	return ::fast_io::details::da::print_ascii_shortest_fields<
 		flt, flags, staged_emission, use_cached_constants>(destination, converted.significand,
-			converted.exponent, converted.last_digit, converted.has_last_digit);
+														   converted.exponent, converted.last_digit, converted.has_last_digit);
 }
 
 // GCC 13--15 Linux System V x86-64 binary64 fixed-direct entry.  Keeping the
@@ -1664,7 +1670,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags, bool staged
 // evidence.
 #if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
 	defined(__SSE4_1__) && defined(__SSSE3__) && defined(__GNUC__) && \
-	!defined(__clang__) && 13 <= __GNUC__ && __GNUC__ < 16 && \
+	!defined(__clang__) && 13 <= __GNUC__ && __GNUC__ < 16 &&         \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 template <typename flt, ::fast_io::manipulators::scalar_flags flags>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_shortest_fixed_direct(
@@ -1677,8 +1683,8 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags>
 	auto const has_extra_digit{
 		converted.significand >= static_cast<::std::uint_least64_t>(1000000000000000)};
 	auto const digit_count{converted.has_last_digit
-		? 16u + static_cast<::std::uint_least32_t>(has_extra_digit)
-		: digits.span - 1u + static_cast<::std::uint_least32_t>(has_extra_digit)};
+							   ? 16u + static_cast<::std::uint_least32_t>(has_extra_digit)
+							   : digits.span - 1u + static_cast<::std::uint_least32_t>(has_extra_digit)};
 	auto const exponent{static_cast<::std::int_least32_t>(
 		converted.exponent + 15 +
 		static_cast<::std::int_least32_t>(has_extra_digit))};
@@ -1710,7 +1716,7 @@ template <typename flt, ::fast_io::manipulators::scalar_flags flags>
 // linked-text evidence.
 #if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
 	defined(__SSE4_1__) && defined(__SSSE3__) && defined(__GNUC__) && \
-	!defined(__clang__) && 14 <= __GNUC__ && \
+	!defined(__clang__) && 14 <= __GNUC__ &&                          \
 	!(defined(__arm64ec__) || defined(_M_ARM64EC))
 template <typename flt, ::fast_io::manipulators::scalar_flags flags>
 [[nodiscard]]
@@ -1729,6 +1735,514 @@ inline char *print_ascii_shortest_split(
 		destination, significand, exponent, last_digit, has_last_digit);
 }
 
+#endif
+
+#if (defined(FAST_IO_ENABLE_DA_BT_F32_SHORTEST) || defined(FAST_IO_ENABLE_DA_BT_NARROW_FLT)) && \
+	(!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)) &&                \
+	(((defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) &&  \
+	  !(defined(__arm64ec__) || defined(_M_ARM64EC))) ||                                        \
+	 ((defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__))) &&              \
+	(defined(__GNUC__) || defined(__clang__)) && ('0' == 0x30)
+/*
+Theorem DA-BT-B32-UnifiedShuffle (100% Branchless Fixed+Scientific Permutation):
+================================================================================
+Every shortest decimal or scientific representation of a finite nonzero regular
+IEEE binary32 (or IEEE binary16 / bfloat16) magnitude has payload length `<= 14`
+bytes (excluding sign):
+  - Fixed notation (`dec_exp in [-4, 13]` when shorter than or equal to
+	scientific): `"0.000ddddddddd"` (`<= 14` bytes) or `"ddddddddddddd"` (`<= 14`
+	bytes) or `"d...d.d...d"` (`<= 10` bytes).
+  - Scientific notation: `"d.dddddddde[+-]dd"` (`<= 14` bytes).
+
+Construct a single 16-byte source vector:
+	source[0..7]   = 8 ASCII digits of `significand` (via 2 lookups in the
+					 shared 39.06 KiB `shared_radix10000_ascii_storage`),
+	source[8..11]  = 4-byte packed scientific exponent `"e[+-]dd"`,
+	source[12]     = `'0' + last_digit`,
+	source[13]     = radix character (`'.'` or `','`),
+	source[14]     = `'0'`,
+	source[15]     = unused.
+
+Index a `19 * 32 = 608`-entry (`9.50 KiB`) permutation cache by:
+	eb    = (uint32(dec_exp + 4) <= 17u) ? uint32(dec_exp + 4) : 18u,
+	state = ((span - 1u) << 2u) | (uint32(has_last) << 1u) | uint32(has_extra),
+where `eb == 18` forces scientific notation and `eb in [0, 17]` applies the
+exact `decimal_fixed_mask` tie-breaking rule from `ascii_fixed_layouts`.
+Executing one 16-byte `VPSHUFB` / `TBL` and advancing by `sh[15] & 0x7fu`
+eliminates every fixed/scientific, leading-zero, radix-position, and digit-length
+branch, reducing branch mispredictions on random `binary32` corpora below 0.3%.
+*/
+struct alignas(64) da_bt_binary32_unified_shuffle_cache_type
+{
+	::std::uint_least8_t shuffles[19u * 32u][16u]{};
+
+	consteval da_bt_binary32_unified_shuffle_cache_type() noexcept
+	{
+		for (::std::uint_least32_t eb{}; eb <= 18u; ++eb)
+		{
+			auto const dec_exp{(eb < 18u) ? (static_cast<::std::int_least32_t>(eb) - 4) : 20};
+			for (::std::uint_least32_t span{1u}; span <= 8u; ++span)
+			{
+				for (::std::uint_least32_t has_last{}; has_last != 2u; ++has_last)
+				{
+					for (::std::uint_least32_t has_extra{}; has_extra != 2u; ++has_extra)
+					{
+						auto const state{((span - 1u) << 2u) | (has_last << 1u) | has_extra};
+						auto &sh{shuffles[eb * 32u + state]};
+						for (::std::uint_least32_t i{}; i != 16u; ++i)
+						{
+							sh[i] = 0x80u;
+						}
+						auto const first{1u - has_extra};
+						auto const last_pos{has_last ? 9u : span};
+						if (last_pos <= first)
+						{
+							continue;
+						}
+						auto const sig_digits{last_pos - first};
+						bool use_fixed{};
+						if (eb < 18u)
+						{
+							auto const mask{ascii_fixed_layouts.data[eb].decimal_fixed_mask};
+							use_fixed = ((mask >> (sig_digits - 1u)) & 1u) != 0u;
+						}
+						::std::uint_least32_t pos{};
+						if (use_fixed)
+						{
+							if (dec_exp < 0)
+							{
+								sh[pos++] = 14u;
+								sh[pos++] = 13u;
+								auto const lead_zeros{static_cast<::std::uint_least32_t>(-dec_exp - 1)};
+								for (::std::uint_least32_t z{}; z != lead_zeros; ++z)
+								{
+									sh[pos++] = 14u;
+								}
+								for (::std::uint_least32_t s{first}; s < last_pos && s < 8u; ++s)
+								{
+									sh[pos++] = static_cast<::std::uint_least8_t>(s);
+								}
+								if (has_last)
+								{
+									sh[pos++] = 12u;
+								}
+							}
+							else
+							{
+								auto const int_digits{static_cast<::std::uint_least32_t>(dec_exp + 1)};
+								if (sig_digits <= int_digits)
+								{
+									for (::std::uint_least32_t s{first}; s < last_pos && s < 8u; ++s)
+									{
+										sh[pos++] = static_cast<::std::uint_least8_t>(s);
+									}
+									if (has_last)
+									{
+										sh[pos++] = 12u;
+									}
+									for (::std::uint_least32_t z{sig_digits}; z != int_digits; ++z)
+									{
+										sh[pos++] = 14u;
+									}
+								}
+								else
+								{
+									for (::std::uint_least32_t k{}; k != sig_digits; ++k)
+									{
+										if (k == int_digits)
+										{
+											sh[pos++] = 13u;
+										}
+										auto const s{first + k};
+										sh[pos++] = (s < 8u) ? static_cast<::std::uint_least8_t>(s) : 12u;
+									}
+								}
+							}
+						}
+						else
+						{
+							sh[pos++] = static_cast<::std::uint_least8_t>(first);
+							if (sig_digits > 1u)
+							{
+								sh[pos++] = 13u;
+								for (::std::uint_least32_t s{first + 1u}; s < last_pos && s < 8u; ++s)
+								{
+									sh[pos++] = static_cast<::std::uint_least8_t>(s);
+								}
+								if (has_last)
+								{
+									sh[pos++] = 12u;
+								}
+							}
+							sh[pos++] = 8u;
+							sh[pos++] = 9u;
+							sh[pos++] = 10u;
+							sh[pos++] = 11u;
+						}
+						sh[15] = static_cast<::std::uint_least8_t>(0x80u | pos);
+					}
+				}
+			}
+		}
+	}
+};
+
+#if __has_cpp_attribute(__gnu__::__visibility__) && 'A' == 0x41
+[[__gnu__::__visibility__("hidden")]]
+#endif
+inline constexpr da_bt_binary32_unified_shuffle_cache_type da_bt_binary32_unified_shuffle_cache{};
+
+template <bool comma, bool uppercase_e, ::fast_io::manipulators::floating_format mt>
+	requires(mt == ::fast_io::manipulators::floating_format::decimal ||
+			 mt == ::fast_io::manipulators::floating_format::scientific)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_binary32_unified_emit_da_bt(
+	char *destination, ::std::uint_least64_t ascii8, ::std::uint_least32_t span,
+	::std::int_least32_t dec_exp, bool has_extra, ::std::uint_least32_t last_digit, bool has_last) noexcept
+{
+	::std::uint_least32_t eb{18u};
+	if constexpr (mt == ::fast_io::manipulators::floating_format::decimal)
+	{
+		auto const eb_cand{static_cast<::std::uint_least32_t>(dec_exp + 4)};
+		eb = (eb_cand <= 17u) ? eb_cand : 18u;
+	}
+	auto const state{
+		((span - 1u) << 2u) |
+		(static_cast<::std::uint_least32_t>(has_last) << 1u) |
+		static_cast<::std::uint_least32_t>(has_extra)};
+	auto const sh_idx{(eb << 5u) | state};
+	auto exp_pack{static_cast<::std::uint_least32_t>(
+		ascii_exponents.data[static_cast<::std::size_t>(dec_exp - ascii_exponent_cache::minimum)])};
+	if constexpr (uppercase_e)
+	{
+		exp_pack ^= static_cast<::std::uint_least32_t>(u8'e' ^ u8'E');
+	}
+	constexpr ::std::uint_least64_t punct{
+		(static_cast<::std::uint_least64_t>(u8'0') << 16u) |
+		(static_cast<::std::uint_least64_t>(comma ? u8',' : u8'.') << 8u)};
+	auto const lane1{
+		static_cast<::std::uint_least64_t>(exp_pack) |
+		((punct | static_cast<::std::uint_least64_t>(u8'0' + last_digit)) << 32u)};
+	auto const *const sh_ptr{da_bt_binary32_unified_shuffle_cache.shuffles[sh_idx]};
+#if (defined(__aarch64__) || defined(__arm64__)) && !defined(__AARCH64EB__)
+	ascii_u64x2 const src_words{ascii8, lane1};
+	ascii_u8x16 sh_vec;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(sh_vec), sh_ptr, 16u);
+	auto const out_vec{::fast_io::details::da::ascii_aarch64_table_lookup(
+		__builtin_bit_cast(ascii_u8x16, src_words), sh_vec)};
+	::fast_io::freestanding::my_memcpy(destination, __builtin_addressof(out_vec), 16u);
+#else
+	ascii_x86_u64x2 const src_words{ascii8, lane1};
+	ascii_x86_c8x16 sh_vec;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(sh_vec), sh_ptr, 16u);
+	auto const out_vec{__builtin_ia32_pshufb128(
+		__builtin_bit_cast(ascii_x86_c8x16, src_words), sh_vec)};
+	::fast_io::freestanding::my_memcpy(destination, __builtin_addressof(out_vec), 16u);
+#endif
+	return destination + static_cast<::std::uint_least32_t>(sh_ptr[15] & 0x7fu);
+}
+
+#if defined(FAST_IO_ENABLE_DA_BT_F32_SHORTEST)
+template <bool comma, bool uppercase_e, ::fast_io::manipulators::floating_format mt>
+	requires(mt == ::fast_io::manipulators::floating_format::decimal ||
+			 mt == ::fast_io::manipulators::floating_format::scientific)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_binary32_da_bt(
+	char *destination, ::std::uint_least32_t binary_significand, ::std::uint_least32_t raw_exponent) noexcept
+{
+	auto converted{::fast_io::details::da::compute_binary32_da_bt(binary_significand, raw_exponent)};
+	bool const has_extra{converted.significand >= 10000000u};
+	auto dec_exp{converted.exponent + 7 + static_cast<::std::int_least32_t>(has_extra)};
+	if (converted.significand < 1000000u) [[unlikely]]
+	{
+		converted.significand = 10u * converted.significand + (converted.has_last_digit ? converted.last_digit : 0u);
+		converted.has_last_digit = false;
+		--dec_exp;
+	}
+	auto const hi4{static_cast<::std::uint_least32_t>((converted.significand * 109951163ULL) >> 40u)};
+	auto const lo4{static_cast<::std::uint_least32_t>(converted.significand) - hi4 * 10000u};
+	auto const ascii8{
+		static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(hi4)) |
+		(static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(lo4)) << 32u)};
+	auto const diff{(ascii8 ^ 0x3030303030303030ULL) | 1ULL};
+	auto const span{8u - (static_cast<::std::uint_least32_t>(::std::countl_zero(diff)) >> 3u)};
+	return ::fast_io::details::da::print_ascii_binary32_unified_emit_da_bt<comma, uppercase_e, mt>(
+		destination, ascii8, span, dec_exp, has_extra, converted.last_digit, converted.has_last_digit);
+}
+#endif
+
+#if defined(FAST_IO_ENABLE_DA_BT_NARROW_FLT)
+template <bool comma, bool uppercase_e, ::fast_io::manipulators::floating_format mt>
+	requires(mt == ::fast_io::manipulators::floating_format::decimal ||
+			 mt == ::fast_io::manipulators::floating_format::scientific)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_narrow16_da_bt(
+	char *destination, ::std::uint_least32_t m10, ::std::int_least32_t e10, ::std::uint_least32_t length) noexcept
+{
+	::std::uint_least64_t ascii8;
+	if (length <= 4u) [[likely]]
+	{
+		auto const q4{::fast_io::details::big_table::shared_radix10000_ascii_u32(m10)};
+		ascii8 = static_cast<::std::uint_least64_t>(q4 >> ((4u - length) * 8u));
+	}
+	else
+	{
+		auto const hi1{static_cast<::std::uint_least32_t>((static_cast<::std::uint_least64_t>(m10) * 429497ULL) >> 32u)};
+		auto const lo4{m10 - hi1 * 10000u};
+		ascii8 = static_cast<::std::uint_least64_t>(0x30u + hi1) |
+				 (static_cast<::std::uint_least64_t>(::fast_io::details::big_table::shared_radix10000_ascii_u32(lo4)) << 8u);
+	}
+	auto const dec_exp{e10 + static_cast<::std::int_least32_t>(length) - 1};
+	return ::fast_io::details::da::print_ascii_binary32_unified_emit_da_bt<comma, uppercase_e, mt>(
+		destination, ascii8, length, dec_exp, true, 0u, false);
+}
+#endif
+#endif
+
+#if defined(FAST_IO_ENABLE_DA_BT_F64_SHORTEST) &&                                            \
+	(defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__) && defined(__SSSE3__) && \
+	(defined(__GNUC__) || defined(__clang__)) && !(defined(__arm64ec__) || defined(_M_ARM64EC)) && ('0' == 0x30)
+/*
+Theorem DA-BT-B64-SingleShuffle (Co-Located L1D Bundle & Single-Shuffle Emission):
+==================================================================================
+1. Co-located L1D residency:
+   Placing the SIMD BCD divisors, scientific shuffle masks, `shifts[2048]`
+   (`2.00 KiB`), `powers[617]` (`9.87 KiB`), and `exponents[633]` (`4.95 KiB`)
+   inside one `alignas(64)` `17.25 KiB` bundle serves all table/constant loads
+   off a single base register (`< 4` ways of a 48 KiB 12-way L1D cache),
+   preventing L1D self-eviction even when streaming multi-megabyte output buffers.
+
+2. Direct unshuffled scientific `VPSHUFB` (eliminating `bswap` + store-to-load stall):
+   `ascii_x86_bcd4x4` places the 16 BCD digits `[d0..d15]` in reverse byte order:
+   `byte[15] = d0, byte[14] = d1, ..., byte[0] = d15`. Instead of reversing with
+   a first `VPSHUFB`, storing `[d0..d15]` to `destination + has_extra`, and
+   immediately reloading `destination[1]` (which incurs a 12-cycle partial
+   store-to-load forwarding penalty), one single `VPSHUFB` with
+	   sci_from_unshuf[0] = {14, 0x80, 13, 12, ..., 1, 0}  (has_extra == 0),
+	   sci_from_unshuf[1] = {15, 0x80, 14, 13, ..., 2, 1}  (has_extra == 1),
+   followed by bitwise OR with `{0, radix, 0...}` directly materializes
+   `[d_lead, radix, d_next...]` in one vector store, while `d15` resides in the
+   low byte of `ascii_unshuf` (`vmovd`) and `last_digit` is appended in 16 bits.
+*/
+struct alignas(64) da_bt_binary64_bundle_cache_type
+{
+	alignas(16)::std::uint_least64_t div10k[2]{(1ULL << 45u) / 10000u + 1u, (1ULL << 45u) / 10000u + 1u};
+	alignas(16)::std::uint_least64_t neg10k[2]{(1ULL << 32u) - 10000ULL, (1ULL << 32u) - 10000ULL};
+	alignas(16)::std::uint_least16_t div100[8]{5243, 5243, 5243, 5243, 5243, 5243, 5243, 5243};
+	alignas(16)::std::uint_least16_t neg100[8]{65436, 65436, 65436, 65436, 65436, 65436, 65436, 65436};
+	alignas(16)::std::uint_least16_t div10[8]{6554, 6554, 6554, 6554, 6554, 6554, 6554, 6554};
+	alignas(16)::std::uint_least16_t neg10[8]{246, 246, 246, 246, 246, 246, 246, 246};
+	alignas(16)::std::uint_least8_t ascii_zero[16]{48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48};
+	alignas(16)::std::uint_least8_t bswap[16]{15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+	alignas(16)::std::uint_least8_t sci_from_unshuf[2][16]{
+		{14, 0x80, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0},
+		{15, 0x80, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}};
+	alignas(16)::std::uint_least8_t dot_at_1[16]{0, 0x2eu, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	alignas(16)::std::uint_least8_t comma_at_1[16]{0, 0x2cu, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+	::std::uint_least8_t shifts[2048]{};
+	alignas(64) uint64x2 powers[617]{};
+	::std::uint_least64_t exponents[633]{};
+
+	consteval da_bt_binary64_bundle_cache_type() noexcept
+	{
+		for (::std::uint_least32_t i{}; i != 2048u; ++i)
+		{
+			shifts[i] = cached_data.exponent_shifts.data[i];
+		}
+		for (::std::int_least32_t i{}; i != 617; ++i)
+		{
+			powers[i] = cached_data.powers[power10_cache::minimum_exponent + i];
+		}
+		for (::std::uint_least32_t i{}; i != 633u; ++i)
+		{
+			exponents[i] = ascii_exponents.data[i];
+		}
+	}
+};
+
+#if __has_cpp_attribute(__gnu__::__visibility__) && 'A' == 0x41
+[[__gnu__::__visibility__("hidden")]]
+#endif
+inline constexpr da_bt_binary64_bundle_cache_type da_bt_binary64_bundle_cache{};
+
+template <bool comma, bool json_float>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline char *print_ascii_binary64_fixed_ext_da_bt_cold(
+	char *iter, ::std::uint_least64_t q_low, ::std::uint_least64_t q_high,
+	::std::uint_least32_t span, ::std::uint_least32_t digit_count,
+	::std::int_least32_t dec_exp, bool has_extra,
+	::std::uint_least32_t last_digit, bool has_last) noexcept
+{
+	ascii_digit_block const blk{q_low, q_high, span};
+	return ::fast_io::details::da::print_ascii_fixed_extended<double, comma, json_float>(
+		iter, blk, digit_count, dec_exp, has_extra, last_digit, has_last);
+}
+
+template <bool comma, bool uppercase_e, bool json_float, ::fast_io::manipulators::floating_format mt>
+	requires(mt == ::fast_io::manipulators::floating_format::decimal ||
+			 mt == ::fast_io::manipulators::floating_format::general ||
+			 mt == ::fast_io::manipulators::floating_format::scientific)
+[[nodiscard]]
+#if defined(__clang__) && __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#else
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+inline char *print_ascii_binary64_da_bt(
+	char *iter, ::std::uint_least64_t binary_significand, ::std::uint_least32_t exp) noexcept
+{
+	auto const *d{__builtin_addressof(da_bt_binary64_bundle_cache)};
+#if !defined(_MSC_VER)
+	__asm__("" : "+r"(d));
+#endif
+	auto const shift{static_cast<::std::uint_least32_t>(d->shifts[exp])};
+	auto const base_dec_exp{((static_cast<::std::int_least32_t>(exp) - 1075) * 78913) >> 18};
+	auto const p128{d->powers[(-base_dec_exp - 1) - power10_cache::minimum_exponent]};
+
+	auto const prod{::fast_io::details::da::umul64x128_high(binary_significand << shift, p128)};
+	auto significand{prod.hi >> 6u};
+	auto const frac{static_cast<::std::uint_least64_t>((prod.hi << 58u) | (prod.lo >> 6u))};
+	auto const hulp{static_cast<::std::uint_least64_t>(
+		(p128.hi >> (7u - shift)) + (1u - (binary_significand & 1u)))};
+	bool const rup{(frac + hulp) < frac};
+	bool const rdn{hulp > frac};
+	significand += rup;
+	auto last_digit{static_cast<::std::uint_least32_t>(
+		::fast_io::details::da::umul64x64_add_high(frac, 10u, (1ULL << 63u) + 6u))};
+	if (frac == (1ULL << 62u))
+	{
+		last_digit = 2u;
+	}
+	bool const has_last{!(rup || rdn)};
+
+#if defined(__SIZEOF_INT128__)
+	auto const hi{static_cast<::std::uint_least32_t>(
+		(static_cast<__uint128_t>(significand) * 0xabcc77118461cefdULL) >> 90u)};
+#else
+	auto const hi{static_cast<::std::uint_least32_t>(significand / 100000000ULL)};
+#endif
+	auto const lo{static_cast<::std::uint_least32_t>(significand) - hi * 100000000u};
+	bool const has_extra{hi >= 10000000u};
+	auto const dec_exp{base_dec_exp + 15 + static_cast<::std::int_least32_t>(has_extra)};
+
+	ascii_x86_u64x2 const x{lo, hi};
+	ascii_x86_u64x2 div10k_v, neg10k_v;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(div10k_v), d->div10k, 16u);
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(neg10k_v), d->neg10k, 16u);
+	auto const q10k{::fast_io::details::da::ascii_x86_mul_low_u32_to_u64(
+						__builtin_bit_cast(ascii_x86_u32x4, x),
+						__builtin_bit_cast(ascii_x86_u32x4, div10k_v)) >>
+					45u};
+	auto const y{__builtin_bit_cast(
+		ascii_x86_u16x8,
+		x + ::fast_io::details::da::ascii_x86_mul_low_u32_to_u64(
+				__builtin_bit_cast(ascii_x86_u32x4, q10k),
+				__builtin_bit_cast(ascii_x86_u32x4, neg10k_v)))};
+
+	ascii_x86_u16x8 div100_v, neg100_v, div10_v, neg10_v;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(div100_v), d->div100, 16u);
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(neg100_v), d->neg100, 16u);
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(div10_v), d->div10, 16u);
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(neg10_v), d->neg10, 16u);
+
+	auto const y_div_100{::fast_io::details::da::ascii_x86_mul_high_u16(y, div100_v) >> 3u};
+	auto const y_mod_100{y + y_div_100 * neg100_v};
+	auto const z{y_mod_100 | __builtin_bit_cast(
+								 ascii_x86_u16x8, __builtin_bit_cast(ascii_x86_u32x4, y_div_100) << 16u)};
+	auto const bcd{__builtin_bit_cast(
+		ascii_x86_u8x16, z + ::fast_io::details::da::ascii_x86_mul_high_u16(z, div10_v) * neg10_v)};
+
+	auto const nz_mask{static_cast<::std::uint_least32_t>(
+						   __builtin_ia32_pmovmskb128(__builtin_bit_cast(
+							   ascii_x86_c8x16, __builtin_bit_cast(ascii_x86_i8x16, bcd) > 0))) |
+					   0x8000u};
+	auto const span{16u - static_cast<::std::uint_least32_t>(::std::countr_zero(nz_mask))};
+
+	ascii_x86_u8x16 zero_v;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(zero_v), d->ascii_zero, 16u);
+	auto const ascii_unshuf{bcd | zero_v};
+
+	if constexpr (mt == ::fast_io::manipulators::floating_format::decimal ||
+				  mt == ::fast_io::manipulators::floating_format::general)
+	{
+		constexpr ::std::uint_least32_t fixed_span{
+			mt == ::fast_io::manipulators::floating_format::general ? 9u : 26u};
+		if (static_cast<::std::uint_least32_t>(dec_exp + 4) <= fixed_span) [[unlikely]]
+		{
+			auto const digit_count{(has_last ? 16u : span - 1u) + static_cast<::std::uint_least32_t>(has_extra)};
+			auto const &layout{ascii_fixed_layouts.data[static_cast<::std::size_t>(dec_exp + 4)]};
+			bool const take_fixed{
+				mt == ::fast_io::manipulators::floating_format::general
+					? true
+					: static_cast<bool>((layout.decimal_fixed_mask >> (digit_count - 1u)) & 1u)};
+			if (take_fixed)
+			{
+				ascii_x86_c8x16 bswap_v;
+				::fast_io::freestanding::my_memcpy(__builtin_addressof(bswap_v), d->bswap, 16u);
+				auto const digits_vec{__builtin_bit_cast(
+					ascii_x86_u8x16,
+					__builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, ascii_unshuf), bswap_v))};
+				if (dec_exp <= 15)
+				{
+					constexpr ::std::uint_least64_t z8{0x3030303030303030ULL};
+					::fast_io::freestanding::my_memcpy(iter, __builtin_addressof(z8), 8u);
+					char *const digits_out{iter + layout.start_position};
+					ascii_x86_c8x16 tbl_v;
+					::fast_io::freestanding::my_memcpy(
+						__builtin_addressof(tbl_v), layout.binary64_shuffle[has_extra], 16u);
+					auto const out_vec{__builtin_ia32_pshufb128(
+						__builtin_bit_cast(ascii_x86_c8x16, digits_vec), tbl_v)};
+					::fast_io::freestanding::my_memcpy(digits_out, __builtin_addressof(out_vec), 16u);
+					digits_out[16u] = static_cast<char>(ascii_unshuf[0]);
+					iter[layout.point_position] = static_cast<char>(comma ? u8',' : u8'.');
+					digits_out[layout.binary64_last_digit_position[has_extra]] =
+						static_cast<char>(u8'0' + (has_last ? last_digit : 0u));
+					char *end{digits_out + layout.end_position[digit_count - 1u]};
+					if constexpr (json_float)
+					{
+						if (0 <= dec_exp && digit_count <= static_cast<::std::uint_least32_t>(dec_exp + 1))
+						{
+							*end++ = static_cast<char>(comma ? u8',' : u8'.');
+							*end++ = '0';
+						}
+					}
+					return end;
+				}
+				auto const words{__builtin_bit_cast(ascii_x86_u64x2, digits_vec)};
+				return ::fast_io::details::da::print_ascii_binary64_fixed_ext_da_bt_cold<comma, json_float>(
+					iter, words[0], words[1], span, digit_count, dec_exp, has_extra, last_digit, has_last);
+			}
+		}
+	}
+
+	ascii_x86_c8x16 sh_v;
+	ascii_x86_u8x16 rad_v;
+	::fast_io::freestanding::my_memcpy(__builtin_addressof(sh_v), d->sci_from_unshuf[has_extra], 16u);
+	::fast_io::freestanding::my_memcpy(
+		__builtin_addressof(rad_v), comma ? d->comma_at_1 : d->dot_at_1, 16u);
+	auto const out_vec{__builtin_bit_cast(
+						   ascii_x86_u8x16,
+						   __builtin_ia32_pshufb128(__builtin_bit_cast(ascii_x86_c8x16, ascii_unshuf), sh_v)) |
+					   rad_v};
+	::fast_io::freestanding::my_memcpy(iter, __builtin_addressof(out_vec), 16u);
+
+	auto const d15_ascii{static_cast<::std::uint_least32_t>(ascii_unshuf[0])};
+	auto const lchar{0x30u + last_digit};
+	auto const tail2{has_extra ? static_cast<::std::uint_least16_t>(d15_ascii | (lchar << 8u))
+							   : static_cast<::std::uint_least16_t>(lchar)};
+	::fast_io::freestanding::my_memcpy(iter + 16u, __builtin_addressof(tail2), 2u);
+
+	auto const sig_digits{(has_last ? 16u : span - 1u) + static_cast<::std::uint_least32_t>(has_extra)};
+	char *const exp_dest{iter + sig_digits + static_cast<::std::uint_least32_t>(sig_digits > 1u)};
+	auto exp_data{d->exponents[static_cast<::std::size_t>(dec_exp - ascii_exponent_cache::minimum)]};
+	if constexpr (uppercase_e)
+	{
+		exp_data ^= static_cast<::std::uint_least64_t>(u8'e' ^ u8'E');
+	}
+	auto const exp_len{static_cast<::std::uint_least32_t>(exp_data >> 56u)};
+	::fast_io::freestanding::my_memcpy(exp_dest, __builtin_addressof(exp_data), 8u);
+	return exp_dest + exp_len;
+}
 #endif
 
 } // namespace fast_io::details::da

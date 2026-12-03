@@ -6,13 +6,12 @@ namespace fast_io::details
 template <typename floating_type>
 inline constexpr bool compiler_constant_floating_capture_requires_object_reference{
 #if defined(FAST_IO_CLANG_HAS_BFLOAT16_TYPE) && defined(__clang__) && \
-	(defined(__x86_64__) || defined(_M_X64)) &&                     \
-	!(defined(__arm64ec__) || defined(_M_ARM64EC)) &&               \
+	(defined(__x86_64__) || defined(_M_X64)) &&                       \
+	!(defined(__arm64ec__) || defined(_M_ARM64EC)) &&                 \
 	!defined(__AVX512BF16__)
 	::std::same_as<::std::remove_cvref_t<floating_type>, __bf16> ||
 #endif
-	::fast_io::details::native_floating_requires_integer_capture<floating_type>
-};
+	::fast_io::details::native_floating_requires_integer_capture<floating_type>};
 
 template <typename floating_type>
 using compiler_constant_floating_capture_parameter_t = ::std::conditional_t<
@@ -25,12 +24,12 @@ using compiler_constant_floating_capture_parameter_t = ::std::conditional_t<
 /// @details Borrow objects whose native transport may change the stored NaN
 ///          bits. Decode the fields from integer storage on these targets.
 template <typename floating_type>
-[[nodiscard]] inline constexpr
-	::fast_io::details::punning_result<
+[[nodiscard]] inline constexpr ::fast_io::details::punning_result<
 	::std::remove_cvref_t<floating_type>>
 compiler_constant_floating_capture_fields(
 	::fast_io::details::compiler_constant_floating_capture_parameter_t<
-		floating_type> value) noexcept
+		floating_type>
+		value) noexcept
 {
 	using clean_type = ::std::remove_cvref_t<floating_type>;
 	using trait = ::fast_io::details::iec559_traits<clean_type>;
@@ -41,18 +40,34 @@ compiler_constant_floating_capture_fields(
 	if constexpr (::fast_io::details::fp_floating_point_is_float80<clean_type> &&
 				  ::std::endian::native == ::std::endian::little)
 	{
-		using storage_type = ::fast_io::details::float80_storage<
-			sizeof(clean_type) - sizeof(::std::uint_least64_t) -
-			sizeof(::std::uint_least16_t)>;
-		auto const unwrap{::fast_io::bit_cast<storage_type>(value)};
-		constexpr ::std::uint_least64_t explicit_integer_bit{
-			::std::uint_least64_t{1u} << 63u};
-		return {
-			unwrap.mantissa & static_cast<::std::uint_least64_t>(
-								  explicit_integer_bit - 1u),
-			static_cast<::std::uint_least32_t>(unwrap.exponent & 0x7fffu),
-			static_cast<bool>((unwrap.exponent >> 15u) & 1u)};
+		if (::std::is_constant_evaluated())
+		{
+			using storage_type = ::fast_io::details::float80_storage<
+				sizeof(clean_type) - sizeof(::std::uint_least64_t) -
+				sizeof(::std::uint_least16_t)>;
+			auto const unwrap{::fast_io::bit_cast<storage_type>(value)};
+			return ::fast_io::details::decode_binary80_fields<clean_type>(
+				unwrap.mantissa, unwrap.exponent);
+		}
+		else
+		{
+			::std::uint_least64_t mantissa{};
+			::std::uint_least16_t exponent{};
+			__builtin_memcpy(__builtin_addressof(mantissa), __builtin_addressof(value), 8u);
+			__builtin_memcpy(__builtin_addressof(exponent),
+							 reinterpret_cast<char const *>(__builtin_addressof(value)) + 8u, 2u);
+			return ::fast_io::details::decode_binary80_fields<clean_type>(mantissa, exponent);
+		}
 	}
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+	else if constexpr (::fast_io::details::fp_floating_point_is_float80<clean_type> &&
+					   sizeof(clean_type) == 12u)
+	{
+		auto const unwrap{::fast_io::bit_cast<::fast_io::details::m68k_float80_storage>(value)};
+		return ::fast_io::details::decode_binary80_fields<clean_type, true>(
+			unwrap.mantissa, unwrap.exponent);
+	}
+#endif
 	else
 #endif
 	{
@@ -133,7 +148,7 @@ inline constexpr bool compiler_constant_hex_precision_supported{
 		::fast_io::manipulators::floating_rounding::current_environment};
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 inline constexpr auto compiler_constant_hex_replace_rounding{[]() constexpr noexcept {
 	auto adjusted{flags};
 	adjusted.rounding = rounding;
@@ -221,8 +236,7 @@ struct compiler_constant_hex_precision_plan
 };
 
 template <typename floating_type>
-[[nodiscard]] inline constexpr
-	::std::uint_least32_t
+[[nodiscard]] inline constexpr ::std::uint_least32_t
 compiler_constant_hex_precision_plan_digit(
 	::fast_io::details::compiler_constant_hex_precision_plan<floating_type> const &
 		plan,
@@ -242,8 +256,8 @@ compiler_constant_hex_precision_plan_digit(
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
-		requires(::fast_io::details::compiler_constant_hex_precision_supported<
-			flags, floating_type>)
+	requires(::fast_io::details::compiler_constant_hex_precision_supported<
+			 flags, floating_type>)
 // Constant-proxy planning leaf. An actual-emitter O3 A/B matrix keeps forced
 // inlining for GCC 11--16: total text improved or stayed identical in every
 // release, with GCC 16 saving 177 bytes, so later GCC versions inherit that
@@ -256,10 +270,10 @@ template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	(defined(__clang__) && 23 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-compiler_constant_hex_make_precision_plan(
-	::fast_io::details::punning_result<floating_type> fields,
-	::std::size_t precision) noexcept
+	[[nodiscard]] inline constexpr auto
+	compiler_constant_hex_make_precision_plan(
+		::fast_io::details::punning_result<floating_type> fields,
+		::std::size_t precision) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
 	using mantissa_type = typename trait::mantissa_type;
@@ -296,8 +310,8 @@ compiler_constant_hex_make_precision_plan(
 	constexpr auto bias{static_cast<::std::int_least32_t>(
 		(static_cast<::std::uint_least32_t>(1u) << (trait::ebits - 1u)) - 1u)};
 	plan.binary_exponent = exponent == 0u
-		? static_cast<::std::int_least32_t>(1 - bias)
-		: static_cast<::std::int_least32_t>(exponent) - bias;
+							   ? static_cast<::std::int_least32_t>(1 - bias)
+							   : static_cast<::std::int_least32_t>(exponent) - bias;
 	constexpr ::std::size_t fractional_hex_digits{
 		plan_type::fractional_hex_digits};
 	constexpr ::std::size_t total_hex_digits{plan_type::total_hex_digits};
@@ -307,7 +321,7 @@ compiler_constant_hex_make_precision_plan(
 		static_cast<mantissa_type>(mantissa << padding_bits)};
 	// Init-capture keeps this C++20 path usable on frontends which cannot directly capture a structured-binding name.
 	auto const source_digit_at = [aligned_mantissa, exponent_value = exponent](
-		::std::size_t index) constexpr noexcept -> ::std::uint_least32_t {
+									 ::std::size_t index) constexpr noexcept -> ::std::uint_least32_t {
 		if (index == 0u)
 		{
 			return exponent_value == 0u ? 0u : 1u;
@@ -372,7 +386,7 @@ compiler_constant_hex_make_precision_plan(
 				constexpr auto fractional_bits{fractional_hex_digits * 4u};
 				constexpr auto fractional_maximum{[]() constexpr noexcept {
 					if constexpr (fractional_bits == static_cast<::std::size_t>(
-						::std::numeric_limits<mantissa_type>::digits))
+														 ::std::numeric_limits<mantissa_type>::digits))
 					{
 						return static_cast<mantissa_type>(
 							~static_cast<mantissa_type>(0u));
@@ -427,8 +441,8 @@ compiler_constant_hex_make_precision_plan(
 	else
 	{
 		while (1u < plan.digits_to_print &&
-			::fast_io::details::compiler_constant_hex_precision_plan_digit(
-				plan, plan.digits_to_print - 1u) == 0u)
+			   ::fast_io::details::compiler_constant_hex_precision_plan_digit(
+				   plan, plan.digits_to_print - 1u) == 0u)
 		{
 			--plan.digits_to_print;
 		}
@@ -438,7 +452,7 @@ compiler_constant_hex_make_precision_plan(
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(::fast_io::details::compiler_constant_hex_precision_supported<
-		flags, floating_type>)
+			 flags, floating_type>)
 // Exact-size leaf for integer-field precision proxies. Without forced inlining
 // Clang 23 grows direct literal output from 0x50 to 0x244 bytes and retains a
 // size call; dynamic controls are byte-identical.
@@ -473,7 +487,7 @@ compiler_constant_hex_precision_fields_size_impl(
 				size += 5u;
 			}
 			else if (::fast_io::details::fp_nan_is_signaling<
-				mantissa_type, trait::mbits>(mantissa))
+						 mantissa_type, trait::mbits>(mantissa))
 			{
 				size += 6u;
 			}
@@ -482,7 +496,7 @@ compiler_constant_hex_precision_fields_size_impl(
 	}
 
 	auto size{static_cast<::std::size_t>(flags.showpos || negative) +
-		static_cast<::std::size_t>(flags.showbase) * 2u};
+			  static_cast<::std::size_t>(flags.showbase) * 2u};
 	auto const plan{
 		::fast_io::details::compiler_constant_hex_make_precision_plan<flags>(
 			fields, precision)};
@@ -494,7 +508,7 @@ compiler_constant_hex_precision_fields_size_impl(
 	}
 	return ::fast_io::details::compiler_constant_hex_size_add(
 		size, ::fast_io::details::compiler_constant_hex_exponent_size(
-			plan.binary_exponent));
+				  plan.binary_exponent));
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
@@ -508,7 +522,7 @@ compiler_constant_hex_precision_fields_runtime_size(
 	::std::size_t precision) noexcept
 {
 	if constexpr (flags.rounding ==
-		::fast_io::manipulators::floating_rounding::current_environment)
+				  ::fast_io::manipulators::floating_rounding::current_environment)
 	{
 		switch (::fast_io::details::current_floating_rounding())
 		{
@@ -516,22 +530,22 @@ compiler_constant_hex_precision_fields_runtime_size(
 			return ::fast_io::details::compiler_constant_hex_precision_fields_size_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_plus_infinity>>(
-					fields, precision);
+				fields, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_size_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_minus_infinity>>(
-					fields, precision);
+				fields, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_zero:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_size_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_zero>>(
-					fields, precision);
+				fields, precision);
 		default:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_size_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::nearest_to_even>>(
-					fields, precision);
+				fields, precision);
 		}
 	}
 	else
@@ -542,9 +556,9 @@ compiler_constant_hex_precision_fields_runtime_size(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
+		  ::std::integral char_type, typename floating_type>
 	requires(::fast_io::details::compiler_constant_hex_precision_supported<
-		flags, floating_type>)
+			 flags, floating_type>)
 // Integer-field emitter leaf. Removing this attribute grows GCC 15 direct and
 // formatted literal symbols from 0x82/0x72 to 0x16d/0x366. Native hexfloat
 // formatting still uses its independent by-value implementation.
@@ -607,9 +621,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *compiler_constant_hex_prec
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
+		  ::std::integral char_type, typename floating_type>
 	requires(::fast_io::details::compiler_constant_hex_precision_supported<
-		flags, floating_type>)
+			 flags, floating_type>)
 // Checked constant-proxy adapter. With only this placement removed, GCC 15
 // leaves an outer call and grows direct/formatted literals to 0x16d/0x1b7;
 // Clang 23 grows them to 0x78/0x84. Runtime controls do not use this adapter.
@@ -626,7 +640,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *compiler_constant_hex_prec
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
+		  ::std::integral char_type, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_hex_scalar_supported<flags, floating_type> &&
 		::fast_io::details::compiler_constant_hex_precision_mode_valid<flags.precision> &&
@@ -636,7 +650,7 @@ inline constexpr char_type *compiler_constant_hex_precision_fields_runtime_defin
 	::std::size_t precision) noexcept
 {
 	if constexpr (flags.rounding ==
-		::fast_io::manipulators::floating_rounding::current_environment)
+				  ::fast_io::manipulators::floating_rounding::current_environment)
 	{
 		switch (::fast_io::details::current_floating_rounding())
 		{
@@ -644,22 +658,22 @@ inline constexpr char_type *compiler_constant_hex_precision_fields_runtime_defin
 			return ::fast_io::details::compiler_constant_hex_precision_fields_define_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_plus_infinity>>(
-					iter, fields, precision);
+				iter, fields, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_define_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_minus_infinity>>(
-					iter, fields, precision);
+				iter, fields, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_zero:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_define_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::toward_zero>>(
-					iter, fields, precision);
+				iter, fields, precision);
 		default:
 			return ::fast_io::details::compiler_constant_hex_precision_fields_define_impl<
 				::fast_io::details::compiler_constant_hex_replace_rounding<
 					flags, ::fast_io::manipulators::floating_rounding::nearest_to_even>>(
-					iter, fields, precision);
+				iter, fields, precision);
 		}
 	}
 	else
@@ -670,9 +684,9 @@ inline constexpr char_type *compiler_constant_hex_precision_fields_runtime_defin
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
+		  ::std::integral char_type, typename floating_type>
 	requires(::fast_io::details::compiler_constant_hex_scalar_supported<
-		flags, floating_type>)
+			 flags, floating_type>)
 inline constexpr char_type *compiler_constant_hex_scalar_fields_define(
 	char_type *iter,
 	::fast_io::details::punning_result<floating_type> fields) noexcept
@@ -693,7 +707,7 @@ inline constexpr char_type *compiler_constant_hex_scalar_fields_define(
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(::fast_io::details::compiler_constant_hex_scalar_supported<
-		flags, floating_type>)
+			 flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::size_t
 compiler_constant_hex_scalar_fields_size(
 	::fast_io::details::punning_result<floating_type> fields) noexcept

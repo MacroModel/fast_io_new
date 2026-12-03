@@ -71,14 +71,28 @@ inline constexpr io_scatter_status_t scatter_pread_some_bytes_cold_impl(instmtyp
 		return {n, 0};
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   (::fast_io::operations::decay::defines::has_scatter_pread_all_underflow_define<instmtype> ||
-						::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_pread_some_underflow_define<instmtype> ||
+					   (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype> ||
 						::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>))
 	{
-		// Some semantics admit this bounded prefix. One-byte width preserves status units, and the outlined adapter
-		// supplies real typed descriptors without propagating its fixed workspace into dispatch callers.
-		return ::fast_io::details::scatter_pread_some_bytes_via_typed_cold_impl(insm, pscatters, n, off);
+		for (::std::size_t i{}; i != n; ++i)
+		{
+			auto [baseb, len] = pscatters[i];
+			char_type *base{reinterpret_cast<char_type *>(const_cast<void *>(baseb))};
+			auto const range{
+				::fast_io::details::scatter_to_input_scalar_range(base, len)};
+			auto written{::fast_io::details::pread_some_impl(
+				insm, range.first, range.last, off)};
+			::std::ptrdiff_t const dfsz{
+				::fast_io::details::input_pointer_distance(
+					range.first, written)};
+			::std::size_t const sz{static_cast<::std::size_t>(dfsz)};
+			if (sz != len)
+			{
+				return {i, sz};
+			}
+			off = ::fast_io::fposoffadd_nonegative(off, dfsz);
+		}
+		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
 					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
@@ -216,11 +230,18 @@ inline constexpr void scatter_pread_all_bytes_cold_impl(instmtype &insm, io_scat
 		}
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
+					   ::fast_io::operations::decay::defines::has_any_of_pread_operations<instmtype>)
 	{
-		// Consecutive materialized typed chunks initialize the byte ranges in order; checked advancement preserves the
-		// one-byte positional coordinate without an unrelated-descriptor effective-type assumption.
-		::fast_io::details::scatter_pread_all_bytes_via_typed_cold_impl(insm, pscatters, n, off);
+		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
+		{
+			auto [basep, len] = *i;
+			char_type *base{reinterpret_cast<char_type *>(const_cast<void *>(basep))};
+			auto const range{
+				::fast_io::details::scatter_to_input_scalar_range(base, len)};
+			::fast_io::details::pread_all_impl(
+				insm, range.first, range.last, off);
+			off = ::fast_io::fposoffadd_nonegative(off, len);
+		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
 					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))

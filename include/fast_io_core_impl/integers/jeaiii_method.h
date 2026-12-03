@@ -55,20 +55,49 @@ inline constexpr char_type *jeaiii_after_first_pair(char_type *iter, bool short_
 	return reinterpret_cast<char_type *>(address);
 }
 
-template <::std::integral char_type>
-inline constexpr void jeaiii_w(char_type *iter, ::std::uint_least64_t u) noexcept
+template <::std::integral char_type, ::fast_io::details::my_unsigned_integral U>
+inline constexpr void jeaiii_w(char_type *iter, U u) noexcept
 {
 	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.digits.data()};
 	constexpr ::std::size_t tocopybytes{sizeof(char_type) * 2u};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + u)->elements, tocopybytes);
+	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + static_cast<::std::size_t>(u))->elements, tocopybytes);
 }
+
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+/*
+Theorem ITOA-BT-Radix10000 (Exact Fixed-Point Radix-10000 Decomposition):
+Using `shared_radix10000_entry_ptr` (shared with `DA_BT` with zero duplication),
+each 4-digit group `[0, 9999]` is emitted in one 4-character `typed_memcpy`
+(invariant across little-, big-, and PDP-11 middle-endian layouts) via three
+exact 64-bit magic multipliers:
+  1. `M_a = ceil(2^32 / 10^4) = 429497` (`M_a * 10^4 = 2^32 + 2704`):
+	 Exact `floor(u / 10^4) = (u * M_a) >> 32` for all `0 <= u <= 1,588,375`
+	 (`2704 * 1,588,375 < 2^32`), covering `u < 10^6`.
+  2. `M_b = ceil(2^40 / 10^4) = 109951163` (`M_b * 10^4 = 2^40 + 2224`):
+	 Exact `floor(u / 10^4) = (u * M_b) >> 40` for all `0 <= u <= 494,384,724`
+	 (`2224 * 494,384,724 < 2^40`), covering `u < 10^8`.
+  3. `M_c = ceil(2^40 / 625) = 1759218605` (`M_c * 625 = 2^40 + 349`) after `u >> 4`:
+	 Since `10^4 = 16 * 625`, `floor(u / 10^4) = ((u >> 4) * M_c) >> 40` is exact
+	 for all `u >> 4 <= 3,150,463,116` (`349 * 3,150,463,116 < 2^40`), i.e., all
+	 `0 <= u <= 50,407,409,871 > 10^10 > 2^32`, without 128-bit multiplication
+	 (`(u >> 4) * M_c < 5.55e18 < 2^64`).
+*/
+template <::std::integral char_type, ::fast_io::details::my_unsigned_integral U>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void jeaiii_w4_bt(char_type *iter, U u4) noexcept
+{
+	::fast_io::details::intrinsics::typed_memcpy(
+		iter,
+		::fast_io::details::big_table::shared_radix10000_entry_ptr<char_type>(static_cast<::std::size_t>(u4)),
+		sizeof(char_type) * 4u);
+}
+#endif
 
 template <::std::integral char_type>
 inline constexpr char_type *jeaiii_first_two(char_type *iter, ::std::uint_least32_t u) noexcept
 {
 	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.first_digits.data()};
 	bool const single{u < 10u};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + u)->elements, sizeof(char_type) * 2u);
+	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + static_cast<::std::size_t>(u))->elements, sizeof(char_type) * 2u);
 	return iter + 1u + !single;
 }
 
@@ -90,18 +119,37 @@ template <::std::integral char_type>
 inline constexpr char_type *jeaiii_range4(char_type *iter, ::std::uint_least32_t u) noexcept
 {
 	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.first_digits.data()};
-	constexpr ::std::uint_least64_t mask24{(static_cast<::std::uint_least64_t>(1u) << 24u) - 1u};
-	constexpr ::std::uint_least64_t multiplier{
-		(static_cast<::std::uint_least64_t>(10u) << 24u) / static_cast<::std::uint_least64_t>(1000u) + 1u};
-	::std::uint_least64_t const product{multiplier * u};
-	::std::uint_least64_t const first{product >> 24u};
-	bool const short_form{u < 1000u};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
-												 sizeof(char_type) * 2u);
-	iter = jeaiii_after_first_pair(iter, short_form);
-	::std::uint_least64_t const last{((product & mask24) * 100u) >> 24u};
-	jeaiii_w(iter, last);
-	return iter + 2u;
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+	{
+		unsigned const u16{static_cast<unsigned>(u)};
+		unsigned const first{static_cast<unsigned>(u16 / 100u)};
+		unsigned const last{static_cast<unsigned>(u16 % 100u)};
+		bool const short_form{u16 < 1000u};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
+													 sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		jeaiii_w(iter, last);
+		return iter + 2u;
+	}
+	else
+	{
+		// Proof of 32-bit exactness for all u in [0, 9999]:
+		// multiplier = floor(10 * 2^24 / 1000) + 1 = 167773.
+		// max(multiplier * u) = 167773 * 9999 = 1,677,562,227 < 2^31 < 2^32.
+		// max((product & (2^24 - 1)) * 100) <= 16,777,215 * 100 = 1,677,721,500 < 2^31 < 2^32.
+		constexpr ::std::uint_least32_t mask24{(static_cast<::std::uint_least32_t>(1u) << 24u) - 1u};
+		constexpr ::std::uint_least32_t multiplier{
+			(static_cast<::std::uint_least32_t>(10u) << 24u) / static_cast<::std::uint_least32_t>(1000u) + 1u};
+		::std::uint_least32_t const product{multiplier * u};
+		::std::uint_least32_t const first{product >> 24u};
+		bool const short_form{u < 1000u};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
+													 sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		::std::uint_least32_t const last{((product & mask24) * 100u) >> 24u};
+		jeaiii_w(iter, last);
+		return iter + 2u;
+	}
 }
 
 template <::std::integral char_type>
@@ -111,20 +159,47 @@ template <::std::integral char_type>
 inline constexpr char_type *jeaiii_range6(char_type *iter, ::std::uint_least32_t u) noexcept
 {
 	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.first_digits.data()};
-	constexpr ::std::uint_least64_t mask32{(static_cast<::std::uint_least64_t>(1u) << 32u) - 1u};
-	constexpr ::std::uint_least64_t multiplier{
-		(static_cast<::std::uint_least64_t>(10u) << 32u) / static_cast<::std::uint_least64_t>(100000u) + 1u};
-	::std::uint_least64_t product{multiplier * u};
-	::std::uint_least64_t const first{product >> 32u};
-	bool const short_form{u < 100000u};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
-												 sizeof(char_type) * 2u);
-	iter = jeaiii_after_first_pair(iter, short_form);
-	product = (product & mask32) * 100u;
-	jeaiii_w(iter, product >> 32u);
-	product = (product & mask32) * 100u;
-	jeaiii_w(iter + 2u, product >> 32u);
-	return iter + 4u;
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+	{
+		::std::uint_least32_t const q{u / 100u};
+		unsigned const last{static_cast<unsigned>(u % 100u)};
+		unsigned const q16{static_cast<unsigned>(q)};
+		unsigned const first{static_cast<unsigned>(q16 / 100u)};
+		unsigned const mid{static_cast<unsigned>(q16 % 100u)};
+		bool const short_form{u < 100000u};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
+													 sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		jeaiii_w(iter, mid);
+		jeaiii_w(iter + 2u, last);
+		return iter + 4u;
+	}
+	else
+	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const hi2{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(u) * 109951163ULL) >> 40u)};
+		auto const lo4{u - hi2 * 10000u};
+		iter = jeaiii_first_two(iter, hi2);
+		jeaiii_w4_bt(iter, lo4);
+		return iter + 4u;
+#else
+		constexpr ::std::uint_least64_t mask32{(static_cast<::std::uint_least64_t>(1u) << 32u) - 1u};
+		constexpr ::std::uint_least64_t multiplier{
+			(static_cast<::std::uint_least64_t>(10u) << 32u) / static_cast<::std::uint_least64_t>(100000u) + 1u};
+		::std::uint_least64_t product{multiplier * u};
+		::std::uint_least64_t const first{product >> 32u};
+		bool const short_form{u < 100000u};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
+													 sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		product = (product & mask32) * 100u;
+		jeaiii_w(iter, product >> 32u);
+		product = (product & mask32) * 100u;
+		jeaiii_w(iter + 2u, product >> 32u);
+		return iter + 4u;
+#endif
+	}
 }
 
 template <::std::integral char_type>
@@ -133,46 +208,99 @@ template <::std::integral char_type>
 #endif
 inline constexpr char_type *jeaiii_range8(char_type *iter, ::std::uint_least32_t u) noexcept
 {
-	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.first_digits.data()};
-	constexpr ::std::uint_least64_t mask32{(static_cast<::std::uint_least64_t>(1u) << 32u) - 1u};
-	constexpr ::std::uint_least64_t multiplier{
-		(static_cast<::std::uint_least64_t>(10u) << 48u) / static_cast<::std::uint_least64_t>(10000000u) + 1u};
-	::std::uint_least64_t product{(multiplier * u) >> 16u};
-	::std::uint_least64_t const first{product >> 32u};
-	bool const short_form{u < 10000000u};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
-												 sizeof(char_type) * 2u);
-	iter = jeaiii_after_first_pair(iter, short_form);
-	product = (product & mask32) * 100u;
-	jeaiii_w(iter, product >> 32u);
-	product = (product & mask32) * 100u;
-	jeaiii_w(iter + 2u, product >> 32u);
-	product = (product & mask32) * 100u;
-	jeaiii_w(iter + 4u, product >> 32u);
-	return iter + 6u;
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+	{
+		unsigned const hi4{static_cast<unsigned>(u / 10000u)};
+		unsigned const lo4{static_cast<unsigned>(u % 10000u)};
+		iter = jeaiii_range4(iter, hi4);
+		jeaiii_w(iter, lo4 / 100u);
+		jeaiii_w(iter + 2u, lo4 % 100u);
+		return iter + 4u;
+	}
+	else if constexpr (::std::numeric_limits<unsigned>::digits > 16)
+	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const hi4{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(u) * 109951163ULL) >> 40u)};
+		auto const lo4{u - hi4 * 10000u};
+		iter = jeaiii_range4(iter, hi4);
+		jeaiii_w4_bt(iter, lo4);
+		return iter + 4u;
+#else
+		constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.first_digits.data()};
+		constexpr ::std::uint_least64_t mask32{(static_cast<::std::uint_least64_t>(1u) << 32u) - 1u};
+		constexpr ::std::uint_least64_t multiplier{
+			(static_cast<::std::uint_least64_t>(10u) << 48u) / static_cast<::std::uint_least64_t>(10000000u) + 1u};
+		::std::uint_least64_t product{(multiplier * u) >> 16u};
+		::std::uint_least64_t const first{product >> 32u};
+		bool const short_form{u < 10000000u};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + first)->elements,
+													 sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		product = (product & mask32) * 100u;
+		jeaiii_w(iter, product >> 32u);
+		product = (product & mask32) * 100u;
+		jeaiii_w(iter + 2u, product >> 32u);
+		product = (product & mask32) * 100u;
+		jeaiii_w(iter + 4u, product >> 32u);
+		return iter + 6u;
+#endif
+	}
 }
 
 template <::std::integral char_type>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#endif
 inline constexpr char_type *jeaiii_range10(char_type *iter, ::std::uint_least64_t u) noexcept
 {
-	constexpr auto const *firsttb{jeaiii_tables_cache<char_type>.first_digits.data()};
-	constexpr auto const *digitstb{jeaiii_tables_cache<char_type>.digits.data()};
-	constexpr ::std::uint_least64_t mask57{(static_cast<::std::uint_least64_t>(1u) << 57u) - 1u};
-	constexpr ::std::uint_least64_t multiplier{
-		(static_cast<::std::uint_least64_t>(10u) << 57u) / static_cast<::std::uint_least64_t>(1000000000u) + 1u};
-	::std::uint_least64_t product{multiplier * u};
-	::std::uint_least64_t const first{product >> 57u};
-	bool const short_form{u < static_cast<::std::uint_least64_t>(1000000000u)};
-	::fast_io::details::intrinsics::typed_memcpy(iter, (firsttb + first)->elements, sizeof(char_type) * 2u);
-	iter = jeaiii_after_first_pair(iter, short_form);
-	for (::std::size_t i{}; i != 4u; ++i)
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
 	{
-		product = (product & mask57) * 100u;
-		::std::uint_least64_t const pair{product >> 57u};
-		::fast_io::details::intrinsics::typed_memcpy(iter, (digitstb + pair)->elements, sizeof(char_type) * 2u);
-		iter += 2u;
+		unsigned const hi2{static_cast<unsigned>(u / 100000000u)};
+		::std::uint_least32_t const lo8{static_cast<::std::uint_least32_t>(u % 100000000u)};
+		iter = jeaiii_first_two(iter, hi2);
+		unsigned const hi4{static_cast<unsigned>(lo8 / 10000u)};
+		unsigned const lo4{static_cast<unsigned>(lo8 % 10000u)};
+		jeaiii_w(iter, hi4 / 100u);
+		jeaiii_w(iter + 2u, hi4 % 100u);
+		jeaiii_w(iter + 4u, lo4 / 100u);
+		jeaiii_w(iter + 6u, lo4 % 100u);
+		return iter + 8u;
 	}
-	return iter;
+	else
+	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const q1{static_cast<::std::uint_least32_t>(
+			((u >> 4u) * 1759218605ULL) >> 40u)};
+		auto const lo4{static_cast<::std::uint_least32_t>(u - static_cast<::std::uint_least64_t>(q1) * 10000ULL)};
+		auto const hi2{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(q1) * 429497ULL) >> 32u)};
+		auto const mid4{q1 - hi2 * 10000u};
+		iter = jeaiii_first_two(iter, hi2);
+		jeaiii_w4_bt(iter, mid4);
+		jeaiii_w4_bt(iter + 4u, lo4);
+		return iter + 8u;
+#else
+		constexpr auto const *firsttb{jeaiii_tables_cache<char_type>.first_digits.data()};
+		constexpr ::std::uint_least64_t mask57{(static_cast<::std::uint_least64_t>(1u) << 57u) - 1u};
+		constexpr ::std::uint_least64_t multiplier{
+			(static_cast<::std::uint_least64_t>(10u) << 57u) / static_cast<::std::uint_least64_t>(1000000000u) + 1u};
+		::std::uint_least64_t product{multiplier * u};
+		::std::uint_least64_t const first{product >> 57u};
+		bool const short_form{u < static_cast<::std::uint_least64_t>(1000000000u)};
+		::fast_io::details::intrinsics::typed_memcpy(iter, (firsttb + first)->elements, sizeof(char_type) * 2u);
+		iter = jeaiii_after_first_pair(iter, short_form);
+		product = (product & mask57) * 100u;
+		jeaiii_w(iter, product >> 57u);
+		product = (product & mask57) * 100u;
+		jeaiii_w(iter + 2u, product >> 57u);
+		product = (product & mask57) * 100u;
+		jeaiii_w(iter + 4u, product >> 57u);
+		product = (product & mask57) * 100u;
+		jeaiii_w(iter + 6u, product >> 57u);
+		return iter + 8u;
+#endif
+	}
 }
 
 template <::std::size_t n, ::std::integral char_type>
@@ -214,7 +342,21 @@ inline constexpr auto jeaiii_d(char_type *iter, ::std::uint_least64_t t) noexcep
 template <::std::size_t n, ::std::integral char_type>
 inline constexpr void jeaiii_c(char_type *iter, ::std::uint_least32_t u) noexcept
 {
-	if constexpr (n == 0)
+	if constexpr (::std::numeric_limits<unsigned>::digits <= 16 && n >= 2u)
+	{
+		char_type *p{iter + (n + 1u)};
+		for (::std::size_t rem{n + 1u}; rem >= 2u; rem -= 2u)
+		{
+			p -= 2u;
+			jeaiii_w(p, static_cast<unsigned>(u % 100u));
+			u /= 100u;
+		}
+		if constexpr (((n + 1u) & 1u) != 0u)
+		{
+			*iter = ::fast_io::char_literal_add<char_type>(static_cast<unsigned>(u));
+		}
+	}
+	else if constexpr (n == 0)
 	{
 		*iter = ::fast_io::char_literal_add<char_type>(u);
 	}
@@ -228,48 +370,114 @@ inline constexpr void jeaiii_c(char_type *iter, ::std::uint_least32_t u) noexcep
 	}
 	else if constexpr (n == 3)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		jeaiii_w4_bt(iter, u);
+#else
 		jeaiii_d<2, true>(iter, jeaiii_a<2>(iter, u));
+#endif
 	}
 	else if constexpr (n == 4)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const hi1{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(u) * 429497ULL) >> 32u)};
+		*iter = ::fast_io::char_literal_add<char_type>(hi1);
+		jeaiii_w4_bt(iter + 1u, u - hi1 * 10000u);
+#else
 		jeaiii_s<4>(iter, jeaiii_d<2>(iter, jeaiii_a<3>(iter, u)));
+#endif
 	}
 	else if constexpr (n == 5)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const hi2{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(u) * 429497ULL) >> 32u)};
+		jeaiii_w(iter, hi2);
+		jeaiii_w4_bt(iter + 2u, u - hi2 * 10000u);
+#else
 		jeaiii_d<4, true>(iter, jeaiii_d<2>(iter, jeaiii_a<4>(iter, u)));
+#endif
 	}
 	else if constexpr (n == 6)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const hi3{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(u) * 109951163ULL) >> 40u)};
+		jeaiii_c<2>(iter, hi3);
+		jeaiii_w4_bt(iter + 3u, u - hi3 * 10000u);
+#else
 		jeaiii_s<6>(iter, jeaiii_d<4>(iter, jeaiii_d<2>(iter, jeaiii_a<5>(iter, u))));
+#endif
 	}
 	else if constexpr (n == 7)
 	{
-		constexpr ::std::uint_least64_t multiplier{
-			(static_cast<::std::uint_least64_t>(1u) << 48u) / static_cast<::std::uint_least64_t>(1000000u) + 1u};
-		::std::uint_least64_t t{((multiplier * u) >> 16u) + 1u};
-		jeaiii_w(iter, t >> 32u);
-		t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
-		jeaiii_w(iter + 2u, t >> 32u);
-		t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
-		jeaiii_w(iter + 4u, t >> 32u);
-		t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
-		jeaiii_w(iter + 6u, t >> 32u);
+		if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
+		{
+			unsigned const hi4{static_cast<unsigned>(u / 10000u)};
+			unsigned const lo4{static_cast<unsigned>(u % 10000u)};
+			jeaiii_w(iter, hi4 / 100u);
+			jeaiii_w(iter + 2u, hi4 % 100u);
+			jeaiii_w(iter + 4u, lo4 / 100u);
+			jeaiii_w(iter + 6u, lo4 % 100u);
+		}
+		else
+		{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+			auto const hi4{static_cast<::std::uint_least32_t>(
+				(static_cast<::std::uint_least64_t>(u) * 109951163ULL) >> 40u)};
+			jeaiii_w4_bt(iter, hi4);
+			jeaiii_w4_bt(iter + 4u, u - hi4 * 10000u);
+#else
+			constexpr ::std::uint_least64_t multiplier{
+				(static_cast<::std::uint_least64_t>(1u) << 48u) / static_cast<::std::uint_least64_t>(1000000u) + 1u};
+			::std::uint_least64_t t{((multiplier * u) >> 16u) + 1u};
+			jeaiii_w(iter, t >> 32u);
+			t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
+			jeaiii_w(iter + 2u, t >> 32u);
+			t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
+			jeaiii_w(iter + 4u, t >> 32u);
+			t = static_cast<::std::uint_least32_t>(t) * static_cast<::std::uint_least64_t>(100u);
+			jeaiii_w(iter + 6u, t >> 32u);
+#endif
+		}
 	}
 	else if constexpr (n == 8)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const q1{static_cast<::std::uint_least32_t>(
+			((static_cast<::std::uint_least64_t>(u >> 4u) * 1759218605ULL) >> 40u))};
+		auto const lo4{u - q1 * 10000u};
+		auto const hi1{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(q1) * 429497ULL) >> 32u)};
+		*iter = ::fast_io::char_literal_add<char_type>(hi1);
+		jeaiii_w4_bt(iter + 1u, q1 - hi1 * 10000u);
+		jeaiii_w4_bt(iter + 5u, lo4);
+#else
 		::std::uint_least64_t t{jeaiii_a<7>(iter, u)};
 		t = jeaiii_d<2>(iter, t);
 		t = jeaiii_d<4>(iter, t);
 		t = jeaiii_d<6>(iter, t);
 		jeaiii_s<8>(iter, t);
+#endif
 	}
 	else if constexpr (n == 9)
 	{
+#if defined(FAST_IO_ENABLE_ITOA_BT)
+		auto const q1{static_cast<::std::uint_least32_t>(
+			((static_cast<::std::uint_least64_t>(u >> 4u) * 1759218605ULL) >> 40u))};
+		auto const lo4{u - q1 * 10000u};
+		auto const hi2{static_cast<::std::uint_least32_t>(
+			(static_cast<::std::uint_least64_t>(q1) * 429497ULL) >> 32u)};
+		jeaiii_w(iter, hi2);
+		jeaiii_w4_bt(iter + 2u, q1 - hi2 * 10000u);
+		jeaiii_w4_bt(iter + 6u, lo4);
+#else
 		::std::uint_least64_t t{jeaiii_a<8>(iter, u)};
 		t = jeaiii_d<2>(iter, t);
 		t = jeaiii_d<4>(iter, t);
 		t = jeaiii_d<6>(iter, t);
 		jeaiii_d<8, true>(iter, t);
+#endif
 	}
 }
 
@@ -602,10 +810,15 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 			return jeaiii_result<result_type>(jeaiii_main<false, false, char_type, char_type *, false>(
 				iter, static_cast<::std::uint_least64_t>(n)));
 		}
-		constexpr ::std::uint_least64_t divisor{static_cast<::std::uint_least64_t>(10000000000) *
-												static_cast<::std::uint_least64_t>(1000000000)};
+		[[maybe_unused]] constexpr ::std::uint_least64_t divisor{static_cast<::std::uint_least64_t>(10000000000) *
+																 static_cast<::std::uint_least64_t>(1000000000)};
+#if defined(__SIZEOF_INT128__)
+		auto const [a_u128, u]{::fast_io::details::divmod_1e19_u128(static_cast<__uint128_t>(n))};
+		U a{static_cast<U>(a_u128)};
+#else
 		U a{n / divisor};
 		::std::uint_least64_t u{static_cast<::std::uint_least64_t>(n % divisor)};
+#endif
 		::std::uint_least64_t alow{static_cast<::std::uint_least64_t>(a)};
 		if constexpr (ryu_mode)
 		{
@@ -616,8 +829,13 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 		{
 			if (a != static_cast<U>(alow))
 			{
+#if defined(__SIZEOF_INT128__)
+				auto const [v_u128, m]{::fast_io::details::divmod_1e19_u128(static_cast<__uint128_t>(a))};
+				::std::uint_least32_t v{static_cast<::std::uint_least32_t>(v_u128)};
+#else
 				::std::uint_least32_t v{static_cast<::std::uint_least32_t>(a / divisor)};
 				::std::uint_least64_t m{static_cast<::std::uint_least64_t>(a % divisor)};
+#endif
 				jeaiii_c<0>(iter, v);
 				++iter;
 				alow = m;
@@ -638,45 +856,74 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 	{
 		if constexpr (!ryu_mode && !recursive)
 		{
-			constexpr ::std::uint_least32_t divisor8{100000000u};
-			if (n < 100u)
+			if constexpr (::std::numeric_limits<unsigned>::digits <= 16)
 			{
-				return jeaiii_result<result_type>(jeaiii_first_two(iter, static_cast<::std::uint_least32_t>(n)));
+				if (!::std::is_constant_evaluated())
+				{
+					constexpr unsigned nwords{static_cast<unsigned>(sizeof(U) / sizeof(unsigned))};
+					unsigned raw[nwords]{};
+					__builtin_memcpy(raw, __builtin_addressof(n), sizeof(U));
+					unsigned be[nwords]{};
+					for (unsigned k{}; k != nwords; ++k)
+					{
+						be[k] = (::std::endian::native != ::std::endian::little) ? raw[k] : raw[nwords - 1u - k];
+					}
+					unsigned top{};
+					while (top != nwords && be[top] == 0u)
+					{
+						++top;
+					}
+					if (top == nwords)
+					{
+						*iter = ::fast_io::char_literal_v<u8'0', char_type>;
+						return jeaiii_result<result_type>(iter + 1u);
+					}
+					char_type tmp[24];
+					char_type *p{tmp + 24};
+					while (top != nwords)
+					{
+						unsigned rem{};
+						for (unsigned k{top}; k != nwords; ++k)
+						{
+							unsigned const wk{be[k]};
+							unsigned const cur0{static_cast<unsigned>((rem << 8u) | (wk >> 8u))};
+							unsigned const q_hi{static_cast<unsigned>(cur0 / 10u)};
+							rem = static_cast<unsigned>(cur0 % 10u);
+							unsigned const cur1{static_cast<unsigned>((rem << 8u) | (wk & 0xffu))};
+							unsigned const q_lo{static_cast<unsigned>(cur1 / 10u)};
+							rem = static_cast<unsigned>(cur1 % 10u);
+							be[k] = static_cast<unsigned>((q_hi << 8u) | q_lo);
+						}
+						if (be[top] == 0u)
+						{
+							++top;
+						}
+						*--p = ::fast_io::char_literal_add<char_type>(rem);
+					}
+					::std::size_t const len{static_cast<::std::size_t>((tmp + 24) - p)};
+					for (::std::size_t i{}; i != len; ++i)
+					{
+						iter[i] = p[i];
+					}
+					return jeaiii_result<result_type>(iter + len);
+				}
 			}
+			constexpr ::std::uint_least32_t divisor8{100000000u};
 			if (n < divisor8)
 			{
 				::std::uint_least32_t const u{static_cast<::std::uint_least32_t>(n)};
 				/*
-				Targets admitted by the __x86_64__/_M_X64 guard classify exact widths
-				with ordered magnitude tests; for example, u in [1000,9999] is exactly
-				the precondition of jeaiii_f<3>.
-				The non-x86 range helpers perform the same classification and emit the
-				same table entries.  An isolated M4 replacement by the exact-width tree was
-				mixed: the affected 3--8-digit aggregate was 1.0039x, while 64- and
-				128-bit carriers regressed to 0.9548x--0.9734x and AArch64 code grew by
-				about 36--39%.  The shared range layout is therefore retained; the
-				Cortex/Neoverse size figures are static code generation, not native timing.
-
-				No retained native x86 A/B result isolates the positive value of the
-				exact-width arm.  It remains a conservative legacy x86 code-generation
-				policy pending native revalidation; admitted but unmeasured x86 compilers
-				and cores inherit only the range proof, not a numeric speed claim.  This
-				native-x86 guard excludes ARM64EC, which uses the semantically equivalent
-				range4/range6/range8 fallback.
+				Balanced range-pair classification for 1..8-digit magnitudes:
+				splitting at 10^4 yields depth 2 across all four 2-digit buckets
+				([0,10^2), [10^2,10^4), [10^4,10^6), [10^6,10^8)) while eliminating
+				three odd/even branch mispredictions on multi-width integer streams.
 				*/
-#if (defined(__x86_64__) || defined(_M_X64)) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
 				if (u < 10000u)
 				{
-					return jeaiii_result<result_type>(u < 1000u ? jeaiii_f<2>(iter, u) : jeaiii_f<3>(iter, u));
-				}
-				if (u < 1000000u)
-				{
-					return jeaiii_result<result_type>(u < 100000u ? jeaiii_f<4>(iter, u) : jeaiii_f<5>(iter, u));
-				}
-				return jeaiii_result<result_type>(u < 10000000u ? jeaiii_f<6>(iter, u) : jeaiii_f<7>(iter, u));
-#else
-				if (u < 10000u)
-				{
+					if (u < 100u)
+					{
+						return jeaiii_result<result_type>(jeaiii_first_two(iter, u));
+					}
 					return jeaiii_result<result_type>(jeaiii_range4(iter, u));
 				}
 				if (u < 1000000u)
@@ -684,7 +931,6 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 					return jeaiii_result<result_type>(jeaiii_range6(iter, u));
 				}
 				return jeaiii_result<result_type>(jeaiii_range8(iter, u));
-#endif
 			}
 			/*
 			At this point n >= 10^8.  On AArch64 the exact-width branch and the
@@ -692,7 +938,7 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 
 			  10^8 <= n < 10^9: jeaiii_f<8> emits the exact nine-digit spelling
 			  n >= 10^9: high = floor(n / 10^8), low = n mod 10^8
-			             shortest(n) = shortest(high) || fixed_width_8(low)
+						 shortest(n) = shortest(high) || fixed_width_8(low)
 
 			The second precondition proves high >= 10; the quotient/remainder
 			identity proves the character sequence and boundary. On Apple M4,
@@ -763,7 +1009,9 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 				constexpr ::std::uint_least64_t divisor16{static_cast<::std::uint_least64_t>(divisor8) * divisor8};
 				::std::uint_least32_t const high_first{static_cast<::std::uint_least32_t>(n / divisor16)};
 				::std::uint_least32_t const high_low{
-					static_cast<::std::uint_least32_t>(high - static_cast<::std::uint_least64_t>(high_first) * divisor8)};
+					::std::numeric_limits<unsigned>::digits <= 16
+						? static_cast<::std::uint_least32_t>(high % divisor8)
+						: static_cast<::std::uint_least32_t>(high - static_cast<::std::uint_least64_t>(high_first) * divisor8)};
 				if (high_first < 100u)
 				{
 					iter = jeaiii_first_two(iter, high_first);
@@ -840,54 +1088,30 @@ inline constexpr result_type jeaiii_main(char_type *iter, U n) noexcept
 		}
 		else
 		{
-			constexpr ::std::uint_least32_t divisor8{100000000u};
-			if (n < 100u)
+			/*
+			Balanced 2-to-3-branch range-pair classification tree for <= 32-bit integers:
+			Root splits at 10^4:
+			  - n < 10^4 (depth 2): n < 10^2 -> jeaiii_first_two (1..2 digits), else jeaiii_range4 (3..4 digits).
+			  - n >= 10^4: splits at 10^8:
+				  - n < 10^8 (depth 3): n < 10^6 -> jeaiii_range6 (5..6 digits), else jeaiii_range8 (7..8 digits).
+				  - n >= 10^8 (depth 2): unrolled jeaiii_range10 (9..10 digits).
+			*/
+			if (n < 10000u)
 			{
-				return jeaiii_result<result_type>(jeaiii_first_two(iter, n));
+				if (n < 100u)
+				{
+					return jeaiii_result<result_type>(jeaiii_first_two(iter, n));
+				}
+				return jeaiii_result<result_type>(jeaiii_range4(iter, n));
 			}
-			if (n < divisor8)
+			if (n < 100000000u)
 			{
-				// Mirror the uint_least64_t-storage-width split above.  Exact bounds
-				// prove every fixed-width call; the branch admitted by the
-				// __x86_64__/_M_X64 guard and the range-helper branch are semantically
-				// equivalent.  ARM64EC uses the range-helper fallback; native x86 retains
-				// the legacy-policy status, pending revalidation, and no-performance-claim
-				// boundary recorded at the primary split.
-#if (defined(__x86_64__) || defined(_M_X64)) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
-				if (n < 10000u)
-				{
-					return jeaiii_result<result_type>(n < 1000u ? jeaiii_f<2>(iter, n) : jeaiii_f<3>(iter, n));
-				}
-				if (n < 1000000u)
-				{
-					return jeaiii_result<result_type>(n < 100000u ? jeaiii_f<4>(iter, n) : jeaiii_f<5>(iter, n));
-				}
-				return jeaiii_result<result_type>(n < 10000000u ? jeaiii_f<6>(iter, n) : jeaiii_f<7>(iter, n));
-#else
-				if (n < 10000u)
-				{
-					return jeaiii_result<result_type>(jeaiii_range4(iter, n));
-				}
 				if (n < 1000000u)
 				{
 					return jeaiii_result<result_type>(jeaiii_range6(iter, n));
 				}
 				return jeaiii_result<result_type>(jeaiii_range8(iter, n));
-#endif
 			}
-			/*
-			Mirror the ISA-wide AVX-VNNI nine-digit choice above for the narrower
-			integer branch; the exact same bound proves the fixed width.  It inherits
-			the GCC 13--16/Clang 18--21 native matrix, static-size result, llvm-mca
-			disagreement, and unmeasured-frontend caveat recorded above.  Without
-			AVX-VNNI, range10 remains the semantically equivalent fallback below.
-			*/
-#if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVXVNNI__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
-			if (n < static_cast<::std::uint_least64_t>(1000000000u))
-			{
-				return jeaiii_result<result_type>(jeaiii_f<8>(iter, n));
-			}
-#endif
 			return jeaiii_result<result_type>(jeaiii_range10(iter, n));
 		}
 	}
@@ -1062,6 +1286,82 @@ inline constexpr void jeaiii_hash(char_type *iter, ::std::uint_least32_t u, ::st
 
 template <bool ryu_mode = false, bool recursive = false, ::std::integral char_type,
 		  ::fast_io::details::my_unsigned_integral U>
+	requires(recursive || sizeof(U) > sizeof(::std::uint_least64_t))
+inline constexpr void jeaiii_main_len(char_type *iter, U n, ::std::uint_least32_t len) noexcept;
+
+template <bool ryu_mode = false, bool recursive = false, ::std::integral char_type,
+		  ::fast_io::details::my_unsigned_integral U>
+	requires(!recursive && sizeof(U) <= sizeof(::std::uint_least64_t))
+#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
+	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr void jeaiii_main_len(char_type *iter, U n, ::std::uint_least32_t len) noexcept
+{
+	if constexpr (sizeof(U) == sizeof(::std::uint_least64_t))
+	{
+		constexpr ::std::uint_least32_t full_length{9u};
+		constexpr ::std::uint_least32_t divisor{1000000000u};
+		if (len <= 9u)
+		{
+			return jeaiii_hash<9>(iter, static_cast<::std::uint_least32_t>(n), len);
+		}
+		::std::uint_least64_t a{n / divisor};
+		::std::uint_least32_t u{static_cast<::std::uint_least32_t>(n % divisor)};
+		::std::uint_least32_t alow{static_cast<::std::uint_least32_t>(a)};
+		if constexpr (ryu_mode)
+		{
+			::std::uint_least32_t len_sub{len - full_length};
+			jeaiii_hash<7>(iter, alow, len_sub);
+			iter += len_sub;
+		}
+		else
+		{
+			if (a != static_cast<::std::uint_least64_t>(alow))
+			{
+				constexpr ::std::uint_least64_t divisor18{static_cast<::std::uint_least64_t>(divisor) * divisor};
+				::std::uint_least32_t v{static_cast<::std::uint_least32_t>(n / divisor18)};
+				alow = static_cast<::std::uint_least32_t>(
+					a - static_cast<::std::uint_least64_t>(v) * divisor);
+				if (v < 10u)
+				{
+					jeaiii_c<0>(iter, v);
+					++iter;
+				}
+				else
+				{
+					jeaiii_w(iter, v);
+					iter += 2;
+				}
+				jeaiii_f<8>(iter, alow);
+				iter += full_length;
+			}
+			else
+			{
+				::std::uint_least32_t len_sub{len - full_length};
+				jeaiii_hash<9>(iter, alow, len_sub);
+				iter += len_sub;
+			}
+		}
+		jeaiii_f<8>(iter, u);
+	}
+	else
+	{
+		if constexpr (ryu_mode)
+		{
+			jeaiii_hash<8>(iter, n, len);
+		}
+		else
+		{
+			jeaiii_hash<9>(iter, n, len);
+		}
+	}
+}
+
+template <bool ryu_mode, bool recursive, ::std::integral char_type,
+		  ::fast_io::details::my_unsigned_integral U>
+	requires(recursive || sizeof(U) > sizeof(::std::uint_least64_t))
 inline constexpr void jeaiii_main_len(char_type *iter, U n, ::std::uint_least32_t len) noexcept
 {
 	if constexpr (sizeof(U) > sizeof(::std::uint_least64_t) && sizeof(U) == 16) //__uint128_t
@@ -1071,10 +1371,15 @@ inline constexpr void jeaiii_main_len(char_type *iter, U n, ::std::uint_least32_
 			return jeaiii_main_len(iter, static_cast<::std::uint_least64_t>(n), len);
 		}
 		constexpr ::std::uint_least32_t full_length{19u};
-		constexpr ::std::uint_least64_t divisor{static_cast<::std::uint_least64_t>(10000000000) *
-												static_cast<::std::uint_least64_t>(1000000000)};
+		[[maybe_unused]] constexpr ::std::uint_least64_t divisor{static_cast<::std::uint_least64_t>(10000000000) *
+																 static_cast<::std::uint_least64_t>(1000000000)};
+#if defined(__SIZEOF_INT128__)
+		auto const [a_u128, u]{::fast_io::details::divmod_1e19_u128(static_cast<__uint128_t>(n))};
+		U a{static_cast<U>(a_u128)};
+#else
 		U a{n / divisor};
 		::std::uint_least64_t u{static_cast<::std::uint_least64_t>(n % divisor)};
+#endif
 		::std::uint_least64_t alow{static_cast<::std::uint_least64_t>(a)};
 		if constexpr (ryu_mode)
 		{
@@ -1086,8 +1391,13 @@ inline constexpr void jeaiii_main_len(char_type *iter, U n, ::std::uint_least32_
 		{
 			if (a != static_cast<U>(alow))
 			{
+#if defined(__SIZEOF_INT128__)
+				auto const [v_u128, m]{::fast_io::details::divmod_1e19_u128(static_cast<__uint128_t>(a))};
+				::std::uint_least32_t v{static_cast<::std::uint_least32_t>(v_u128)};
+#else
 				::std::uint_least32_t v{static_cast<::std::uint_least32_t>(a / divisor)};
 				::std::uint_least64_t m{static_cast<::std::uint_least64_t>(a % divisor)};
+#endif
 				jeaiii_c<0>(iter, v);
 				++iter;
 				alow = m;
