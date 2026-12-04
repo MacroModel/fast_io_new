@@ -30,6 +30,7 @@
 #include "basic_async.h"
 #include "operations.h"
 #include "conversion.h"
+#include "random.h"
 
 #undef FAST_IO_ASYNC_THROWS
 #undef FAST_IO_ASYNC_HOSTED_CONFIG

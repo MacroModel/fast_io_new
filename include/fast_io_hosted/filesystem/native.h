@@ -22,3 +22,8 @@
 #include "dos.h"
 #include "dos_at.h"
 #endif
+
+#if defined(__pdp11__)
+#include "unix_v6.h"
+#include "unix_v6_at.h"
+#endif

@@ -15,6 +15,9 @@
 #include "details.h"
 #include "operation_details.h"
 #include "operation.h"
+#include "platform_strategy.h"
+#include "random_io.h"
+#include "parallel_io.h"
 #include "to.h"
 #include "strlike.h"
 

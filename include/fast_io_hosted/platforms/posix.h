@@ -197,7 +197,9 @@ inline constexpr int calculate_posix_open_mode_for_win32_handle(open_mode value)
 inline constexpr int calculate_posix_open_mode(open_mode value) noexcept
 {
 	int mode{
-#ifdef O_NOFOLLOW
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+		::fast_io::details::legacy_unix::legacy_synthetic_o_nofollow
+#elif defined(O_NOFOLLOW)
 		O_NOFOLLOW
 #endif
 	};
@@ -206,7 +208,9 @@ inline constexpr int calculate_posix_open_mode(open_mode value) noexcept
 		mode = {};
 	}
 	if ((value & open_mode::inherit) == open_mode::none)
-#ifdef O_CLOEXEC
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+		mode |= ::fast_io::details::legacy_unix::legacy_synthetic_o_cloexec;
+#elif defined(O_CLOEXEC)
 		mode |= O_CLOEXEC;
 #elif defined(_O_NOINHERIT)
 		mode |= _O_NOINHERIT;
@@ -309,7 +313,9 @@ inline constexpr int calculate_posix_open_mode(open_mode value) noexcept
 #endif
 
 	if ((value & open_mode::directory) != open_mode::none)
-#ifdef O_DIRECTORY
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+		mode |= ::fast_io::details::legacy_unix::legacy_synthetic_o_directory;
+#elif defined(O_DIRECTORY)
 		mode |= O_DIRECTORY;
 #else
 		return {};
@@ -673,7 +679,8 @@ namespace details
 // runtime sysconf(_SC_IOV_MAX) result cannot satisfy the compile-time policy contract, and using the guaranteed floor
 // remains correct on systems with a larger runtime limit.
 inline constexpr ::std::size_t posix_scatter_maximum_count{
-#if defined(__linux__) || (defined(__APPLE__) && defined(__MACH__))
+#if defined(__linux__) || (defined(__APPLE__) && defined(__MACH__)) || defined(__FreeBSD__) || \
+	defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
 	1024u
 #else
 	16u
@@ -681,6 +688,14 @@ inline constexpr ::std::size_t posix_scatter_maximum_count{
 };
 
 } // namespace details
+
+template <::fast_io::posix_family family, ::std::integral char_type>
+inline constexpr ::fast_io::scatter_write_strategy_policy scatter_write_strategy_define(
+	::fast_io::io_type_t<::fast_io::basic_posix_family_io_observer<family, char_type>>) noexcept
+{
+	return {::fast_io::scatter_io_capability::vectored_syscall, 512u, 0u,
+			::fast_io::details::posix_scatter_maximum_count};
+}
 
 template <::fast_io::posix_family family, ::std::integral char_type>
 inline constexpr ::std::size_t scatter_read_maximum_count(
@@ -775,6 +790,18 @@ inline constexpr posix_at_entry posix_at_fdcwd() noexcept
 inline constexpr posix_at_entry at_fdcwd() noexcept
 {
 	return posix_at_entry(-100);
+}
+
+#elif !(defined(_WIN32) && !defined(__WINE__) && !defined(__BIONIC__))
+
+inline constexpr posix_at_entry posix_at_fdcwd() noexcept
+{
+	return posix_at_entry(::fast_io::details::legacy_unix::legacy_at_fdcwd_value);
+}
+
+inline constexpr posix_at_entry at_fdcwd() noexcept
+{
+	return posix_at_entry(::fast_io::details::legacy_unix::legacy_at_fdcwd_value);
 }
 
 #endif
@@ -900,6 +927,115 @@ socket? (Not in POSIX.1-1996.)
 }
 
 template <typename stat_model>
+inline constexpr ::fast_io::uintfpos_t extract_stat_blksize(stat_model const &st) noexcept
+{
+	if constexpr (requires { st.st_blksize; })
+	{
+		return static_cast<::fast_io::uintfpos_t>(st.st_blksize);
+	}
+	else
+	{
+		return 512u;
+	}
+}
+
+template <typename stat_model>
+inline constexpr ::fast_io::uintfpos_t extract_stat_blocks(stat_model const &st) noexcept
+{
+	if constexpr (requires { st.st_blocks; })
+	{
+		return static_cast<::fast_io::uintfpos_t>(st.st_blocks);
+	}
+	else
+	{
+		return static_cast<::fast_io::uintfpos_t>((static_cast<::fast_io::uintfpos_t>(st.st_size) + 511u) / 512u);
+	}
+}
+
+template <typename stat_model>
+inline constexpr unix_timestamp extract_stat_atime(stat_model const &st) noexcept
+{
+	if constexpr (requires { st.st_atim.tv_sec; st.st_atim.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_atim);
+	}
+	else if constexpr (requires { st.st_atimespec.tv_sec; st.st_atimespec.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_atimespec);
+	}
+	else if constexpr (requires { st.st_atime; st.st_atime_n; })
+	{
+		// IBM AIX nanosecond stat extension (st_atime_n)
+		return {static_cast<::std::int_least64_t>(st.st_atime),
+				static_cast<::std::uint_least64_t>(st.st_atime_n) * 1000000000ULL};
+	}
+	else if constexpr (requires { st.st_atime; st.st_natime; })
+	{
+		// HP-UX nanosecond stat extension (st_natime)
+		return {static_cast<::std::int_least64_t>(st.st_atime),
+				static_cast<::std::uint_least64_t>(st.st_natime) * 1000000000ULL};
+	}
+	else
+	{
+		return {static_cast<::std::int_least64_t>(st.st_atime), 0u};
+	}
+}
+
+template <typename stat_model>
+inline constexpr unix_timestamp extract_stat_mtime(stat_model const &st) noexcept
+{
+	if constexpr (requires { st.st_mtim.tv_sec; st.st_mtim.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_mtim);
+	}
+	else if constexpr (requires { st.st_mtimespec.tv_sec; st.st_mtimespec.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_mtimespec);
+	}
+	else if constexpr (requires { st.st_mtime; st.st_mtime_n; })
+	{
+		return {static_cast<::std::int_least64_t>(st.st_mtime),
+				static_cast<::std::uint_least64_t>(st.st_mtime_n) * 1000000000ULL};
+	}
+	else if constexpr (requires { st.st_mtime; st.st_nmtime; })
+	{
+		return {static_cast<::std::int_least64_t>(st.st_mtime),
+				static_cast<::std::uint_least64_t>(st.st_nmtime) * 1000000000ULL};
+	}
+	else
+	{
+		return {static_cast<::std::int_least64_t>(st.st_mtime), 0u};
+	}
+}
+
+template <typename stat_model>
+inline constexpr unix_timestamp extract_stat_ctime(stat_model const &st) noexcept
+{
+	if constexpr (requires { st.st_ctim.tv_sec; st.st_ctim.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_ctim);
+	}
+	else if constexpr (requires { st.st_ctimespec.tv_sec; st.st_ctimespec.tv_nsec; })
+	{
+		return timespec_to_unix_timestamp(st.st_ctimespec);
+	}
+	else if constexpr (requires { st.st_ctime; st.st_ctime_n; })
+	{
+		return {static_cast<::std::int_least64_t>(st.st_ctime),
+				static_cast<::std::uint_least64_t>(st.st_ctime_n) * 1000000000ULL};
+	}
+	else if constexpr (requires { st.st_ctime; st.st_nctime; })
+	{
+		return {static_cast<::std::int_least64_t>(st.st_ctime),
+				static_cast<::std::uint_least64_t>(st.st_nctime) * 1000000000ULL};
+	}
+	else
+	{
+		return {static_cast<::std::int_least64_t>(st.st_ctime), 0u};
+	}
+}
+
+template <typename stat_model>
 inline constexpr posix_file_status struct_stat_to_posix_file_status(stat_model &st) noexcept
 {
 	return {static_cast<::fast_io::uintfpos_t>(st.st_dev),
@@ -920,11 +1056,11 @@ inline constexpr posix_file_status struct_stat_to_posix_file_status(stat_model &
 			{0, 0},
 #elif !defined(__NEWLIB__) && !defined(__CYGWIN__) && (defined(__BSD_VISIBLE) || defined(__DARWIN_C_LEVEL)) && !defined(_PICOLIBC__) && \
 	!defined(__linux__)
-			static_cast<::fast_io::uintfpos_t>(st.st_blksize),
-			static_cast<::fast_io::uintfpos_t>(st.st_blocks),
-			timespec_to_unix_timestamp(st.st_atimespec),
-			timespec_to_unix_timestamp(st.st_mtimespec),
-			timespec_to_unix_timestamp(st.st_ctimespec),
+			extract_stat_blksize(st),
+			extract_stat_blocks(st),
+			extract_stat_atime(st),
+			extract_stat_mtime(st),
+			extract_stat_ctime(st),
 #if defined(__OpenBSD__)
 			timespec_to_unix_timestamp(st.__st_birthtim)
 #elif defined(__DARWIN_C_LEVEL)
@@ -934,17 +1070,11 @@ inline constexpr posix_file_status struct_stat_to_posix_file_status(stat_model &
 #endif
 				,
 #else
-		static_cast<::fast_io::uintfpos_t>(st.st_blksize),
-		static_cast<::fast_io::uintfpos_t>(st.st_blocks),
-#if defined(__svr4__) && !defined(__PPC__) && !defined(__sun__)
-		{st.st_atime, 0},
-		{st.st_mtime, 0},
-		{st.st_ctime, 0},
-#else
-		timespec_to_unix_timestamp(st.st_atim),
-		timespec_to_unix_timestamp(st.st_mtim),
-		timespec_to_unix_timestamp(st.st_ctim),
-#endif
+		extract_stat_blksize(st),
+		extract_stat_blocks(st),
+		extract_stat_atime(st),
+		extract_stat_mtime(st),
+		extract_stat_ctime(st),
 #if defined(__CYGWIN__)
 		timespec_to_unix_timestamp(st.st_birthtim)
 #else
@@ -1189,35 +1319,42 @@ inline int my_posix_openat(int, char const *, int, mode_t)
 [[clang::availability(macos, introduced = 10.10), clang::availability(ios, introduced = 8.0)]]
 extern int my_posix_openat_noexcept(int fd, char const *path, int aflag, ... /*mode_t mode*/) noexcept __asm__("_openat");
 
-template <typename... Args>
-inline int my_posix_openat_noexcept_checked(int fd, char const *path, int aflag, Args... args) noexcept
+inline int my_posix_openat_noexcept_checked(int fd, char const *path, int aflag, mode_t mode = 0) noexcept
 {
 #if FAST_IO_HAS_BUILTIN(__builtin_available)
 	if (__builtin_available(macOS 10.10, iOS 8.0, *)) [[likely]]
 	{
-		return my_posix_openat_noexcept(fd, path, aflag, args...);
+		return my_posix_openat_noexcept(fd, path, aflag, mode);
 	}
 #else
-	return my_posix_openat_noexcept(fd, path, aflag, args...);
+	return my_posix_openat_noexcept(fd, path, aflag, mode);
 #endif
-#if defined(AT_FDCWD)
-	if (fd == AT_FDCWD)
-	{
-		return my_posix_open_noexcept(path, aflag, args...);
-	}
-#endif
-	errno = ENOSYS;
-	return -1;
+	return ::fast_io::details::legacy_unix::legacy_openat(fd, path, aflag, mode);
 }
 #elif defined(__MSDOS__)
 extern int my_posix_openat_noexcept(int fd, char const *path, int aflag, ... /*mode_t mode*/) noexcept __asm__("_openat");
-#else
+#elif !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 extern int my_posix_openat_noexcept(int fd, char const *path, int aflag, ... /*mode_t mode*/) noexcept __asm__("openat");
 #endif
 
 template <bool always_terminate = false>
 inline int my_posix_openat(int dirfd, char const *pathname, int flags, mode_t mode)
 {
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+	int const fd{::fast_io::details::legacy_unix::legacy_openat(dirfd, pathname, flags, mode)};
+	if (fd == -1) [[unlikely]]
+	{
+		if constexpr (always_terminate)
+		{
+			fast_terminate();
+		}
+		else
+		{
+			throw_posix_error();
+		}
+	}
+	return fd;
+#else
 	int fd{
 #if defined(__linux__) && defined(__NR_openat)
 		system_call<__NR_openat, int>
@@ -1253,9 +1390,19 @@ inline int my_posix_openat(int dirfd, char const *pathname, int flags, mode_t mo
 			throw_posix_error();
 		}
 	}
+#if defined(FAST_IO_LEGACY_UNIX_TRACK_DIRFD)
+	{
+		::fast_io::details::legacy_unix::legacy_path_buffer resolved{};
+		if (::fast_io::details::legacy_unix::resolve_at_path(dirfd, pathname, resolved, false))
+		{
+			::fast_io::details::legacy_unix::register_opened_fd_path(fd, resolved.c_str());
+		}
+	}
+#endif
 #endif
 
 	return fd;
+#endif
 }
 #endif
 
@@ -1333,7 +1480,8 @@ inline int my_posix_open(char const *pathname, int flags,
 	}
 	return fd;
 #else
-	return ::fast_io::details::my_posix_openat<always_terminate>(AT_FDCWD, pathname, flags, mode);
+	return ::fast_io::details::my_posix_openat<always_terminate>(
+		::fast_io::details::legacy_unix::legacy_at_fdcwd_value, pathname, flags, mode);
 #endif
 }
 
@@ -1385,13 +1533,14 @@ inline constexpr int posix_openat_file_impl(int dirfd, T const &t, open_mode om,
 template <::fast_io::constructible_to_os_c_str T>
 inline constexpr int posix_open_file_impl(T const &t, open_mode om, perms pm)
 {
-#if defined(__MSDOS__) || (defined(__NEWLIB__) && !defined(AT_FDCWD)) || defined(_PICOLIBC__)
+#if defined(__MSDOS__) || ((defined(__NEWLIB__) && !defined(AT_FDCWD)) || defined(_PICOLIBC__)) && !defined(__CYGWIN__)
 	return ::fast_io::posix_api_common(
 		t, my_posix_open_paramter{::fast_io::details::calculate_posix_open_mode(om), static_cast<mode_t>(pm)});
 #else
-	return ::fast_io::posix_api_common(t, my_posix_at_open_paramter{AT_FDCWD,
-																	::fast_io::details::calculate_posix_open_mode(om),
-																	static_cast<mode_t>(pm)});
+	return ::fast_io::posix_api_common(
+		t, my_posix_at_open_paramter{::fast_io::details::legacy_unix::legacy_at_fdcwd_value,
+									 ::fast_io::details::calculate_posix_open_mode(om),
+									 static_cast<mode_t>(pm)});
 #endif
 }
 
@@ -1487,6 +1636,52 @@ inline int my_open_posix_fd_temp_file()
 		return result;
 	}
 
+#elif !defined(__wasi__) && !defined(__MSDOS__) && !defined(__DJGPP__)
+	static ::std::atomic<::std::uint_least64_t> temp_counter{1u};
+	char name[]{"/tmp/fast_io_XXXXXXXXXXXXXXXX"};
+	constexpr char hex[]{"0123456789abcdef"};
+	::std::uint_least64_t const pid_mix{static_cast<::std::uint_least64_t>(::getpid()) * 0x9e3779b97f4a7c15ULL};
+	for (unsigned attempt{}; attempt != 4096u; ++attempt)
+	{
+		::std::uint_least64_t bits{
+			pid_mix ^ (temp_counter.fetch_add(1u, ::std::memory_order_relaxed) * 0xbf58476d1ce4e5b9ULL)};
+		for (unsigned pos{}; pos != 16u; ++pos)
+		{
+			name[sizeof("/tmp/fast_io_") - 1u + pos] = hex[bits & 15u];
+			bits >>= 4u;
+		}
+		int const flags{O_CREAT | O_EXCL | O_APPEND | O_RDWR
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+						| ::fast_io::details::legacy_unix::legacy_synthetic_o_cloexec
+#elif defined(O_CLOEXEC)
+						| O_CLOEXEC
+#endif
+		};
+		int const created{
+#if defined(FAST_IO_LEGACY_UNIX_NO_AT)
+			::fast_io::details::legacy_unix::legacy_openat(::fast_io::details::legacy_unix::legacy_at_fdcwd_value,
+														   name, flags, 0600)
+#else
+			::open(name, flags, 0600)
+#endif
+		};
+		if (created < 0)
+		{
+			if (errno == EEXIST)
+			{
+				continue;
+			}
+			throw_posix_error();
+		}
+		if (::unlink(name) < 0)
+		{
+			int const err{errno};
+			::fast_io::details::sys_close(created);
+			throw_posix_error(err);
+		}
+		return created;
+	}
+	throw_posix_error(EEXIST);
 #else
 	throw_posix_error(EINVAL);
 #endif
@@ -1726,7 +1921,11 @@ extern int ftruncate(int, off_t) noexcept
 
 inline void posix_truncate_impl(int fd, ::fast_io::uintfpos_t size)
 {
-#if (defined(_WIN32) && !defined(__WINE__) && !defined(__BIONIC__)) && !defined(__CYGWIN__)
+#if defined(FAST_IO_LEGACY_UNIX_V7_PRIMITIVES)
+	(void)fd;
+	(void)size;
+	throw_posix_error(ENOSYS);
+#elif (defined(_WIN32) && !defined(__WINE__) && !defined(__BIONIC__)) && !defined(__CYGWIN__)
 #if (!defined(__MINGW32__) || __has_include(<_mingw_stat64.h>))
 	if (size > static_cast<::std::uint_least64_t>(::std::numeric_limits<::std::int_least64_t>::max()))
 	{

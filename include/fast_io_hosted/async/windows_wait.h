@@ -46,13 +46,13 @@ class windows_wait
 
 	/** @brief Waits for one group, optionally consuming every signaled object as a single operation. */
 	static ::std::uint_least32_t wait_group(::std::uint_least32_t size, void *const *handles,
-		bool all, bool unbounded, bool short_wait) noexcept
+											bool all, bool unbounded, bool short_wait) noexcept
 	{
 #if defined(FAST_IO_ASYNC_NT)
 		using namespace ::fast_io::win32::nt;
 		::std::uint_least64_t timeout{short_wait ? static_cast<::std::uint_least64_t>(-10000) : 0u};
 		return NtWaitForMultipleObjects(size, handles, all ? wait_type::WaitAll : wait_type::WaitAny,
-			0, unbounded ? nullptr : &timeout);
+										0, unbounded ? nullptr : &timeout);
 #else
 		return WaitForMultipleObjects(size, handles, all, unbounded ? UINT32_MAX : static_cast<unsigned>(short_wait));
 #endif
@@ -61,12 +61,18 @@ class windows_wait
 	/** @brief Uses optional completion hints to avoid a WaitAll probe on a partially ready group. */
 	template <typename CompletionHint>
 	static bool all_may_be_ready(work_request *const *requests, ::std::uint_least32_t size,
-		CompletionHint &completion_hint) noexcept
+								 CompletionHint &completion_hint) noexcept
 	{
-		if (size < 4u) return false;
+		if (size < 4u)
+		{
+			return false;
+		}
 		for (::std::uint_least32_t i{}; i != size; ++i)
 		{
-			if (!completion_hint(*requests[i])) return false;
+			if (!completion_hint(*requests[i]))
+			{
+				return false;
+			}
 		}
 		return true;
 	}
@@ -120,7 +126,7 @@ class windows_wait
 
 				bool const first_group{start == &pending};
 				auto const status{wait_group(size, handles, false, block && first_group && next == nullptr,
-					allow_short_wait && first_group)};
+											 allow_short_wait && first_group)};
 				if (status < size)
 				{
 					auto *request{requests[status]};
@@ -139,6 +145,11 @@ class windows_wait
 	}
 
 protected:
+	bool has_wait_handles() const noexcept
+	{
+		return pending != nullptr;
+	}
+
 #if defined(FAST_IO_ASYNC_NT)
 	void *take_event() noexcept
 	{

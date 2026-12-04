@@ -103,6 +103,8 @@
 #include "windows_wait.h"
 #endif
 #if defined(FAST_IO_ASYNC_NT)
+#include <atomic>
+#include <bit>
 #include "nt.h"
 #endif
 #if defined(FAST_IO_ASYNC_WORKERS)
@@ -110,6 +112,7 @@
 #endif
 #include "context.h"
 #include "awaiters.h"
+#include "parallel_coro.h"
 #if defined(__APPLE__) && defined(FAST_IO_ASYNC_WORKERS)
 #include "darwin_file_copy.h"
 #endif

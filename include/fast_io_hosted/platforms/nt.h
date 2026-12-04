@@ -282,7 +282,7 @@ inline constexpr nt_open_mode calculate_nt_open_mode(open_mode_perms ompm) noexc
 			mode.DesiredAccess |= default_write_attribute | default_read_attribute; // GENERIC_READ | GENERIC_WRITE
 		}
 	}
-	
+
 	if ((value & open_mode::no_block) == open_mode::none)
 	{
 		mode.CreateOptions |= 0x00000020; // FILE_SYNCHRONOUS_IO_NONALERT 0x00000020
@@ -797,10 +797,10 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 
 template <nt_family family, ::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<
-		char_type,
-		::fast_io::basic_nt_family_io_observer<family, char_type>>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<
+			char_type,
+			::fast_io::basic_nt_family_io_observer<family, char_type>>) noexcept
 {
 	// The exact NT observer owns no whole-record status operation involving a marked direct-only barrier. Its ordinary
 	// control scanner already completes the preceding descriptor/coalesced prefix before direct printing and resumes on
@@ -821,6 +821,16 @@ inline constexpr ::std::size_t scatter_fallback_full_output_threshold(
 	constexpr ::std::size_t stack_value{
 		::fast_io::details::dynamic_reserve_default_static_stack_size<char_type>()};
 	return (::std::min)(default_value, stack_value);
+}
+
+template <nt_family family, ::std::integral char_type>
+inline constexpr ::fast_io::scatter_write_strategy_policy scatter_write_strategy_define(
+	::fast_io::io_type_t<::fast_io::basic_nt_family_io_observer<family, char_type>>) noexcept
+{
+	// NT `NtWriteFileGather` requires page-aligned, page-sized buffers and cannot serve general unaligned scatters.
+	// Greedy 8 KiB stack run-coalescing collapses small scatter prefixes into one `NtWriteFile` syscall while routing
+	// large fragments (> 4 KiB) zero-copy.
+	return {::fast_io::scatter_io_capability::scalar_only, 0u, 8192u, 1u};
 }
 
 namespace win32::nt::details
@@ -1357,7 +1367,7 @@ inline constexpr nt_family_file_lock<family> file_lock(basic_nt_family_io_observ
 }
 
 template <nt_family family>
-struct nt_family_file_factory 
+struct nt_family_file_factory
 {
 	using native_handle_type = void *;
 	void *handle{};
@@ -1378,7 +1388,7 @@ using nt_file_factory = nt_family_file_factory<nt_family::nt>;
 using zw_file_factory = nt_family_file_factory<nt_family::zw>;
 
 template <nt_family family, ::std::integral ch_type>
-class basic_nt_family_file  : public basic_nt_family_io_observer<family, ch_type>
+class basic_nt_family_file : public basic_nt_family_io_observer<family, ch_type>
 {
 public:
 	using typename basic_nt_family_io_observer<family, ch_type>::char_type;

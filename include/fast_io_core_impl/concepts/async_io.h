@@ -3,7 +3,8 @@
 namespace fast_io::async
 {
 
-template <typename T> class task;
+template <typename T>
+class task;
 
 /** @brief Authorizes suspending between ordinary bounded steps of one converter in the specified direction.
  * @details The engine retains ownership of its mutable state and must relinquish each borrowed window
@@ -186,6 +187,25 @@ template <typename T>
 concept native_output = requires(T &stream, ::std::byte const *first, ::std::size_t bytes) {
 	{ async_write_some_define(stream, first, bytes) } noexcept -> byte_io_awaiter;
 };
+
+/** @brief Recognizes explicit-offset positioned completion-based input (`io_uring` / Win11 `IoRing`). */
+template <typename T>
+concept native_positioned_input = requires(T &stream, ::std::byte *first, ::std::size_t bytes, ::fast_io::intfpos_t off) {
+	{ async_pread_some_define(stream, first, bytes, off) } noexcept -> byte_io_awaiter;
+};
+
+/** @brief Recognizes explicit-offset positioned completion-based output (`io_uring` / Win11 `IoRing`). */
+template <typename T>
+concept native_positioned_output = requires(T &stream, ::std::byte const *first, ::std::size_t bytes, ::fast_io::intfpos_t off) {
+	{ async_pwrite_some_define(stream, first, bytes, off) } noexcept -> byte_io_awaiter;
+};
+
+/** @brief Recognizes explicit-offset vectored completion-based output (`io_uring` `IORING_OP_WRITEV`). */
+template <typename T>
+concept native_scatter_positioned_output =
+	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off) {
+		{ async_scatter_pwrite_some_define(stream, scatters, count, off) } noexcept -> byte_io_awaiter;
+	};
 
 /**
  * @brief Requires a selected backing stream to complete an input refill or output overflow natively.

@@ -118,10 +118,10 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 
 template <win32_family family, ::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<
-		char_type,
-		::fast_io::basic_win32_family_socket_io_observer<family, char_type>>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<
+			char_type,
+			::fast_io::basic_win32_family_socket_io_observer<family, char_type>>) noexcept
 {
 	// The ordinary scanner completes the same admitted prefix before a direct-only barrier and resumes on the same
 	// immutable socket handle afterward. Repeating that existing boundary preserves WSASend call order, partial-write
@@ -155,6 +155,67 @@ inline ::std::byte *win32_socket_read_bytes_impl(::std::size_t socket, ::std::by
 		throw_win32_error(static_cast<::std::uint_least32_t>(::fast_io::win32::WSAGetLastError()));
 	}
 	return first + recved;
+}
+
+inline constexpr ::std::size_t win32_socket_scatter_maximum_count{64u};
+
+inline ::fast_io::io_scatter_status_t win32_socket_scatter_write_bytes_impl(
+	::std::size_t socket, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	n = ::std::min(n, win32_socket_scatter_maximum_count);
+	if (n == 0u)
+	{
+		return {};
+	}
+	wsabuf buffers[win32_socket_scatter_maximum_count];
+	::std::uint_least32_t count{};
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		auto const [base, len] = pscatters[i];
+		::std::uint_least32_t const chunk{len > UINT_LEAST32_MAX ? UINT_LEAST32_MAX : static_cast<::std::uint_least32_t>(len)};
+		buffers[count++] = {chunk, const_cast<char *>(static_cast<char const *>(base))};
+		if (chunk != len)
+		{
+			n = i + 1u;
+			break;
+		}
+	}
+	::std::uint_least32_t sent{};
+	if (::fast_io::win32::WSASend(socket, buffers, count, __builtin_addressof(sent), 0u, nullptr, nullptr))
+	{
+		throw_win32_error(static_cast<::std::uint_least32_t>(::fast_io::win32::WSAGetLastError()));
+	}
+	return ::fast_io::scatter_size_to_status(static_cast<::std::size_t>(sent), pscatters, n);
+}
+
+inline ::fast_io::io_scatter_status_t win32_socket_scatter_read_bytes_impl(
+	::std::size_t socket, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	n = ::std::min(n, win32_socket_scatter_maximum_count);
+	if (n == 0u)
+	{
+		return {};
+	}
+	wsabuf buffers[win32_socket_scatter_maximum_count];
+	::std::uint_least32_t count{};
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		auto const [base, len] = pscatters[i];
+		::std::uint_least32_t const chunk{len > UINT_LEAST32_MAX ? UINT_LEAST32_MAX : static_cast<::std::uint_least32_t>(len)};
+		buffers[count++] = {chunk, static_cast<char *>(const_cast<void *>(base))};
+		if (chunk != len)
+		{
+			n = i + 1u;
+			break;
+		}
+	}
+	::std::uint_least32_t recvd{};
+	::std::uint_least32_t flags{};
+	if (::fast_io::win32::WSARecv(socket, buffers, count, __builtin_addressof(recvd), __builtin_addressof(flags), nullptr, nullptr))
+	{
+		throw_win32_error(static_cast<::std::uint_least32_t>(::fast_io::win32::WSAGetLastError()));
+	}
+	return ::fast_io::scatter_size_to_status(static_cast<::std::size_t>(recvd), pscatters, n);
 }
 
 inline void posix_connect_win32_socket_impl(::std::size_t hsocket, void const *addr, int addrlen)
@@ -235,6 +296,44 @@ inline ::std::byte const *write_some_bytes_overflow_define(basic_win32_family_so
 														   ::std::byte const *first, ::std::byte const *last)
 {
 	return ::fast_io::win32::details::win32_socket_write_bytes_impl(wiob.hsocket, first, last);
+}
+
+template <win32_family family, ::std::integral ch_type>
+inline ::fast_io::io_scatter_status_t scatter_read_some_bytes_underflow_define(
+	basic_win32_family_socket_io_observer<family, ch_type> wiob,
+	::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	return ::fast_io::win32::details::win32_socket_scatter_read_bytes_impl(wiob.hsocket, pscatters, n);
+}
+
+template <win32_family family, ::std::integral ch_type>
+inline ::fast_io::io_scatter_status_t scatter_write_some_bytes_overflow_define(
+	basic_win32_family_socket_io_observer<family, ch_type> wiob,
+	::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	return ::fast_io::win32::details::win32_socket_scatter_write_bytes_impl(wiob.hsocket, pscatters, n);
+}
+
+template <win32_family family, ::std::integral char_type>
+inline constexpr ::std::size_t scatter_read_maximum_count(
+	::fast_io::io_reserve_type_t<char_type, ::fast_io::basic_win32_family_socket_io_observer<family, char_type>>) noexcept
+{
+	return ::fast_io::win32::details::win32_socket_scatter_maximum_count;
+}
+
+template <win32_family family, ::std::integral char_type>
+inline constexpr ::std::size_t scatter_write_maximum_count(
+	::fast_io::io_reserve_type_t<char_type, ::fast_io::basic_win32_family_socket_io_observer<family, char_type>>) noexcept
+{
+	return ::fast_io::win32::details::win32_socket_scatter_maximum_count;
+}
+
+template <win32_family family, ::std::integral char_type>
+inline constexpr ::fast_io::scatter_write_strategy_policy scatter_write_strategy_define(
+	::fast_io::io_type_t<::fast_io::basic_win32_family_socket_io_observer<family, char_type>>) noexcept
+{
+	return {::fast_io::scatter_io_capability::vectored_syscall, 0u, 0u,
+			::fast_io::win32::details::win32_socket_scatter_maximum_count};
 }
 
 template <win32_family family, ::std::integral ch_type>
@@ -557,7 +656,7 @@ inline ::std::size_t open_win32_socket_impl(sock_family d, sock_type t, open_mod
 
 } // namespace win32::details
 
-struct win32_socket_factory 
+struct win32_socket_factory
 {
 	using native_handle_type = ::std::size_t;
 	::std::size_t hsocket{};
@@ -589,7 +688,7 @@ inline win32_socket_factory tcp_accept(basic_win32_family_socket_io_observer<fam
 }
 
 template <win32_family family, ::std::integral ch_type>
-class basic_win32_family_socket_file  : public basic_win32_family_socket_io_observer<family, ch_type>
+class basic_win32_family_socket_file : public basic_win32_family_socket_io_observer<family, ch_type>
 {
 public:
 	using typename basic_win32_family_socket_io_observer<family, ch_type>::char_type;

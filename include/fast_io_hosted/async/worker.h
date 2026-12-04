@@ -174,7 +174,10 @@ class workers
 public:
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
 	/** @brief Reuses this worker's CPU placement while it services a saturated run of regular-file copies. */
-	static void place_file(::std::size_t width) noexcept { placement.select(width, local_slot); }
+	static void place_file(::std::size_t width) noexcept
+	{
+		placement.select(width, local_slot);
+	}
 #endif
 
 	workers() noexcept = default;
@@ -218,14 +221,15 @@ public:
 		{
 			return false;
 		}
-		if (outstanding >= thread_count)
+		static constexpr ::std::size_t max_worker_threads{64u};
+		if (outstanding >= thread_count && thread_count < max_worker_threads)
 		{
 			// A queued writer can unblock an earlier blocking reader. Keep that writer runnable.
 			auto *node{::new (static_cast<void *>(node_allocator::allocate(1u))) thread_node{threads, this,
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-				thread_count,
+																							 thread_count,
 #endif
-				{}}};
+																							 {}}};
 			auto const status{::pthread_create(&node->id, nullptr, [](void *state) noexcept -> void * {
 				auto *worker{static_cast<thread_node *>(state)};
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)

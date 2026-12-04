@@ -13,19 +13,19 @@ namespace details
 #if defined(__CYGWIN__)
 struct my_cygwin_DIR
 {
-  /* This is first to set alignment in non _LIBC case.  */
-  unsigned long	__d_cookie;
-  struct dirent	*__d_dirent;
-  char		*__d_dirname;		/* use for internal caching */
-  ::std::int32_t	 __d_position;		/* used by telldir/seekdir */
-  int		 __d_fd;
-  ::std::uintptr_t	 __d_internal;
-  void		*__handle;
-  void		*__fh;
-  unsigned	 __flags;
+	/* This is first to set alignment in non _LIBC case.  */
+	unsigned long __d_cookie;
+	struct dirent *__d_dirent;
+	char *__d_dirname;           /* use for internal caching */
+	::std::int32_t __d_position; /* used by telldir/seekdir */
+	int __d_fd;
+	::std::uintptr_t __d_internal;
+	void *__handle;
+	void *__fh;
+	unsigned __flags;
 };
 
-using my_cygwin_DIR_may_alias_ptr = 
+using my_cygwin_DIR_may_alias_ptr =
 #if __has_cpp_attribute(__gnu__::__may_alias__)
 	[[__gnu__::__may_alias__]]
 #endif
@@ -40,8 +40,26 @@ inline int dirp_to_fd(DIR *dirp) noexcept
 	}
 #if defined(__CYGWIN__)
 	return reinterpret_cast<my_cygwin_DIR_may_alias_ptr>(dirp)->__d_fd;
+#elif defined(FAST_IO_LEGACY_UNIX_NO_FDOPENDIR)
+	return ::fast_io::details::legacy_unix::legacy_dirp_to_fd(dirp);
 #else
-	return dirfd(dirp);
+	if constexpr (requires(DIR *d) { dirfd(d); })
+	{
+		return dirfd(dirp);
+	}
+	else
+	{
+		return ::fast_io::details::legacy_unix::legacy_dirp_to_fd(dirp);
+	}
+#endif
+}
+
+inline int sys_closedir(DIR *dirp) noexcept
+{
+#if defined(FAST_IO_LEGACY_UNIX_NO_FDOPENDIR)
+	return ::fast_io::details::legacy_unix::legacy_closedir(dirp);
+#else
+	return noexcept_call(::closedir, dirp);
 #endif
 }
 
@@ -78,13 +96,14 @@ namespace details
 
 inline DIR *sys_fdopendir(int fd) noexcept
 {
-#if (defined(__APPLE__) || defined(__DARWIN_C_LEVEL)) && FAST_IO_HAS_BUILTIN(__builtin_available)
+#if defined(FAST_IO_LEGACY_UNIX_NO_FDOPENDIR)
+	return ::fast_io::details::legacy_unix::legacy_fdopendir(fd);
+#elif (defined(__APPLE__) || defined(__DARWIN_C_LEVEL)) && FAST_IO_HAS_BUILTIN(__builtin_available)
 	if (__builtin_available(macOS 10.10, iOS 8.0, *)) [[likely]]
 	{
 		return ::fdopendir(fd);
 	}
-	errno = ENOSYS;
-	return nullptr;
+	return ::fast_io::details::legacy_unix::legacy_fdopendir(fd);
 #else
 	return ::fdopendir(fd);
 #endif
@@ -111,13 +130,7 @@ inline DIR *sys_dup_dir(DIR *dirp)
 	{
 		throw_posix_error(EBADF);
 	}
-	auto fd{
-#if defined(__CYGWIN__)
-		reinterpret_cast<my_cygwin_DIR_may_alias_ptr>(dirp)->__d_fd
-#else
-		dirfd(dirp)
-#endif
-	};
+	auto fd{dirp_to_fd(dirp)};
 	if (fd == -1)
 	{
 		throw_posix_error();
@@ -134,7 +147,7 @@ inline DIR *sys_dup_dir(DIR *dirp)
 
 } // namespace details
 
-class posix_directory_file  : public posix_directory_io_observer
+class posix_directory_file : public posix_directory_io_observer
 {
 public:
 	using native_handle_type = DIR *;
@@ -166,7 +179,7 @@ public:
 		auto newdir{details::sys_dup_dir(other.dirp)};
 		if (this->dirp) [[likely]]
 		{
-			noexcept_call(::closedir, this->dirp);
+			details::sys_closedir(this->dirp);
 		}
 		this->dirp = newdir;
 		return *this;
@@ -184,7 +197,7 @@ public:
 		}
 		if (this->dirp) [[likely]]
 		{
-			noexcept_call(::closedir, this->dirp);
+			details::sys_closedir(this->dirp);
 		}
 		this->dirp = other.release();
 		return *this;
@@ -193,7 +206,7 @@ public:
 	{
 		if (this->dirp) [[likely]]
 		{
-			noexcept_call(::closedir, this->dirp);
+			details::sys_closedir(this->dirp);
 		}
 		this->dirp = dirp1;
 	}
@@ -201,7 +214,7 @@ public:
 	{
 		if (*this) [[likely]]
 		{
-			int ret{noexcept_call(::closedir, this->dirp)};
+			int ret{details::sys_closedir(this->dirp)};
 			this->dirp = nullptr;
 			if (ret == -1)
 			{
@@ -213,7 +226,7 @@ public:
 	{
 		if (this->dirp) [[likely]]
 		{
-			noexcept_call(::closedir, this->dirp);
+			details::sys_closedir(this->dirp);
 		}
 	}
 };
@@ -285,10 +298,18 @@ inline constexpr ::std::uint_least64_t inode_ul64(posix_directory_entry pioe) no
 	return pioe.entry->d_ino;
 }
 
-inline constexpr file_type type(posix_directory_entry pioe) noexcept
+namespace details
 {
+
+template <typename DirentPtr>
+inline constexpr file_type posix_dirent_raw_file_type(DirentPtr entry) noexcept
+{
+	if (entry == nullptr)
+	{
+		return file_type::not_found;
+	}
 #ifdef __CYGWIN__
-	switch (pioe.entry->d_type)
+	switch (entry->d_type)
 	{
 	case 6:
 		return file_type::block;
@@ -308,32 +329,129 @@ inline constexpr file_type type(posix_directory_entry pioe) noexcept
 		return file_type::unknown;
 	default:
 		return file_type::not_found;
-	};
+	}
+#elif defined(FAST_IO_LEGACY_UNIX_NO_D_TYPE)
+	return file_type::unknown;
 #else
-	switch (pioe.entry->d_type)
+	if constexpr (requires { entry->d_type; })
 	{
-	case DT_BLK:
-		return file_type::block;
-	case DT_CHR:
-		return file_type::character;
-	case DT_DIR:
-		return file_type::directory;
-	case DT_FIFO:
-		return file_type::fifo;
-	case DT_LNK:
-		return file_type::symlink;
-	case DT_REG:
-		return file_type::regular;
+		switch (entry->d_type)
+		{
+#if defined(DT_BLK)
+		case DT_BLK:
+			return file_type::block;
+#endif
+#if defined(DT_CHR)
+		case DT_CHR:
+			return file_type::character;
+#endif
+#if defined(DT_DIR)
+		case DT_DIR:
+			return file_type::directory;
+#endif
+#if defined(DT_FIFO)
+		case DT_FIFO:
+			return file_type::fifo;
+#endif
+#if defined(DT_LNK)
+		case DT_LNK:
+			return file_type::symlink;
+#endif
+#if defined(DT_REG)
+		case DT_REG:
+			return file_type::regular;
+#endif
 #if defined(DT_SOCK)
-	case DT_SOCK:
-		return file_type::socket;
+		case DT_SOCK:
+			return file_type::socket;
 #endif
-	case DT_UNKNOWN:
+#if defined(DT_UNKNOWN)
+		case DT_UNKNOWN:
+			return file_type::unknown;
+#endif
+		default:
+			return file_type::not_found;
+		}
+	}
+	else
+	{
 		return file_type::unknown;
-	default:
-		return file_type::not_found;
-	};
+	}
 #endif
+}
+
+inline file_type posix_probe_dirent_lstat_type(int parent_fd, char const *name) noexcept
+{
+	if (parent_fd < 0 || name == nullptr)
+	{
+		return file_type::unknown;
+	}
+#if defined(__wasi__)
+	struct stat st{};
+	if (::fstatat(parent_fd, name, __builtin_addressof(st), 0) == 0)
+	{
+		return st_mode_to_file_type(st.st_mode);
+	}
+	return file_type::unknown;
+#elif defined(FAST_IO_LEGACY_UNIX_NO_AT)
+	struct stat st{};
+	if (::fast_io::details::legacy_unix::legacy_fstatat(
+			parent_fd, name, __builtin_addressof(st),
+			::fast_io::details::legacy_unix::legacy_at_symlink_nofollow_flag) == 0)
+	{
+		return st_mode_to_file_type(st.st_mode);
+	}
+	return file_type::unknown;
+#elif (defined(__APPLE__) || defined(__DARWIN_C_LEVEL)) && FAST_IO_HAS_BUILTIN(__builtin_available)
+	struct stat st{};
+	if (__builtin_available(macOS 10.10, iOS 8.0, *)) [[likely]]
+	{
+		if (::fstatat(parent_fd, name, __builtin_addressof(st), AT_SYMLINK_NOFOLLOW) == 0)
+		{
+			return st_mode_to_file_type(st.st_mode);
+		}
+		return file_type::unknown;
+	}
+	if (::fast_io::details::legacy_unix::legacy_fstatat(
+			parent_fd, name, __builtin_addressof(st),
+			::fast_io::details::legacy_unix::legacy_at_symlink_nofollow_flag) == 0)
+	{
+		return st_mode_to_file_type(st.st_mode);
+	}
+	return file_type::unknown;
+#else
+	struct stat st{};
+	if (::fstatat(parent_fd, name, __builtin_addressof(st),
+#if defined(AT_SYMLINK_NOFOLLOW)
+				  AT_SYMLINK_NOFOLLOW
+#else
+				  0
+#endif
+				  ) == 0)
+	{
+		return st_mode_to_file_type(st.st_mode);
+	}
+	return file_type::unknown;
+#endif
+}
+
+} // namespace details
+
+inline constexpr file_type type(posix_directory_entry pioe) noexcept
+{
+	file_type const raw_ft{details::posix_dirent_raw_file_type(pioe.entry)};
+	if (raw_ft != file_type::unknown)
+	{
+		return raw_ft;
+	}
+	if (!::std::is_constant_evaluated())
+	{
+		if (pioe.dirp != nullptr && pioe.entry != nullptr)
+		{
+			return details::posix_probe_dirent_lstat_type(details::dirp_to_fd(pioe.dirp), pioe.entry->d_name);
+		}
+	}
+	return raw_ft;
 }
 
 inline bool is_dot(posix_directory_entry ent) noexcept
@@ -455,12 +573,13 @@ struct basic_posix_recursive_directory_iterator
 {
 	using stack_type = StackType;
 	DIR *dirp{};
+	DIR *entry_dirp{};
 	struct dirent *entry{};
 	::std::size_t d_namlen{};
 	stack_type stack;
 	inline constexpr basic_posix_recursive_directory_iterator() = default;
 	inline explicit constexpr basic_posix_recursive_directory_iterator(DIR *dp)
-		: dirp(dp)
+		: dirp(dp), entry_dirp(dp)
 	{}
 	inline basic_posix_recursive_directory_iterator(basic_posix_recursive_directory_iterator const &) = delete;
 	inline basic_posix_recursive_directory_iterator &operator=(basic_posix_recursive_directory_iterator const &) = delete;
@@ -521,22 +640,25 @@ operator++(basic_posix_recursive_directory_iterator<StackType> &prdit)
 			}
 			prdit.entry = entry;
 		}
-		if (prdit.entry->d_type ==
-#if defined(__CYGWIN__)
-			4
-#else
-			DT_DIR
-#endif
-		)
+		auto name{prdit.entry->d_name};
+		bool const dot_entry{(*name == u8'.' && name[1] == 0) ||
+							 (*name == u8'.' && name[1] == u8'.' && name[2] == 0)};
+		if (dot_entry)
 		{
-			auto name{prdit.entry->d_name};
-			if ((*name == u8'.' && name[1] == 0) || (*name == u8'.' && name[1] == u8'.' && name[2] == 0))
-			{
-				continue;
-			}
+			continue;
+		}
+		DIR *const cur_dirp{prdit.stack.empty() ? prdit.dirp : prdit.stack.back().dirp};
+		prdit.entry_dirp = cur_dirp;
+		int const cur_parent_fd{details::dirp_to_fd(cur_dirp)};
+		file_type entry_ft{details::posix_dirent_raw_file_type(prdit.entry)};
+		if (entry_ft == file_type::unknown)
+		{
+			entry_ft = details::posix_probe_dirent_lstat_type(cur_parent_fd, name);
+		}
+		if (entry_ft == file_type::directory)
+		{
 			prdit.stack.emplace_back(::fast_io::posix_file(
-				::fast_io::posix_fs_dirent{
-					details::dirp_to_fd(prdit.stack.empty() ? prdit.dirp : prdit.stack.back().dirp), name},
+				::fast_io::posix_fs_dirent{cur_parent_fd, name},
 				::fast_io::open_mode::in | ::fast_io::open_mode::directory));
 		}
 		if (prdit.entry) [[likely]]
@@ -589,7 +711,9 @@ inline ::std::default_sentinel_t end(basic_posix_recursive_directory_generator<S
 template <typename StackType>
 inline posix_directory_entry operator*(basic_posix_recursive_directory_iterator<StackType> const &prdit) noexcept
 {
-	return {prdit.stack.empty() ? prdit.dirp : prdit.stack.back().dirp, prdit.entry, prdit.d_namlen};
+	return {prdit.entry_dirp != nullptr ? prdit.entry_dirp
+										: (prdit.stack.empty() ? prdit.dirp : prdit.stack.back().dirp),
+			prdit.entry, prdit.d_namlen};
 }
 
 template <typename StackType>

@@ -78,11 +78,69 @@ template <typename outstmtype>
 concept abi_value_direct_scatter_write_some_bytes =
 	::fast_io::details::abi_value_direct_scatter_write_some_bytes_leaf<outstmtype>;
 
+template <typename outstmtype>
+inline constexpr ::std::size_t scatter_vectored_coalesce_bytes_of() noexcept
+{
+	if constexpr (::fast_io::scatter_write_strategy_stream<outstmtype>)
+	{
+		constexpr auto policy{scatter_write_strategy_define(::fast_io::io_type<::std::remove_cvref_t<outstmtype>>)};
+		if constexpr (policy.capability == ::fast_io::scatter_io_capability::vectored_syscall)
+		{
+			return policy.vectored_coalesce_bytes;
+		}
+	}
+	return 0u;
+}
+
+template <typename outstmtype>
+inline constexpr ::std::size_t scatter_scalar_run_coalesce_bytes_of() noexcept
+{
+	if constexpr (::fast_io::scatter_write_strategy_stream<outstmtype>)
+	{
+		constexpr auto policy{scatter_write_strategy_define(::fast_io::io_type<::std::remove_cvref_t<outstmtype>>)};
+		if constexpr (policy.capability == ::fast_io::scatter_io_capability::scalar_only)
+		{
+			return policy.scalar_run_coalesce_bytes;
+		}
+	}
+	return 0u;
+}
+
+inline constexpr bool scatter_try_sum_under_limit(
+	::fast_io::io_scatter_t const *pscatters, ::std::size_t n, ::std::size_t limit, ::std::size_t &total) noexcept
+{
+	::std::size_t acc{};
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		::std::size_t const len{pscatters[i].len};
+		if (len >= limit || limit - len <= acc)
+		{
+			return false;
+		}
+		acc += len;
+	}
+	total = acc;
+	return true;
+}
+
+inline constexpr void scatter_copy_nonempty_to_bytes(
+	::fast_io::io_scatter_t const *pscatters, ::std::size_t n, ::std::byte *dst) noexcept
+{
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		auto const [basep, len] = pscatters[i];
+		if (len != 0u)
+		{
+			dst = ::fast_io::details::non_overlapped_copy_n(
+				reinterpret_cast<::std::byte const *>(basep), len, dst);
+		}
+	}
+}
+
 /**
  * @brief Executes a native byte-scatter output leaf with proven value semantics.
- * @details The provider's descriptor-count limit and single-call `some`
- *          contract are unchanged. Restricting this path to native scatter
- *          avoids cloning the substantially larger scalar synthesis graph.
+ * @details Applies Theorem 11 single-descriptor scalar routing and small-vector
+ *          stack coalescing while preserving exact `io_scatter_status_t` progress.
  */
 template <typename outstmtype>
 	requires ::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype>
@@ -94,16 +152,49 @@ scatter_write_some_bytes_abi_value_direct_impl(
 	using char_type = typename outstmtype::output_char_type;
 	::std::size_t const count{
 		::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
+	if constexpr (::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>)
+	{
+		if (count == 1u)
+		{
+			auto const [basep, len] = pscatters[0];
+			if (len == 0u)
+			{
+				return {1u, 0u};
+			}
+			auto const *base{reinterpret_cast<::std::byte const *>(basep)};
+			auto const *written{write_some_bytes_overflow_define(outstmtype{outsm}, base, base + len)};
+			::std::size_t const done{static_cast<::std::size_t>(written - base)};
+			return done == len ? ::fast_io::io_scatter_status_t{1u, 0u}
+							   : ::fast_io::io_scatter_status_t{0u, done};
+		}
+		constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
+		if constexpr (vec_coal != 0u)
+		{
+			::std::size_t total{};
+			if (!::std::is_constant_evaluated() && count >= 2u &&
+				::fast_io::details::scatter_try_sum_under_limit(pscatters, count, vec_coal, total))
+			{
+				if (total == 0u)
+				{
+					return {count, 0u};
+				}
+				alignas(64)::std::byte stack_buf[vec_coal];
+				::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, count, stack_buf);
+				auto const *written{write_some_bytes_overflow_define(
+					outstmtype{outsm}, stack_buf, stack_buf + total)};
+				return ::fast_io::scatter_size_to_status(
+					static_cast<::std::size_t>(written - stack_buf), pscatters, count);
+			}
+		}
+	}
 	return scatter_write_some_bytes_overflow_define(
 		outstmtype{outsm}, pscatters, count);
 }
 
 /**
  * @brief Completes byte scatters through the proven value-safe `some` recurrence.
- * @details Each status removes an exact byte prefix. A partial descriptor is
- *          completed with the scalar value leaf before advancing to the next
- *          descriptor, preserving the borrowed graph's ordering and retry
- *          semantics while keeping the observer in its register ABI class.
+ * @details Applies Theorem 11 single-descriptor and small-payload stack coalescing
+ *          before falling back to zero-copy vectored scatter batches.
  */
 template <typename outstmtype>
 	requires(::fast_io::details::abi_value_direct_scatter_write_some_bytes<outstmtype> &&
@@ -113,6 +204,33 @@ scatter_write_all_bytes_abi_value_direct_impl(
 	outstmtype outsm, ::fast_io::io_scatter_t const *pscatters,
 	::std::size_t n)
 {
+	if (n == 1u)
+	{
+		auto const [basep, len] = pscatters[0];
+		if (len != 0u)
+		{
+			auto const *base{reinterpret_cast<::std::byte const *>(basep)};
+			::fast_io::details::write_all_bytes_abi_value_direct_impl(outsm, base, base + len);
+		}
+		return;
+	}
+	constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
+	if constexpr (vec_coal != 0u)
+	{
+		::std::size_t total{};
+		if (!::std::is_constant_evaluated() && n >= 2u &&
+			::fast_io::details::scatter_try_sum_under_limit(pscatters, n, vec_coal, total))
+		{
+			if (total != 0u)
+			{
+				alignas(64)::std::byte stack_buf[vec_coal];
+				::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, n, stack_buf);
+				::fast_io::details::write_all_bytes_abi_value_direct_impl(
+					outsm, stack_buf, stack_buf + total);
+			}
+			return;
+		}
+	}
 	for (;;)
 	{
 		auto const result{

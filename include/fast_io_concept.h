@@ -120,6 +120,45 @@
  *     asynchronous CPO preserves deterministic `throws` propagation under
  *     `-fherbceptions` (O(1) register-returned `std::error` discrimination) alongside
  *     zero-cost normal-path Itanium EH (`cxxeh`).
+ *
+ * 7. Platform Syscall Strategy & Submission/Completion Ring Algebra
+ * -----------------------------------------------------------------
+ *   - Two-Regime Scatter Strategy (`scatter_write_strategy_stream`, Theorem 11):
+ *     Classifies devices into `vectored_syscall` (`writev`/`pwritev`, `WSASend`) vs
+ *     `scalar_only` (`NtWriteFile`, `WriteFile`). Single scatters (`k = 1`) bypass
+ *     kernel `iovec` import directly; small vectored batches (`B < T_vec`, 512 B on
+ *     POSIX) coalesce on L1D stack into 1 `write`/`pwrite`; scalar-only streams apply
+ *     greedy 8 KiB stack run-coalescing (`N_sys <= ceil(2*B_small/W) + 2*k_large`).
+ *   - Submission/Completion Ring (`async::submission_completion_ring`, Theorem 12):
+ *     Unifies Linux `io_uring` (`COOP_TASKRUN | SINGLE_ISSUER`), Windows 11 22H2+
+ *     `IoRing` (`NtCreateIoRing` / `NtSubmitIoRing`), and BSD/macOS batched `kqueue`
+ *     (`EV_ADD | EV_ONESHOT` inline changelist), amortizing N operations into
+ *     `ceil(N / Q)` syscalls under lock-free SPSC release/acquire ordering.
+ *
+ * 8. Random-Access (Arena / Positioned / Cache-Temporal) I/O Architecture
+ * -----------------------------------------------------------------------
+ *   - Orthogonal to cursor-stateful streams (`S_in`, `S_out`), random-access I/O
+ *     models indexed byte domains M : [0, N) -> Byte across 4 tiers:
+ *       Tier R0: `random_input_view`, `padded_random_input_view`, `random_output_arena`,
+ *                `random_commit_arena`, `cache_temporal_random_arena`, `random_io_arena`
+ *                (`native_file_loader`, `native_random_file_writer`, `random_arena_view`,
+ *                `random_const_view`).
+ *       Tier R1: `positioned_byte_input_device`, `positioned_byte_output_device`.
+ *       Tier R2: `random_readable_source` (R0 u R1), `random_writable_sink` (R0 u R1).
+ *       Tier R3: `async::native_positioned_input`, `async::native_positioned_output`,
+ *                `async::native_scatter_positioned_output`.
+ *   - Theorems 13 & 14 (Disjoint Subarena Commutativity & Non-Temporal Cache Bypass):
+ *     Disjoint subarenas `[o_i, o_i + l_i)` commute and execute lock-free across P
+ *     threads with 0 syscalls, pointer-converging leaf templates (`random_*_ptr_decay`),
+ *     and non-temporal streaming stores (`VMOVNTDQ`) when exceeding L3 cache capacity.
+ *
+ * 9. Multi-Threaded Work-Stealing, Cache/NUMA Topology, & Coroutine Task I/O
+ * --------------------------------------------------------------------------
+ *   - Models hardware cache/NUMA topology (`hardware_cache_topology`,
+ *     `numa_allocator_device`), lock-free Chase-Lev work-stealing execution
+ *     (`work_stealing_scheduler`, `coroutine_task_scheduler`), and unified
+ *     multi-threaded Stream I/O + Random I/O + Coroutine Transcoder CPOs
+ *     (Theorems 15, 16, and 17).
  */
 
 #if !defined(__cplusplus)

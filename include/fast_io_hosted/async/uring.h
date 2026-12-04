@@ -17,7 +17,7 @@ class uring
 	::std::size_t rings_size{};
 	::io_uring_sqe *entries{};
 	::std::size_t entries_size{};
-	unsigned *sq_head{}, *sq_tail{}, *sq_indices{};
+	unsigned *sq_head{}, *sq_tail{}, *sq_flags{}, *sq_indices{};
 	unsigned *cq_head{}, *cq_tail{};
 	::io_uring_cqe *completions{};
 	unsigned sq_mask{}, cq_mask{}, tail{}, in_flight{};
@@ -66,12 +66,15 @@ class uring
 		}
 	}
 
-	/** @brief Fills one SQE for a bounded read or write at the current file offset. */
+	/** @brief Fills one SQE for a bounded scalar/vectored read or write at stream or explicit offset. */
 	void stage(posix_request &request, [[maybe_unused]] bool link_next = false, [[maybe_unused]] bool pipe_drain = false) noexcept
 	{
 		auto const index{tail++ & sq_mask};
 		::io_uring_sqe entry{};
-		entry.opcode = request.write ? IORING_OP_WRITE : IORING_OP_READ;
+		entry.fd = request.fd;
+		entry.off = request.explicit_offset >= 0
+						? static_cast<::std::uint_least64_t>(request.explicit_offset)
+						: static_cast<::std::uint_least64_t>(-1);
 #if defined(FAST_IO_ASYNC_SPLICE)
 		if (request.splice_source >= 0)
 		{
@@ -88,19 +91,26 @@ class uring
 			}
 			entry.splice_fd_in = request.splice_source;
 			entry.splice_off_in = static_cast<::std::uint_least64_t>(-1);
+			entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
 		}
 		else
 #endif
+			if (request.iov_count != 0u)
 		{
+			entry.opcode = request.write ? IORING_OP_WRITEV : IORING_OP_READV;
 			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
+			entry.len = request.iov_count;
 		}
-		entry.fd = request.fd;
-		entry.off = static_cast<::std::uint_least64_t>(-1);
-		// Bound the length to the signed completion domain.
-		entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
+		else
+		{
+			entry.opcode = request.write ? IORING_OP_WRITE : IORING_OP_READ;
+			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
+			// Bound the length to the signed completion domain.
+			entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
+		}
 		entry.user_data = reinterpret_cast<::std::uintptr_t>(::fast_io::freestanding::addressof(request));
 		entries[index] = entry;
-		has_admission = has_admission || request.admission!=nullptr;
+		has_admission = has_admission || request.admission != nullptr;
 		if (sq_indices != nullptr)
 		{
 			sq_indices[index] = index;
@@ -203,16 +213,27 @@ public:
 		}
 		initialized = true;
 		::io_uring_params params{};
-#ifdef IORING_SETUP_NO_SQARRAY
-		// Recent kernels can use the SQE array directly.
-		params.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_NO_SQARRAY;
+#if defined(IORING_SETUP_NO_SQARRAY) && defined(IORING_SETUP_SINGLE_ISSUER) && \
+	defined(IORING_SETUP_COOP_TASKRUN) && defined(IORING_SETUP_TASKRUN_FLAG)
+		// Linux >= 6.6: direct SQE array + single-issuer cooperative task_work (eliminates TWA_SIGNAL IPIs).
+		params.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN |
+					   IORING_SETUP_TASKRUN_FLAG | IORING_SETUP_NO_SQARRAY;
 		fd = ::fast_io::system_call<__NR_io_uring_setup, int>(queue_depth, &params);
-		if (fd == -EINVAL)
+		if (fd < 0)
 #endif
 		{
-			// The older UAPI includes a separate array of SQE indices.
+#if defined(IORING_SETUP_SINGLE_ISSUER) && defined(IORING_SETUP_COOP_TASKRUN) && defined(IORING_SETUP_TASKRUN_FLAG)
+			// Linux >= 6.0: cooperative taskrun + single-issuer without NO_SQARRAY.
 			params = {};
+			params.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN | IORING_SETUP_TASKRUN_FLAG;
 			fd = ::fast_io::system_call<__NR_io_uring_setup, int>(queue_depth, &params);
+			if (fd < 0)
+#endif
+			{
+				// Linux 5.x baseline UAPI fallback.
+				params = {};
+				fd = ::fast_io::system_call<__NR_io_uring_setup, int>(queue_depth, &params);
+			}
 		}
 		if (fd < 0)
 		{
@@ -241,6 +262,7 @@ public:
 
 		sq_head = at<unsigned>(rings, params.sq_off.head);
 		sq_tail = at<unsigned>(rings, params.sq_off.tail);
+		sq_flags = at<unsigned>(rings, params.sq_off.flags);
 #ifdef IORING_SETUP_NO_SQARRAY
 		if ((params.flags & IORING_SETUP_NO_SQARRAY) == 0)
 #endif
@@ -303,6 +325,13 @@ public:
 			// A signal may interrupt enter after the kernel consumed some entries.
 			auto const submitted{::std::atomic_ref<unsigned>(*sq_head).load(::std::memory_order_acquire)};
 			auto const count{tail - submitted};
+#ifdef IORING_SQ_TASKRUN
+			bool const taskrun_pending{
+				wait && sq_flags != nullptr &&
+				(::std::atomic_ref<unsigned>(*sq_flags).load(::std::memory_order_acquire) & IORING_SQ_TASKRUN) != 0u};
+#else
+			constexpr bool taskrun_pending{false};
+#endif
 			if (count == 0 && !wait)
 			{
 				return;
@@ -324,21 +353,25 @@ public:
 #endif
 			// A subscribed issuer first admits SQEs without waiting for a CQE. The actual SQ head is the receipt.
 			bool const admit{has_admission && count && current_loop && current_loop->admission_waiters};
-			if (admit) minimum=0;
+			if (admit)
+			{
+				minimum = 0;
+			}
+			unsigned const enter_flags{((wait && !admit) || taskrun_pending) ? IORING_ENTER_GETEVENTS : 0u};
 			auto const result{::fast_io::system_call<__NR_io_uring_enter, int>(
-				fd, count, minimum, wait && !admit ? IORING_ENTER_GETEVENTS : 0u, nullptr, 0u)};
+				fd, count, minimum, enter_flags, nullptr, 0u)};
 			if (has_admission && count)
 			{
 				// A later subscriber can depend on an already accepted, still backpressured request.
 				// Record the consumed SQEs even when no waiter required a submission-only enter.
 				auto const accepted{::std::atomic_ref<unsigned>(*sq_head).load(::std::memory_order_acquire)};
-				for (auto pos{submitted};pos!=accepted;++pos)
+				for (auto pos{submitted}; pos != accepted; ++pos)
 				{
 					auto &entry{entries[pos & sq_mask]};
 					auto *request{reinterpret_cast<posix_request *>(static_cast<::std::uintptr_t>(entry.user_data))};
 					request->admitted_on_issuer(admit);
 				}
-				has_admission=accepted!=tail;
+				has_admission = accepted != tail;
 			}
 			if (result >= 0)
 			{
@@ -386,5 +419,32 @@ public:
 		}
 	}
 };
+
+inline bool ring_available_define(uring &ring) noexcept
+{
+	return ring.available();
+}
+
+inline bool ring_busy_define(uring const &ring) noexcept
+{
+	return ring.busy();
+}
+
+inline bool ring_stage_define(uring &ring, posix_request &request) noexcept
+{
+	if (!ring.available())
+	{
+		return false;
+	}
+	ring.push(request);
+	return true;
+}
+
+inline void ring_enter_define(uring &ring, bool wait) noexcept
+{
+	ring.enter(wait);
+}
+
+static_assert(::fast_io::async::submission_completion_ring<uring, posix_request>);
 
 } // namespace fast_io::async::details

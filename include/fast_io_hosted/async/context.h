@@ -123,7 +123,10 @@ public:
 	 */
 	void launch_prefix() noexcept
 	{
-		if (current_loop->root_count == 1 && current_loop->ready.empty() && ring.busy()) ring.enter(false);
+		if (current_loop->root_count == 1 && current_loop->ready.empty() && ring.busy())
+		{
+			ring.enter(false);
+		}
 	}
 #endif
 #if defined(FAST_IO_ASYNC_SPLICE) || defined(FAST_IO_ASYNC_FILE_WORKER)
@@ -310,6 +313,11 @@ public:
 		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
 	}
 
+	bool submit(nt_positioned_request &request) noexcept
+	{
+		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
+	}
+
 	bool submit(nt_socket_request &request) noexcept
 	{
 		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
@@ -341,6 +349,11 @@ public:
 					if ((request.result == -EAGAIN || request.result == -EWOULDBLOCK) &&
 						request.nonblocking() && wait_ready(request))
 					{
+						return;
+					}
+					if (request.result == -EINTR && ring.available() && request.ring_offset_safe())
+					{
+						ring.push(request);
 						return;
 					}
 					if ((request.result == -EINTR || request.result == -EOPNOTSUPP || request.result == -ENOSYS) &&

@@ -13,23 +13,91 @@ namespace details
 #ifndef __wasi__
 inline ::std::byte *posix_pread_bytes_impl(int fd, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
 {
-	auto ret{::fast_io::noexcept_call(::pread, fd, first, static_cast<::std::size_t>(last - first), off)};
+	::std::size_t const len{static_cast<::std::size_t>(last - first)};
+#if defined(FAST_IO_LEGACY_UNIX_NO_PREAD)
+	::fast_io::details::legacy_unix::legacy_spinlock_guard guard(
+		::fast_io::details::legacy_unix::global_legacy_pread_lock());
+	auto const saved{::fast_io::noexcept_call(::lseek, fd, static_cast<off_t>(0), SEEK_CUR)};
+	if (saved == static_cast<off_t>(-1))
+	{
+		::fast_io::throw_posix_error();
+	}
+	if (::fast_io::noexcept_call(::lseek, fd, static_cast<off_t>(off), SEEK_SET) == static_cast<off_t>(-1))
+	{
+		int const err{errno};
+		(void)::fast_io::noexcept_call(::lseek, fd, saved, SEEK_SET);
+		::fast_io::throw_posix_error(err);
+	}
+	auto const ret{::fast_io::noexcept_call(::read, fd, first, len)};
+	int const rerr{errno};
+	(void)::fast_io::noexcept_call(::lseek, fd, saved, SEEK_SET);
+	if (ret == -1)
+	{
+		::fast_io::throw_posix_error(rerr);
+	}
+	return first + ret;
+#else
+#if defined(__linux__) && defined(__NR_pread64) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__) && \
+	!defined(FAST_IO_SIMULATE_LEGACY_UNIX)
+	auto const sret{::fast_io::system_call<__NR_pread64, ::std::ptrdiff_t>(fd, first, len, off)};
+	if (sret != -ENOSYS) [[likely]]
+	{
+		::fast_io::linux_system_call_throw_error(sret);
+		return first + sret;
+	}
+#endif
+	auto ret{::fast_io::noexcept_call(::pread, fd, first, len, off)};
 	if (ret == -1)
 	{
 		::fast_io::throw_posix_error();
 	}
 	return first + ret;
+#endif
 }
 
 inline ::std::byte const *posix_pwrite_bytes_impl(int fd, ::std::byte const *first, ::std::byte const *last,
 												  ::fast_io::intfpos_t off)
 {
-	auto ret{::fast_io::noexcept_call(::pwrite, fd, first, static_cast<::std::size_t>(last - first), off)};
+	::std::size_t const len{static_cast<::std::size_t>(last - first)};
+#if defined(FAST_IO_LEGACY_UNIX_NO_PREAD)
+	::fast_io::details::legacy_unix::legacy_spinlock_guard guard(
+		::fast_io::details::legacy_unix::global_legacy_pread_lock());
+	auto const saved{::fast_io::noexcept_call(::lseek, fd, static_cast<off_t>(0), SEEK_CUR)};
+	if (saved == static_cast<off_t>(-1))
+	{
+		::fast_io::throw_posix_error();
+	}
+	if (::fast_io::noexcept_call(::lseek, fd, static_cast<off_t>(off), SEEK_SET) == static_cast<off_t>(-1))
+	{
+		int const err{errno};
+		(void)::fast_io::noexcept_call(::lseek, fd, saved, SEEK_SET);
+		::fast_io::throw_posix_error(err);
+	}
+	auto const ret{::fast_io::noexcept_call(::write, fd, first, len)};
+	int const werr{errno};
+	(void)::fast_io::noexcept_call(::lseek, fd, saved, SEEK_SET);
+	if (ret == -1)
+	{
+		::fast_io::throw_posix_error(werr);
+	}
+	return first + ret;
+#else
+#if defined(__linux__) && defined(__NR_pwrite64) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__) && \
+	!defined(FAST_IO_SIMULATE_LEGACY_UNIX)
+	auto const sret{::fast_io::system_call<__NR_pwrite64, ::std::ptrdiff_t>(fd, first, len, off)};
+	if (sret != -ENOSYS) [[likely]]
+	{
+		::fast_io::linux_system_call_throw_error(sret);
+		return first + sret;
+	}
+#endif
+	auto ret{::fast_io::noexcept_call(::pwrite, fd, first, len, off)};
 	if (ret == -1)
 	{
 		::fast_io::throw_posix_error();
 	}
 	return first + ret;
+#endif
 }
 #endif
 
@@ -72,7 +140,22 @@ inline ::fast_io::io_scatter_status_t posix_scatter_pread_bytes_impl(int fd, ::f
 	// empty, scatter_size_to_status maps the zero-byte result to {n,0}; advancing n descriptors and zero bytes preserves
 	// off and prevents that legal boundary from being mistaken for EOF.
 	n = ::std::min(n, ::fast_io::details::posix_scatter_maximum_count);
-#if defined(__linux__) && defined(__NR_preadv)
+#if defined(FAST_IO_LEGACY_UNIX_NO_PREADV)
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		auto const len{pscatter[i].len};
+		if (len == 0u)
+		{
+			continue;
+		}
+		auto first{static_cast<::std::byte *>(const_cast<void *>(pscatter[i].base))};
+		auto last{posix_pread_bytes_impl(fd, first, first + len, off)};
+		auto status{scatter_size_to_status(static_cast<::std::size_t>(last - first), pscatter + i, n - i)};
+		status.position += i;
+		return status;
+	}
+	return {n, 0u};
+#elif defined(__linux__) && defined(__NR_preadv)
 	auto ret{system_call<__NR_preadv, ::std::ptrdiff_t>(fd, pscatter, n, off)};
 	if (ret == -ENOSYS) [[unlikely]]
 	{
@@ -123,7 +206,7 @@ inline ::fast_io::io_scatter_status_t posix_scatter_pread_bytes_impl(int fd, ::f
 	if (__builtin_available(macOS 10.16, iOS 14.0, tvOS 14.0, watchOS 7.0, *)) [[likely]]
 	{
 		ret = ::fast_io::noexcept_call(::preadv, fd, reinterpret_cast<iovec_may_alias_const_ptr>(pscatter),
-										 static_cast<int>(n), off);
+									   static_cast<int>(n), off);
 	}
 	else
 	{
@@ -148,25 +231,42 @@ inline ::fast_io::io_scatter_status_t posix_scatter_pread_bytes_impl(int fd, ::f
 	}
 #else
 	ret = ::fast_io::noexcept_call(::preadv, fd, reinterpret_cast<iovec_may_alias_const_ptr>(pscatter),
-									 static_cast<int>(n), off);
+								   static_cast<int>(n), off);
 #endif
 	if (ret == -1)
 	{
 		::fast_io::throw_posix_error();
 	}
 #endif
+#if !defined(FAST_IO_LEGACY_UNIX_NO_PREADV)
 	return scatter_size_to_status(static_cast<::std::size_t>(ret), pscatter, n);
+#endif
 }
 
 inline ::fast_io::io_scatter_status_t posix_scatter_pwrite_bytes_impl(int fd, ::fast_io::io_scatter_t const *pscatter,
-																		  ::std::size_t n, ::fast_io::intfpos_t off)
+																	  ::std::size_t n, ::fast_io::intfpos_t off)
 {
 	// Enforce the iovec limit again where pwritev is entered. Although the generic all-operation batches and its
 	// some-operation clamps, syscall adapters are a trust boundary: keeping this guard local prevents an oversized
 	// iovcnt from reaching an int-based libc ABI or the kernel if another adapter bypasses the generic dispatcher.
 	// Clamping descriptors does not alter off; this one positional some-call still describes the legal input prefix.
 	n = ::std::min(n, ::fast_io::details::posix_scatter_maximum_count);
-#if defined(__linux__) && defined(__NR_pwritev)
+#if defined(FAST_IO_LEGACY_UNIX_NO_PREADV)
+	for (::std::size_t i{}; i != n; ++i)
+	{
+		auto const len{pscatter[i].len};
+		if (len == 0u)
+		{
+			continue;
+		}
+		auto first{static_cast<::std::byte const *>(pscatter[i].base)};
+		auto last{posix_pwrite_bytes_impl(fd, first, first + len, off)};
+		auto status{scatter_size_to_status(static_cast<::std::size_t>(last - first), pscatter + i, n - i)};
+		status.position += i;
+		return status;
+	}
+	return {n, 0u};
+#elif defined(__linux__) && defined(__NR_pwritev)
 	auto ret{system_call<__NR_pwritev, ::std::ptrdiff_t>(fd, pscatter, n, off)};
 	if (ret == -ENOSYS) [[unlikely]]
 	{
@@ -217,7 +317,7 @@ inline ::fast_io::io_scatter_status_t posix_scatter_pwrite_bytes_impl(int fd, ::
 	if (__builtin_available(macOS 10.16, iOS 14.0, tvOS 14.0, watchOS 7.0, *)) [[likely]]
 	{
 		ret = ::fast_io::noexcept_call(::pwritev, fd, reinterpret_cast<iovec_may_alias_const_ptr>(pscatter),
-										  static_cast<int>(n), off);
+									   static_cast<int>(n), off);
 	}
 	else
 	{
@@ -242,14 +342,16 @@ inline ::fast_io::io_scatter_status_t posix_scatter_pwrite_bytes_impl(int fd, ::
 	}
 #else
 	ret = ::fast_io::noexcept_call(::pwritev, fd, reinterpret_cast<iovec_may_alias_const_ptr>(pscatter),
-									  static_cast<int>(n), off);
+								   static_cast<int>(n), off);
 #endif
 	if (ret == -1)
 	{
 		::fast_io::throw_posix_error();
 	}
 #endif
+#if !defined(FAST_IO_LEGACY_UNIX_NO_PREADV)
 	return scatter_size_to_status(static_cast<::std::size_t>(ret), pscatter, n);
+#endif
 }
 
 } // namespace details

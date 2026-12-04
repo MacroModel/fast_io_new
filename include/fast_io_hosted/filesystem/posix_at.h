@@ -352,8 +352,139 @@ inline posix_ssize_t libc_readlinkat_checked(int dirfd, char const *pathname, ch
 	{
 		return static_cast<posix_ssize_t>(::readlink(pathname, buf, bufsiz));
 	}
-	return libc_at_unsupported_ssize();
+	return ::fast_io::details::legacy_unix::legacy_readlinkat(dirfd, pathname, buf, bufsiz);
 }
+#elif defined(FAST_IO_LEGACY_UNIX_NO_AT)
+
+inline int libc_faccessat_checked(int dirfd, char const *pathname, int mode, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_faccessat(dirfd, pathname, mode, flags);
+}
+
+inline int libc_renameat_checked(int olddirfd, char const *oldpath, int newdirfd, char const *newpath) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
+inline int libc_linkat_checked(int olddirfd, char const *oldpath, int newdirfd, char const *newpath, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
+}
+
+inline int libc_symlinkat_checked(char const *oldpath, int newdirfd, char const *newpath) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_symlinkat(oldpath, newdirfd, newpath);
+}
+
+inline int libc_fchmodat_checked(int dirfd, char const *pathname, mode_t mode, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_fchmodat(dirfd, pathname, mode, flags);
+}
+
+inline int libc_utimensat_checked(int dirfd, char const *pathname, struct timespec const *times, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_utimensat(dirfd, pathname, times, flags);
+}
+
+inline int libc_fchownat_checked(int dirfd, char const *pathname, uid_t owner, gid_t group, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_fchownat(dirfd, pathname, owner, group, flags);
+}
+
+inline int libc_fstatat_checked(int dirfd, char const *pathname, struct stat *buf, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_fstatat(dirfd, pathname, buf, flags);
+}
+
+inline int libc_mkdirat_checked(int dirfd, char const *pathname, mode_t mode) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_mkdirat(dirfd, pathname, mode);
+}
+
+inline int libc_mknodat_checked(int dirfd, char const *pathname, mode_t mode, dev_t dev) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_mknodat(dirfd, pathname, mode, dev);
+}
+
+inline int libc_unlinkat_checked(int dirfd, char const *pathname, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_unlinkat(dirfd, pathname, flags);
+}
+
+inline posix_ssize_t libc_readlinkat_checked(int dirfd, char const *pathname, char *buf, ::std::size_t bufsiz) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_readlinkat(dirfd, pathname, buf, bufsiz);
+}
+
+#elif defined(FAST_IO_LEGACY_UNIX_PARTIAL_AT)
+extern int libc_faccessat(int dirfd, char const *pathname, int mode, int flags) noexcept __asm__("faccessat");
+extern int libc_renameat(int olddirfd, char const *oldpath, int newdirfd, char const *newpath) noexcept
+	__asm__("renameat");
+extern int libc_fchownat(int dirfd, char const *pathname, uid_t owner, gid_t group, int flags) noexcept
+	__asm__("fchownat");
+extern int libc_fstatat(int dirfd, char const *pathname, struct stat *buf, int flags) noexcept __asm__("fstatat");
+extern int libc_unlinkat(int dirfd, char const *pathname, int flags) noexcept __asm__("unlinkat");
+
+inline int libc_faccessat_checked(int dirfd, char const *pathname, int mode, int flags) noexcept
+{
+	return libc_faccessat(dirfd, pathname, mode, flags);
+}
+
+inline int libc_renameat_checked(int olddirfd, char const *oldpath, int newdirfd, char const *newpath) noexcept
+{
+	return libc_renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
+inline int libc_linkat_checked(int olddirfd, char const *oldpath, int newdirfd, char const *newpath, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
+}
+
+inline int libc_symlinkat_checked(char const *oldpath, int newdirfd, char const *newpath) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_symlinkat(oldpath, newdirfd, newpath);
+}
+
+inline int libc_fchmodat_checked(int dirfd, char const *pathname, mode_t mode, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_fchmodat(dirfd, pathname, mode, flags);
+}
+
+inline int libc_utimensat_checked(int dirfd, char const *pathname, struct timespec const *times, int flags) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_utimensat(dirfd, pathname, times, flags);
+}
+
+inline int libc_fchownat_checked(int dirfd, char const *pathname, uid_t owner, gid_t group, int flags) noexcept
+{
+	return libc_fchownat(dirfd, pathname, owner, group, flags);
+}
+
+inline int libc_fstatat_checked(int dirfd, char const *pathname, struct stat *buf, int flags) noexcept
+{
+	return libc_fstatat(dirfd, pathname, buf, flags);
+}
+
+inline int libc_mkdirat_checked(int dirfd, char const *pathname, mode_t mode) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_mkdirat(dirfd, pathname, mode);
+}
+
+inline int libc_mknodat_checked(int dirfd, char const *pathname, mode_t mode, dev_t dev) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_mknodat(dirfd, pathname, mode, dev);
+}
+
+inline int libc_unlinkat_checked(int dirfd, char const *pathname, int flags) noexcept
+{
+	return libc_unlinkat(dirfd, pathname, flags);
+}
+
+inline posix_ssize_t libc_readlinkat_checked(int dirfd, char const *pathname, char *buf, ::std::size_t bufsiz) noexcept
+{
+	return ::fast_io::details::legacy_unix::legacy_readlinkat(dirfd, pathname, buf, bufsiz);
+}
+
 #else
 extern int libc_faccessat(int dirfd, char const *pathname, int mode, int flags) noexcept __asm__("faccessat");
 extern int libc_renameat(int olddirfd, char const *oldpath, int newdirfd, char const *newpath) noexcept
@@ -436,40 +567,11 @@ inline posix_ssize_t libc_readlinkat_checked(int dirfd, char const *pathname, ch
 
 enum class posix_at_flags
 {
-	eaccess =
-#ifdef AT_EACCESS
-		AT_EACCESS
-#else
-		0
-#endif
-		,
-	symlink_nofollow =
-#ifdef AT_SYMLINK_NOFOLLOW
-		AT_SYMLINK_NOFOLLOW
-#else
-		0
-#endif
-		,
-	no_automount =
-#ifdef AT_NO_AUTOMOUNT
-		AT_NO_AUTOMOUNT
-#else
-		0
-#endif
-		,
-	removedir =
-#ifdef AT_REMOVEDIR
-		AT_REMOVEDIR
-#else
-		0
-#endif
-		,
-	empty_path =
-#ifdef AT_EMPTY_PATH
-		AT_EMPTY_PATH
-#else
-		0x1000
-#endif
+	eaccess = ::fast_io::details::legacy_unix::legacy_at_eaccess_flag,
+	symlink_nofollow = ::fast_io::details::legacy_unix::legacy_at_symlink_nofollow_flag,
+	no_automount = ::fast_io::details::legacy_unix::legacy_at_no_automount_flag,
+	removedir = ::fast_io::details::legacy_unix::legacy_at_removedir_flag,
+	empty_path = ::fast_io::details::legacy_unix::legacy_at_empty_path_flag
 };
 
 using native_at_flags = posix_at_flags;
@@ -518,7 +620,7 @@ namespace details
 
 inline void posix_renameat_impl(int olddirfd, char const *oldpath, int newdirfd, char const *newpath)
 {
-#if defined(__linux__) && defined(__NR_renameat)
+#if defined(__linux__) && defined(__NR_renameat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_renameat, int>(olddirfd, oldpath, newdirfd, newpath));
 #else
 	if (::fast_io::posix::libc_renameat_checked(olddirfd, oldpath, newdirfd, newpath) == -1) [[unlikely]]
@@ -530,7 +632,7 @@ inline void posix_renameat_impl(int olddirfd, char const *oldpath, int newdirfd,
 
 inline void posix_linkat_impl(int olddirfd, char const *oldpath, int newdirfd, char const *newpath, int flags)
 {
-#if defined(__linux__) && defined(__NR_linkat)
+#if defined(__linux__) && defined(__NR_linkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_linkat, int>(olddirfd, oldpath, newdirfd, newpath, flags));
 #else
 	if (::fast_io::posix::libc_linkat_checked(olddirfd, oldpath, newdirfd, newpath, flags) == -1) [[unlikely]]
@@ -556,7 +658,7 @@ inline auto posix22_api_dispatcher(int olddirfd, char const *oldpath, int newdir
 
 inline void posix_symlinkat_impl(char const *oldpath, int newdirfd, char const *newpath)
 {
-#if defined(__linux__) && defined(__NR_symlinkat)
+#if defined(__linux__) && defined(__NR_symlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_symlinkat, int>(oldpath, newdirfd, newpath));
 #else
 	if (::fast_io::posix::libc_symlinkat_checked(oldpath, newdirfd, newpath) == -1) [[unlikely]]
@@ -577,9 +679,9 @@ inline auto posix12_api_dispatcher(char const *oldpath, int newdirfd, char const
 
 inline void posix_faccessat_impl(int dirfd, char const *pathname, int mode, int flags)
 {
-#if defined(__linux__) && defined(__NR_faccessat2)
+#if defined(__linux__) && defined(__NR_faccessat2) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_faccessat2, int>(dirfd, pathname, mode, flags));
-#elif defined(__linux__) && defined(__NR_faccessat)
+#elif defined(__linux__) && defined(__NR_faccessat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	if (flags != 0)
 	{
 		if (::fast_io::posix::libc_faccessat_checked(dirfd, pathname, mode, flags) == -1) [[unlikely]]
@@ -623,7 +725,7 @@ inline void posix_fchownat_impl(int dirfd, char const *pathname, uintmax_t owner
 			throw_posix_error(EOVERFLOW);
 		}
 	}
-#if defined(__linux__) && defined(__NR_fchownat)
+#if defined(__linux__) && defined(__NR_fchownat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_fchownat, int>(dirfd, pathname, static_cast<uid_t>(owner), static_cast<gid_t>(group), flags));
 #else
 	if (::fast_io::posix::libc_fchownat_checked(dirfd, pathname, static_cast<uid_t>(owner), static_cast<gid_t>(group), flags) == -1) [[unlikely]]
@@ -643,9 +745,9 @@ inline void posix_fchmodat_impl(int, char const *, mode_t, int)
 inline void posix_fchmodat_impl(int dirfd, char const *pathname, mode_t mode, int flags)
 {
 
-#if defined(__linux__) && defined(__NR_fchmodat2)
+#if defined(__linux__) && defined(__NR_fchmodat2) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_fchmodat2, int>(dirfd, pathname, mode, flags));
-#elif defined(__linux__) && defined(__NR_fchmodat)
+#elif defined(__linux__) && defined(__NR_fchmodat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	if (flags != 0)
 	{
 		if (::fast_io::posix::libc_fchmodat_checked(dirfd, pathname, mode, flags) == -1) [[unlikely]]
@@ -668,7 +770,7 @@ inline void posix_fchmodat_impl(int dirfd, char const *pathname, mode_t mode, in
 
 inline posix_file_status posix_fstatat_impl(int dirfd, char const *pathname, int flags)
 {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 
 #if defined(__USE_LARGEFILE64) && (defined(__NR_newfstatat) || defined(__NR_fstatat64))
 	struct stat64 buf;
@@ -706,7 +808,7 @@ inline posix_file_status posix_fstatat_impl(int dirfd, char const *pathname, int
 
 inline void posix_mkdirat_impl(int dirfd, char const *pathname, mode_t mode)
 {
-#if defined(__linux__) && defined(__NR_mkdirat)
+#if defined(__linux__) && defined(__NR_mkdirat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_mkdirat, int>(dirfd, pathname, mode));
 #else
 	if (::fast_io::posix::libc_mkdirat_checked(dirfd, pathname, mode) == -1) [[unlikely]]
@@ -745,7 +847,7 @@ inline void posix_mknodat_impl(int dirfd, char const* pathname, mode_t mode,::st
 #endif
 inline void posix_unlinkat_impl(int dirfd, char const *path, int flags)
 {
-#if defined(__linux__) && defined(__NR_unlinkat)
+#if defined(__linux__) && defined(__NR_unlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_unlinkat, int>(dirfd, path, flags));
 #else
 	if (::fast_io::posix::libc_unlinkat_checked(dirfd, path, flags) == -1) [[unlikely]]
@@ -764,29 +866,20 @@ inline constexpr struct timespec unix_timestamp_to_struct_timespec(unix_timestam
 			static_cast<long>(static_cast<long unsigned>(stmp.subseconds / mul_factor))};
 }
 
-inline
-#if defined(UTIME_NOW) && defined(UTIME_OMIT)
-	constexpr
-#endif
-	struct timespec
-	unix_timestamp_to_struct_timespec([[maybe_unused]] unix_timestamp_option opt) noexcept
+inline constexpr struct timespec unix_timestamp_to_struct_timespec(unix_timestamp_option opt) noexcept
 {
-#if defined(UTIME_NOW) && defined(UTIME_OMIT)
 	switch (opt.flags)
 	{
 	case utime_flags::now:
-		return {.tv_sec = 0, .tv_nsec = UTIME_NOW};
+		return {.tv_sec = 0, .tv_nsec = ::fast_io::details::legacy_unix::legacy_utime_now_nsec};
 	case utime_flags::omit:
-		return {.tv_sec = 0, .tv_nsec = UTIME_OMIT};
+		return {.tv_sec = 0, .tv_nsec = ::fast_io::details::legacy_unix::legacy_utime_omit_nsec};
 	default:
 		return unix_timestamp_to_struct_timespec(opt.timestamp);
 	}
-#else
-	throw_posix_error(EINVAL);
-#endif
 }
 
-#if defined(__linux__) && defined(__NR_utimensat_time64)
+#if defined(__linux__) && defined(__NR_utimensat_time64) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 
 // https://github.com/torvalds/linux/blob/07e27ad16399afcd693be20211b0dfae63e0615f/include/uapi/linux/time_types.h#L7
 // https://github.com/qemu/qemu/blob/ab8008b231e758e03c87c1c483c03afdd9c02e19/linux-user/syscall_defs.h#L251
@@ -804,26 +897,17 @@ inline constexpr kernel_timespec64 unix_timestamp_to_struct_timespec64(unix_time
 			static_cast<::std::int_least64_t>(stmp.subseconds / mul_factor)};
 }
 
-inline
-#if defined(UTIME_NOW) && defined(UTIME_OMIT)
-	constexpr
-#endif
-	kernel_timespec64
-	unix_timestamp_to_struct_timespec64([[maybe_unused]] unix_timestamp_option opt) noexcept
+inline constexpr kernel_timespec64 unix_timestamp_to_struct_timespec64(unix_timestamp_option opt) noexcept
 {
-#if defined(UTIME_NOW) && defined(UTIME_OMIT)
 	switch (opt.flags)
 	{
 	case utime_flags::now:
-		return {.tv_sec = 0, .tv_nsec = static_cast<::std::int_least64_t>(UTIME_NOW)};
+		return {.tv_sec = 0, .tv_nsec = static_cast<::std::int_least64_t>(::fast_io::details::legacy_unix::legacy_utime_now_nsec)};
 	case utime_flags::omit:
-		return {.tv_sec = 0, .tv_nsec = static_cast<::std::int_least64_t>(UTIME_OMIT)};
+		return {.tv_sec = 0, .tv_nsec = static_cast<::std::int_least64_t>(::fast_io::details::legacy_unix::legacy_utime_omit_nsec)};
 	default:
 		return unix_timestamp_to_struct_timespec64(opt.timestamp);
 	}
-#else
-	throw_posix_error(EINVAL);
-#endif
 }
 #endif
 
@@ -838,7 +922,7 @@ inline void posix_utimensat_impl(int dirfd, char const *path, unix_timestamp_opt
 		throw_posix_error(EINVAL);
 	}
 
-#if defined(__linux__) && defined(__NR_utimensat_time64)
+#if defined(__linux__) && defined(__NR_utimensat_time64) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	details::kernel_timespec64 ts[2]{
 		details::unix_timestamp_to_struct_timespec64(last_access_time),
 		details::unix_timestamp_to_struct_timespec64(last_modification_time),
@@ -852,9 +936,9 @@ inline void posix_utimensat_impl(int dirfd, char const *path, unix_timestamp_opt
 	struct timespec *tsptr{ts};
 #endif
 
-#if defined(__linux__) && defined(__NR_utimensat_time64)
+#if defined(__linux__) && defined(__NR_utimensat_time64) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_utimensat_time64, int>(dirfd, path, tsptr, flags));
-#elif defined(__linux__) && defined(__NR_utimensat)
+#elif defined(__linux__) && defined(__NR_utimensat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 	system_call_throw_error(system_call<__NR_utimensat, int>(dirfd, path, tsptr, flags));
 #else
 	if (::fast_io::posix::libc_utimensat_checked(dirfd, path, tsptr, flags) == -1) [[unlikely]]
@@ -867,12 +951,13 @@ inline void posix_utimensat_impl(int dirfd, char const *path, unix_timestamp_opt
 template <::std::integral char_type>
 inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[maybe_unused]] int dirfd, [[maybe_unused]] char const *pathname)
 {
-#if defined(AT_SYMLINK_NOFOLLOW)
+#if defined(FAST_IO_LEGACY_UNIX_V7_PRIMITIVES)
+	throw_posix_error(ENOSYS);
+#else
 	using posix_ssize_t = ::std::make_signed_t<::std::size_t>;
+	constexpr int nofollow_flag{::fast_io::details::legacy_unix::legacy_at_symlink_nofollow_flag};
 
-	// The standard POSIX API does not provide a direct interface to call readlink using an fd, so toctou cannot be avoided.
-
-#if defined(__linux__)
+#if defined(__linux__) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 
 #if defined(__USE_LARGEFILE64) && (defined(__NR_newfstatat) || defined(__NR_fstatat64))
 	struct ::stat64 buf;
@@ -889,10 +974,10 @@ inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[ma
 							__NR_fstatat
 #endif
 							,
-							int>(dirfd, pathname, __builtin_addressof(buf), AT_SYMLINK_NOFOLLOW));
+							int>(dirfd, pathname, __builtin_addressof(buf), nofollow_flag));
 
 #else
-	if (::fast_io::posix::libc_fstatat_checked(dirfd, pathname, __builtin_addressof(buf), AT_SYMLINK_NOFOLLOW) == -1) [[unlikely]]
+	if (::fast_io::posix::libc_fstatat_checked(dirfd, pathname, __builtin_addressof(buf), nofollow_flag) == -1) [[unlikely]]
 	{
 		throw_posix_error();
 	}
@@ -900,7 +985,7 @@ inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[ma
 
 #else
 	struct ::stat buf;
-	if (::fast_io::posix::libc_fstatat_checked(dirfd, pathname, __builtin_addressof(buf), AT_SYMLINK_NOFOLLOW) == -1) [[unlikely]]
+	if (::fast_io::posix::libc_fstatat_checked(dirfd, pathname, __builtin_addressof(buf), nofollow_flag) == -1) [[unlikely]]
 	{
 		throw_posix_error();
 	}
@@ -913,14 +998,14 @@ inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[ma
 		::fast_io::details::basic_ct_string<char> result(symlink_size);
 
 		posix_ssize_t readlink_bytes{
-#if defined(__linux__) && defined(__NR_readlinkat)
+#if defined(__linux__) && defined(__NR_readlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 			system_call<__NR_readlinkat, posix_ssize_t>(dirfd, pathname, result.data(), symlink_size)
 #else
 			static_cast<posix_ssize_t>(::fast_io::posix::libc_readlinkat_checked(dirfd, pathname, result.data(), symlink_size))
 #endif
 		};
 
-#if defined(__linux__) && defined(__NR_readlinkat)
+#if defined(__linux__) && defined(__NR_readlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 		system_call_throw_error(readlink_bytes);
 #else
 		if (readlink_bytes == -1) [[unlikely]]
@@ -941,14 +1026,14 @@ inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[ma
 		local_operator_new_array_ptr<char> dynamic_buffer{symlink_size};
 
 		posix_ssize_t readlink_bytes{
-#if defined(__linux__) && defined(__NR_readlinkat)
+#if defined(__linux__) && defined(__NR_readlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 			system_call<__NR_readlinkat, posix_ssize_t>(dirfd, pathname, dynamic_buffer.get(), symlink_size)
 #else
 			static_cast<posix_ssize_t>(::fast_io::posix::libc_readlinkat_checked(dirfd, pathname, dynamic_buffer.get(), symlink_size))
 #endif
 		};
 
-#if defined(__linux__) && defined(__NR_readlinkat)
+#if defined(__linux__) && defined(__NR_readlinkat) && !defined(FAST_IO_LEGACY_UNIX_NO_AT)
 		system_call_throw_error(readlink_bytes);
 #else
 		if (readlink_bytes == -1) [[unlikely]]
@@ -964,9 +1049,6 @@ inline ::fast_io::details::basic_ct_string<char_type> posix_readlinkat_impl([[ma
 
 		return ::fast_io::details::concat_ct<char_type>(::fast_io::mnp::code_cvt(::fast_io::mnp::strvw(dynamic_buffer.get(), dynamic_buffer.get() + symlink_size)));
 	}
-#else
-	// Since faccessat also requires the AT_SYMLINK_NOFOLLOW flag, it can only result in an error.
-	throw_posix_error(EINVAL);
 #endif
 }
 

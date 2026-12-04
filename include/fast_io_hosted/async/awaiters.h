@@ -31,7 +31,7 @@ struct posix_awaiter : posix_request
 	/** @brief Completes an empty range without submitting it. */
 	constexpr bool await_ready() const noexcept
 	{
-		return size == 0;
+		return iov_count == 0u ? (size == 0u) : false;
 	}
 
 	/** @brief Submits the prepared request and retains the continuation that consumes its byte count. */
@@ -52,10 +52,12 @@ struct posix_awaiter : posix_request
 	bool await_suspend(::std::coroutine_handle<Promise> handle) noexcept
 	{
 		if constexpr (requires(Promise &p) { p.history; p.observers; })
-			admission=[](posix_request &r,bool wake) noexcept {
+		{
+			admission = [](posix_request &r, bool wake) noexcept {
 				auto h{::std::coroutine_handle<Promise>::from_address(r.continuation.address())};
-				native_admitted(h.promise(),r.write,wake);
+				native_admitted(h.promise(), r.write, wake);
 			};
+		}
 		return submit_request(handle);
 	}
 
@@ -63,7 +65,10 @@ struct posix_awaiter : posix_request
 	byte_completion await_resume() noexcept
 	{
 		// A blocking worker can report the syscall only when its completion reaches this issuer.
-		if (size) admitted_on_issuer(false);
+		if (size)
+		{
+			admitted_on_issuer(false);
+		}
 		if (result < 0) [[unlikely]]
 		{
 			return {0u, {raise_posix_error, static_cast<::std::uint_least32_t>(-result)}};
@@ -90,7 +95,10 @@ struct prefix_posix_awaiter : posix_awaiter
 		auto suspended{submit_request(writer)};
 #if defined(FAST_IO_ASYNC_URING)
 		// Only a genuine wait on the first prefix competes with work remaining on this issuer.
-		if (suspended && run_ahead) platform_context()->launch_prefix();
+		if (suspended && run_ahead)
+		{
+			platform_context()->launch_prefix();
+		}
 #endif
 		return suspended;
 	}
@@ -125,9 +133,9 @@ inline posix_awaiter async_write_some_define(posix_output_sequence &out, ::std::
 
 #if defined(FAST_IO_ASYNC_NT)
 /** @brief Reports only an accepted overlapped request. Blocking-worker completion stays with the issuer. */
-template <typename Request,typename Promise>
+template <typename Request, typename Promise>
 inline bool submit_nt_observed(Request &request, ::std::coroutine_handle<Promise> handle,
-	publication_frame *publication, ::std::size_t depth, work_request::wait_kind direct) noexcept
+							   publication_frame *publication, ::std::size_t depth, work_request::wait_kind direct) noexcept
 {
 	request.continuation = handle;
 	if (auto *context{platform_context()})
@@ -136,10 +144,16 @@ inline bool submit_nt_observed(Request &request, ::std::coroutine_handle<Promise
 		if (suspended && request.wait_source == direct)
 		{
 			if constexpr (::std::derived_from<Promise, publication_frame>)
+			{
 				if (publication == nullptr)
+				{
 					publication = ::fast_io::freestanding::addressof(handle.promise().publication_owner());
+				}
+			}
 			if (publication != nullptr)
-				native_admitted(*publication,{request.write ? point_side::output : point_side::input,depth},true);
+			{
+				native_admitted(*publication, {request.write ? point_side::output : point_side::input, depth}, true);
+			}
 		}
 		return suspended;
 	}
@@ -181,7 +195,44 @@ struct nt_awaiter : nt_request
 	}
 
 	friend bool async_layer_submit_define(nt_awaiter &request, ::std::coroutine_handle<> handle,
-		publication_frame *publication, ::std::size_t depth) noexcept
+										  publication_frame *publication, ::std::size_t depth) noexcept
+	{
+		return request.await_suspend(handle, publication, depth);
+	}
+};
+
+/** @brief Presents one explicit-offset positioned NT operation (IoRing-accelerated on Win11 22H2+). */
+struct nt_positioned_awaiter : nt_positioned_request
+{
+	using nt_positioned_request::nt_positioned_request;
+
+	constexpr bool await_ready() const noexcept
+	{
+		return size == 0u;
+	}
+
+	template <typename Promise>
+	bool await_suspend(::std::coroutine_handle<Promise> handle, publication_frame *publication = nullptr, ::std::size_t depth = 0u) noexcept
+	{
+		return submit_nt_observed(*this, handle, publication, depth, work_request::wait_kind::io_event);
+	}
+
+	byte_completion await_resume() const noexcept
+	{
+		auto const result{status == 0x103u ? block.Status : status};
+		if (result == 0)
+		{
+			return {block.Information, {}};
+		}
+		if (!write && (result == 0xc0000011u || result == 0xc000014bu))
+		{
+			return {0u, {}};
+		}
+		return {0u, {raise_nt_status, result}};
+	}
+
+	friend bool async_layer_submit_define(nt_positioned_awaiter &request, ::std::coroutine_handle<> handle,
+										  publication_frame *publication, ::std::size_t depth) noexcept
 	{
 		return request.await_suspend(handle, publication, depth);
 	}
@@ -200,7 +251,10 @@ struct nt_socket_awaiter : nt_socket_request
 {
 	using nt_socket_request::nt_socket_request;
 
-	bool await_ready() const noexcept { return buffer.len == 0u; }
+	bool await_ready() const noexcept
+	{
+		return buffer.len == 0u;
+	}
 
 	template <typename Promise>
 	bool await_suspend(::std::coroutine_handle<Promise> handle, publication_frame *publication = nullptr, ::std::size_t depth = 0u) noexcept
@@ -214,7 +268,7 @@ struct nt_socket_awaiter : nt_socket_request
 	}
 
 	friend bool async_layer_submit_define(nt_socket_awaiter &request, ::std::coroutine_handle<> handle,
-		publication_frame *publication, ::std::size_t depth) noexcept
+										  publication_frame *publication, ::std::size_t depth) noexcept
 	{
 		return request.await_suspend(handle, publication, depth);
 	}
@@ -261,7 +315,9 @@ struct nt_io_sequence
 	nt_open_mode classify(::std::size_t bytes) noexcept
 	{
 		if (mode == nt_open_mode::unqueried && bytes != 0u) [[unlikely]]
+		{
 			return classify_first();
+		}
 		return mode;
 	}
 
@@ -274,7 +330,9 @@ private:
 	{
 		auto const claim{classify_nt_open_mode(file)};
 		if (claim != nt_open_mode::opaque)
+		{
 			mode = claim;
+		}
 		return claim;
 	}
 };
@@ -300,18 +358,18 @@ namespace fast_io
 
 /** @brief Advertises the raw POSIX input as a distinct kernel transport for file-selected ADL binding. */
 template <posix_family Family, ::std::integral Char>
-inline constexpr auto async_input_levels_define(io_type_t<basic_posix_family_io_observer<Family,Char>>) noexcept
+inline constexpr auto async_input_levels_define(io_type_t<basic_posix_family_io_observer<Family, Char>>) noexcept
 {
-	using file = basic_posix_family_io_observer<Family,Char>;
-	return async::file_capabilities<file,true,async::file_points<async::point_kind::transport>,true>{};
+	using file = basic_posix_family_io_observer<Family, Char>;
+	return async::file_capabilities<file, true, async::file_points<async::point_kind::transport>, true>{};
 }
 
 /** @brief Advertises the raw POSIX output as a distinct kernel transport for file-selected ADL binding. */
 template <posix_family Family, ::std::integral Char>
-inline constexpr auto async_output_levels_define(io_type_t<basic_posix_family_io_observer<Family,Char>>) noexcept
+inline constexpr auto async_output_levels_define(io_type_t<basic_posix_family_io_observer<Family, Char>>) noexcept
 {
-	using file = basic_posix_family_io_observer<Family,Char>;
-	return async::file_capabilities<file,false,async::file_points<async::point_kind::transport>,true>{};
+	using file = basic_posix_family_io_observer<Family, Char>;
+	return async::file_capabilities<file, false, async::file_points<async::point_kind::transport>, true>{};
 }
 
 /** @brief A POSIX descriptor accepts already encoded physical bytes and reports completion through its native request. */
@@ -351,6 +409,34 @@ inline constexpr auto async_write_some_define(basic_posix_family_io_observer<Fam
 	return ::fast_io::async::details::posix_awaiter{output.native_handle(), data, bytes, true};
 }
 
+/** @brief Adapts explicit-offset positioned POSIX input (`io_uring` `IORING_OP_READ` / `pread`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_pread_some_define(basic_posix_family_io_observer<Family, Char> input, ::std::byte *data,
+											  ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+}
+
+/** @brief Adapts explicit-offset positioned POSIX output (`io_uring` `IORING_OP_WRITE` / `pwrite`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output, ::std::byte const *data,
+											   ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+}
+
+/** @brief Adapts explicit-offset vectored POSIX output (`io_uring` `IORING_OP_WRITEV` / `pwritev`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_scatter_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output,
+													   ::fast_io::io_scatter_t const *scatters, unsigned count,
+													   ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		output.native_handle(), scatters, count, true, static_cast<::std::int_least64_t>(offset)};
+}
+
 #if defined(FAST_IO_ASYNC_FILE_WORKER)
 #if defined(__NR_fcntl) && defined(F_GETFL) && defined(O_APPEND) && defined(O_DIRECT)
 namespace details
@@ -364,7 +450,7 @@ inline constexpr bool plain_posix_tie_leaf<basic_posix_family_file<Family, Char>
 template <typename Selection, typename Operand>
 inline constexpr bool plain_posix_tie_leaf<::fast_io::async::basic_async<Selection, Operand>> =
 	plain_posix_tie_leaf<::std::remove_cvref_t<Operand>>;
-}
+} // namespace details
 
 /** @brief The original POSIX owner, observer, or its built-in annotation has no empty tie work. */
 template <typename T>
@@ -391,15 +477,21 @@ template <posix_family Family, ::std::integral Char>
 inline bool async_output_accepts_prefixes_define(basic_posix_family_io_observer<Family, Char> out) noexcept
 {
 	::fast_io::details::linux_x86_64_stat file;
-	if (::fast_io::details::linux_fstat(out.fd, file) || !::fast_io::details::linux_stat_is_regular(file)) return false;
+	if (::fast_io::details::linux_fstat(out.fd, file) || !::fast_io::details::linux_stat_is_regular(file))
+	{
+		return false;
+	}
 	auto const flags{::fast_io::system_call<__NR_fcntl, int>(out.fd, F_GETFL)};
-	if (flags < 0 || (flags & (O_APPEND | O_DIRECT)) != 0) return false;
+	if (flags < 0 || (flags & (O_APPEND | O_DIRECT)) != 0)
+	{
+		return false;
+	}
 	struct ::statfs fs;
 	return ::fast_io::system_call<__NR_fstatfs, int>(out.fd, &fs) == 0 && (fs.f_type == 0xef53 || fs.f_type == 0x01021994);
 }
 #endif
 
-#if defined(__NR_fcntl) && defined(F_GETFL) && defined(F_GET_SEALS) && defined(F_SEAL_SEAL) && \
+#if defined(__NR_fcntl) && defined(F_GETFL) && defined(F_GET_SEALS) && defined(F_SEAL_SEAL) &&              \
 	defined(O_ACCMODE) && defined(O_WRONLY) && defined(O_RDWR) && defined(O_APPEND) && defined(O_DIRECT) && \
 	defined(O_SYNC) && defined(O_DSYNC)
 /**
@@ -413,13 +505,19 @@ inline bool async_output_can_coalesce_transmit_define(basic_posix_family_io_obse
 	::fast_io::details::linux_x86_64_stat file;
 	if (::fast_io::details::linux_fstat(out.fd, file) || !::fast_io::details::linux_stat_is_regular(file) ||
 		file.links != 0)
+	{
 		return false;
+	}
 	auto const flags{::fast_io::system_call<__NR_fcntl, int>(out.fd, F_GETFL)};
 	if (flags < 0 || ((flags & O_ACCMODE) != O_WRONLY && (flags & O_ACCMODE) != O_RDWR) ||
 		(flags & (O_APPEND | O_DIRECT | O_SYNC | O_DSYNC)) != 0)
+	{
 		return false;
+	}
 	if (::fast_io::system_call<__NR_fcntl, int>(out.fd, F_GET_SEALS) != F_SEAL_SEAL)
+	{
 		return false;
+	}
 	struct ::statfs fs;
 	return ::fast_io::system_call<__NR_fstatfs, int>(out.fd, &fs) == 0 && fs.f_type == 0x01021994;
 }
@@ -453,7 +551,7 @@ inline ::fast_io::async::byte_completion async_write_transmit_window_define(
  */
 template <posix_family Family, ::std::integral Char>
 inline bool async_write_range_on_issuer_define(basic_posix_family_io_observer<Family, Char> out,
-											  Char const *first, Char const *last, ::fast_io::async::native_error &failure) noexcept
+											   Char const *first, Char const *last, ::fast_io::async::native_error &failure) noexcept
 {
 	if (first == last)
 	{
@@ -484,7 +582,7 @@ inline bool async_write_range_on_issuer_define(basic_posix_family_io_observer<Fa
 /** @brief Commits a staged record with the ordinary sequential-file range semantics. */
 template <posix_family Family, ::std::integral Char>
 inline bool async_write_record_on_issuer_define(basic_posix_family_io_observer<Family, Char> out,
-	Char const *first, Char const *last, ::fast_io::async::native_error &failure) noexcept
+												Char const *first, Char const *last, ::fast_io::async::native_error &failure) noexcept
 {
 	return async_write_range_on_issuer_define(out, first, last, failure);
 }
@@ -564,6 +662,54 @@ inline auto async_write_some_define(basic_posix_family_io_observer<Family, Char>
 	return async_write_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(stream), data, bytes);
 }
 
+/** @brief Submits an explicit-offset positioned NT read (batched via Windows 11 22H2+ `IoRing`). */
+template <nt_family Family, ::std::integral Char>
+inline auto async_pread_some_define(basic_nt_family_io_observer<Family, Char> input, ::std::byte *data,
+									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::nt_positioned_awaiter{
+		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+}
+
+/** @brief Submits an explicit-offset positioned NT write (batched via Windows 11 22H2+ `IoRing`). */
+template <nt_family Family, ::std::integral Char>
+inline auto async_pwrite_some_define(basic_nt_family_io_observer<Family, Char> output, ::std::byte const *data,
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::nt_positioned_awaiter{
+		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline auto async_pread_some_define(basic_win32_family_io_observer<Family, Char> input, ::std::byte *data,
+									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::nt_positioned_awaiter{
+		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+}
+
+template <win32_family Family, ::std::integral Char>
+inline auto async_pwrite_some_define(basic_win32_family_io_observer<Family, Char> output, ::std::byte const *data,
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::nt_positioned_awaiter{
+		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+}
+
+template <posix_family Family, ::std::integral Char>
+inline auto async_pread_some_define(basic_posix_family_io_observer<Family, Char> input, ::std::byte *data,
+									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return async_pread_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(input), data, bytes, offset);
+}
+
+template <posix_family Family, ::std::integral Char>
+inline auto async_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output, ::std::byte const *data,
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+{
+	return async_pwrite_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(output), data, bytes, offset);
+}
+
 /** @brief Borrows this NT handle for a single asynchronous input sequence. */
 template <nt_family Family, ::std::integral Char>
 inline constexpr auto async_input_sequence_define(basic_nt_family_io_observer<Family, Char> stream) noexcept
@@ -594,14 +740,14 @@ inline constexpr auto async_output_sequence_define(basic_win32_family_io_observe
 
 template <win32_family Family, ::std::integral Char>
 inline auto async_read_some_define(basic_win32_family_socket_io_observer<Family, Char> socket, ::std::byte *data,
-	::std::size_t bytes) noexcept
+								   ::std::size_t bytes) noexcept
 {
 	return ::fast_io::async::details::nt_socket_awaiter{socket.native_handle(), data, bytes, false};
 }
 
 template <win32_family Family, ::std::integral Char>
 inline auto async_write_some_define(basic_win32_family_socket_io_observer<Family, Char> socket, ::std::byte const *data,
-	::std::size_t bytes) noexcept
+									::std::size_t bytes) noexcept
 {
 	return ::fast_io::async::details::nt_socket_awaiter{socket.native_handle(), data, bytes, true};
 }

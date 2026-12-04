@@ -35,10 +35,77 @@ inline constexpr io_scatter_status_t scatter_write_some_bytes_cold_impl(outstmty
 		// all-operation, rather than the backend customization, owns any subsequent batching and retry policy.
 		::std::size_t const count{
 			::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
+		if constexpr (::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype>)
+		{
+			if (count == 1u)
+			{
+				auto const [baseb, len] = pscatters[0];
+				if (len == 0u)
+				{
+					return {1u, 0u};
+				}
+				::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
+				auto const *written{::fast_io::details::write_some_bytes_impl(outsm, base, base + len)};
+				::std::size_t const sz{static_cast<::std::size_t>(written - base)};
+				return sz == len ? io_scatter_status_t{1u, 0u} : io_scatter_status_t{0u, sz};
+			}
+			constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
+			if constexpr (vec_coal != 0u)
+			{
+				::std::size_t total{};
+				if (!::std::is_constant_evaluated() && count >= 2u &&
+					::fast_io::details::scatter_try_sum_under_limit(pscatters, count, vec_coal, total))
+				{
+					if (total == 0u)
+					{
+						return {count, 0u};
+					}
+					alignas(64)::std::byte stack_buf[vec_coal];
+					::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, count, stack_buf);
+					auto const *written{::fast_io::details::write_some_bytes_impl(outsm, stack_buf, stack_buf + total)};
+					return ::fast_io::scatter_size_to_status(
+						static_cast<::std::size_t>(written - stack_buf), pscatters, count);
+				}
+			}
+		}
 		return scatter_write_some_bytes_overflow_define(outsm, pscatters, count);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype>)
 	{
+		constexpr ::std::size_t run_coal{::fast_io::details::scatter_scalar_run_coalesce_bytes_of<outstmtype>()};
+		if constexpr (run_coal != 0u)
+		{
+			if (!::std::is_constant_evaluated() && n >= 2u)
+			{
+				alignas(64)::std::byte stack_buf[run_coal];
+				::std::size_t used{};
+				::std::size_t coalesced_n{};
+				for (; coalesced_n != n; ++coalesced_n)
+				{
+					auto const [baseb, len] = pscatters[coalesced_n];
+					if (len > run_coal - used)
+					{
+						break;
+					}
+					if (len != 0u)
+					{
+						::fast_io::details::non_overlapped_copy_n(
+							reinterpret_cast<::std::byte const *>(baseb), len, stack_buf + used);
+						used += len;
+					}
+				}
+				if (coalesced_n >= 2u)
+				{
+					if (used == 0u)
+					{
+						return {coalesced_n, 0u};
+					}
+					auto const *written{::fast_io::details::write_some_bytes_impl(outsm, stack_buf, stack_buf + used)};
+					return ::fast_io::scatter_size_to_status(
+						static_cast<::std::size_t>(written - stack_buf), pscatters, coalesced_n);
+				}
+			}
+		}
 		// Descriptors before i were completed, while sz is the byte progress in descriptor i. This is precisely the
 		// {complete-prefix, partial-next-descriptor} representation required by io_scatter_status_t.
 		for (::std::size_t i{}; i != n; ++i)
@@ -205,6 +272,36 @@ inline constexpr void scatter_write_all_bytes_cold_impl(outstmtype &outsm, io_sc
 														::std::size_t n)
 {
 	using char_type = typename outstmtype::output_char_type;
+	if constexpr (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
+				  ::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype>)
+	{
+		constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
+		if constexpr (vec_coal != 0u)
+		{
+			if (n == 1u)
+			{
+				auto const [baseb, len] = pscatters[0];
+				if (len != 0u)
+				{
+					::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
+					::fast_io::details::write_all_bytes_impl(outsm, base, base + len);
+				}
+				return;
+			}
+			::std::size_t total{};
+			if (!::std::is_constant_evaluated() &&
+				::fast_io::details::scatter_try_sum_under_limit(pscatters, n, vec_coal, total))
+			{
+				if (total != 0u)
+				{
+					alignas(64)::std::byte stack_buf[vec_coal];
+					::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, n, stack_buf);
+					::fast_io::details::write_all_bytes_impl(outsm, stack_buf, stack_buf + total);
+				}
+				return;
+			}
+		}
+	}
 	if constexpr (::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<outstmtype>)
 	{
 		constexpr ::std::size_t maximum{
@@ -254,6 +351,49 @@ inline constexpr void scatter_write_all_bytes_cold_impl(outstmtype &outsm, io_sc
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype>)
 	{
+		constexpr ::std::size_t run_coal{::fast_io::details::scatter_scalar_run_coalesce_bytes_of<outstmtype>()};
+		if constexpr (run_coal != 0u)
+		{
+			if (!::std::is_constant_evaluated() && n >= 2u)
+			{
+				alignas(64)::std::byte stack_buf[run_coal];
+				::std::size_t used{};
+				for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
+				{
+					auto const [basep, len] = *i;
+					if (len == 0u)
+					{
+						continue;
+					}
+					if (len > (run_coal >> 1u))
+					{
+						if (used != 0u)
+						{
+							::fast_io::details::write_all_bytes_impl(outsm, stack_buf, stack_buf + used);
+							used = 0u;
+						}
+						::std::byte const *base{reinterpret_cast<::std::byte const *>(basep)};
+						::fast_io::details::write_all_bytes_impl(outsm, base, base + len);
+					}
+					else
+					{
+						if (len > run_coal - used)
+						{
+							::fast_io::details::write_all_bytes_impl(outsm, stack_buf, stack_buf + used);
+							used = 0u;
+						}
+						::fast_io::details::non_overlapped_copy_n(
+							reinterpret_cast<::std::byte const *>(basep), len, stack_buf + used);
+						used += len;
+					}
+				}
+				if (used != 0u)
+				{
+					::fast_io::details::write_all_bytes_impl(outsm, stack_buf, stack_buf + used);
+				}
+				return;
+			}
+		}
 		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
 		{
 			auto [basep, len] = *i;

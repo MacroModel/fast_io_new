@@ -95,6 +95,9 @@ freestanding ones.
 #include "fast_io_hosted/process/process.h"
 
 #include "fast_io_hosted/io_file.h"
+#if !defined(__AVR__)
+#include "fast_io_core_impl/operations/parallel/impl.h"
+#endif
 
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>) && !defined(__AVR__)
 #include "fast_io_hosted/async/impl.h"

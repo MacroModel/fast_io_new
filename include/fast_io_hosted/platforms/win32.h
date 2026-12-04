@@ -117,7 +117,7 @@ inline void *create_win32_temp_file_impl()
 	}
 	if (temp_path_size > maximum_temp_path_size) [[unlikely]]
 	{
-		throw_win32_error(122/*ERROR_INSUFFICIENT_BUFFER*/);
+		throw_win32_error(122 /*ERROR_INSUFFICIENT_BUFFER*/);
 	}
 	auto arrp{arr + temp_path_size};
 	constexpr bool winver_support_rtl_gen_random{
@@ -137,7 +137,7 @@ inline void *create_win32_temp_file_impl()
 		{
 			if (!::fast_io::win32::SystemFunction036(uuid_buffer, uuid_buffer_sz))
 			{
-				//However, according to MSDN, this API does not set LastError.
+				// However, according to MSDN, this API does not set LastError.
 				throw_win32_error(31 /*ERROR_GEN_FAILURE*/);
 			}
 		}
@@ -435,7 +435,7 @@ inline constexpr win32_open_mode calculate_win32_open_mode(open_mode_perms ompm)
 		if (mode.dwCreationDisposition == 0)
 		{
 			mode.dwDesiredAccess |= static_cast<::std::uint_least32_t>(0x120116) | static_cast<::std::uint_least32_t>(0x120089); // GENERIC_WRITE|GENERIC_READ
-			mode.dwCreationDisposition = 3;                                  // OPEN_EXISTING
+			mode.dwCreationDisposition = 3;                                                                                      // OPEN_EXISTING
 		}
 	}
 	bool set_normal{true};
@@ -923,10 +923,10 @@ inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 
 template <win32_family family, ::std::integral char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_barrier_plan_stream(
-	::fast_io::io_reserve_type_t<
-		char_type,
-		::fast_io::basic_win32_family_io_observer<family, char_type>>) noexcept
+	print_semantic_optional_scatter_barrier_plan_stream(
+		::fast_io::io_reserve_type_t<
+			char_type,
+			::fast_io::basic_win32_family_io_observer<family, char_type>>) noexcept
 {
 	// The exact Win32 observer owns no whole-record status operation involving a marked direct-only barrier. Its generic
 	// scanner already completes the preceding descriptor/coalesced prefix before direct printing and resumes with the
@@ -947,6 +947,13 @@ inline constexpr ::std::size_t scatter_fallback_full_output_threshold(
 	constexpr ::std::size_t stack_value{
 		::fast_io::details::dynamic_reserve_default_static_stack_size<char_type>()};
 	return (::std::min)(default_value, stack_value);
+}
+
+template <win32_family family, ::std::integral char_type>
+inline constexpr ::fast_io::scatter_write_strategy_policy scatter_write_strategy_define(
+	::fast_io::io_type_t<::fast_io::basic_win32_family_io_observer<family, char_type>>) noexcept
+{
+	return {::fast_io::scatter_io_capability::scalar_only, 0u, 8192u, 1u};
 }
 
 template <win32_family family, ::std::integral char_type>
@@ -975,7 +982,7 @@ inline void io_control(basic_win32_family_io_observer<family, ch_type> h, Args &
 	}
 }
 
-struct win32_file_factory 
+struct win32_file_factory
 {
 	using native_handle_type = void *;
 	void *handle{};
@@ -1304,7 +1311,7 @@ inline win32_9xa_at_entry at_fdcwd() noexcept
 }
 #endif
 
-struct win32_9xa_dir_file_factory 
+struct win32_9xa_dir_file_factory
 {
 	using native_handle_type = win32_9xa_dir_handle;
 	win32_9xa_dir_handle handle{};
@@ -1473,7 +1480,7 @@ inline win32_9xa_at_entry at(win32_9xa_dir_io_observer const &wiob) noexcept
 }
 
 template <win32_family family, ::std::integral ch_type>
-class basic_win32_family_file  : public basic_win32_family_io_observer<family, ch_type>
+class basic_win32_family_file : public basic_win32_family_io_observer<family, ch_type>
 {
 public:
 	using typename basic_win32_family_io_observer<family, ch_type>::char_type;
