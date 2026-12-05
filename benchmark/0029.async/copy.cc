@@ -16,12 +16,16 @@ void copy_fast_io(::std::vector<lane> &lanes, ::std::index_sequence<I...>)
 		{
 			auto endpoint = []<bool Mark>(int fd) {
 				if constexpr (Mark)
-					return ::fast_io::async::async(::fast_io::posix_io_observer{fd});
+				{
+					return ::fast_io::mnp::async(::fast_io::posix_io_observer{fd});
+				}
 				else
+				{
 					return ::fast_io::posix_io_observer{fd};
+				}
 			};
 			::std::array jobs{::fast_io::io::transmit(endpoint.template operator()<MarkInput>(lanes[I].input.fd),
-													 endpoint.template operator()<MarkOutput>(lanes[I].output.fd))...};
+													  endpoint.template operator()<MarkOutput>(lanes[I].output.fd))...};
 			::fast_io::async::details::run(jobs[I]...);
 			((lanes[I].total = jobs[I].get().transmitted), ...);
 		}

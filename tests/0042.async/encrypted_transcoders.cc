@@ -8,7 +8,10 @@ namespace
 /** @brief Checks parsed results and published wire data even in release-mode tests. */
 void check(bool condition)
 {
-	if (!condition) { ::fast_io::fast_terminate(); }
+	if (!condition)
+	{
+		::fast_io::fast_terminate();
+	}
 }
 
 /** @brief Exercises all four endpoint markings on stacks exposing each supported standard character width. */
@@ -24,7 +27,10 @@ void widths()
 	::std::basic_string<Char> plain;
 	for (unsigned i{}; i != 130u; ++i)
 	{
-		for (char c : ::std::string_view{"17 23 "}) { plain.push_back(static_cast<Char>(c)); }
+		for (char c : ::std::string_view{"17 23 "})
+		{
+			plain.push_back(static_cast<Char>(c));
+		}
 	}
 	::std::basic_string<Char> encrypted(plain.size(), Char{});
 	::fast_io::transcoders::aes_ctr reference{key, iv};
@@ -38,10 +44,22 @@ void widths()
 		auto reader{::fast_io::make_itranscoder(input, ::fast_io::transcoders::aes_ctr{key, iv})};
 		auto writer{::fast_io::make_otranscoder(dest, ::fast_io::transcoders::aes_ctr{key, iv})};
 		::fast_io::transmit_result count{};
-		if (mark == 3) { count = ::fast_io::io::transmit(::fast_io::async::async(reader), ::fast_io::async::async(writer)).get(); }
-		else if (mark == 2) { count = ::fast_io::io::transmit(reader, ::fast_io::async::async(writer)).get(); }
-		else if (mark == 1) { count = ::fast_io::io::transmit(::fast_io::async::async(reader), writer).get(); }
-		else { count = ::fast_io::io::transmit(reader, writer); }
+		if (mark == 3)
+		{
+			count = ::fast_io::io::transmit(::fast_io::mnp::async(reader), ::fast_io::mnp::async(writer)).get();
+		}
+		else if (mark == 2)
+		{
+			count = ::fast_io::io::transmit(reader, ::fast_io::mnp::async(writer)).get();
+		}
+		else if (mark == 1)
+		{
+			count = ::fast_io::io::transmit(::fast_io::mnp::async(reader), writer).get();
+		}
+		else
+		{
+			count = ::fast_io::io::transmit(reader, writer);
+		}
 		writer.finish();
 		check(count.transmitted == plain.size() && wire == encrypted);
 	}
@@ -51,8 +69,14 @@ void widths()
 	for (unsigned i{}; i != 130u; ++i)
 	{
 		unsigned a{}, b{};
-		if (i & 1u) { ::fast_io::io::scan(::fast_io::async::async(buffered), a, b).get(); }
-		else { ::fast_io::io::scan(buffered, a, b); }
+		if (i & 1u)
+		{
+			::fast_io::io::scan(::fast_io::mnp::async(buffered), a, b).get();
+		}
+		else
+		{
+			::fast_io::io::scan(buffered, a, b);
+		}
 		check(a == 17u && b == 23u);
 	}
 }
@@ -61,5 +85,9 @@ void widths()
 /** @brief Runs identical operations for char, wchar_t and the three Unicode code-unit types. */
 int main()
 {
-	widths<char>(); widths<char8_t>(); widths<char16_t>(); widths<char32_t>(); widths<wchar_t>();
+	widths<char>();
+	widths<char8_t>();
+	widths<char16_t>();
+	widths<char32_t>();
+	widths<wchar_t>();
 }

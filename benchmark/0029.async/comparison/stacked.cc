@@ -37,15 +37,15 @@ void transfer_text(text_lane &item)
 	::fast_io::transmit_result count;
 	if constexpr (MarkInput && MarkOutput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(source), ::fast_io::async::async(::std::move(sink))).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(source), ::fast_io::mnp::async(::std::move(sink))).get();
 	}
 	else if constexpr (MarkInput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(source), ::std::move(sink)).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(source), ::std::move(sink)).get();
 	}
 	else if constexpr (MarkOutput)
 	{
-		count = ::fast_io::io::transmit(source, ::fast_io::async::async(::std::move(sink))).get();
+		count = ::fast_io::io::transmit(source, ::fast_io::mnp::async(::std::move(sink))).get();
 	}
 	else
 	{

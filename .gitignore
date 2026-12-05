@@ -36,18 +36,18 @@ compile_commands.json
 /documents/benchmarks/**/*.csv
 /documents/benchmarks/**/*.json
 /documents/benchmarks/**/*.svg
-/fuzz/corpus/
-/fuzz/fuzz_runs/
-/fuzz/issues/
-/fuzz/crash-*
-/fuzz/leak-*
-/fuzz/timeout-*
-/fuzz/oom-*
-/fuzz/*.log
+/fuzzing/**/corpus/
+/fuzzing/**/fuzz_runs/
+/fuzzing/**/issues/
+/fuzzing/**/crash-*
+/fuzzing/**/leak-*
+/fuzzing/**/timeout-*
+/fuzzing/**/oom-*
+/fuzzing/**/*.log
 
 # --- Exceptions ---
 # Allow documentation HTMLs
-!docs/**/*.html
+!documents/**/*.html
 # Claw Code local artifacts
 .claude/settings.local.json
 .claude/sessions/

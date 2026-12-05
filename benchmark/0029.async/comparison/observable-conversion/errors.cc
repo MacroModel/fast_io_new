@@ -36,7 +36,7 @@ int main(int argc, char **argv)
 		unsigned a{invalid ? 17u : 1u + (seed >> 16u) % 9u};
 		try
 		{
-			auto value{fast_io::to<unsigned>(bench::ax::async(bench::digit{a}), seed % 10000u).get()};
+			auto value{fast_io::to<unsigned>(bench:: ::fast_io::mnp::async(bench::digit{a}), seed % 10000u).get()};
 			if (invalid)
 			{
 				std::abort();

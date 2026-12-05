@@ -70,7 +70,7 @@ static void require(bool b)
 /** @brief Runs an independent producer against the same kernel pipe as the consumer. */
 fast_io::async::task<void> fill_pipe(fast_io::posix_file &out)
 {
-	co_await fast_io::io::print(::fast_io::async::async(out), "pipe");
+	co_await fast_io::io::print(::fast_io::mnp::async(out), "pipe");
 	out.close();
 }
 /** @brief Exercises the actual guest kernel ABI and checks the contents and descriptor flags. */
@@ -109,14 +109,14 @@ int main()
 
 	{
 		fast_io::native_file out("/data", fast_io::open_mode::out);
-		fast_io::io::print(::fast_io::async::async(out), "123 ", 456, "\n").get();
+		fast_io::io::print(::fast_io::mnp::async(out), "123 ", 456, "\n").get();
 		require(fast_io::file_size(out) == 8);
 		require((::fcntl(out.native_handle(), F_GETFD) & FD_CLOEXEC) != 0);
 	}
 	{
 		fast_io::ibuf_file in("/data");
 		unsigned a{}, b{};
-		fast_io::io::scan(::fast_io::async::async(in), a, b).get();
+		fast_io::io::scan(::fast_io::mnp::async(in), a, b).get();
 		require(a == 123 && b == 456);
 	}
 	{
@@ -127,7 +127,7 @@ int main()
 		fast_io::posix_file check("/sync-data", fast_io::open_mode::in);
 		char payload[8];
 		require(fast_io::operations::read_some(check, payload, payload + 8) == payload + 8 &&
-			__builtin_memcmp(payload, "123 456\n", 8) == 0);
+				__builtin_memcmp(payload, "123 456\n", 8) == 0);
 		say("FAST_IO_SYNC_BYTE_COPY_PASS\n");
 	}
 	for (unsigned m{}; m != 4; ++m)
@@ -140,15 +140,15 @@ int main()
 		}
 		else if (m == 1)
 		{
-			result = fast_io::io::transmit(::fast_io::async::async(in), out).get();
+			result = fast_io::io::transmit(::fast_io::mnp::async(in), out).get();
 		}
 		else if (m == 2)
 		{
-			result = fast_io::io::transmit(in, ::fast_io::async::async(out)).get();
+			result = fast_io::io::transmit(in, ::fast_io::mnp::async(out)).get();
 		}
 		else
 		{
-			result = fast_io::io::transmit(::fast_io::async::async(in), ::fast_io::async::async(out)).get();
+			result = fast_io::io::transmit(::fast_io::mnp::async(in), ::fast_io::mnp::async(out)).get();
 		}
 		require(result.transmitted == 8);
 	}
@@ -180,7 +180,7 @@ int main()
 		require(::fcntl(channel.out().native_handle(), F_SETFL, O_NONBLOCK) == 0);
 #endif
 		fast_io::native_file sink("/threaded", fast_io::open_mode::out);
-		auto reader = fast_io::io::transmit(::fast_io::async::async(channel.in()), sink);
+		auto reader = fast_io::io::transmit(::fast_io::mnp::async(channel.in()), sink);
 		auto writer = fill_pipe(channel.out());
 		fast_io::async::details::run(reader, writer);
 		require(reader.get().transmitted == 4);

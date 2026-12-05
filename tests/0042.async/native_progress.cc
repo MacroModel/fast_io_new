@@ -23,7 +23,7 @@ void check(bool condition)
 	throws
 #endif
 {
-	co_await ::fast_io::io::print(::fast_io::async::async(writer), text);
+	co_await ::fast_io::io::print(::fast_io::mnp::async(writer), text);
 	writer.close();
 }
 
@@ -55,7 +55,7 @@ void pipe_transfer(bool high_descriptor = false)
 	expected.back() = 'Z';
 	::std::string text;
 	::fast_io::ostring_ref_std sink{&text};
-	auto reader{::fast_io::io::transmit(::fast_io::async::async(input), sink)};
+	auto reader{::fast_io::io::transmit(::fast_io::mnp::async(input), sink)};
 	auto writer{produce(::fast_io::posix_file{ends[1]}, expected)};
 	::fast_io::async::details::run(reader, writer);
 	writer.get();
@@ -80,7 +80,7 @@ void truncated_unit()
 	::fast_io::u32ostring_ref_std sink{&text};
 	try
 	{
-		::fast_io::io::transmit(::fast_io::async::async(input), sink).get();
+		::fast_io::io::transmit(::fast_io::mnp::async(input), sink).get();
 		::fast_io::fast_terminate();
 	}
 #if defined(__HERBCEPTIONS__)
@@ -105,7 +105,7 @@ void invalid_descriptor()
 #if !defined(__HERBCEPTIONS__)
 	try
 	{
-		::fast_io::io::print(::fast_io::async::async(::fast_io::posix_io_observer{-1}), "x");
+		::fast_io::io::print(::fast_io::mnp::async(::fast_io::posix_io_observer{-1}), "x");
 		::fast_io::fast_terminate();
 	}
 	catch (::fast_io::error const &error)
@@ -113,7 +113,7 @@ void invalid_descriptor()
 		check(error.domain == ::fast_io::posix_domain_value && error.code == EBADF);
 	}
 #endif
-	auto failed{::fast_io::io::print(::fast_io::async::async(::fast_io::posix_io_observer{-1}), "x")};
+	auto failed{::fast_io::io::print(::fast_io::mnp::async(::fast_io::posix_io_observer{-1}), "x")};
 	::fast_io::async::details::run(failed);
 	try
 	{

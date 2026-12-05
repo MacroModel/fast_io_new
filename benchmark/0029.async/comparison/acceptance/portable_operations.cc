@@ -99,7 +99,7 @@ void print_records(Out &output, unsigned count)
 	{
 		if constexpr (Mark && Format)
 		{
-			::fast_io::fmt::print<"123 {} 456\n">(::fast_io::async::async(output), field(index)).get();
+			::fast_io::fmt::print<"123 {} 456\n">(::fast_io::mnp::async(output), field(index)).get();
 		}
 		else if constexpr (Format)
 		{
@@ -107,7 +107,7 @@ void print_records(Out &output, unsigned count)
 		}
 		else if constexpr (Mark)
 		{
-			::fast_io::io::print(::fast_io::async::async(output), 123, " ", field(index), " 456\n").get();
+			::fast_io::io::print(::fast_io::mnp::async(output), 123, " ", field(index), " 456\n").get();
 		}
 		else
 		{
@@ -124,7 +124,7 @@ void scan_records(In &input, ::std::vector<unsigned> &values)
 	{
 		if constexpr (Mark)
 		{
-			::fast_io::io::scan(::fast_io::async::async(input), values[i], values[i + 1], values[i + 2]).get();
+			::fast_io::io::scan(::fast_io::mnp::async(input), values[i], values[i + 1], values[i + 2]).get();
 		}
 		else
 		{
@@ -152,7 +152,10 @@ void open_output(string_view device, string const &name, string &memory, Run run
 	else if (device == "locked-c" || device == "unlocked-c")
 	{
 		::fast_io::c_file output{path, ::fast_io::open_mode::out};
-		if (device == "locked-c") run(output);
+		if (device == "locked-c")
+		{
+			run(output);
+		}
 		else
 		{
 			::fast_io::c_io_observer_unlocked observer{output.native_handle()};
@@ -182,15 +185,15 @@ template <bool MarkInput, bool MarkOutput, typename In, typename Out>
 {
 	if constexpr (MarkInput && MarkOutput)
 	{
-		return static_cast<::std::size_t>(::fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(output)).get().transmitted);
+		return static_cast<::std::size_t>(::fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(output)).get().transmitted);
 	}
 	else if constexpr (MarkInput)
 	{
-		return static_cast<::std::size_t>(::fast_io::io::transmit(::fast_io::async::async(input), output).get().transmitted);
+		return static_cast<::std::size_t>(::fast_io::io::transmit(::fast_io::mnp::async(input), output).get().transmitted);
 	}
 	else if constexpr (MarkOutput)
 	{
-		return static_cast<::std::size_t>(::fast_io::io::transmit(input, ::fast_io::async::async(output)).get().transmitted);
+		return static_cast<::std::size_t>(::fast_io::io::transmit(input, ::fast_io::mnp::async(output)).get().transmitted);
 	}
 	else
 	{
@@ -287,7 +290,10 @@ void measure_scan(string const &path, unsigned count, unsigned round)
 		else if (device == "locked-c" || device == "unlocked-c")
 		{
 			::fast_io::c_file input{::fast_io::mnp::os_c_str(path.c_str()), ::fast_io::open_mode::in};
-			if (device == "locked-c") scan_records<Mark>(input, values);
+			if (device == "locked-c")
+			{
+				scan_records<Mark>(input, values);
+			}
 			else
 			{
 				::fast_io::c_io_observer_unlocked observer{input.native_handle()};
@@ -495,10 +501,22 @@ int main(int argc, char **argv)
 	::std::puts("operation,provider,input,output,mark,round,items,input_bytes,output_bytes,seconds");
 	for (unsigned round{1}; round <= rounds; ++round)
 	{
-		if (group == "all" || group == "print") measure_print(out, count, round);
-		if (group == "all" || group == "scan") measure_scan(in, count, round);
-		if (group == "all" || group == "to") measure_to(count, round);
-		if (group == "all" || group == "transmit") measure_transmit(in, out, bytes, repeat, round);
+		if (group == "all" || group == "print")
+		{
+			measure_print(out, count, round);
+		}
+		if (group == "all" || group == "scan")
+		{
+			measure_scan(in, count, round);
+		}
+		if (group == "all" || group == "to")
+		{
+			measure_to(count, round);
+		}
+		if (group == "all" || group == "transmit")
+		{
+			measure_transmit(in, out, bytes, repeat, round);
+		}
 		check(::std::fflush(stdout) == 0);
 	}
 	::std::remove(in.c_str());

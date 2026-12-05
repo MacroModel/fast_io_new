@@ -51,11 +51,11 @@ fast_io::async::task<void> lane(std::string const &directory, unsigned i) FAST_I
 	fast_io::io::transmit(input, output);
 	co_return;
 #elif defined(FAST_IO_BENCH_COPY_MARKS) && FAST_IO_BENCH_COPY_MARKS == 1
-	co_await fast_io::io::transmit(::fast_io::async::async(input), output);
+	co_await fast_io::io::transmit(::fast_io::mnp::async(input), output);
 #elif defined(FAST_IO_BENCH_COPY_MARKS) && FAST_IO_BENCH_COPY_MARKS == 2
-	co_await fast_io::io::transmit(input, ::fast_io::async::async(output));
+	co_await fast_io::io::transmit(input, ::fast_io::mnp::async(output));
 #else
-	co_await fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(output));
+	co_await fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(output));
 #endif
 }
 
@@ -80,7 +80,8 @@ int measure(int argc, char **argv) FAST_IO_COPY_THROWS
 #if defined(FAST_IO_BENCH_COPY_ALL_WIDTHS)
 		 && lanes != 2 && lanes != 4
 #endif
-		) || iterations < 1)
+		 ) ||
+		iterations < 1)
 	{
 		return 2;
 	}
@@ -106,9 +107,13 @@ int measure(int argc, char **argv) FAST_IO_COPY_THROWS
 	};
 	// A first-copy trial starts the counters before this process opens either file.
 	if (::std::getenv("FAST_IO_BENCH_FIRST_COPY") == nullptr)
+	{
 		run();
+	}
 	else
+	{
 		::std::fputs("fast_io-bench first copy, no warmup\n", stderr);
+	}
 	fast_io_bench::counter_window counters;
 	counters.change("enable\n");
 #if defined(FAST_IO_BENCH_VTUNE)

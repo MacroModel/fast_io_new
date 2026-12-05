@@ -33,13 +33,19 @@ void compare(char const *first, char const *last)
 	auto got{fast_io::scan_context_current_chunk_define(tag, first, last, operand)};
 	if (got.code == fast_io::parse_code::partial)
 	{
-		if (got.iter != first || actual != static_cast<T>(-42.25)) std::abort();
+		if (got.iter != first || actual != static_cast<T>(-42.25))
+		{
+			std::abort();
+		}
 	}
 	else
 	{
 		auto ref{oracle(false)};
 		if (got.code != fast_io::parse_code::ok || got.iter == last || got.code != ref.code || got.iter != ref.iter ||
-			std::memcmp(&actual, &expected, sizeof(T)) != 0) std::abort();
+			std::memcmp(&actual, &expected, sizeof(T)) != 0)
+		{
+			std::abort();
+		}
 	}
 	if (first != last)
 	{
@@ -48,7 +54,10 @@ void compare(char const *first, char const *last)
 		{
 			auto ref{oracle(true)};
 			if (ref.code != fast_io::parse_code::ok || next != ref.iter ||
-				std::memcmp(&actual, &expected, sizeof(T)) != 0) std::abort();
+				std::memcmp(&actual, &expected, sizeof(T)) != 0)
+			{
+				std::abort();
+			}
 		}
 		else if (actual != static_cast<T>(-42.25))
 		{
@@ -113,7 +122,7 @@ void buffered_float_boundary()
 			require(input_stream_try_scan_define(ref, value));
 			require(value == -12.5 && ibuffer_curr(ref) == first + 5 && *ibuffer_curr(ref) == ',');
 			ibuffer_set_curr(ref, first + 6);
-			auto job{fast_io::io::scan(fast_io::async::async(input), value)};
+			auto job{fast_io::io::scan(fast_io::mnp::async(input), value)};
 			job.get();
 			require(value == 6.75 && ibuffer_curr(ref) == first + 10 && *ibuffer_curr(ref) == ';');
 		}
@@ -129,10 +138,13 @@ void buffered_float_boundary()
 void exercise(std::mt19937_64 &rng)
 {
 	constexpr std::array<std::string_view, 18> edge{"-0", "0.", ".5", "-.5", "1e", "1e+", "nan(payload)", "Inf",
-		"1.7976931348623157e308", "4.9406564584124654e-324", "1e309", "1e-99999", "000.00", "+1", "-", "  ", "1,23", "1..2"};
+													"1.7976931348623157e308", "4.9406564584124654e-324", "1e309", "1e-99999", "000.00", "+1", "-", "  ", "1,23", "1..2"};
 	std::array<char, 96> text{};
 	auto *first{text.data()}, *p{first};
-	if (rng() & 1u) *p++ = ' ';
+	if (rng() & 1u)
+	{
+		*p++ = ' ';
+	}
 	if (rng() & 1u)
 	{
 		auto word{edge[rng() % edge.size()]};
@@ -142,9 +154,15 @@ void exercise(std::mt19937_64 &rng)
 	else
 	{
 		auto bits{rng()};
-		if (((bits >> 52u) & 2047u) == 2047u) bits ^= (std::uint64_t{1} << 52);
+		if (((bits >> 52u) & 2047u) == 2047u)
+		{
+			bits ^= (std::uint64_t{1} << 52);
+		}
 		auto result{std::to_chars(p, text.data() + 80, std::bit_cast<double>(bits), std::chars_format::general)};
-		if (result.ec != std::errc{}) std::abort();
+		if (result.ec != std::errc{})
+		{
+			std::abort();
+		}
 		p = result.ptr;
 	}
 	constexpr std::array suffix{' ', '\n', '\r', '\t', ',', 'e', '0', '\0'};
@@ -157,7 +175,7 @@ void exercise(std::mt19937_64 &rng)
 	compare<double>(first, first + boundary);
 	compare<float>(first, first + boundary);
 }
-}
+} // namespace
 
 /** @brief Checks one million seeded transactions for each standalone regression run. */
 int main(int argc, char **argv)
@@ -167,7 +185,7 @@ int main(int argc, char **argv)
 	{
 		buffered_float_boundary();
 	}
-	catch throws (std::error)
+	catch throws(std::error)
 	{
 		return 1;
 	}
@@ -176,5 +194,8 @@ int main(int argc, char **argv)
 #endif
 	check_delimiters();
 	std::mt19937_64 rng{argc == 2 ? std::strtoull(argv[1], nullptr, 10) : 20261120ull};
-	for (unsigned i{}; i != 250000u; ++i) exercise(rng);
+	for (unsigned i{}; i != 250000u; ++i)
+	{
+		exercise(rng);
+	}
 }

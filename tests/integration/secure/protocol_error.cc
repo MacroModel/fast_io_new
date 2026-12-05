@@ -102,16 +102,25 @@ void marked_error(fast_io::secure::tls_client_context const &context, fast_io::s
 {
 	namespace ax = fast_io::async;
 	int fds[2];
-	check(::socketpair(AF_UNIX,SOCK_STREAM,0,fds) == 0);
-	auto file{fast_io::secure::tls_client(ax::async(fast_io::native_file{fds[0]}),context,"wrong.example")};
-	std::thread remote(peer,fds[1],cred);
-	auto job{fast_io::io::print(ax::async(file),"private payload")};
+	check(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	auto file{fast_io::secure::tls_client(::fast_io::mnp::async(fast_io::native_file{fds[0]}), context, "wrong.example")};
+	std::thread remote(peer, fds[1], cred);
+	auto job{fast_io::io::print(::fast_io::mnp::async(file), "private payload")};
 	bool caught{};
-	try { job.get(); }
+	try
+	{
+		job.get();
+	}
 #if defined(__HERBCEPTIONS__)
-	catch throws(std::error e) { caught = e == std::errc::protocol_error; }
+	catch throws(std::error e)
+	{
+		caught = e == std::errc::protocol_error;
+	}
 #else
-	catch (fast_io::error e) { caught = e == fast_io::secure::errc::peer_identity; }
+	catch (fast_io::error e)
+	{
+		caught = e == fast_io::secure::errc::peer_identity;
+	}
 #endif
 	check(caught && job.state(ax::output_point<0>) == ax::point_state::started &&
 		  job.state(ax::output_point<1>) == ax::point_state::unreached);

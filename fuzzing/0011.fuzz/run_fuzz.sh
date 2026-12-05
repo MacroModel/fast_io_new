@@ -4,8 +4,9 @@
 # reported immediately to $ROOT/issues and summarized to fast_io_new_issue.txt.
 set -u
 
-SRC=$(cd "$(dirname "$0")/.." && pwd)
-ROOT=$SRC/.tmp/fuzz
+FUZZ_DIR=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$FUZZ_DIR/../.." && pwd)
+ROOT=$SRC/.tmp/fuzzing_0011
 BUILD=$ROOT/build
 ISSUE=$ROOT/fast_io_new_issue.txt
 WORKERS=16
@@ -15,7 +16,7 @@ DURATION="${1:-1800}"   # seconds per binary run (default 30 min)
 mapfile -t BINS < <(find "$BUILD" -maxdepth 1 -type f -perm -u+x -name 'clang*_*' ! -name '*.log' ! -name '*.cc' | sort)
 N=${#BINS[@]}
 if (( N == 0 )); then
-  printf "%s\n" "Run fuzz/build_matrix.sh before starting the fuzzers." >&2
+  printf "%s\n" "Run fuzzing/0011.fuzz/build_matrix.sh before starting the fuzzers." >&2
   exit 1
 fi
 echo "fuzzing $N binaries with $WORKERS workers, ${DURATION}s each" | tee "$ISSUE"

@@ -833,7 +833,7 @@ parse_code public_random_scan(Source &input, Operand field, bool marked) FAST_IO
 #endif
 		if (marked)
 		{
-			auto operation{::fast_io::io::scan(::fast_io::async::async(input), field)};
+			auto operation{::fast_io::io::scan(::fast_io::mnp::async(input), field)};
 			operation.get();
 		}
 		else

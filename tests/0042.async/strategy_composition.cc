@@ -15,15 +15,18 @@ namespace scan_concept_harness
 {
 /** @brief Tests the whole synchronous scanner under one explicitly selected blocking request. */
 template <typename R>
-	requires (std::same_as<R, locked_status_source_ref> || std::same_as<R, bounded_refill_source_ref>)
+	requires(std::same_as<R, locked_status_source_ref> || std::same_as<R, bounded_refill_source_ref>)
 constexpr auto async_input_levels_define(fast_io::io_type_t<R>) noexcept
 {
 	return fast_io::async::file_points<fast_io::async::point_kind::opaque>{};
 }
 
 /** @brief These lvalue fixtures consist solely of their result and commit counters. Preserve the exact group scanner. */
-constexpr auto async_scan_reuse_define(fast_io::io_reserve_type_t<char,status_target>) noexcept {return fast_io::async::borrow_scan_target;}
+constexpr auto async_scan_reuse_define(fast_io::io_reserve_type_t<char, status_target>) noexcept
+{
+	return fast_io::async::borrow_scan_target;
 }
+} // namespace scan_concept_harness
 namespace
 {
 /** @brief Fails independently of release assertions. */
@@ -57,12 +60,15 @@ void two_unsigned_targets() FAST_IO_STRATEGY_THROWS
 {
 	constexpr char text[]{"123456 7890 654321 9876!"};
 	fast_io::ibuffer_view input{text, text + sizeof(text) - 1u};
-	auto read = [&](unsigned &left, unsigned &right) FAST_IO_STRATEGY_THROWS
-	{
+	auto read = [&](unsigned &left, unsigned &right) FAST_IO_STRATEGY_THROWS {
 		if constexpr (marked)
-			fast_io::io::scan(fast_io::async::async(input), left, right).get();
+		{
+			fast_io::io::scan(fast_io::mnp::async(input), left, right).get();
+		}
 		else
+		{
 			fast_io::io::scan(input, left, right);
+		}
 	};
 	unsigned first{}, second{};
 	read(first, second);
@@ -118,9 +124,15 @@ constexpr fast_io::basic_io_scatter_t<char> print_scatter_define(fast_io::io_res
 }
 
 /** @brief The output is destination-independent and the issued record copies all generated characters. */
-constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char,repeat>) noexcept {return ::fast_io::async::materialize_at_issue;}
+constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, repeat>) noexcept
+{
+	return ::fast_io::async::materialize_at_issue;
+}
 /** @brief The output is destination-independent and the issued record copies all generated characters. */
-constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char,borrow>) noexcept {return ::fast_io::async::materialize_at_issue;}
+constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, borrow>) noexcept
+{
+	return ::fast_io::async::materialize_at_issue;
+}
 /** @brief Verifies call-time capture, delayed cursor publication, oversized fallback and zero-length fields. */
 void print_lifetimes() FAST_IO_STRATEGY_THROWS
 {
@@ -128,17 +140,17 @@ void print_lifetimes() FAST_IO_STRATEGY_THROWS
 	char bytes[240]{};
 	fast_io::obuffer_view out{bytes, bytes + 240};
 	repeat r{3, 'x'};
-	auto job{fast_io::io::println(::fast_io::async::async(out), r, fast_io::mnp::hex(42u), fast_io::mnp::static_arg<7u>)};
+	auto job{fast_io::io::println(::fast_io::mnp::async(out), r, fast_io::mnp::hex(42u), fast_io::mnp::static_arg<7u>)};
 	r = {125, 'Q'};
 	check(out.size() == 0);
 	job.get();
 	check(std::string_view(bytes, out.size()) == "xxx2a7\n");
-	auto large{fast_io::io::print(::fast_io::async::async(out), r, repeat{0, '?'})};
+	auto large{fast_io::io::print(::fast_io::mnp::async(out), r, repeat{0, '?'})};
 	r = {2, 'y'};
 	large.get();
 	check(out.size() == 132 && std::string_view(bytes + 7, 125) == std::string(125, 'Q'));
 	char input[]{'a', 'b'};
-	auto staged{fast_io::io::print(::fast_io::async::async(out), r, borrow{input, 2})};
+	auto staged{fast_io::io::print(::fast_io::mnp::async(out), r, borrow{input, 2})};
 	input[0] = 'z';
 	r.c = 'u';
 	staged.get();
@@ -150,7 +162,8 @@ template <typename Char>
 void integers() FAST_IO_STRATEGY_THROWS
 {
 	Char data[48]{};
-	constexpr char text[]{"12 34 5" "6789 0 -4 19"};
+	constexpr char text[]{"12 34 5"
+						  "6789 0 -4 19"};
 	std::size_t first_size{};
 #if !defined(__HERBCEPTIONS__) && !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
 	// A throwing scan needs all three fields when no exception channel is available.
@@ -169,7 +182,7 @@ void integers() FAST_IO_STRATEGY_THROWS
 		int x{73}, y{73}, tail{29}, tail2{29};
 		auto observer{fast_io::operations::input_stream_ref(ref)};
 		auto expected{fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { fast_io::operations::scan_explicit_ref(observer, x, x, tail); })};
-		auto got{::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { fast_io::io::scan(::fast_io::async::async(candidate), y, y, tail2).get(); })};
+		auto got{::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { fast_io::io::scan(::fast_io::mnp::async(candidate), y, y, tail2).get(); })};
 		check(expected == got && ref.curr_ptr == candidate.curr_ptr && x == y && tail == tail2);
 	}
 	// An earlier write would change a subsequent digit. A failed tuple probe must leave both the field and cursor alone.
@@ -187,7 +200,7 @@ template <typename Input>
 void scan_failure(Input &in, fast_io::parse_code expected) FAST_IO_STRATEGY_THROWS
 {
 	unsigned first{91}, second{92};
-	auto op{fast_io::io::scan(::fast_io::async::async(in), first, second)};
+	auto op{fast_io::io::scan(::fast_io::mnp::async(in), first, second)};
 	check(first == 91 && second == 92);
 	bool caught{};
 #if defined(__HERBCEPTIONS__)
@@ -258,8 +271,14 @@ void scan_pair() FAST_IO_STRATEGY_THROWS
 	auto run = [&](auto &in, bool marked) FAST_IO_STRATEGY_THROWS {
 		target<L> a{};
 		target<R> b{};
-		if (marked) fast_io::io::scan(::fast_io::async::async(in), a, b).get();
-		else fast_io::io::scan(in, a, b);
+		if (marked)
+		{
+			fast_io::io::scan(::fast_io::mnp::async(in), a, b).get();
+		}
+		else
+		{
+			fast_io::io::scan(in, a, b);
+		}
 		check(value_is<L>(a, "ab") && value_is<R>(b, "cd"));
 	};
 	for (bool mark : {false, true})
@@ -284,8 +303,14 @@ void status_scan() FAST_IO_STRATEGY_THROWS
 		locked_status_source input;
 		input.source.lock_observation = &input.lock.locked;
 		status_target a{}, b{};
-		if (mark) fast_io::io::scan(::fast_io::async::async(input), a, b).get();
-		else fast_io::io::scan(input, a, b);
+		if (mark)
+		{
+			fast_io::io::scan(::fast_io::mnp::async(input), a, b).get();
+		}
+		else
+		{
+			fast_io::io::scan(input, a, b);
+		}
 		check(input.source.calls == 2 && a.value && b.value && input.lock.lock_calls == 1 && input.lock.unlock_calls == 1);
 	}
 }
@@ -315,9 +340,9 @@ void overlap() FAST_IO_STRATEGY_THROWS
 			fast_io::basic_padded_ibuffer_view<Char> in{data.data() + from, data.data() + from + n, 0};
 			fast_io::basic_obuffer_view<Char> out{data.data() + to, data.data() + to + n};
 
-			auto count{mark == 0 ? fast_io::io::transmit(in, out).transmitted : mark == 1 ? fast_io::io::transmit(::fast_io::async::async(in), out).get().transmitted
-																			: mark == 2   ? fast_io::io::transmit(in, ::fast_io::async::async(out)).get().transmitted
-																						  : fast_io::io::transmit(::fast_io::async::async(in), ::fast_io::async::async(out)).get().transmitted};
+			auto count{mark == 0 ? fast_io::io::transmit(in, out).transmitted : mark == 1 ? fast_io::io::transmit(::fast_io::mnp::async(in), out).get().transmitted
+																			: mark == 2   ? fast_io::io::transmit(in, ::fast_io::mnp::async(out)).get().transmitted
+																						  : fast_io::io::transmit(::fast_io::mnp::async(in), ::fast_io::mnp::async(out)).get().transmitted};
 			check(count == n && data == expected && in.curr_ptr == in.end_ptr && out.size() == n);
 		}
 	}

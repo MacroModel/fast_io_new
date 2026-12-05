@@ -185,9 +185,9 @@ int main(int argc, char **argv)
 			else
 			{
 #if defined(FAST_IO_BENCH_SINGLE_STAGE)
-				::fast_io::io::print(::fast_io::async::async(stream), "x").get();
+				::fast_io::io::print(::fast_io::mnp::async(stream), "x").get();
 #else
-				::fast_io::io::print(::fast_io::async::async(stream), "x").get();
+			::fast_io::io::print(::fast_io::mnp::async(stream), "x").get();
 #endif
 			}
 #if defined(__cpp_exceptions) || defined(__HERBCEPTIONS__)

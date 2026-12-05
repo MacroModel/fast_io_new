@@ -94,7 +94,7 @@ struct test_pipe
 		wchar_t name[96];
 		require(::std::swprintf(name, 96, L"\\\\.\\pipe\\fast_io_wait_%lu_%u", ::GetCurrentProcessId(), id) > 0);
 		writer.h = ::CreateNamedPipeW(name, PIPE_ACCESS_OUTBOUND | (overlapped_output ? FILE_FLAG_OVERLAPPED : 0u),
-			PIPE_TYPE_BYTE, 1u, 4096u, 4096u, 0u, nullptr);
+									  PIPE_TYPE_BYTE, 1u, 4096u, 4096u, 0u, nullptr);
 		require(writer.h != INVALID_HANDLE_VALUE);
 		reader.h = ::CreateFileW(name, GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
 		require(reader.h != INVALID_HANDLE_VALUE);
@@ -154,8 +154,8 @@ void check_public_coroutines() FAST_IO_TEST_THROWS
 	::fast_io::basic_ibuf<::fast_io::nt_io_observer> in{pipe.reader.h};
 	::fast_io::nt_io_observer out{pipe.writer.h};
 	unsigned value{};
-	auto entry{::fast_io::io::scan(::fast_io::async::async(in), value)};
-	auto payload{::fast_io::io::print(::fast_io::async::async(out), "78419\n")};
+	auto entry{::fast_io::io::scan(::fast_io::mnp::async(in), value)};
+	auto payload{::fast_io::io::print(::fast_io::mnp::async(out), "78419\n")};
 	native::run(entry, payload);
 	entry.get();
 	payload.get();
@@ -163,7 +163,7 @@ void check_public_coroutines() FAST_IO_TEST_THROWS
 	pipe.writer.clear();
 #if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	require(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS {
-		::fast_io::io::scan(::fast_io::async::async(in), value).get();
+		::fast_io::io::scan(::fast_io::mnp::async(in), value).get();
 	}));
 #endif
 }
@@ -183,7 +183,7 @@ void check_buffered_transmit() FAST_IO_TEST_THROWS
 	::fast_io::basic_ibuf<::fast_io::nt_io_observer> in{pipe.reader.h};
 	char bytes[2]{'!', '!'};
 	::fast_io::obuffer_view out{bytes, bytes + 2};
-	auto copy{::fast_io::io::transmit(::fast_io::async::async(in), out)};
+	auto copy{::fast_io::io::transmit(::fast_io::mnp::async(in), out)};
 	auto producer{finish_pipe(pipe)};
 	native::run(copy, producer);
 	require(copy.get().transmitted == 1u);
@@ -191,7 +191,12 @@ void check_buffered_transmit() FAST_IO_TEST_THROWS
 	require(out.size() == 1u && bytes[0] == 'K' && bytes[1] == '!');
 }
 
-enum class write_operation { print, format, transmit };
+enum class write_operation
+{
+	print,
+	format,
+	transmit
+};
 
 /** @brief Closes the sending pipe after the entire record has completed or reported an error. */
 template <write_operation Operation, typename Buffer>
@@ -200,16 +205,23 @@ template <write_operation Operation, typename Buffer>
 	struct closer
 	{
 		handle_guard &handle;
-		~closer() { handle.clear(); }
+		~closer()
+		{
+			handle.clear();
+		}
 	} close{pipe.writer};
 	if constexpr (Operation == write_operation::print)
-		co_await ::fast_io::io::print(::fast_io::async::async(out), text);
+	{
+		co_await ::fast_io::io::print(::fast_io::mnp::async(out), text);
+	}
 	else if constexpr (Operation == write_operation::format)
-		co_await ::fast_io::fmt::print<"{}">(::fast_io::async::async(out), text);
+	{
+		co_await ::fast_io::fmt::print<"{}">(::fast_io::mnp::async(out), text);
+	}
 	else
 	{
 		::fast_io::ibuffer_view source{text.data(), text.data() + text.size()};
-		auto const transferred{co_await ::fast_io::io::transmit(source, ::fast_io::async::async(out))};
+		auto const transferred{co_await ::fast_io::io::transmit(source, ::fast_io::mnp::async(out))};
 		require(transferred.transmitted == text.size());
 	}
 }
@@ -220,9 +232,9 @@ void check_output_pressure() FAST_IO_TEST_THROWS
 {
 	test_pipe pipe{4u + static_cast<unsigned>(Operation), true};
 	using input_traits = ::fast_io::basic_io_buffer_traits<::fast_io::buffer_mode::in,
-		::fast_io::native_global_allocator, char, void, 2048u, 0u>;
+														   ::fast_io::native_global_allocator, char, void, 2048u, 0u>;
 	using output_traits = ::fast_io::basic_io_buffer_traits<::fast_io::buffer_mode::out,
-		::fast_io::native_global_allocator, void, char, 0u, 128u>;
+															::fast_io::native_global_allocator, void, char, 0u, 128u>;
 	::fast_io::basic_io_buffer<::fast_io::nt_io_observer, input_traits> input{pipe.reader.h};
 	::fast_io::basic_io_buffer<::fast_io::nt_io_observer, output_traits> output{pipe.writer.h};
 	::std::array<char, 32768> source{}, sink{};
@@ -231,7 +243,7 @@ void check_output_pressure() FAST_IO_TEST_THROWS
 		source[i] = static_cast<char>('A' + i % 26u);
 	}
 	::fast_io::obuffer_view destination{sink.data(), sink.data() + sink.size()};
-	auto copy{::fast_io::io::transmit(::fast_io::async::async(input), destination)};
+	auto copy{::fast_io::io::transmit(::fast_io::mnp::async(input), destination)};
 	auto producer{emit_record<Operation>(pipe, output, {source.data(), source.size()})};
 	native::run(producer, copy);
 	producer.get();
@@ -257,7 +269,9 @@ void check_native_sequence()
 		auto const pending{(i & 1u) == 0u};
 		auto const value{static_cast<char>('a' + i % 26u)};
 		if (!pending)
+		{
 			pipe.write(value);
+		}
 		auto read{async_read_some_define(reader, &byte, 1u)};
 		require(wait.push(read, false) == pending && reader.mode == native::nt_open_mode::overlapped);
 		if (pending)
@@ -270,7 +284,7 @@ void check_native_sequence()
 		}
 		auto const done{read.await_resume()};
 		require(done.transferred == 1u && done.error.raise == nullptr &&
-			byte == static_cast<::std::byte>(value));
+				byte == static_cast<::std::byte>(value));
 	}
 	// A fresh direction does not inherit the input handle's completion mode.
 	require(writer.classify(1u) == native::nt_open_mode::synchronous);
@@ -285,9 +299,11 @@ void check_raw_transmit(unsigned id) FAST_IO_TEST_THROWS
 	// Exceed one transfer buffer so each coroutine submits more than one native request.
 	::std::array<char, 393217u> source, sink{};
 	for (::std::size_t i{}; i != source.size(); ++i)
+	{
 		source[i] = static_cast<char>((i * 73u + (i >> 9u)) & 127u);
+	}
 	::fast_io::obuffer_view destination{sink.data(), sink.data() + sink.size()};
-	auto copy{::fast_io::io::transmit(::fast_io::async::async(input), destination)};
+	auto copy{::fast_io::io::transmit(::fast_io::mnp::async(input), destination)};
 	auto producer{emit_record<write_operation::transmit>(pipe, output, {source.data(), source.size()})};
 	native::run(copy, producer);
 	producer.get();
@@ -322,7 +338,7 @@ int main()
 		check_end_to_end();
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error error)
+	catch throws(::std::error error)
 	{
 		::std::fprintf(stderr, "Windows async HC error 0x%zx\n", error.code());
 		return 1;

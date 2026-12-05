@@ -22,7 +22,7 @@ concept markable = ::fast_io::async::io_device<T>;
 
 /** @brief Tests rejection of a stream used in an unsupported direction. */
 template <typename T>
-concept printable_endpoint = requires(T &&value) { ::fast_io::io::print(::fast_io::async::async(static_cast<T &&>(value)), 1); };
+concept printable_endpoint = requires(T &&value) { ::fast_io::io::print(::fast_io::mnp::async(static_cast<T &&>(value)), 1); };
 
 static_assert(!markable<int> && !markable<char const (&)[4]> && !markable<::std::string &>);
 static_assert(markable<::fast_io::u8obuf_file> && markable<::fast_io::native_file &>);
@@ -66,15 +66,15 @@ void decorated_pair()
 	::fast_io::transmit_result count;
 	if constexpr (MarkInput && MarkOutput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(::std::move(output))).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(::std::move(output))).get();
 	}
 	else if constexpr (MarkInput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(input), ::std::move(output)).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(input), ::std::move(output)).get();
 	}
 	else if constexpr (MarkOutput)
 	{
-		count = ::fast_io::io::transmit(input, ::fast_io::async::async(::std::move(output))).get();
+		count = ::fast_io::io::transmit(input, ::fast_io::mnp::async(::std::move(output))).get();
 	}
 	else
 	{
@@ -91,12 +91,12 @@ void temporary_print()
 {
 	::std::u8string text;
 	::fast_io::u8ostring_ref_std sink{&text};
-	auto job{::fast_io::io::println(::fast_io::async::async(::fast_io::make_otranscoder(sink, ::fast_io::transcoders::u8lf_to_crlf{})),
+	auto job{::fast_io::io::println(::fast_io::mnp::async(::fast_io::make_otranscoder(sink, ::fast_io::transcoders::u8lf_to_crlf{})),
 									"x=", 123, ::std::u8string(u8"Ω"))};
 	job.get();
 	check(text == u8"x=123Ω\r\n");
 	// A discarded public result is the completion boundary for an ordinary I/O statement.
-	::fast_io::io::print(::fast_io::async::async(sink), "y=", 456);
+	::fast_io::io::print(::fast_io::mnp::async(sink), "y=", 456);
 	check(text == u8"x=123Ω\r\ny=456");
 }
 
@@ -113,8 +113,8 @@ void buffered_byte_transcode()
 
 	// The first LF belongs to the already buffered CR. The temporary string ends
 	// its caller-side lifetime before either root runs.
-	auto write{::fast_io::io::print(::fast_io::async::async(encoder),
-		::std::string("\n0123456789abcdef\r"))};
+	auto write{::fast_io::io::print(::fast_io::mnp::async(encoder),
+									::std::string("\n0123456789abcdef\r"))};
 	bool ran{};
 	auto companion = [&]() -> ::fast_io::async::task<void> {
 		ran = true;
@@ -160,7 +160,7 @@ void transmit_batched_input(unsigned blocks, bool consume_prefix)
 		check(::fast_io::operations::read_some(input, &first, &first + 1) == &first + 1 && first == 'A');
 		expected.erase(0, 1);
 	}
-	auto const count{::fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(output)).get()};
+	auto const count{::fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(output)).get()};
 	output.finish();
 	check(count.transmitted == blocks * 10u + 2u - static_cast<unsigned>(consume_prefix));
 	check(result == expected);
@@ -177,20 +177,26 @@ void transmit_batched_input(unsigned blocks, bool consume_prefix)
 	duplex stream{{input, input + 2}, {&text}};
 
 	int value{};
-	co_await ::fast_io::io::scan(::fast_io::async::async(stream), value);
+	co_await ::fast_io::io::scan(::fast_io::mnp::async(stream), value);
 	check(value == 42);
-	co_await ::fast_io::io::print(::fast_io::async::async(stream), U"x=", value);
+	co_await ::fast_io::io::print(::fast_io::mnp::async(stream), U"x=", value);
 	check(text == U"x=42");
-	#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	try
 	{
-		co_await ::fast_io::io::scan(::fast_io::async::async(stream), value);
+		co_await ::fast_io::io::scan(::fast_io::mnp::async(stream), value);
 		check(false);
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error error) { check(error == ::std::parse_errc::end_of_file); }
+	catch throws(::std::error error)
+	{
+		check(error == ::std::parse_errc::end_of_file);
+	}
 #else
-	catch (::fast_io::error error) { check(error == ::fast_io::parse_code::end_of_file); }
+	catch (::fast_io::error error)
+	{
+		check(error == ::fast_io::parse_code::end_of_file);
+	}
 #endif
 #endif
 }

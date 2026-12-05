@@ -1,0 +1,6 @@
+name = "fastio_proofs"
+version = "0.2.0"
+defaultTargets = ["FastIo"]
+
+[[lean_lib]]
+name = "FastIo"

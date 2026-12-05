@@ -331,13 +331,13 @@ int test()
 #endif
 {
 	using encoder = fast_io::transcoders::utf_wire<char, char16_t,
-		fast_io::encoding_scheme::utf, fast_io::encoding_scheme::utf_le>;
+												   fast_io::encoding_scheme::utf, fast_io::encoding_scheme::utf_le>;
 	char data[32]{};
 	fast_io::obuffer_view physical{data, data + sizeof(data)};
 	unsigned called{};
 	auto stream{fast_io::make_otranscoder<char>(physical, encoder{})};
 	fast_io::io::print(stream, field<0>{'a', &called}, 1, field<1>{'b', &called},
-		fast_io::mnp::cond(false, field<2>{'x', &called}), field<2>{'c', &called});
+					   fast_io::mnp::cond(false, field<2>{'x', &called}), field<2>{'c', &called});
 	fast_io::io::println(stream, fast_io::mnp::cond(true, field<2>{'d', &called}));
 	stream.finish();
 	constexpr char expected[]{'a', 0, '1', 0, 'b', 0, 'c', 0, 'd', 0, '\n', 0};
@@ -345,14 +345,23 @@ int test()
 	char ordinary[4]{};
 	fast_io::obuffer_view plain{ordinary, ordinary + sizeof(ordinary)};
 	fast_io::io::print(plain, fast_io::mnp::cond(true, field<2>{'p', &called}),
-		fast_io::mnp::cond(false, field<2>{'x', &called}), field<1>{'q', &called});
-	if (ordinary[0] != 'p' || ordinary[1] != 'q' || plain.curr_ptr != ordinary + 2) return 4;
+					   fast_io::mnp::cond(false, field<2>{'x', &called}), field<1>{'q', &called});
+	if (ordinary[0] != 'p' || ordinary[1] != 'q' || plain.curr_ptr != ordinary + 2)
+	{
+		return 4;
+	}
 	char marked_bytes[2]{};
 	fast_io::obuffer_view marked{marked_bytes, marked_bytes + sizeof(marked_bytes)};
-	auto op{fast_io::io::print(fast_io::async::async(marked), field<2>{'p', &called}, field<1>{'q', &called})};
+	auto op{fast_io::io::print(fast_io::mnp::async(marked), field<2>{'p', &called}, field<1>{'q', &called})};
 	fast_io::async::details::run(op);
-	if (marked.curr_ptr != marked_bytes + 2 || marked_bytes[0] != 'p' || marked_bytes[1] != 'q') return 5;
-	if (called != 8 || obuffer_curr(view) != data + sizeof(expected)) return 1;
+	if (marked.curr_ptr != marked_bytes + 2 || marked_bytes[0] != 'p' || marked_bytes[1] != 'q')
+	{
+		return 5;
+	}
+	if (called != 8 || obuffer_curr(view) != data + sizeof(expected))
+	{
+		return 1;
+	}
 	for (unsigned i{}; i != sizeof(expected); ++i)
 	{
 		if (data[i] != expected[i])
@@ -385,13 +394,19 @@ int test()
 	}
 	return 0;
 }
-}
+} // namespace
 
 int main()
 {
 #if defined(__HERBCEPTIONS__)
-	try { return test(); }
-	catch throws (::std::error) { return 3; }
+	try
+	{
+		return test();
+	}
+	catch throws(::std::error)
+	{
+		return 3;
+	}
 #else
 	return test();
 #endif

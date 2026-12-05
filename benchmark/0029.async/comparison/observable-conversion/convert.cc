@@ -25,7 +25,7 @@ std::uint64_t batch(unsigned count, unsigned seed)
 #if !defined(FAST_IO_UPSTREAM_CONVERSION)
 		if constexpr (Async)
 		{
-			checksum += fast_io::to<unsigned>(ax::async(digit{a}), b).get();
+			checksum += fast_io::to<unsigned>(::fast_io::mnp::async(digit{a}), b).get();
 		}
 		else
 #endif

@@ -76,7 +76,7 @@ ax::task<ticks> batch(unsigned count)
 		}
 		else if constexpr (Mode == variant::standalone)
 		{
-			sum += fast_io::to<unsigned>(ax::async(digit{a}), b).get();
+			sum += fast_io::to<unsigned>(::fast_io::mnp::async(digit{a}), b).get();
 		}
 		else if constexpr (Mode == variant::yield)
 		{
@@ -85,7 +85,7 @@ ax::task<ticks> batch(unsigned count)
 		}
 		else
 		{
-			auto op{fast_io::to<unsigned>(ax::async(digit{a}), b)};
+			auto op{fast_io::to<unsigned>(::fast_io::mnp::async(digit{a}), b)};
 			if constexpr (Mode == variant::started)
 			{
 				constexpr auto point{ax::argument_subpoint<0, 0>};

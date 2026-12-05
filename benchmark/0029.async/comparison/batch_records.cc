@@ -33,7 +33,7 @@ fast_io::async::task<void> sequence(Stream stream, lane &item, unsigned count) F
 			auto *v{item.numbers.data() + 3ull * i};
 			if constexpr (Mark)
 			{
-				co_await fast_io::io::scan(::fast_io::async::async(stream), v[0], v[1], v[2]);
+				co_await fast_io::io::scan(::fast_io::mnp::async(stream), v[0], v[1], v[2]);
 			}
 			else
 			{
@@ -42,7 +42,7 @@ fast_io::async::task<void> sequence(Stream stream, lane &item, unsigned count) F
 		}
 		else if constexpr (Grammar && Mark)
 		{
-			co_await fast_io::fmt::print<"123 {} 456\n">(::fast_io::async::async(stream), value(i));
+			co_await fast_io::fmt::print<"123 {} 456\n">(::fast_io::mnp::async(stream), value(i));
 		}
 		else if constexpr (Grammar)
 		{
@@ -50,7 +50,7 @@ fast_io::async::task<void> sequence(Stream stream, lane &item, unsigned count) F
 		}
 		else if constexpr (Mark)
 		{
-			co_await fast_io::io::print(::fast_io::async::async(stream), 123, " ", value(i), " 456\n");
+			co_await fast_io::io::print(::fast_io::mnp::async(stream), 123, " ", value(i), " 456\n");
 		}
 		else
 		{

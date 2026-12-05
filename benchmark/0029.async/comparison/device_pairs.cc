@@ -100,11 +100,11 @@ auto transmit(int mark, I &in, O &out) FAST_IO_BENCH_THROWS
 	case 0:
 		return fast_io::io::transmit(in, out).transmitted;
 	case 1:
-		return fast_io::io::transmit(::fast_io::async::async(in), out).get().transmitted;
+		return fast_io::io::transmit(::fast_io::mnp::async(in), out).get().transmitted;
 	case 2:
-		return fast_io::io::transmit(in, ::fast_io::async::async(out)).get().transmitted;
+		return fast_io::io::transmit(in, ::fast_io::mnp::async(out)).get().transmitted;
 	default:
-		return fast_io::io::transmit(::fast_io::async::async(in), ::fast_io::async::async(out)).get().transmitted;
+		return fast_io::io::transmit(::fast_io::mnp::async(in), ::fast_io::mnp::async(out)).get().transmitted;
 	}
 }
 

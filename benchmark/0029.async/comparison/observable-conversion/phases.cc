@@ -24,7 +24,7 @@ void phases(unsigned count)
 	throws
 #endif
 {
-	using job_type = decltype(fast_io::to<unsigned>(ax::async(digit{}), 0u));
+	using job_type = decltype(fast_io::to<unsigned>(::fast_io::mnp::async(digit{}), 0u));
 	constexpr unsigned width{128u};
 	alignas(job_type) std::byte slots[width][sizeof(job_type)];
 	unsigned lead[width], suffix[width], seed{31337};
@@ -41,7 +41,7 @@ void phases(unsigned count)
 		auto w0{now(CLOCK_MONOTONIC_RAW)}, c0{now(CLOCK_THREAD_CPUTIME_ID)};
 		for (unsigned i{}; i < n; ++i)
 		{
-			::new (static_cast<void *>(slots[i])) job_type(fast_io::to<unsigned>(ax::async(digit{lead[i]}), suffix[i]));
+			::new (static_cast<void *>(slots[i])) job_type(fast_io::to<unsigned>(::fast_io::mnp::async(digit{lead[i]}), suffix[i]));
 		}
 		auto c1{now(CLOCK_THREAD_CPUTIME_ID)}, w1{now(CLOCK_MONOTONIC_RAW)};
 		for (unsigned i{}; i < n; ++i)

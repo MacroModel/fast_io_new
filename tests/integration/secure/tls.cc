@@ -121,7 +121,7 @@ void nested(sec::tls_server_context const &server_ctx, sec::tls_client_context c
 	auto tls = sec::make_tls_client(pair.take(0), client_ctx, "localhost");
 	auto output = sec::make_aead_output(tls, key, 89);
 	namespace ax = fast_io::async;
-	auto prefix = fast_io::io::print(::fast_io::async::async(output), "prefix");
+	auto prefix = fast_io::io::print(::fast_io::mnp::async(output), "prefix");
 	using graph = decltype(prefix)::observable_points;
 	static_assert(graph::kind(ax::output_point<0>) == ax::point_kind::decorator &&
 				  graph::kind(ax::output_point<1>) == ax::point_kind::decorator &&
@@ -133,7 +133,7 @@ void nested(sec::tls_server_context const &server_ctx, sec::tls_client_context c
 		  prefix.state(ax::output_point<2>) == ax::point_state::unavailable &&
 		  prefix.state(ax::output_point<3>) == ax::point_state::unused);
 	fast_io::ibuffer_view source{text.data(), text.data() + text.size()};
-	auto transfer = fast_io::io::transmit(source, ::fast_io::async::async(std::move(output)));
+	auto transfer = fast_io::io::transmit(source, ::fast_io::mnp::async(std::move(output)));
 	check(transfer.get().transmitted == text.size());
 	tls.close_write();
 	tls.close_write();
@@ -230,11 +230,17 @@ void value_layers(sec::tls_server_context const &server_ctx, sec::tls_client_con
 			using ref = decltype(input_stream_ref_define(dec));
 			fast_io::basic_ibuf<ref> input{input_stream_ref_define(dec)};
 			std::string result{"pending"};
-			auto scan = fast_io::io::scan(ax::async(input), ax::async(line_field{&result}));
+			auto scan = fast_io::io::scan(::fast_io::mnp::async(input), ::fast_io::mnp::async(line_field{&result}));
 			check(result == "pending");
 #if defined(__HERBCEPTIONS__)
-			try { scan.get(); }
-			catch throws(std::error) { check(false); }
+			try
+			{
+				scan.get();
+			}
+			catch throws(std::error)
+			{
+				check(false);
+			}
 #else
 			scan.get();
 #endif
@@ -246,7 +252,7 @@ void value_layers(sec::tls_server_context const &server_ctx, sec::tls_client_con
 		auto tls = sec::make_tls_client(pair.take(0), client_ctx, "localhost");
 		auto enc = sec::make_aead_output(tls, key, 256);
 		digits_field field{digits};
-		auto print = fast_io::io::print(::fast_io::async::async(enc), "{\"a\":", ax::async(field), "}\n");
+		auto print = fast_io::io::print(::fast_io::mnp::async(enc), "{\"a\":", ::fast_io::mnp::async(field), "}\n");
 		field.digits = "changed";
 		print.get();
 		auto lower = long_record ? ax::point_state::complete : ax::point_state::unused;
@@ -527,8 +533,8 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 {
 	endpoints pair;
 	// Both peers share this issuer. Wire waits must let the opposite peer process its next TLS flight.
-	auto client = sec::tls_client(fast_io::async::async(pair.take(0)), client_ctx, "localhost");
-	auto server = sec::tls_server(fast_io::async::async(pair.take(1)), server_ctx);
+	auto client = sec::tls_client(fast_io::mnp::async(pair.take(0)), client_ctx, "localhost");
+	auto server = sec::tls_server(fast_io::mnp::async(pair.take(1)), server_ctx);
 	using ref = decltype(io_stream_ref_define(client));
 	static_assert(fast_io::async::awaitable_input<ref> && fast_io::async::awaitable_output<ref>);
 	static_assert(!fast_io::async::kernel_byte_output<ref>);
@@ -540,7 +546,7 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 		payload[i] = static_cast<char>(i);
 	}
 	auto send = [&]() FAST_IO_TEST_THROWS -> fast_io::async::task<void> {
-		auto print = fast_io::io::print(::fast_io::async::async(client), "job ", 1234, "\n");
+		auto print = fast_io::io::print(::fast_io::mnp::async(client), "job ", 1234, "\n");
 		namespace ax = fast_io::async;
 		static_assert(decltype(print)::observable_points::count == levels::count);
 		check(print.state(ax::output_point<0>) == ax::point_state::pending);
@@ -552,7 +558,7 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 		co_await print;
 		check(print.state(ax::output_point<1>) == ax::point_state::started && print.state(ax::output_point<2>) == ax::point_state::complete);
 		fast_io::ibuffer_view source{payload.data(), payload.data() + payload.size()};
-		auto body = fast_io::io::transmit(source, ax::async<fast_io::protocol_stage::application_data>(client));
+		auto body = fast_io::io::transmit(source, ::fast_io::mnp::async<fast_io::protocol_stage::application_data>(client));
 		auto sent = co_await body;
 		check(sent.transmitted == payload.size() && body.state(ax::output_point<0>) == ax::point_state::unavailable &&
 			  body.state(ax::output_point<1>) == ax::point_state::started);
@@ -562,11 +568,11 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 	auto receive = [&]() FAST_IO_TEST_THROWS -> fast_io::async::task<void> {
 		std::string result(payload.size() + 100, '?');
 		fast_io::obuffer_view out{result.data(), result.data() + result.size()};
-		auto got = co_await fast_io::io::transmit(::fast_io::async::async(server), out);
+		auto got = co_await fast_io::io::transmit(::fast_io::mnp::async(server), out);
 		result.resize(out.size());
 		check(got.transmitted == result.size() && result == "job 1234\n" + payload);
 		// OpenSSL already observed close_notify. A second drain performs no wire I/O.
-		auto eof = fast_io::io::transmit(::fast_io::async::async(server), out);
+		auto eof = fast_io::io::transmit(::fast_io::mnp::async(server), out);
 		check((co_await eof).transmitted == 0);
 		namespace ax = fast_io::async;
 		check(eof.state(ax::input_point<0>) == ax::point_state::unused &&
@@ -599,7 +605,7 @@ void stacked_transcoders(sec::tls_server_context const &server_ctx, sec::tls_cli
 	auto tls = sec::make_tls_client(pair.take(0), client_ctx, "localhost");
 	auto inner = fast_io::make_otranscoder(tls, fast_io::transcoders::lf_to_crlf{});
 	auto output = fast_io::make_otranscoder(inner, fast_io::transcoders::lf_to_crlf{});
-	using points = typename decltype(fast_io::io::print(::fast_io::async::async(output), expected))::observable_points;
+	using points = typename decltype(fast_io::io::print(::fast_io::mnp::async(output), expected))::observable_points;
 	static_assert(points::count == 5);
 	static_assert(points::kind(ax::output_point<0>) == ax::point_kind::decorator &&
 				  points::kind(ax::output_point<1>) == ax::point_kind::decorator &&
@@ -611,7 +617,7 @@ void stacked_transcoders(sec::tls_server_context const &server_ctx, sec::tls_cli
 		if constexpr (Async)
 		{
 			co_await ax::handshake(tls);
-			auto job = fast_io::io::print(::fast_io::async::async(output), expected);
+			auto job = fast_io::io::print(::fast_io::mnp::async(output), expected);
 			co_await job;
 			for (std::size_t depth{}; depth != points::count; ++depth)
 			{
@@ -715,8 +721,14 @@ int exercise(int argc, char **argv) FAST_IO_TEST_THROWS
 int main(int argc, char **argv)
 {
 #if defined(__HERBCEPTIONS__)
-	try { return exercise(argc, argv); }
-	catch throws(std::error) { return 1; }
+	try
+	{
+		return exercise(argc, argv);
+	}
+	catch throws(std::error)
+	{
+		return 1;
+	}
 #else
 	return exercise(argc, argv);
 #endif

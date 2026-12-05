@@ -51,15 +51,15 @@ void decimal_scan()
 	check(::lseek(f.fd, 0, SEEK_SET) == 0);
 	fast_io::ibuf_file in{::dup(f.fd)};
 	int a{}, b{};
-	fast_io::io::scan(::fast_io::async::async(in), a, b).get();
+	fast_io::io::scan(::fast_io::mnp::async(in), a, b).get();
 	check(a == -42 && b == 456);
 	auto ref{fast_io::operations::input_stream_ref(in)};
 	auto before{ibuffer_curr(ref)};
 	check(input_stream_scan_ready_define(ref, fast_io::io_type<int>, fast_io::io_type<int>));
 	check(ibuffer_curr(ref) == before);
-	fast_io::io::scan(::fast_io::async::async(in), a, b).get();
+	fast_io::io::scan(::fast_io::mnp::async(in), a, b).get();
 	check(a == 123 && b == 789);
-	check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { fast_io::io::scan(::fast_io::async::async(in), a).get(); }));
+	check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { fast_io::io::scan(::fast_io::mnp::async(in), a).get(); }));
 }
 
 /** @brief Produces a pipe record only after the transfer with an unmarked blocking source has started. */
@@ -69,7 +69,7 @@ fast_io::async::task<void> feed(fast_io::posix_file &out)
 #endif
 {
 	co_await fast_io::async::details::yield();
-	co_await fast_io::io::print(::fast_io::async::async(out), "data");
+	co_await fast_io::io::print(::fast_io::mnp::async(out), "data");
 	out.close();
 }
 
@@ -82,7 +82,7 @@ void mixed_pipe()
 
 	fast_io::posix_pipe pipe;
 	fast_io::native_file sink{fast_io::io_temp};
-	auto receive{fast_io::io::transmit(pipe.in(), ::fast_io::async::async(sink))};
+	auto receive{fast_io::io::transmit(pipe.in(), ::fast_io::mnp::async(sink))};
 	auto send{feed(pipe.out())};
 	fast_io::async::details::run(receive, send);
 	check(receive.get().transmitted == 4);
@@ -111,7 +111,7 @@ void positional_and_pair()
 	// Start at the populated suffix so a sparse-file regression never copies four GiB.
 	check(::lseek(fd, position, SEEK_SET) == position);
 	fast_io::native_file out{fast_io::io_temp};
-	auto result{fast_io::io::transmit(::fast_io::async::async(file), out).get()};
+	auto result{fast_io::io::transmit(::fast_io::mnp::async(file), out).get()};
 	check(result.transmitted == 3 && ::pread(out.fd, output, 3, 0) == 3);
 	check(__builtin_memcmp(input, output, 3) == 0);
 }
@@ -124,7 +124,10 @@ int main()
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)
 #if !defined(__HERBCEPTIONS__) && !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
 	// EOF is fatal in this ABI. Only the child consumes the missing field.
-	if (!::fast_io_test::terminated_as_configured(::fast_io_test::child_status(decimal_scan))) return 1;
+	if (!::fast_io_test::terminated_as_configured(::fast_io_test::child_status(decimal_scan)))
+	{
+		return 1;
+	}
 #endif
 #if defined(__HERBCEPTIONS__)
 	try

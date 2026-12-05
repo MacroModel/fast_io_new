@@ -51,7 +51,7 @@ double emit(Output &out, unsigned count, unsigned number) FAST_IO_BENCH_THROWS
 		auto print = [&](auto last) FAST_IO_BENCH_THROWS {
 			if constexpr (Mark)
 			{
-				fast_io::io::print(::fast_io::async::async(out), a, b, last).get();
+				fast_io::io::print(::fast_io::mnp::async(out), a, b, last).get();
 			}
 			else
 			{

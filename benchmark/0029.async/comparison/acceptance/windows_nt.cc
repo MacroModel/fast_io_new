@@ -35,7 +35,7 @@ void check(bool result)
 void check_io_ring()
 {
 	// Use a writable, generously sized native capability buffer without interpreting private fields.
-	alignas(void *) ::std::uint_least32_t capabilities[16]{};
+	alignas(void *)::std::uint_least32_t capabilities[16]{};
 	auto query{nt::NtQueryIoRingCapabilities(sizeof(capabilities), capabilities)};
 	::std::printf("generation=%u query=%08lx native_version=%lu\n",
 				  static_cast<unsigned>(nt::native_async_generation()),
@@ -54,20 +54,20 @@ void check_copy(char const *directory, unsigned value)
 	::std::string target{::std::string(directory) + "/nt-target"};
 	{
 		::fast_io::nt_file file(::fast_io::mnp::os_c_str(source.c_str()), open_mode::out);
-		::fast_io::io::println(::fast_io::async::async(file), value).get();
+		::fast_io::io::println(::fast_io::mnp::async(file), value).get();
 		file.close();
 	}
 	{
 		::fast_io::nt_file in(::fast_io::mnp::os_c_str(source.c_str()), open_mode::in);
 		::fast_io::nt_file out(::fast_io::mnp::os_c_str(target.c_str()), open_mode::out);
-		check(::fast_io::io::transmit(::fast_io::async::async(in), ::fast_io::async::async(out)).get().transmitted != 0);
+		check(::fast_io::io::transmit(::fast_io::mnp::async(in), ::fast_io::mnp::async(out)).get().transmitted != 0);
 	}
 	{
 		::fast_io::ibuf_file in(::fast_io::mnp::os_c_str(target.c_str()), open_mode::in);
 		unsigned result{};
-		::fast_io::io::scan(::fast_io::async::async(in), result).get();
+		::fast_io::io::scan(::fast_io::mnp::async(in), result).get();
 		check(value == result);
-		check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(::fast_io::async::async(in), result).get(); }));
+		check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(::fast_io::mnp::async(in), result).get(); }));
 	}
 	::std::remove(source.c_str());
 	::std::remove(target.c_str());

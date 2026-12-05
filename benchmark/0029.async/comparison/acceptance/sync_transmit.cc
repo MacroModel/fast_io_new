@@ -113,22 +113,22 @@ std::size_t copy_file(char const *source, char const *sink, unsigned mode, char 
 	if (has_data && (mode & 1u))
 	{
 		char first{};
-	#if defined(FAST_IO_ACCEPTANCE_UPSTREAM)
+#if defined(FAST_IO_ACCEPTANCE_UPSTREAM)
 		if (fast_io::operations::read_some(input, &first, 1u) != 1u || first != expected_first)
-	#else
+#else
 		if (fast_io::operations::read_some(input, &first, &first + 1) != &first + 1 || first != expected_first)
-	#endif
+#endif
 		{
 			std::abort();
 		}
 	}
 	if (mode & 2u)
 	{
-	#if defined(FAST_IO_ACCEPTANCE_UPSTREAM)
+#if defined(FAST_IO_ACCEPTANCE_UPSTREAM)
 		fast_io::operations::write_all(output, marker, sizeof(marker));
-	#else
+#else
 		fast_io::operations::write_all(output, marker, marker + sizeof(marker));
-	#endif
+#endif
 	}
 #if defined(FAST_IO_ACCEPTANCE_UPSTREAM)
 	std::size_t total{};
@@ -138,11 +138,11 @@ std::size_t copy_file(char const *source, char const *sink, unsigned mode, char 
 	}
 	return total;
 #elif FAST_IO_ACCEPTANCE_ASYNC_MARKS == 1
-	return static_cast<std::size_t>(fast_io::io::transmit(::fast_io::async::async(input), output).get().transmitted);
+	return static_cast<std::size_t>(fast_io::io::transmit(::fast_io::mnp::async(input), output).get().transmitted);
 #elif FAST_IO_ACCEPTANCE_ASYNC_MARKS == 2
-	return static_cast<std::size_t>(fast_io::io::transmit(input, ::fast_io::async::async(output)).get().transmitted);
+	return static_cast<std::size_t>(fast_io::io::transmit(input, ::fast_io::mnp::async(output)).get().transmitted);
 #elif FAST_IO_ACCEPTANCE_ASYNC_MARKS == 3
-	return static_cast<std::size_t>(fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(output)).get().transmitted);
+	return static_cast<std::size_t>(fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(output)).get().transmitted);
 #else
 	if (mode & 8u)
 	{
@@ -158,9 +158,9 @@ constexpr auto pair_entries(std::index_sequence<Index...>)
 {
 	using function = std::size_t (*)(char const *, char const *, unsigned, char, bool);
 	return std::array<function, sizeof...(Index)>{copy_file<std::tuple_element_t<Index / kinds, files>,
-		std::tuple_element_t<Index % kinds, files>>...};
+															std::tuple_element_t<Index % kinds, files>>...};
 }
-}
+} // namespace
 
 /** @brief Times complete opens, transfer and closes, then checks the results outside that interval. */
 int main(int argc, char **argv)
@@ -209,16 +209,16 @@ int main(int argc, char **argv)
 			!check_file(sink.c_str(), text.data() + (n - expected), expected, prefixes, actual))
 		{
 			std::fprintf(stderr, "%s to %s mode=%u case=%zu bytes=%zu copied=%zu expected=%zu\n",
-				names[pair / kinds], names[pair % kinds], current, trial, static_cast<std::size_t>(n),
-				copied, static_cast<std::size_t>(expected));
+						 names[pair / kinds], names[pair % kinds], current, trial, static_cast<std::size_t>(n),
+						 copied, static_cast<std::size_t>(expected));
 			return 1;
 		}
 		bytes += copied;
 		++trial;
 	} while (trial < minimum || clock_type::now() < deadline);
 	std::printf("%s,%s,%zu,%u,%zu,%zu,%lld,%.3f\n", names[pair / kinds], names[pair % kinds],
-		static_cast<std::size_t>(n), mode, trial, bytes, static_cast<long long>(elapsed.count()),
-		std::chrono::duration<double>(clock_type::now() - started).count());
+				static_cast<std::size_t>(n), mode, trial, bytes, static_cast<long long>(elapsed.count()),
+				std::chrono::duration<double>(clock_type::now() - started).count());
 	std::remove(source.c_str());
 	std::remove(sink.c_str());
 }

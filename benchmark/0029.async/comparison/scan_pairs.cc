@@ -12,7 +12,7 @@ constexpr auto async_input_levels_define(fast_io::io_type_t<bounded_refill_sourc
 {
 	return fast_io::async::file_points<fast_io::async::point_kind::opaque>{};
 }
-}
+} // namespace scan_concept_harness
 
 namespace
 {
@@ -61,7 +61,7 @@ void sample(std::string_view device, bool mark, unsigned count, char const *dire
 		{
 			for (auto &v : fields)
 			{
-				fast_io::io::scan(::fast_io::async::async(in), v.left, v.right).get();
+				fast_io::io::scan(::fast_io::mnp::async(in), v.left, v.right).get();
 			}
 		}
 		else

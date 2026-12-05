@@ -81,15 +81,15 @@ auto issue(unsigned &out, unsigned a, unsigned b)
 {
 	if constexpr (Source && Target)
 	{
-		return fast_io::inplace_to(ax::async(destination{&out}), ax::async(digit{a}), b);
+		return fast_io::inplace_to(::fast_io::mnp::async(destination{&out}), ::fast_io::mnp::async(digit{a}), b);
 	}
 	else if constexpr (Source)
 	{
-		return fast_io::inplace_to(out, ax::async(digit{a}), b);
+		return fast_io::inplace_to(out, ::fast_io::mnp::async(digit{a}), b);
 	}
 	else
 	{
-		return fast_io::inplace_to(ax::async(destination{&out}), a, b);
+		return fast_io::inplace_to(::fast_io::mnp::async(destination{&out}), a, b);
 	}
 }
 

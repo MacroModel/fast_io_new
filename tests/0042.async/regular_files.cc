@@ -135,7 +135,7 @@ constexpr char expected_byte(::std::size_t position) noexcept
 	{
 		check(::fcntl(output.fd, F_SETFL, O_NONBLOCK) == 0);
 	}
-	auto const result{co_await ::fast_io::io::transmit(::fast_io::async::async(input), output)};
+	auto const result{co_await ::fast_io::io::transmit(::fast_io::mnp::async(input), output)};
 	// The extending case tests the final existing byte and the resulting file size.
 	check(result.transmitted == 8u - read_position && ::lseek(output.fd, 0, SEEK_CUR) == 9);
 	char copy[17]{};
@@ -151,7 +151,7 @@ constexpr char expected_byte(::std::size_t position) noexcept
 
 /** @brief Checks native copying from a current offset, including optional cold-source readahead. */
 ::fast_io::async::task<void> positioned_copy(::std::size_t size, ::std::size_t start, bool append,
-										   [[maybe_unused]] bool cold = false)
+											 [[maybe_unused]] bool cold = false)
 #if defined(__HERBCEPTIONS__)
 	throws
 #endif
@@ -182,7 +182,7 @@ constexpr char expected_byte(::std::size_t position) noexcept
 		check(::fcntl(destination.fd, F_SETFL, O_APPEND) == 0);
 	}
 
-	auto transfer{::fast_io::io::transmit(::fast_io::async::async(source), ::fast_io::async::async(destination))};
+	auto transfer{::fast_io::io::transmit(::fast_io::mnp::async(source), ::fast_io::mnp::async(destination))};
 	auto const result{co_await transfer};
 	// The frame has been consumed. Its receipt must still distinguish the terminal points from absent ones.
 	namespace ax = ::fast_io::async;
@@ -220,17 +220,17 @@ void resident_records()
 		auto view{::fast_io::operations::output_stream_ref(out)};
 		auto *before{obuffer_curr(view)};
 		unsigned value{23};
-		auto job{::fast_io::io::print(::fast_io::async::async(out), value, " ")};
+		auto job{::fast_io::io::print(::fast_io::mnp::async(out), value, " ")};
 		check(obuffer_curr(view) == before);
 		value = 99;
 		auto moved{static_cast<decltype(job) &&>(job)};
 		moved.get();
 		check(obuffer_curr(view) - before == 3);
-		::fast_io::async::task<void> explicitly_typed{::fast_io::io::print(::fast_io::async::async(out), "45 ")};
+		::fast_io::async::task<void> explicitly_typed{::fast_io::io::print(::fast_io::mnp::async(out), "45 ")};
 		explicitly_typed.get();
 		auto separate{temporary()};
-		auto named{::fast_io::io::print(::fast_io::async::async(out), "67 ")};
-		auto peer{::fast_io::io::print(::fast_io::async::async(separate), "independent")};
+		auto named{::fast_io::io::print(::fast_io::mnp::async(out), "67 ")};
+		auto peer{::fast_io::io::print(::fast_io::mnp::async(separate), "independent")};
 		::fast_io::async::details::run(peer, named);
 		peer.get();
 		named.get();
@@ -242,15 +242,15 @@ void resident_records()
 	check(head == 1);
 	auto view{::fast_io::operations::input_stream_ref(in)};
 	auto *before{ibuffer_curr(view)};
-	auto job{::fast_io::io::scan(::fast_io::async::async(in), same, same)};
+	auto job{::fast_io::io::scan(::fast_io::mnp::async(in), same, same)};
 	check(ibuffer_curr(view) == before && same == 99);
 	job.get();
 	check(same == 45);
-	auto named{::fast_io::io::scan(::fast_io::async::async(in), tail)};
+	auto named{::fast_io::io::scan(::fast_io::mnp::async(in), tail)};
 	::fast_io::async::details::run_with([]() noexcept {}, named);
 	named.get();
 	check(tail == 67);
-	check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(::fast_io::async::async(in), tail).get(); }));
+	check(!::fast_io_test::completed_before_eof([&]() FAST_IO_TEST_THROWS { ::fast_io::io::scan(::fast_io::mnp::async(in), tail).get(); }));
 }
 
 
@@ -264,7 +264,7 @@ void batch(::std::index_sequence<I...>)
 
 	::std::array<lane, sizeof...(I)> lanes;
 	(lanes[I].prepare(static_cast<unsigned>(I), I % 3u == 0), ...);
-	::std::array jobs{::fast_io::io::transmit(::fast_io::async::async(lanes[I].source), ::fast_io::async::async(lanes[I].destination))...};
+	::std::array jobs{::fast_io::io::transmit(::fast_io::mnp::async(lanes[I].source), ::fast_io::mnp::async(lanes[I].destination))...};
 	::fast_io::async::details::run(jobs[I]...);
 	(check(jobs[I].get().transmitted == 70), ...);
 	(lanes[I].verify(), ...);
@@ -272,7 +272,12 @@ void batch(::std::index_sequence<I...>)
 #if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__)
 #if defined(__cpp_exceptions) || defined(__HERBCEPTIONS__) || defined(_CPPUNWIND)
 /** @brief Selects the public operation whose output must survive a short regular-file write. */
-enum class limited_operation { file_transfer, memory_transfer, record_print };
+enum class limited_operation
+{
+	file_transfer,
+	memory_transfer,
+	record_print
+};
 
 /**
  * @brief Checks the exact accepted prefix for both transfer providers and staged record output.
@@ -323,16 +328,16 @@ void limited_destination(limited_operation operation)
 	{
 		if (operation == limited_operation::record_print)
 		{
-			::fast_io::io::print(::fast_io::async::async(output), ::fast_io::manipulators::strvw(payload)).get();
+			::fast_io::io::print(::fast_io::mnp::async(output), ::fast_io::manipulators::strvw(payload)).get();
 		}
 		else if (operation == limited_operation::memory_transfer)
 		{
 			::fast_io::ibuffer_view view{payload.data(), payload.data() + payload.size()};
-			::fast_io::io::transmit(::fast_io::async::async(view), ::fast_io::async::async(output)).get();
+			::fast_io::io::transmit(::fast_io::mnp::async(view), ::fast_io::mnp::async(output)).get();
 		}
 		else
 		{
-			::fast_io::io::transmit(::fast_io::async::async(input), ::fast_io::async::async(output)).get();
+			::fast_io::io::transmit(::fast_io::mnp::async(input), ::fast_io::mnp::async(output)).get();
 		}
 	}
 #if defined(__HERBCEPTIONS__)
@@ -370,7 +375,7 @@ void limited_destination(limited_operation operation)
 #endif
 {
 
-	auto result{co_await ::fast_io::io::transmit(::fast_io::async::async(files.source), ::fast_io::async::async(files.destination))};
+	auto result{co_await ::fast_io::io::transmit(::fast_io::mnp::async(files.source), ::fast_io::mnp::async(files.destination))};
 	check(result.transmitted == sizeof(files.bytes) - 1);
 	co_await ::fast_io::async::details::invoke_blocking([&] {
 		cpu_set_t current{};
@@ -444,8 +449,14 @@ static void randomized_receipts(unsigned cases, unsigned seed)
 			auto snapshot{job.status()};
 			::fast_io::transmit_result result{};
 #if defined(__HERBCEPTIONS__)
-			try { result = job.get(); }
-			catch throws(::std::error) { ::fast_io::fast_terminate(); }
+			try
+			{
+				result = job.get();
+			}
+			catch throws(::std::error)
+			{
+				::fast_io::fast_terminate();
+			}
 #else
 			result = job.get();
 #endif
@@ -455,14 +466,20 @@ static void randomized_receipts(unsigned cases, unsigned seed)
 			for (::std::size_t p{}; p != graph::count; ++p)
 				check(moved.state(graph::point(p)) == snapshot.state(graph::point(p)));
 			check(::pread(destination.fd, received.data(), payload.size() - start, offset) ==
-				static_cast<::ssize_t>(payload.size() - start));
+				  static_cast<::ssize_t>(payload.size() - start));
 			check(__builtin_memcmp(received.data(), payload.data() + start, payload.size() - start) == 0);
 		};
 		switch ((seed >> 24) % 3u)
 		{
-		case 0: verify(::fast_io::io::transmit(::fast_io::async::async(source), destination)); break;
-		case 1: verify(::fast_io::io::transmit(source, ::fast_io::async::async(destination))); break;
-		default: verify(::fast_io::io::transmit(::fast_io::async::async(source), ::fast_io::async::async(destination))); break;
+		case 0:
+			verify(::fast_io::io::transmit(::fast_io::mnp::async(source), destination));
+			break;
+		case 1:
+			verify(::fast_io::io::transmit(source, ::fast_io::mnp::async(destination)));
+			break;
+		default:
+			verify(::fast_io::io::transmit(::fast_io::mnp::async(source), ::fast_io::mnp::async(destination)));
+			break;
 		}
 	}
 }
@@ -475,15 +492,18 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 	if (argc == 3)
 	{
 		randomized_receipts(static_cast<unsigned>(::std::strtoul(argv[1], nullptr, 10)),
-			static_cast<unsigned>(::std::strtoul(argv[2], nullptr, 10)));
+							static_cast<unsigned>(::std::strtoul(argv[2], nullptr, 10)));
 		return 0;
 	}
 #if !defined(__HERBCEPTIONS__) && !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
 	// EOF is fatal in this ABI. Only the child consumes the missing field.
-	if (!::fast_io_test::terminated_as_configured(::fast_io_test::child_status(resident_records))) return 1;
+	if (!::fast_io_test::terminated_as_configured(::fast_io_test::child_status(resident_records)))
+	{
+		return 1;
+	}
 #endif
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__)
-// A newly created pool inherits the test mask when the first worker starts.
+	// A newly created pool inherits the test mask when the first worker starts.
 	verify_worker_affinity();
 #if defined(__cpp_exceptions) || defined(__HERBCEPTIONS__) || defined(_CPPUNWIND)
 	limited_destination(limited_operation::file_transfer);
@@ -515,7 +535,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv)
 	second.get();
 #if defined(__FreeBSD__) || defined(__APPLE__)
 	auto short_source{overwrite_existing(false)}, longer_source{overwrite_existing(true)},
-		 nonblocking{overwrite_existing(true, true)};
+		nonblocking{overwrite_existing(true, true)};
 	::fast_io::async::details::run(short_source, longer_source, nonblocking);
 	short_source.get();
 	longer_source.get();

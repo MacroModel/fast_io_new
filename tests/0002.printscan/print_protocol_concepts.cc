@@ -336,7 +336,7 @@ print_alias_define(::fast_io::io_alias_t, borrowed_text_source &source) noexcept
 /** @brief Tests admission at the public device boundary for the exact caller category. */
 template <typename T>
 concept can_mark_device = requires(T &&value) {
-	::fast_io::async::async(::std::forward<T>(value));
+	::fast_io::mnp::async(::std::forward<T>(value));
 };
 
 static_assert(::fast_io::reserve_printable<char, text_token>);

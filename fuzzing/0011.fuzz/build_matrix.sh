@@ -3,9 +3,10 @@
 # ASan+UBSan+libFuzzer. clang17/18 are excluded (incompatible with this
 # system's GCC-16 libstdc++). 16-way parallel.
 set -u
-SRC=$(cd "$(dirname "$0")/.." && pwd)
+FUZZ_DIR=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$FUZZ_DIR/../.." && pwd)
 INC=$SRC/include
-ROOT=$SRC/.tmp/fuzz
+ROOT=$SRC/.tmp/fuzzing_0011
 BUILD=$ROOT/build
 mkdir -p "$BUILD" "$ROOT/corpus" "$ROOT/issues" "$ROOT/fuzz_runs"
 
@@ -19,7 +20,7 @@ build_one() {
   local warnflag="-Wno-unused-result"
   if "$cc" -std=c++20 -O1 -g -fsanitize=address,undefined,fuzzer \
       -fno-sanitize-recover=all -fno-omit-frame-pointer $warnflag \
-      -I"$INC" "$SRC/fuzz/${f}.cc" -o "$out" 2> "$log"; then
+      -I"$INC" "$FUZZ_DIR/${f}.cc" -o "$out" 2> "$log"; then
     echo "OK   ${name}_${f}"
   else
     echo "FAIL ${name}_${f}  (see $log)"

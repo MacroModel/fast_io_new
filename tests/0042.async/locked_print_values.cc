@@ -256,15 +256,15 @@ template <::std::size_t Padding>
 
 template <typename Output, typename Direct>
 concept supports_print = requires(Output &&out, Direct &direct) {
-	fio::io::print(static_cast<Output &&>(out), direct, ax::async(field{'x'}));
+	fio::io::print(static_cast<Output &&>(out), direct, ::fast_io::mnp::async(field{'x'}));
 };
 
 template <typename Output, typename Direct>
 concept supports_format = requires(Output &&out, Direct &direct) {
-	fio::fmt::print<"{}{}">(static_cast<Output &&>(out), direct, ax::async(field{'x'}));
+	fio::fmt::print<"{}{}">(static_cast<Output &&>(out), direct, ::fast_io::mnp::async(field{'x'}));
 };
 
-using marked_output = decltype(ax::async(::std::declval<output &>()));
+using marked_output = decltype(::fast_io::mnp::async(::std::declval<output &>()));
 static_assert(fio::print_requires_exact_ref<char, sink_ref, direct_field<true>>);
 static_assert(!fio::print_requires_exact_ref<char, output_ref, direct_field<true>>);
 static_assert(supports_print<output &, direct_field<false>> && supports_print<marked_output, direct_field<false>>);
@@ -301,7 +301,7 @@ decltype(auto) endpoint(output &out) noexcept
 {
 	if constexpr (Marked)
 	{
-		return ax::async(out);
+		return ::fast_io::mnp::async(out);
 	}
 	else
 	{
@@ -314,11 +314,11 @@ auto print_record(output &out, char seed)
 {
 	if constexpr (Format)
 	{
-		return fio::fmt::print<"<{}:{}>">(endpoint<Marked>(out), "F", ax::async(field{seed}));
+		return fio::fmt::print<"<{}:{}>">(endpoint<Marked>(out), "F", ::fast_io::mnp::async(field{seed}));
 	}
 	else
 	{
-		return fio::io::print(endpoint<Marked>(out), "<I:", ax::async(field{seed}), ">");
+		return fio::io::print(endpoint<Marked>(out), "<I:", ::fast_io::mnp::async(field{seed}), ">");
 	}
 }
 
@@ -419,8 +419,8 @@ void check_empty() FAST_IO_TEST_THROWS
 {
 	output out;
 	out.handle.mutex = &out.mutex;
-	fio::io::print(endpoint<Marked>(out), ax::async(field{'x', 0})).get();
-	fio::fmt::print<"{}">(endpoint<Marked>(out), ax::async(field{'x', 0})).get();
+	fio::io::print(endpoint<Marked>(out), ::fast_io::mnp::async(field{'x', 0})).get();
+	fio::fmt::print<"{}">(endpoint<Marked>(out), ::fast_io::mnp::async(field{'x', 0})).get();
 	check_counts(out, 0);
 }
 

@@ -56,9 +56,9 @@ void nested(bool batch)
 		check(std::string_view{text.data(), text.size()} == "42:ok");
 	});
 	fast_io::native_file wire{sockets[0]};
-	auto inner{sec::tls_client(ax::async(wire), a)};
-	auto outer{sec::tls_client(ax::async(inner), b)};
-	auto job{fast_io::io::print(ax::async(outer), 42, ":ok")};
+	auto inner{sec::tls_client(::fast_io::mnp::async(wire), a)};
+	auto outer{sec::tls_client(::fast_io::mnp::async(inner), b)};
+	auto job{fast_io::io::print(::fast_io::mnp::async(outer), 42, ":ok")};
 	using graph = decltype(job)::observable_points;
 	static_assert(graph::count == 5 && ax::point_precedes<graph>(ax::output_point<0>, ax::output_point<1>) &&
 				  ax::point_precedes<graph>(ax::output_point<2>, ax::output_point<3>));

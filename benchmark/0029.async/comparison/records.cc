@@ -12,7 +12,7 @@ void emit(Out &out, unsigned count) FAST_IO_BENCH_THROWS
 	{
 		if constexpr (Grammar && Mark)
 		{
-			fast_io::fmt::print<"123 {} 456\n">(::fast_io::async::async(out), value(index)).get();
+			fast_io::fmt::print<"123 {} 456\n">(::fast_io::mnp::async(out), value(index)).get();
 		}
 		else if constexpr (Grammar)
 		{
@@ -20,7 +20,7 @@ void emit(Out &out, unsigned count) FAST_IO_BENCH_THROWS
 		}
 		else if constexpr (Mark)
 		{
-			fast_io::io::print(::fast_io::async::async(out), 123, " ", value(index), " 456\n").get();
+			fast_io::io::print(::fast_io::mnp::async(out), 123, " ", value(index), " 456\n").get();
 		}
 		else
 		{
@@ -37,7 +37,7 @@ void consume(In &in, std::vector<unsigned> &values) FAST_IO_BENCH_THROWS
 	{
 		if constexpr (Mark)
 		{
-			fast_io::io::scan(::fast_io::async::async(in), values[i], values[i + 1], values[i + 2]).get();
+			fast_io::io::scan(::fast_io::mnp::async(in), values[i], values[i + 1], values[i + 2]).get();
 		}
 		else
 		{

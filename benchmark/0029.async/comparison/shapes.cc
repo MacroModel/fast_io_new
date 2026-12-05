@@ -24,7 +24,7 @@ int sample(unsigned count, unsigned number) FAST_IO_BENCH_THROWS
 		auto emit = [&](auto &sink, auto value) FAST_IO_BENCH_THROWS {
 			if constexpr (Mark)
 			{
-				fast_io::io::print(::fast_io::async::async(sink), field<shape::static_exact>{0}, field<shape::dynamic_exact>{width},
+				fast_io::io::print(::fast_io::mnp::async(sink), field<shape::static_exact>{0}, field<shape::dynamic_exact>{width},
 								   separator{}, field<shape::static_max>{width}, field<shape::dynamic_max>{width}, value)
 					.get();
 			}

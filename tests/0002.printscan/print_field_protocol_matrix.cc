@@ -324,7 +324,7 @@ decltype(auto) maybe_async(T &&value)
 {
 	if constexpr (Mark)
 	{
-		return ax::async(::std::forward<T>(value));
+		return ::fast_io::mnp::async(::std::forward<T>(value));
 	}
 	else
 	{
@@ -337,7 +337,7 @@ auto mark_field(T value)
 {
 	if constexpr (ValueMarked && (T::kind == protocol::direct || T::kind == protocol::dynamic_exact))
 	{
-		return ax::async(::std::move(value));
+		return ::fast_io::mnp::async(::std::move(value));
 	}
 	else
 	{
@@ -536,8 +536,8 @@ void check_nested_marked_values(bool predicate) FAST_IO_TEST_THROWS
 	expected += utf16_fields[5];
 	expected += "\n\0"sv;
 	check_sink<true, true, route::both>(fields[1], expected, [&](auto &&out) FAST_IO_TEST_THROWS {
-		auto job{fio::io::println(ax::async(::std::move(out)), head, ax::async(field<protocol::direct>{&fields[1]}),
-								  tail, ax::async(field<protocol::dynamic_exact>{&fields[5]}))};
+		auto job{fio::io::println(::fast_io::mnp::async(::std::move(out)), head, ::fast_io::mnp::async(field<protocol::direct>{&fields[1]}),
+								  tail, ::fast_io::mnp::async(field<protocol::dynamic_exact>{&fields[5]}))};
 		join_marked_field<1>(job);
 		require(job.state(ax::output_point<1>) == ax::point_state::complete, "nested decorator child completed");
 	});

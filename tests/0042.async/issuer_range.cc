@@ -108,7 +108,7 @@ void run(int input, std::array<char, 16000> const &expected, bool batch)
 		std::abort();
 	}
 	fast_io::posix_io_observer in{input};
-	auto op{fast_io::io::transmit(fast_io::async::async(in), out)};
+	auto op{fast_io::io::transmit(fast_io::mnp::async(in), out)};
 	if constexpr (B != behavior::fail)
 	{
 		if (batch)

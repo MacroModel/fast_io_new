@@ -23,7 +23,7 @@ fast_io::async::task<void> lane(std::string path, unsigned count) FAST_IO_BENCH_
 		for (unsigned i{}; i != count; ++i)
 		{
 			unsigned a{}, b{}, c{};
-			co_await fast_io::io::scan(fast_io::async::async(in), a, b, c);
+			co_await fast_io::io::scan(fast_io::mnp::async(in), a, b, c);
 			if (a != 123 || b != 100000u + i % 900000u || c != 456)
 			{
 				std::abort();
@@ -32,18 +32,24 @@ fast_io::async::task<void> lane(std::string path, unsigned count) FAST_IO_BENCH_
 		unsigned extra{};
 		try
 		{
-			co_await fast_io::io::scan(fast_io::async::async(in), extra);
+			co_await fast_io::io::scan(fast_io::mnp::async(in), extra);
 			std::abort();
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws (std::error error)
+		catch throws(std::error error)
 		{
-			if (error != std::parse_errc::end_of_file) throw throws error;
+			if (error != std::parse_errc::end_of_file)
+			{
+				throw throws error;
+			}
 		}
 #else
 		catch (fast_io::error error)
 		{
-			if (error != fast_io::parse_code::end_of_file) throw;
+			if (error != fast_io::parse_code::end_of_file)
+			{
+				throw;
+			}
 		}
 #endif
 		in.close();
@@ -53,7 +59,7 @@ fast_io::async::task<void> lane(std::string path, unsigned count) FAST_IO_BENCH_
 		fast_io::obuf_file out{path};
 		for (unsigned i{}; i != count; ++i)
 		{
-			co_await fast_io::io::print(fast_io::async::async(out), 123, " ", 100000u + i % 900000u, " 456\n");
+			co_await fast_io::io::print(fast_io::mnp::async(out), 123, " ", 100000u + i % 900000u, " 456\n");
 		}
 		// Publish completion only after the final buffered write and descriptor close succeed.
 		out.close();
@@ -64,8 +70,11 @@ fast_io::async::task<void> lane(std::string path, unsigned count) FAST_IO_BENCH_
 static long long phase_cpu(clockid_t id)
 {
 	timespec t{};
-	if (clock_gettime(id,&t)) std::abort();
-	return t.tv_sec*1000000000LL+t.tv_nsec;
+	if (clock_gettime(id, &t))
+	{
+		std::abort();
+	}
+	return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 #endif
 /** @brief Owns a reusable file issuer with an independent scheduler for each submitted batch. */
@@ -76,18 +85,26 @@ using record_issuer = fast_io::async::details::native_batch_issuer<fast_io::nati
 template <bool Scan, std::size_t... I>
 void batch(std::string const &dir, unsigned n, std::index_sequence<I...>, record_issuer<sizeof...(I)> *issuer_thread) FAST_IO_BENCH_THROWS
 {
-	#if defined(__linux__)
+#if defined(__linux__)
 	auto measured{std::getenv("FAST_IO_BENCH_PHASES") != nullptr};
 	std::chrono::steady_clock::time_point start{}, returned{};
 	long long issuer{}, process{};
-	if (measured) { issuer=phase_cpu(CLOCK_THREAD_CPUTIME_ID); process=phase_cpu(CLOCK_PROCESS_CPUTIME_ID); start=clock_type::now(); }
+	if (measured)
+	{
+		issuer = phase_cpu(CLOCK_THREAD_CPUTIME_ID);
+		process = phase_cpu(CLOCK_PROCESS_CPUTIME_ID);
+		start = clock_type::now();
+	}
 #endif
 	std::array jobs{lane<Scan>(dir + (Scan ? "/in-" : "/out-") + std::to_string(I), n)...};
 	if (issuer_thread != nullptr)
 	{
 		issuer_thread->submit(std::move(jobs));
 #if defined(__linux__)
-		if (measured) returned = clock_type::now();
+		if (measured)
+		{
+			returned = clock_type::now();
+		}
 #endif
 		auto completed{issuer_thread->take()};
 		(completed[I].get(), ...);
@@ -95,7 +112,10 @@ void batch(std::string const &dir, unsigned n, std::index_sequence<I...>, record
 	else
 	{
 #if defined(__linux__)
-		if (measured) returned = clock_type::now();
+		if (measured)
+		{
+			returned = clock_type::now();
+		}
 #endif
 		fast_io::async::details::run(jobs[I]...);
 		(jobs[I].get(), ...);
@@ -104,8 +124,8 @@ void batch(std::string const &dir, unsigned n, std::index_sequence<I...>, record
 	if (measured)
 	{
 		auto end{clock_type::now()};
-		auto ns=[&](auto t){return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t-start).count());};
-		std::printf("phase,%lld,%lld,%lld,%lld\n",ns(returned),ns(end),phase_cpu(CLOCK_THREAD_CPUTIME_ID)-issuer,phase_cpu(CLOCK_PROCESS_CPUTIME_ID)-process);
+		auto ns = [&](auto t) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t - start).count()); };
+		std::printf("phase,%lld,%lld,%lld,%lld\n", ns(returned), ns(end), phase_cpu(CLOCK_THREAD_CPUTIME_ID) - issuer, phase_cpu(CLOCK_PROCESS_CPUTIME_ID) - process);
 	}
 #endif
 }
@@ -157,16 +177,14 @@ static int run(int argc, char **argv) FAST_IO_BENCH_THROWS
 	}
 	if (std::getenv("FAST_IO_BENCH_PER_LANE_ISSUER") != nullptr)
 	{
-		auto const seconds{mode == "scan" ? independently<true>(dir, n, lanes, repeats) :
-			independently<false>(dir, n, lanes, repeats)};
+		auto const seconds{mode == "scan" ? independently<true>(dir, n, lanes, repeats) : independently<false>(dir, n, lanes, repeats)};
 		std::printf("%.9f\n", seconds);
 		return 0;
 	}
 	record_issuer<1> single;
 	record_issuer<8> multiple;
 	bool const background{std::getenv("FAST_IO_BENCH_NATIVE_ISSUER") != nullptr};
-	auto run = [&]<bool Scan>() FAST_IO_BENCH_THROWS
-	{
+	auto run = [&]<bool Scan>() FAST_IO_BENCH_THROWS {
 		if (lanes == 1)
 		{
 			batch<Scan>(dir, n, std::make_index_sequence<1>{}, background ? &single : nullptr);
@@ -176,8 +194,7 @@ static int run(int argc, char **argv) FAST_IO_BENCH_THROWS
 			batch<Scan>(dir, n, std::make_index_sequence<8>{}, background ? &multiple : nullptr);
 		}
 	};
-	auto once = [&]() FAST_IO_BENCH_THROWS
-	{
+	auto once = [&]() FAST_IO_BENCH_THROWS {
 		if (mode == "scan")
 		{
 			run.template operator()<true>();
@@ -201,8 +218,14 @@ static int run(int argc, char **argv) FAST_IO_BENCH_THROWS
 int main(int argc, char **argv)
 {
 #if defined(__HERBCEPTIONS__)
-	try { return run(argc, argv); }
-	catch throws(::std::error) { return 1; }
+	try
+	{
+		return run(argc, argv);
+	}
+	catch throws(::std::error)
+	{
+		return 1;
+	}
 #else
 	return run(argc, argv);
 #endif

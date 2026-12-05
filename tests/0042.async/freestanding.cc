@@ -49,6 +49,7 @@ namespace
 namespace public_lookup
 {
 using namespace ::fast_io::async;
+using ::fast_io::mnp::async;
 
 template <typename T>
 concept has_run = requires(T &job) { run(job); };
@@ -247,7 +248,10 @@ struct pair_request
 	controller *sink;
 
 	/** @brief Forces one real suspension even when both endpoints have available storage. */
-	constexpr bool await_ready() const noexcept { return false; }
+	constexpr bool await_ready() const noexcept
+	{
+		return false;
+	}
 
 	/** @brief Publishes this continuation to the same board pump used for the short native writes. */
 	bool await_suspend(::std::coroutine_handle<> handle) noexcept
@@ -276,8 +280,7 @@ constexpr pair_request async_transmit_until_eof_request_define(pair_input<Provid
 
 /** @brief Provides the preexisting task customization independently of the request protocol. */
 template <unsigned Providers>
-	requires((Providers & 2u) != 0)
-::fast_io::async::task<::fast_io::async::transfer_completion>
+	requires((Providers & 2u) != 0)::fast_io::async::task<::fast_io::async::transfer_completion>
 async_transmit_until_eof_define(pair_input<Providers> in, serial_output out)
 {
 	++in.state->tasks;
@@ -299,13 +302,14 @@ void check_pair_provider()
 	constexpr char message[]{"abc"};
 	pair_state source{message, message + 3};
 	controller destination{};
-	auto task{::fast_io::io::transmit(::fast_io::async::async(pair_input<Providers>{&source}), ::fast_io::async::async(serial_output{&destination}))};
+	auto task{::fast_io::io::transmit(::fast_io::mnp::async(pair_input<Providers>{&source}), ::fast_io::mnp::async(serial_output{&destination}))};
 	::fast_io::async::details::run_with([&] {
 		auto handle{destination.pending};
 		check(static_cast<bool>(handle));
 		destination.pending = {};
 		handle.resume();
-	}, task);
+	},
+										task);
 	check(task.get().transmitted == 3 && source.current == source.end && destination.finishes == 1);
 	check(destination.written == 3 && destination.data[0] == 'a' && destination.data[1] == 'b' && destination.data[2] == 'c');
 	check(source.requests == ((Providers & 1u) != 0) && source.tasks == ((Providers & 1u) == 0));
@@ -352,7 +356,7 @@ void exercise()
 
 	controller port{};
 	serial_output output{&port};
-	auto print{::fast_io::io::print(::fast_io::async::async(output), "x=", 123)};
+	auto print{::fast_io::io::print(::fast_io::mnp::async(output), "x=", 123)};
 	auto poll{[&port] {
 		auto resume{port.pending};
 		check(static_cast<bool>(resume));
@@ -378,11 +382,11 @@ void exercise()
 
 	constexpr char suffix[]{"!"};
 	::fast_io::ibuffer_view source{suffix, suffix + 1};
-	auto copy{::fast_io::io::transmit(source, ::fast_io::async::async(output))};
+	auto copy{::fast_io::io::transmit(source, ::fast_io::mnp::async(output))};
 	::fast_io::async::details::run_with(poll, copy);
 	check(copy.get().transmitted == 1 && port.polls == 4);
 	::fast_io::ibuffer_view second{suffix, suffix + 1};
-	auto both{::fast_io::io::transmit(::fast_io::async::async(second), ::fast_io::async::async(output))};
+	auto both{::fast_io::io::transmit(::fast_io::mnp::async(second), ::fast_io::mnp::async(output))};
 	::fast_io::async::details::run_with(poll, both);
 	check(both.get().transmitted == 1 && port.polls == 5);
 	constexpr char expected[]{"x=123!!"};
@@ -392,7 +396,7 @@ void exercise()
 	}
 
 	// A completion-only temporary must retain its native write path and finish exactly once.
-	auto finished{::fast_io::io::print(::fast_io::async::async(serial_output{&port}), "?")};
+	auto finished{::fast_io::io::print(::fast_io::mnp::async(serial_output{&port}), "?")};
 	::fast_io::async::details::run_with(poll, finished);
 	finished.get();
 	check(port.written == 8 && port.data[7] == '?' && port.finishes == 1);
@@ -400,15 +404,15 @@ void exercise()
 	constexpr char16_t digits[]{u'4', u'2'};
 	::fast_io::u16ibuffer_view input{digits, digits + 2};
 	int value{};
-	::fast_io::io::scan(::fast_io::async::async(input), value).get();
+	::fast_io::io::scan(::fast_io::mnp::async(input), value).get();
 	check(value == 42);
 	// A statement drives its synchronous-only device on a board with no background issuer.
 	::fast_io::u16ibuffer_view second_input{digits, digits + 2};
 	value = 0;
-	::fast_io::io::scan(::fast_io::async::async(second_input), value);
+	::fast_io::io::scan(::fast_io::mnp::async(second_input), value);
 	check(value == 42);
 
-	auto formatted{::fast_io::fmt::print<"{}={}">(::fast_io::async::async(output), "y", value)};
+	auto formatted{::fast_io::fmt::print<"{}={}">(::fast_io::mnp::async(output), "y", value)};
 	::fast_io::async::details::run_with(pump, formatted);
 	formatted.get();
 	check(port.written == 12 && port.data[8] == 'y' && port.data[9] == '=' &&

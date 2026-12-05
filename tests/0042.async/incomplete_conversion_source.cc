@@ -29,7 +29,7 @@ unsigned convert(opaque &source)
 	throws
 #endif
 {
-	return fast_io::to<unsigned>(source, fast_io::async::async(digit{})).get();
+	return fast_io::to<unsigned>(source, fast_io::mnp::async(digit{})).get();
 }
 struct opaque
 {};

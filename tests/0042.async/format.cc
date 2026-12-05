@@ -95,9 +95,15 @@ constexpr ::fast_io::basic_io_scatter_t<char> print_scatter_define(::fast_io::io
 
 /** @brief The output is destination-independent and the issued record copies all generated characters. */
 template <sizing S>
-constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char,leaf<S>>) noexcept {return ::fast_io::async::materialize_at_issue;}
+constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, leaf<S>>) noexcept
+{
+	return ::fast_io::async::materialize_at_issue;
+}
 /** @brief The output is destination-independent and the issued record copies all generated characters. */
-constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char,separator>) noexcept {return ::fast_io::async::materialize_at_issue;}
+constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, separator>) noexcept
+{
+	return ::fast_io::async::materialize_at_issue;
+}
 static_assert(::fast_io::static_precise_reserve_printable<char, leaf<sizing::static_exact>>);
 static_assert(::fast_io::precise_reserve_printable<char, leaf<sizing::dynamic_exact>>);
 static_assert(::fast_io::reserve_printable<char, leaf<sizing::static_maximum>>);
@@ -111,7 +117,7 @@ void print_bounds(Sink &sink, unsigned n)
 	throws
 #endif
 {
-	::fast_io::io::print(::fast_io::async::async(sink), leaf<sizing::static_exact>{'a', 0}, leaf<sizing::dynamic_exact>{'b', n + 1},
+	::fast_io::io::print(::fast_io::mnp::async(sink), leaf<sizing::static_exact>{'a', 0}, leaf<sizing::dynamic_exact>{'b', n + 1},
 						 separator{}, leaf<sizing::static_maximum>{'c', n}, leaf<sizing::dynamic_maximum>{'d', n + 2})
 		.get();
 }
@@ -119,7 +125,7 @@ void print_bounds(Sink &sink, unsigned n)
 template <typename Device>
 [[gnu::noinline]] auto staged_format(Device &out, ::std::string_view text)
 {
-	return ::fast_io::fmt::print<"{}{}">(::fast_io::async::async(out), separator{}, text);
+	return ::fast_io::fmt::print<"{}{}">(::fast_io::mnp::async(out), separator{}, text);
 }
 
 /** @brief Forces the first put-area refill and relocates both inline and heap-backed format records. */
@@ -138,7 +144,10 @@ bool moved_record()
 		data.assign(size, 'y');
 		second.get();
 		chain.finish();
-		if (wire != "::" + ::std::string(size, 'x')) { return false; }
+		if (wire != "::" + ::std::string(size, 'x'))
+		{
+			return false;
+		}
 	}
 	return true;
 }
@@ -152,7 +161,7 @@ int main(int argc, char **)
 
 	::std::string text;
 	::fast_io::ostring_ref_std sink{&text};
-	auto job{::fast_io::fmt::print<"{}={:04}">(::fast_io::async::async(sink), ::std::string("answer"), argc + 41)};
+	auto job{::fast_io::fmt::print<"{}={:04}">(::fast_io::mnp::async(sink), ::std::string("answer"), argc + 41)};
 	job.get();
 	if (text != "answer=0042")
 	{
@@ -160,12 +169,15 @@ int main(int argc, char **)
 	}
 	::std::u16string wide;
 	::fast_io::u16ostring_ref_std wide_sink{&wide};
-	::fast_io::fmt::u16printf<u"%d">(::fast_io::async::async(wide_sink), 123).get();
+	::fast_io::fmt::u16printf<u"%d">(::fast_io::mnp::async(wide_sink), 123).get();
 	if (wide != u"123")
 	{
 		return 2;
 	}
-	if (!moved_record()) { return 6; }
+	if (!moved_record())
+	{
+		return 6;
+	}
 	text.clear();
 	print_bounds(sink, static_cast<unsigned>(argc));
 	if (text != "aabb::cddd")

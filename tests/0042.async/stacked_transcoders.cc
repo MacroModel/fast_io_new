@@ -138,23 +138,23 @@ void transfer_stack()
 	}
 	unsigned done[6]{};
 	auto reader{::fast_io::make_itranscoder(io, alphabet<char, char16_t>{3, 2, u'j', done},
-		alphabet<char16_t, char>{1, 3, 'k', done + 1}, alphabet<char, char32_t>{5, 1, U'l', done + 2})};
+											alphabet<char16_t, char>{1, 3, 'k', done + 1}, alphabet<char, char32_t>{5, 1, U'l', done + 2})};
 	auto writer{::fast_io::make_otranscoder(io, alphabet<char16_t, char>{3, 2, 'r', done + 3},
-		alphabet<char, char16_t>{1, 3, u's', done + 4}, alphabet<char32_t, char>{5, 1, 't', done + 5})};
+											alphabet<char, char16_t>{1, 3, u's', done + 4}, alphabet<char32_t, char>{5, 1, 't', done + 5})};
 	auto decoded{model(model(model(io.source, 3, 2, 'j'), 1, 3, 'k'), 5, 1, 'l')};
 	auto expected{model(model(model(decoded, 5, 1, 't'), 1, 3, 's'), 3, 2, 'r')};
 	::fast_io::transmit_result count;
 	if constexpr (MarkInput && MarkOutput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(reader), ::fast_io::async::async(::std::move(writer))).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(reader), ::fast_io::mnp::async(::std::move(writer))).get();
 	}
 	else if constexpr (MarkInput)
 	{
-		count = ::fast_io::io::transmit(::fast_io::async::async(reader), ::std::move(writer)).get();
+		count = ::fast_io::io::transmit(::fast_io::mnp::async(reader), ::std::move(writer)).get();
 	}
 	else if constexpr (MarkOutput)
 	{
-		count = ::fast_io::io::transmit(reader, ::fast_io::async::async(::std::move(writer))).get();
+		count = ::fast_io::io::transmit(reader, ::fast_io::mnp::async(::std::move(writer))).get();
 	}
 	else
 	{
@@ -178,7 +178,7 @@ void borrowed()
 	auto encoder{::fast_io::make_otranscoder(io, alphabet<char, char>{3, 2, 'z', &inner})};
 	for (unsigned n{}; n != 2u; ++n)
 	{
-		::fast_io::io::print(::fast_io::async::async(::fast_io::make_otranscoder(encoder, alphabet<char, char>{1, 3, 'x', &outer})), "ab").get();
+		::fast_io::io::print(::fast_io::mnp::async(::fast_io::make_otranscoder(encoder, alphabet<char, char>{1, 3, 'x', &outer})), "ab").get();
 		check(inner == 0 && outer == n + 1);
 	}
 	encoder.finish();
@@ -201,11 +201,11 @@ void borrowed()
 	endpoint wire{::std::string{input}, {}, 0};
 	unsigned encoded{}, decoded{};
 	auto decorate = [shift](unsigned &count) { return alphabet<char, char>{1, shift, 'x', &count}; };
-	co_await ::fast_io::io::print(::fast_io::async::async(::fast_io::make_otranscoder(wire, decorate(encoded))), input);
+	co_await ::fast_io::io::print(::fast_io::mnp::async(::fast_io::make_otranscoder(wire, decorate(encoded))), input);
 	check(encoded == 1 && wire.sink == model(wire.source, 1, shift, 'x'));
 	::std::string result(wire.sink.size(), '?');
 	::fast_io::obuffer_view output{result.data(), result.data() + result.size()};
-	auto count{co_await ::fast_io::io::transmit(::fast_io::async::async(::fast_io::make_itranscoder(wire, decorate(decoded))), output)};
+	auto count{co_await ::fast_io::io::transmit(::fast_io::mnp::async(::fast_io::make_itranscoder(wire, decorate(decoded))), output)};
 	check(decoded == 1 && count.transmitted == result.size() && result == wire.sink);
 	op::current_loop->submit_work = previous;
 }
@@ -217,7 +217,7 @@ void inner_failure()
 	endpoint physical{};
 	unsigned inner{}, outer{};
 	auto stack{::fast_io::make_otranscoder(physical, alphabet<char, char>{3, 2, 'r', &inner, true},
-		alphabet<char, char>{1, 3, 's', &outer})};
+										   alphabet<char, char>{1, 3, 's', &outer})};
 	bool caught{};
 	try
 	{
@@ -225,7 +225,7 @@ void inner_failure()
 		try
 		{
 #endif
-		::fast_io::io::print(::fast_io::async::async(::std::move(stack)), "ab").get();
+			::fast_io::io::print(::fast_io::mnp::async(::std::move(stack)), "ab").get();
 #if defined(__HERBCEPTIONS__)
 		}
 		catch throws(::std::error failure)
@@ -251,17 +251,17 @@ void duplex()
 	endpoint physical{"ab", {}, 0};
 	unsigned done[4]{};
 	auto owner{::fast_io::make_iotranscoder(physical, alphabet<char, char16_t>{3, 2, u'j', done},
-		alphabet<char16_t, char>{3, 2, 'r', done + 1}, alphabet<char16_t, char>{1, 3, 'k', done + 2},
-		alphabet<char, char16_t>{1, 3, u's', done + 3})};
+											alphabet<char16_t, char>{3, 2, 'r', done + 1}, alphabet<char16_t, char>{1, 3, 'k', done + 2},
+											alphabet<char, char16_t>{1, 3, u's', done + 3})};
 	auto duplex_owner{::std::move(owner)};
 
-	::fast_io::io::print(::fast_io::async::async(duplex_owner), "ab").get();
+	::fast_io::io::print(::fast_io::mnp::async(duplex_owner), "ab").get();
 	::std::string decoded;
 	::fast_io::ostring_ref_std sink{&decoded};
-	auto count{::fast_io::io::transmit(::fast_io::async::async(duplex_owner), sink).get()};
+	auto count{::fast_io::io::transmit(::fast_io::mnp::async(duplex_owner), sink).get()};
 	check(decoded == model(model("ab", 3, 2, 'j'), 1, 3, 'k') && count.transmitted == decoded.size());
 	check(done[0] == 1 && done[2] == 1 && done[1] == 0 && done[3] == 0);
-	::fast_io::io::print(::fast_io::async::async(duplex_owner), "c").get();
+	::fast_io::io::print(::fast_io::mnp::async(duplex_owner), "c").get();
 	duplex_owner.finish_output();
 	check(physical.sink == model(model("abc", 1, 3, 's'), 3, 2, 'r') && done[1] == 1 && done[3] == 1);
 }
@@ -278,7 +278,10 @@ struct count_allocator
 		return ::std::allocator<T>{}.allocate(n);
 	}
 	/** @brief Releases the caller's allocation with the corresponding element count. */
-	void deallocate(T *p, ::std::size_t n) noexcept { ::std::allocator<T>{}.deallocate(p, n); }
+	void deallocate(T *p, ::std::size_t n) noexcept
+	{
+		::std::allocator<T>{}.deallocate(p, n);
+	}
 	bool operator==(count_allocator const &) const noexcept = default;
 };
 
@@ -319,7 +322,10 @@ int main(int argc, char **argv)
 	for (unsigned long long i{}; i != cases; ++i)
 	{
 		::std::string input(next() % 97u, 'a');
-		for (auto &c : input) c = static_cast<char>('a' + next() % 26u);
+		for (auto &c : input)
+		{
+			c = static_cast<char>('a' + next() % 26u);
+		}
 		unmarked_wire(input, next() % 26u).get();
 	}
 	duplex();
