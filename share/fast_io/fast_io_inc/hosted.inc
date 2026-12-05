@@ -190,4 +190,91 @@ using ::fast_io::io_kernel;
 #if defined(__linux__)
 using ::fast_io::fast_exit;
 #endif
+
+#if !defined(__AVR__)
+namespace parallel
+{
+using ::fast_io::parallel::affinity_partitioner;
+using ::fast_io::parallel::advance_tick;
+using ::fast_io::parallel::basic_parallel_task_group;
+using ::fast_io::parallel::basic_tick_wheel_scheduler;
+using ::fast_io::parallel::coro_frame_slab;
+using ::fast_io::parallel::default_backend_ref;
+using ::fast_io::parallel::fast_io_parallel;
+using ::fast_io::parallel::fast_io_parallel_backend_t;
+using ::fast_io::parallel::fast_io_parallel_enter;
+using ::fast_io::parallel::feeder;
+using ::fast_io::parallel::global_coro_frame_slab;
+using ::fast_io::parallel::global_scheduler;
+using ::fast_io::parallel::has_custom_default_backend;
+using ::fast_io::parallel::mpsc_strand_mailbox;
+using ::fast_io::parallel::reset_default_backend;
+using ::fast_io::parallel::schedule_delayed;
+using ::fast_io::parallel::schedule_repeating;
+using ::fast_io::parallel::scoped_default_backend;
+using ::fast_io::parallel::serial_parallel;
+using ::fast_io::parallel::set_default_backend;
+using ::fast_io::parallel::strand_drain;
+using ::fast_io::parallel::strand_push;
+using ::fast_io::parallel::striped_counter;
+using ::fast_io::parallel::tick_wheel_scheduler;
+using ::fast_io::parallel::parallel_affinity_partitioner;
+using ::fast_io::parallel::parallel_exclusive_scan;
+using ::fast_io::parallel::parallel_feeder;
+using ::fast_io::parallel::parallel_find_first;
+using ::fast_io::parallel::parallel_for;
+using ::fast_io::parallel::parallel_for_cpo;
+using ::fast_io::parallel::parallel_for_each;
+using ::fast_io::parallel::parallel_for_each_cpo;
+using ::fast_io::parallel::parallel_inclusive_scan;
+using ::fast_io::parallel::parallel_invoke;
+using ::fast_io::parallel::parallel_invoke_cpo;
+using ::fast_io::parallel::parallel_merge;
+using ::fast_io::parallel::parallel_merge_cpo;
+using ::fast_io::parallel::parallel_pipeline;
+using ::fast_io::parallel::parallel_prefix_sum;
+using ::fast_io::parallel::parallel_reduce;
+using ::fast_io::parallel::parallel_reduce_cpo;
+using ::fast_io::parallel::parallel_sort;
+using ::fast_io::parallel::parallel_sort_cpo;
+using ::fast_io::parallel::parallel_task_group;
+using ::fast_io::parallel::native_hardware_topology;
+using ::fast_io::parallel::parallel_qsort;
+using ::fast_io::parallel::parallel_timsort;
+using ::fast_io::parallel::parallel_transform_reduce;
+using ::fast_io::parallel::parallel_transform_reduce_cpo;
+using ::fast_io::parallel::simd_timsort;
+using ::fast_io::parallel::simd_vqsort;
+using ::fast_io::parallel::task_group;
+using ::fast_io::parallel::work_stealing_pool;
+#if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
+using ::fast_io::parallel::detached_fiber;
+using ::fast_io::parallel::schedule_coroutines_batch;
+using ::fast_io::parallel::schedule_on;
+using ::fast_io::parallel::schedule_on_node;
+#endif
+} // namespace parallel
+
+namespace manipulators
+{
+using ::fast_io::manipulators::as_bytes;
+using ::fast_io::manipulators::parallel_chunks;
+using ::fast_io::manipulators::parallel_enter;
+using ::fast_io::manipulators::parallel_feeder_print;
+using ::fast_io::manipulators::parallel_fill;
+using ::fast_io::manipulators::parallel_global_enter;
+using ::fast_io::manipulators::parallel_lines;
+using ::fast_io::manipulators::parallel_lines_ordered;
+using ::fast_io::manipulators::parallel_on;
+using ::fast_io::manipulators::parallel_pipeline;
+using ::fast_io::manipulators::parallel_range;
+using ::fast_io::manipulators::parallel_records;
+using ::fast_io::manipulators::parallel_scatter;
+using ::fast_io::manipulators::parallel_stage;
+using ::fast_io::manipulators::parallel_transcode;
+using ::fast_io::manipulators::parallel_use;
+using ::fast_io::manipulators::serial_in_order;
+using ::fast_io::manipulators::serial_out_of_order;
+} // namespace manipulators
+#endif
 } // namespace fast_io

@@ -168,16 +168,16 @@ inline constexpr long legacy_utime_omit_nsec{
 };
 
 inline constexpr int legacy_synthetic_o_directory{
-#if defined(O_DIRECTORY) && (O_DIRECTORY != 0)
-	O_DIRECTORY
+#if defined(O_DIRECTORY)
+	(static_cast<int>(O_DIRECTORY) != 0 ? static_cast<int>(O_DIRECTORY) : 0x20000000)
 #else
 	0x20000000
 #endif
 };
 
 inline constexpr int legacy_synthetic_o_cloexec{
-#if defined(O_CLOEXEC) && (O_CLOEXEC != 0)
-	O_CLOEXEC
+#if defined(O_CLOEXEC)
+	(static_cast<int>(O_CLOEXEC) != 0 ? static_cast<int>(O_CLOEXEC) : 0x40000000)
 #else
 	0x40000000
 #endif
@@ -1315,6 +1315,18 @@ inline ::std::make_signed_t<::std::size_t> legacy_readlinkat(
 	}
 	return static_cast<::std::make_signed_t<::std::size_t>>(::readlink(resolved.c_str(), buf, bufsiz));
 #endif
+}
+
+#else
+
+inline constexpr void notify_fd_dup(int, int) noexcept
+{}
+inline constexpr void notify_fd_close(int) noexcept
+{}
+template <typename DirPtr>
+inline constexpr int legacy_dirp_to_fd(DirPtr) noexcept
+{
+	return -1;
 }
 
 #endif

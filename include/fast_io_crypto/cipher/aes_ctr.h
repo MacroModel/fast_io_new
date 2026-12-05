@@ -222,6 +222,126 @@ public:
 			size -= n;
 		}
 	}
+
+	/** @brief Stateless random-access CTR block transform/keystream generator at `initial_counter + block_idx` (`0` shared state!). */
+	constexpr bool is_block_aligned() const noexcept
+	{
+		return offset == 16u && !exhausted;
+	}
+
+	constexpr void advance_blocks_after_parallel(::std::uint_least64_t n_blocks)
+	{
+		if (n_blocks == 0u)
+		{
+			return;
+		}
+		check_capacity(static_cast<::std::size_t>(n_blocks * 16u));
+		::std::uint_least64_t carry{n_blocks};
+		for (unsigned i{16u}; i != 0u && carry != 0u; --i)
+		{
+			unsigned const sum{::std::to_integer<unsigned>(counter[i - 1u]) + static_cast<unsigned>(carry & 0xFFu)};
+			counter[i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
+			carry = (carry >> 8u) + (sum >> 8u);
+		}
+		if (carry != 0u)
+		{
+			exhausted = true;
+		}
+	}
+
+	constexpr ::std::byte *transform_at_block(
+		::std::uint_least64_t block_idx, ::std::byte const *src, ::std::size_t size, ::std::byte *dest) const noexcept
+	{
+		if (size == 0u)
+		{
+			return dest;
+		}
+		::std::byte ctr[16];
+		for (::std::size_t i{}; i != 16u; ++i)
+		{
+			ctr[i] = counter[i];
+		}
+		::std::uint_least64_t carry{block_idx};
+		for (unsigned i{16u}; i != 0u && carry != 0u; --i)
+		{
+			unsigned const sum{::std::to_integer<unsigned>(ctr[i - 1u]) + static_cast<unsigned>(carry & 0xFFu)};
+			ctr[i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
+			carry = (carry >> 8u) + (sum >> 8u);
+		}
+		auto step_ctr = [&]() constexpr noexcept {
+			for (::std::size_t i{16u}; i != 0u; --i)
+			{
+				auto &d{ctr[i - 1u]};
+				d = static_cast<::std::byte>((::std::to_integer<unsigned>(d) + 1u) & 255u);
+				if (d != ::std::byte{})
+				{
+					return;
+				}
+			}
+		};
+		if (src != nullptr && size >= 256u)
+		{
+			::std::size_t const copied{cipher.transform_ctr_bulk(ctr, src, dest, size)};
+			src += copied;
+			dest += copied;
+			size -= copied;
+		}
+		while (size >= 64u)
+		{
+			::std::byte stream[64];
+			for (::std::size_t b{}; b != 4u; ++b)
+			{
+				for (::std::size_t i{}; i != 16u; ++i)
+				{
+					stream[16u * b + i] = ctr[i];
+				}
+				step_ctr();
+			}
+			cipher.encrypt(stream, 4u, stream);
+			if (src != nullptr)
+			{
+				for (::std::size_t i{}; i != 64u; ++i)
+				{
+					dest[i] = src[i] ^ stream[i];
+				}
+				src += 64u;
+			}
+			else
+			{
+				for (::std::size_t i{}; i != 64u; ++i)
+				{
+					dest[i] = stream[i];
+				}
+			}
+			dest += 64u;
+			size -= 64u;
+		}
+		while (size != 0u)
+		{
+			::std::byte blk[16];
+			cipher.encrypt(ctr, 1u, blk);
+			step_ctr();
+			::std::size_t const n{size < 16u ? size : 16u};
+			if (src != nullptr)
+			{
+				for (::std::size_t i{}; i != n; ++i)
+				{
+					dest[i] = src[i] ^ blk[i];
+				}
+				src += n;
+			}
+			else
+			{
+				for (::std::size_t i{}; i != n; ++i)
+				{
+					dest[i] = blk[i];
+				}
+			}
+			dest += n;
+			size -= n;
+		}
+		return dest;
+	}
 };
 
 /** @brief Advertises progress with a single writable byte and no terminal expansion. */
@@ -252,4 +372,143 @@ transcode_finish_define(aes_ctr<N> &, ::std::byte *out, ::std::byte *) noexcept
 	return {out, ::fast_io::transcode_drain_status::complete};
 }
 
+template <::std::size_t N>
+inline constexpr ::fast_io::transcode_block_ratio
+	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, aes_ctr<N>>) noexcept
+{
+	return {16u, 16u};
+}
+
+template <::std::size_t N>
+inline constexpr bool transcode_block_aligned_define(aes_ctr<N> const &ctx) noexcept
+{
+	return ctx.is_block_aligned();
+}
+
+template <::std::size_t N>
+inline constexpr void transcode_advance_blocks_define(aes_ctr<N> &ctx, ::std::uint_least64_t n_blocks)
+{
+	ctx.advance_blocks_after_parallel(n_blocks);
+}
+
+template <::std::size_t N>
+inline constexpr ::std::byte *transcode_at_block_define(
+	aes_ctr<N> const &ctx, ::std::uint_least64_t block_idx,
+	::std::byte const *from_first, ::std::byte const *from_last,
+	::std::byte *to_first, ::std::byte *) noexcept
+{
+	return ctx.transform_at_block(
+		block_idx, from_first, static_cast<::std::size_t>(from_last - from_first), to_first);
+}
+
 } // namespace fast_io::transcoders
+
+namespace fast_io
+{
+
+/** @brief Seekable random-access AES-CTR keystream source (`mnp::aes_ctr_stream`) understood by `fast_io::io`! */
+template <::std::size_t KeyBytes>
+struct basic_aes_ctr_stream_source
+{
+	::fast_io::aes_ctx<KeyBytes> const *cipher_ptr{};
+	::std::byte nonce[16]{};
+	::std::size_t total_bytes{};
+};
+
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr ::std::size_t
+random_sequence_size_define(basic_aes_ctr_stream_source<KeyBytes> const &s) noexcept
+{
+	return s.total_bytes;
+}
+
+template <::std::size_t KeyBytes>
+inline constexpr void random_sequence_read_at_define(
+	basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::uint_least64_t byte_offset,
+	::std::byte *first, ::std::byte *last) noexcept
+{
+	if (first == last || s.cipher_ptr == nullptr)
+	{
+		return;
+	}
+	::std::size_t rem{static_cast<::std::size_t>(last - first)};
+	::std::uint_least64_t blk_idx{byte_offset >> 4u};
+	::std::size_t const blk_rem{static_cast<::std::size_t>(byte_offset & 15u)};
+	auto gen_block = [&](::std::uint_least64_t idx, ::std::byte(&out16)[16]) noexcept {
+		for (::std::size_t i{}; i != 16u; ++i)
+		{
+			out16[i] = s.nonce[i];
+		}
+		::std::uint_least64_t c{idx};
+		for (unsigned i{16u}; i != 0u && c != 0u; --i)
+		{
+			unsigned const sum{::std::to_integer<unsigned>(out16[i - 1u]) + static_cast<unsigned>(c & 0xFFu)};
+			out16[i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
+			c = (c >> 8u) + (sum >> 8u);
+		}
+		s.cipher_ptr->encrypt(out16, 1u, out16);
+	};
+	if (blk_rem != 0u)
+	{
+		::std::byte head_blk[16];
+		gen_block(blk_idx++, head_blk);
+		::std::size_t const take{(16u - blk_rem) < rem ? (16u - blk_rem) : rem};
+		for (::std::size_t i{}; i != take; ++i)
+		{
+			first[i] = head_blk[blk_rem + i];
+		}
+		first += take;
+		rem -= take;
+	}
+	while (rem >= 64u)
+	{
+		::std::byte stream64[64];
+		for (unsigned b{}; b != 4u; ++b)
+		{
+			for (::std::size_t i{}; i != 16u; ++i)
+			{
+				stream64[16u * b + i] = s.nonce[i];
+			}
+			::std::uint_least64_t c{blk_idx + b};
+			for (unsigned i{16u}; i != 0u && c != 0u; --i)
+			{
+				unsigned const sum{::std::to_integer<unsigned>(stream64[16u * b + i - 1u]) + static_cast<unsigned>(c & 0xFFu)};
+				stream64[16u * b + i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
+				c = (c >> 8u) + (sum >> 8u);
+			}
+		}
+		s.cipher_ptr->encrypt(stream64, 4u, first);
+		blk_idx += 4u;
+		first += 64u;
+		rem -= 64u;
+	}
+	while (rem != 0u)
+	{
+		::std::byte tail_blk[16];
+		gen_block(blk_idx++, tail_blk);
+		::std::size_t const take{rem < 16u ? rem : 16u};
+		for (::std::size_t i{}; i != take; ++i)
+		{
+			first[i] = tail_blk[i];
+		}
+		first += take;
+		rem -= take;
+	}
+}
+
+namespace manipulators
+{
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr basic_aes_ctr_stream_source<KeyBytes>
+aes_ctr_stream(::fast_io::aes_ctx<KeyBytes> const &cipher, ::std::byte const (&nonce)[16], ::std::size_t total_bytes) noexcept
+{
+	basic_aes_ctr_stream_source<KeyBytes> res{__builtin_addressof(cipher), {}, total_bytes};
+	for (::std::size_t i{}; i != 16u; ++i)
+	{
+		res.nonce[i] = nonce[i];
+	}
+	return res;
+}
+} // namespace manipulators
+
+} // namespace fast_io

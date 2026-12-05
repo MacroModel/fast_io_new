@@ -54,6 +54,7 @@ using cond_alias_type = ::std::conditional_t<
 ///          existing object's identity instead of creating another owned transport object.
 template <typename T>
 concept cond_alias_storable =
+	!::fast_io::details::is_pure_io_device_not_printable_v<T> &&
 	requires {
 		static_cast<::fast_io::details::cond_alias_type<T>>(
 			::fast_io::io_print_alias(::std::declval<T>()));
@@ -281,6 +282,32 @@ inline constexpr ::std::true_type prfch_cacheable_read_provenance_define(
 {
 	return {};
 }
+
+namespace details
+{
+template <typename T1, typename T2>
+struct parallel_intent_container_probe<manipulators::condition<T1, T2>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T1>() || contains_parallel_intent<T2>();
+};
+template <typename T1, typename T2>
+struct parallel_intent_container_probe<manipulators::scan_condition<T1, T2>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T1>() || contains_parallel_intent<T2>();
+};
+template <typename T1, typename T2>
+struct async_intent_container_probe<manipulators::condition<T1, T2>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T1>() ||
+										 ::fast_io::async::details::contains_async_intent<T2>();
+};
+template <typename T1, typename T2>
+struct async_intent_container_probe<manipulators::scan_condition<T1, T2>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T1>() ||
+										 ::fast_io::async::details::contains_async_intent<T2>();
+};
+} // namespace details
 
 #if 0
 	namespace details

@@ -27,7 +27,6 @@ using ::fast_io::io::debug_perrln;
 namespace async
 {
 using ::fast_io::async::basic_async;
-using ::fast_io::async::async;
 using ::fast_io::async::annotated_operand;
 using ::fast_io::async::async_operation;
 using ::fast_io::async::async_printable;
@@ -81,6 +80,11 @@ using ::fast_io::async::native_output;
 using ::fast_io::async::output_device;
 using ::fast_io::async::task;
 }
+
+namespace manipulators
+{
+using ::fast_io::manipulators::async;
+} // namespace manipulators
 #endif
 
 } // namespace fast_io

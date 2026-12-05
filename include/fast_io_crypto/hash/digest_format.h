@@ -102,8 +102,10 @@ output_stream_ref_define(basic_crypto_hash_as_file<ch_type, T> t) noexcept
 /** @brief Publishes an immediate output point when the context explicitly certifies memory-only update. */
 template <::std::integral Char, typename T>
 	requires requires { { hash_update_immediate_define(io_type<T>) } noexcept -> ::std::same_as<::std::true_type>; }
-inline constexpr ::std::true_type output_stream_immediate_define(io_type_t<basic_crypto_hash_as_file<Char,T>>) noexcept
-{ return {}; }
+inline constexpr ::std::true_type output_stream_immediate_define(io_type_t<basic_crypto_hash_as_file<Char, T>>) noexcept
+{
+	return {};
+}
 
 template <::std::integral char_type, typename T>
 inline constexpr void require_secure_clear(basic_crypto_hash_as_file<char_type, T>) noexcept
@@ -115,6 +117,342 @@ inline constexpr void write_all_bytes_overflow_define(basic_crypto_hash_as_file<
 													  ::std::byte const *last) noexcept
 {
 	t.ptr->update(first, last);
+}
+
+/** @brief Parallel Merkle-tree sink CPO for `basic_crypto_hash_as_file<Char, basic_blake3_context<Mode>>` (`0` heap allocs!). */
+template <::fast_io::parallel_scheduler S, ::std::integral ch_type, typename T>
+	requires requires(T &ctx, ::std::byte const *p) {
+		{ ctx.can_parallel_absorb_16chunk_subtrees() } noexcept -> ::std::same_as<bool>;
+		{ ctx.completed_chunks() } noexcept -> ::std::same_as<::std::uint64_t>;
+		ctx.absorb_precomputed_16chunk_cv(ctx.compute_16chunk_subtree_cv(p, ::std::uint64_t{0u}));
+	}
+inline void parallel_write_all_bytes_define(
+	S &sched, basic_crypto_hash_as_file<ch_type, T> t, ::std::byte const *first, ::std::byte const *last) noexcept
+{
+	if (first == last)
+	{
+		return;
+	}
+	::std::size_t rem{static_cast<::std::size_t>(last - first)};
+	if (::fast_io::operations::scheduler_is_single_threaded(sched) || rem <= 32768u)
+	{
+		t.ptr->update(first, last);
+		return;
+	}
+	if constexpr (requires { t.ptr->flush_pending_before_more_input(); })
+	{
+		t.ptr->flush_pending_before_more_input();
+	}
+	// If misaligned by <= 16 KiB from an earlier arbitrary-length write, feed up to the next 16-chunk boundary first!
+	if (!t.ptr->can_parallel_absorb_16chunk_subtrees() && rem > 32768u)
+	{
+		while (!t.ptr->can_parallel_absorb_16chunk_subtrees() && rem > 16384u)
+		{
+			t.ptr->update(first, first + 1024u);
+			first += 1024u;
+			rem -= 1024u;
+			if constexpr (requires { t.ptr->flush_pending_before_more_input(); })
+			{
+				if (rem != 0u)
+				{
+					t.ptr->flush_pending_before_more_input();
+				}
+			}
+		}
+	}
+	static constexpr ::std::size_t large_subtree_bytes{262144u}; // 256 KiB (256 chunks, Level = 8)
+	static constexpr ::std::size_t subtree_bytes{16384u};        // 16 KiB (16 chunks, Level = 4)
+	static constexpr ::std::size_t max_window_subtrees{1024u};   // 256 MiB single-barrier window in 32 KiB stack!
+	using cv_type = decltype(t.ptr->compute_16chunk_subtree_cv(first, ::std::uint64_t{0u}));
+	cv_type cvs[max_window_subtrees];
+
+	if constexpr (requires {
+					  { t.ptr->template can_parallel_absorb_subtrees<8u>() } noexcept -> ::std::same_as<bool>;
+					  t.ptr->template absorb_precomputed_subtree_cv<8u>(t.ptr->compute_256chunk_subtree_cv(first, ::std::uint64_t{0u}));
+				  })
+	{
+		while (rem > 4u * large_subtree_bytes && t.ptr->template can_parallel_absorb_subtrees<8u>())
+		{
+			::std::size_t const avail_subtrees{(rem - 1u) / large_subtree_bytes};
+			::std::size_t const batch{avail_subtrees < max_window_subtrees ? avail_subtrees : max_window_subtrees};
+			::std::uint64_t const base_chunk{t.ptr->completed_chunks()};
+			T const *const ctx_const{t.ptr};
+			::std::byte const *const win_base{first};
+			::fast_io::operations::parallel_for(
+				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+				[ctx_const, win_base, base_chunk, &cvs](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+					for (::std::size_t k{b}; k != e; ++k)
+					{
+						cvs[k] = ctx_const->compute_256chunk_subtree_cv(
+							win_base + k * large_subtree_bytes, base_chunk + static_cast<::std::uint64_t>(k * 256u));
+					}
+				},
+				::fast_io::parallel_schedule_kind::work_stealing);
+			for (::std::size_t k{}; k != batch; ++k)
+			{
+				t.ptr->template absorb_precomputed_subtree_cv<8u>(cvs[k]);
+			}
+			::std::size_t const consumed{batch * large_subtree_bytes};
+			first += consumed;
+			rem -= consumed;
+		}
+	}
+
+	while (rem > subtree_bytes && t.ptr->can_parallel_absorb_16chunk_subtrees())
+	{
+		::std::size_t const avail_subtrees{(rem - 1u) / subtree_bytes};
+		::std::size_t const batch{avail_subtrees < max_window_subtrees ? avail_subtrees : max_window_subtrees};
+		::std::uint64_t const base_chunk{t.ptr->completed_chunks()};
+		T const *const ctx_const{t.ptr};
+		::std::byte const *const win_base{first};
+		::fast_io::operations::parallel_for(
+			sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+			[ctx_const, win_base, base_chunk, &cvs](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+				for (::std::size_t k{b}; k != e; ++k)
+				{
+					cvs[k] = ctx_const->compute_16chunk_subtree_cv(
+						win_base + k * subtree_bytes, base_chunk + static_cast<::std::uint64_t>(k * 16u));
+				}
+			},
+			::fast_io::parallel_schedule_kind::work_stealing);
+		for (::std::size_t k{}; k != batch; ++k)
+		{
+			t.ptr->absorb_precomputed_16chunk_cv(cvs[k]);
+		}
+		::std::size_t const consumed{batch * subtree_bytes};
+		first += consumed;
+		rem -= consumed;
+	}
+	if (rem != 0u)
+	{
+		t.ptr->update(first, last);
+	}
+}
+
+/**
+ * @brief L1D-Fused Zero-Memory-Traffic CPO `parallel_absorb_random_transcode_define`:
+ *        Decrypts/transforms `random_access_transcoder` blocks directly in 16 KiB L1D stack tiles
+ *        and hashes 256 KiB / 16 KiB BLAKE3 Merkle subtrees in a SINGLE parallel pass (`0` heap/DRAM writes!).
+ */
+template <::fast_io::parallel_scheduler S, ::fast_io::random_access_transcoder Engine, ::std::integral ch_type, typename T>
+	requires requires(T &ctx, ::std::byte const *p) {
+		{ ctx.template can_parallel_absorb_subtrees<8u>() } noexcept -> ::std::same_as<bool>;
+		{ ctx.can_parallel_absorb_16chunk_subtrees() } noexcept -> ::std::same_as<bool>;
+		{ ctx.completed_chunks() } noexcept -> ::std::same_as<::std::uint64_t>;
+		ctx.template absorb_precomputed_subtree_cv<8u>(ctx.compute_16chunk_subtree_cv(p, ::std::uint64_t{0u}));
+		ctx.reduce_16_cvs_to_1(static_cast<decltype(ctx.compute_16chunk_subtree_cv(p, ::std::uint64_t{0u})) const *>(nullptr));
+	}
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline ::std::size_t parallel_absorb_random_transcode_define(
+	S &sched, Engine &eng,
+	typename ::std::remove_cvref_t<Engine>::from_value_type const *in_first,
+	::std::size_t in_units,
+	basic_crypto_hash_as_file<ch_type, T> out,
+	::fast_io::parallel_io_options const &opts)
+{
+	using engine_t = ::std::remove_cvref_t<Engine>;
+	using to_t = typename engine_t::to_value_type;
+	if (::fast_io::operations::scheduler_is_single_threaded(sched))
+	{
+		return 0u;
+	}
+	if constexpr (requires { { transcode_block_aligned_define(eng) } noexcept -> ::std::same_as<bool>; })
+	{
+		if (!transcode_block_aligned_define(eng))
+		{
+			return 0u;
+		}
+	}
+	constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, engine_t>)};
+	constexpr ::std::size_t out_blk_b{r.to_units * sizeof(to_t)};
+	static constexpr ::std::size_t tile16k_b{16384u};
+	if constexpr (r.from_units == 0u || out_blk_b == 0u || (tile16k_b % out_blk_b) != 0u || (tile16k_b % alignof(to_t)) != 0u)
+	{
+		return 0u;
+	}
+	else
+	{
+		constexpr ::std::size_t blks_per_16k{tile16k_b / out_blk_b};
+		constexpr ::std::size_t in_units_per_16k{blks_per_16k * r.from_units};
+		constexpr ::std::size_t in_units_per_256k{16u * in_units_per_16k};
+		::std::size_t total_blks{in_units / r.from_units};
+		if constexpr (requires { transcode_keep_final_block_serial_define(::fast_io::io_reserve_type<char, engine_t>); })
+		{
+			if (total_blks != 0u && (in_units % r.from_units) == 0u)
+			{
+				--total_blks;
+			}
+		}
+		// Keep at least 1 byte for BLAKE3 terminal non-root rule (`avail_units - 1`!):
+		::std::size_t const fusible_units{total_blks * r.from_units};
+		if (fusible_units <= in_units_per_16k)
+		{
+			return 0u;
+		}
+		if constexpr (requires { out.ptr->flush_pending_before_more_input(); })
+		{
+			out.ptr->flush_pending_before_more_input();
+		}
+		if (!out.ptr->can_parallel_absorb_16chunk_subtrees())
+		{
+			return 0u;
+		}
+
+		static constexpr ::std::size_t max_win{1024u};
+		using cv_type = decltype(out.ptr->compute_16chunk_subtree_cv(static_cast<::std::byte const *>(nullptr), ::std::uint64_t{0u}));
+		cv_type cvs[max_win];
+		::std::size_t consumed_u{};
+		::std::size_t rem_u{fusible_units};
+		constexpr bool blk_noexcept{noexcept(transcode_at_block_define(
+			eng, ::std::uint_least64_t{0u}, in_first, in_first, static_cast<to_t *>(nullptr), static_cast<to_t *>(nullptr)))};
+
+		// Level-8 (256 KiB = 16 x 16 KiB L1D tiles) fused parallel absorption!
+		while (rem_u > 4u * in_units_per_256k && out.ptr->template can_parallel_absorb_subtrees<8u>())
+		{
+			::std::size_t const avail_256{(rem_u - 1u) / in_units_per_256k};
+			::std::size_t const batch{avail_256 < max_win ? avail_256 : max_win};
+			::std::uint64_t const base_chunk{out.ptr->completed_chunks()};
+			T const *const ctx_const{out.ptr};
+			auto const *const win_in{in_first + consumed_u};
+			::std::atomic<bool> failed{false};
+
+			::fast_io::operations::parallel_for(
+				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 1u},
+				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+					alignas(64)::std::byte l1_tile[tile16k_b];
+					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};
+					auto *const te{tb + (tile16k_b / sizeof(to_t))};
+					for (::std::size_t k{b}; k != e; ++k)
+					{
+						cv_type sub[16];
+						for (::std::size_t j{}; j != 16u; ++j)
+						{
+							::std::size_t const sub_idx{k * 16u + j};
+							auto const *const sb_in{win_in + sub_idx * in_units_per_16k};
+							auto const *const se_in{sb_in + in_units_per_16k};
+							if constexpr (blk_noexcept)
+							{
+								transcode_at_block_define(
+									eng, static_cast<::std::uint_least64_t>(sub_idx * blks_per_16k), sb_in, se_in, tb, te);
+							}
+							else
+							{
+#if defined(__cpp_exceptions)
+								if (failed.load(::std::memory_order_relaxed))
+								{
+									return;
+								}
+								try
+								{
+									transcode_at_block_define(
+										eng, static_cast<::std::uint_least64_t>(sub_idx * blks_per_16k), sb_in, se_in, tb, te);
+								}
+								catch (...)
+								{
+									failed.store(true, ::std::memory_order_relaxed);
+									return;
+								}
+#else
+								transcode_at_block_define(
+									eng, static_cast<::std::uint_least64_t>(sub_idx * blks_per_16k), sb_in, se_in, tb, te);
+#endif
+							}
+							sub[j] = ctx_const->compute_16chunk_subtree_cv(
+								l1_tile, base_chunk + static_cast<::std::uint64_t>(sub_idx * 16u));
+						}
+						cvs[k] = ctx_const->reduce_16_cvs_to_1(sub);
+					}
+				},
+				opts.schedule);
+			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
+			{
+				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
+			}
+			if constexpr (requires { transcode_advance_blocks_define(eng, ::std::uint_least64_t{0u}); })
+			{
+				transcode_advance_blocks_define(eng, static_cast<::std::uint_least64_t>(batch * 16u * blks_per_16k));
+			}
+			for (::std::size_t k{}; k != batch; ++k)
+			{
+				out.ptr->template absorb_precomputed_subtree_cv<8u>(cvs[k]);
+			}
+			consumed_u += batch * in_units_per_256k;
+			rem_u -= batch * in_units_per_256k;
+		}
+
+		// Level-4 (16 KiB) fused tail absorption!
+		while (rem_u > in_units_per_16k && out.ptr->can_parallel_absorb_16chunk_subtrees())
+		{
+			::std::size_t const avail_16{(rem_u - 1u) / in_units_per_16k};
+			::std::size_t const batch{avail_16 < max_win ? avail_16 : max_win};
+			::std::uint64_t const base_chunk{out.ptr->completed_chunks()};
+			T const *const ctx_const{out.ptr};
+			auto const *const win_in{in_first + consumed_u};
+			::std::atomic<bool> failed{false};
+
+			::fast_io::operations::parallel_for(
+				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+					alignas(64)::std::byte l1_tile[tile16k_b];
+					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};
+					auto *const te{tb + (tile16k_b / sizeof(to_t))};
+					for (::std::size_t k{b}; k != e; ++k)
+					{
+						auto const *const sb_in{win_in + k * in_units_per_16k};
+						auto const *const se_in{sb_in + in_units_per_16k};
+						if constexpr (blk_noexcept)
+						{
+							transcode_at_block_define(
+								eng, static_cast<::std::uint_least64_t>(k * blks_per_16k), sb_in, se_in, tb, te);
+						}
+						else
+						{
+#if defined(__cpp_exceptions)
+							if (failed.load(::std::memory_order_relaxed))
+							{
+								return;
+							}
+							try
+							{
+								transcode_at_block_define(
+									eng, static_cast<::std::uint_least64_t>(k * blks_per_16k), sb_in, se_in, tb, te);
+							}
+							catch (...)
+							{
+								failed.store(true, ::std::memory_order_relaxed);
+								return;
+							}
+#else
+							transcode_at_block_define(
+								eng, static_cast<::std::uint_least64_t>(k * blks_per_16k), sb_in, se_in, tb, te);
+#endif
+						}
+						cvs[k] = ctx_const->compute_16chunk_subtree_cv(
+							l1_tile, base_chunk + static_cast<::std::uint64_t>(k * 16u));
+					}
+				},
+				opts.schedule);
+			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
+			{
+				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
+			}
+			if constexpr (requires { transcode_advance_blocks_define(eng, ::std::uint_least64_t{0u}); })
+			{
+				transcode_advance_blocks_define(eng, static_cast<::std::uint_least64_t>(batch * blks_per_16k));
+			}
+			for (::std::size_t k{}; k != batch; ++k)
+			{
+				out.ptr->absorb_precomputed_16chunk_cv(cvs[k]);
+			}
+			consumed_u += batch * in_units_per_16k;
+			rem_u -= batch * in_units_per_16k;
+		}
+		return consumed_u;
+	}
 }
 
 namespace manipulators
@@ -411,7 +749,7 @@ inline constexpr char_type *copy_to_hash_df_commom_impl(char_type *iter, ::std::
 	}
 	else
 	{
-		return ::fast_io::details::crypto_hash_pr_df_impl < d == ::fast_io::manipulators::digest_format::upper > (buffer, buffer + digest_size, iter);
+		return ::fast_io::details::crypto_hash_pr_df_impl<d == ::fast_io::manipulators::digest_format::upper>(buffer, buffer + digest_size, iter);
 	}
 }
 
@@ -537,8 +875,8 @@ inline constexpr char_type *prv_srv_hash_compress_df_impl(char_type *iter, ::std
 			{
 				::std::byte buffer[digest_size];
 				auto ret{cal_hash_internal_impl<T>(base, len, buffer)};
-				return ::fast_io::details::copy_to_hash_df_commom_impl < d ==
-					   ::fast_io::manipulators::digest_format::upper > (iter, buffer, static_cast<::std::size_t>(ret - buffer));
+				return ::fast_io::details::copy_to_hash_df_commom_impl<d ==
+																	   ::fast_io::manipulators::digest_format::upper>(iter, buffer, static_cast<::std::size_t>(ret - buffer));
 			}
 			else
 			{
@@ -571,8 +909,8 @@ inline constexpr char_type *prv_srv_hash_compress_df_impl(char_type *iter, ::std
 			{
 				::std::byte buffer[digest_size];
 				cal_hash_internal<T>(base, len, buffer);
-				return ::fast_io::details::copy_to_hash_df_commom_impl < d ==
-					   ::fast_io::manipulators::digest_format::upper > (iter, buffer, digest_size);
+				return ::fast_io::details::copy_to_hash_df_commom_impl<d ==
+																	   ::fast_io::manipulators::digest_format::upper>(iter, buffer, digest_size);
 			}
 			else
 			{

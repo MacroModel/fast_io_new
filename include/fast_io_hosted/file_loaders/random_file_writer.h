@@ -15,6 +15,7 @@ struct random_writer_options
 	bool preallocate_hint{};
 	bool allow_anonymous_fallback{true};
 	bool async_unmap_on_close{};
+	bool prefer_anonymous_writeback{};
 };
 
 class allocation_random_file_writer
@@ -265,7 +266,7 @@ inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_
 namespace details
 {
 
-#if !defined(__wasi__) && !defined(__SINGLE_THREAD__) && __has_include(<pthread.h>)
+#if !defined(__wasi__) && !defined(__SINGLE_THREAD__) && !defined(FAST_IO_SINGLE_THREAD)
 struct posix_async_unmap_payload
 {
 	void *addr{};
@@ -273,7 +274,7 @@ struct posix_async_unmap_payload
 	int fd{-1};
 };
 
-inline void *posix_async_unmap_worker(void *raw) noexcept
+inline void posix_async_unmap_task_leaf(void *raw, ::std::size_t) noexcept
 {
 	auto *p{static_cast<posix_async_unmap_payload *>(raw)};
 	void *const addr{p->addr};
@@ -292,13 +293,12 @@ inline void *posix_async_unmap_worker(void *raw) noexcept
 	{
 		sys_close(fd);
 	}
-	return nullptr;
 }
 #endif
 
 inline void posix_dispatch_async_unmap(void *addr, ::std::size_t len, int fd) noexcept
 {
-#if !defined(__wasi__) && !defined(__SINGLE_THREAD__) && __has_include(<pthread.h>)
+#if !defined(__wasi__) && !defined(__SINGLE_THREAD__) && !defined(FAST_IO_SINGLE_THREAD)
 	static constexpr ::std::size_t async_unmap_threshold{4u * 1024u * 1024u};
 	if (len >= async_unmap_threshold)
 	{
@@ -310,17 +310,9 @@ inline void posix_dispatch_async_unmap(void *addr, ::std::size_t len, int fd) no
 		if (payload != nullptr)
 		{
 			*payload = {addr, len, fd};
-			::pthread_attr_t attr;
-			if (::pthread_attr_init(&attr) == 0)
+			if (::fast_io::details::submit_global_detached_task(posix_async_unmap_task_leaf, payload)) [[likely]]
 			{
-				::pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-				::pthread_t tid{};
-				if (::pthread_create(&tid, &attr, posix_async_unmap_worker, payload) == 0)
-				{
-					::pthread_attr_destroy(&attr);
-					return;
-				}
-				::pthread_attr_destroy(&attr);
+				return;
 			}
 #if FAST_IO_HAS_BUILTIN(__builtin_free)
 			__builtin_free(payload);
@@ -398,52 +390,59 @@ inline posix_random_mapping_state posix_create_random_mapping(
 
 	if (is_reg)
 	{
-		posix_truncate_impl(fd, reserve_bytes);
-#if defined(__linux__) && defined(__NR_fallocate)
-		if (opts.preallocate_hint && sizeof(::std::size_t) >= 8u)
+		if (!opts.prefer_anonymous_writeback)
 		{
-			static_cast<void>(::fast_io::system_call<__NR_fallocate, int>(fd, 0, 0u, reserve_bytes));
-		}
-#endif
-		int map_flags{MAP_SHARED};
-#if defined(MAP_ALIGNED_SUPER) && defined(__FreeBSD__)
-		if (opts.hugepage_hint && reserve_bytes >= (2u * 1024u * 1024u))
-		{
-			void *super_addr{::mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE,
-									MAP_SHARED | MAP_ALIGNED_SUPER, fd, 0)};
-			if (super_addr != MAP_FAILED)
+			if (static_cast<::std::uintmax_t>(st.st_size) != static_cast<::std::uintmax_t>(reserve_bytes))
 			{
+				posix_truncate_impl(fd, reserve_bytes);
+			}
+#if defined(__linux__) && defined(__NR_fallocate)
+			if (opts.preallocate_hint && sizeof(::std::size_t) >= 8u &&
+				static_cast<::std::uintmax_t>(st.st_size) < static_cast<::std::uintmax_t>(reserve_bytes))
+			{
+				static_cast<void>(::fast_io::system_call<__NR_fallocate, int>(fd, 0, 0u, reserve_bytes));
+			}
+#endif
+			int map_flags{MAP_SHARED};
+#if defined(MAP_ALIGNED_SUPER) && defined(__FreeBSD__)
+			if (opts.hugepage_hint && reserve_bytes >= (2u * 1024u * 1024u))
+			{
+				void *super_addr{::mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE,
+										MAP_SHARED | MAP_ALIGNED_SUPER, fd, 0)};
+				if (super_addr != MAP_FAILED)
+				{
+					int const saved_fd{fd_guard.fd};
+					fd_guard.fd = -1;
+					return {static_cast<::std::byte *>(super_addr), reserve_bytes, reserve_bytes,
+							saved_fd, posix_random_backing_kind::shared_mmap, opts.async_unmap_on_close};
+				}
+			}
+#endif
+			void *mapped{
+#if defined(__linux__) && defined(__NR_mmap) && !defined(__NR_mmap2) && !defined(__s390__) && !defined(__s390x__)
+				[&]() noexcept -> void * {
+					auto const r{::fast_io::system_call<__NR_mmap, ::std::intptr_t>(
+						nullptr, reserve_bytes, PROT_READ | PROT_WRITE, map_flags, fd, 0u)};
+					return static_cast<::std::uintptr_t>(r) >= static_cast<::std::uintptr_t>(-4095)
+							   ? MAP_FAILED
+							   : reinterpret_cast<void *>(static_cast<::std::uintptr_t>(r));
+				}()
+#else
+				::mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE, map_flags, fd, 0)
+#endif
+			};
+			if (mapped != MAP_FAILED) [[likely]]
+			{
+				posix_apply_random_madvise(mapped, reserve_bytes, opts);
 				int const saved_fd{fd_guard.fd};
 				fd_guard.fd = -1;
-				return {static_cast<::std::byte *>(super_addr), reserve_bytes, reserve_bytes,
+				return {static_cast<::std::byte *>(mapped), reserve_bytes, reserve_bytes,
 						saved_fd, posix_random_backing_kind::shared_mmap, opts.async_unmap_on_close};
 			}
-		}
-#endif
-		void *mapped{
-#if defined(__linux__) && defined(__NR_mmap) && !defined(__NR_mmap2) && !defined(__s390__) && !defined(__s390x__)
-			[&]() noexcept -> void * {
-				auto const r{::fast_io::system_call<__NR_mmap, ::std::intptr_t>(
-					nullptr, reserve_bytes, PROT_READ | PROT_WRITE, map_flags, fd, 0u)};
-				return static_cast<::std::uintptr_t>(r) >= static_cast<::std::uintptr_t>(-4095)
-						   ? MAP_FAILED
-						   : reinterpret_cast<void *>(static_cast<::std::uintptr_t>(r));
-			}()
-#else
-			::mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE, map_flags, fd, 0)
-#endif
-		};
-		if (mapped != MAP_FAILED) [[likely]]
-		{
-			posix_apply_random_madvise(mapped, reserve_bytes, opts);
-			int const saved_fd{fd_guard.fd};
-			fd_guard.fd = -1;
-			return {static_cast<::std::byte *>(mapped), reserve_bytes, reserve_bytes,
-					saved_fd, posix_random_backing_kind::shared_mmap, opts.async_unmap_on_close};
-		}
-		if (!opts.allow_anonymous_fallback)
-		{
-			throw_posix_error();
+			if (!opts.allow_anonymous_fallback)
+			{
+				throw_posix_error();
+			}
 		}
 	}
 	else if (!opts.allow_anonymous_fallback)
@@ -518,24 +517,76 @@ private:
 		if (cur.kind == details::posix_random_backing_kind::anonymous_writeback &&
 			cur.fd != -1 && cur.logical_size != 0u)
 		{
-			posix_io_observer piob{cur.fd};
-			if (allow_throw)
+			struct ::stat st{};
+			bool const is_reg_out{
+				::fast_io::noexcept_call(::fstat, cur.fd, __builtin_addressof(st)) == 0 && S_ISREG(st.st_mode)};
+#if !defined(__MSDOS__)
+			if (is_reg_out)
 			{
-				::fast_io::operations::decay::write_all_bytes_decay(piob, cur.addr, cur.addr + cur.logical_size);
-			}
-			else
-			{
+				// Single contiguous `pwrite` from 2 MiB THP arena avoids Linux `ext4`/`xfs` `inode->i_rwsem`
+				// exclusive-lock ping-pong across worker threads and allocates 1 contiguous delayed-alloc extent!
 				auto const *p{cur.addr};
+				::std::size_t off{};
 				::std::size_t rem{cur.logical_size};
 				while (rem != 0u)
 				{
-					auto const r{::fast_io::noexcept_call(::write, cur.fd, p, rem)};
-					if (r <= 0)
+					auto const r{::fast_io::noexcept_call(::pwrite, cur.fd, p, rem, static_cast<off_t>(off))};
+					if (r <= 0) [[unlikely]]
 					{
+						if (errno == EINTR)
+						{
+							continue;
+						}
+						if (allow_throw)
+						{
+							int const err{errno != 0 ? errno : EIO};
+							if (cur.addr != nullptr && cur.mapped_size != 0u)
+							{
+								details::sys_munmap_nothrow(cur.addr, cur.mapped_size);
+							}
+							details::sys_close(cur.fd);
+							throw_posix_error(err);
+						}
 						break;
 					}
 					p += r;
+					off += static_cast<::std::size_t>(r);
 					rem -= static_cast<::std::size_t>(r);
+				}
+				if (static_cast<::std::uintmax_t>(st.st_size) > static_cast<::std::uintmax_t>(cur.logical_size))
+				{
+					if (allow_throw)
+					{
+						details::posix_truncate_impl(cur.fd, cur.logical_size);
+					}
+					else
+					{
+						::fast_io::noexcept_call(::ftruncate, cur.fd, static_cast<off_t>(cur.logical_size));
+					}
+				}
+			}
+			else
+#endif
+			{
+				posix_io_observer piob{cur.fd};
+				if (allow_throw)
+				{
+					::fast_io::operations::decay::write_all_bytes_decay(piob, cur.addr, cur.addr + cur.logical_size);
+				}
+				else
+				{
+					auto const *p{cur.addr};
+					::std::size_t rem{cur.logical_size};
+					while (rem != 0u)
+					{
+						auto const r{::fast_io::noexcept_call(::write, cur.fd, p, rem)};
+						if (r <= 0)
+						{
+							break;
+						}
+						p += r;
+						rem -= static_cast<::std::size_t>(r);
+					}
 				}
 			}
 		}
@@ -554,7 +605,19 @@ private:
 
 		if (force_async_unmap || cur.async_unmap)
 		{
-			details::posix_dispatch_async_unmap(cur.addr, cur.mapped_size, cur.fd);
+			if (cur.fd != -1)
+			{
+				if (allow_throw)
+				{
+					details::sys_close_throw_error(cur.fd);
+				}
+				else
+				{
+					details::sys_close(cur.fd);
+				}
+				cur.fd = -1;
+			}
+			details::posix_dispatch_async_unmap(cur.addr, cur.mapped_size, -1);
 		}
 		else
 		{
@@ -796,11 +859,10 @@ private:
 	bool owns_file{};
 	bool async_unmap{};
 
-	static ::std::uint_least32_t FAST_IO_WINSTDCALL unmap_reaper_proc(void *param) noexcept
+	static void unmap_reaper_task_leaf(void *param, ::std::size_t) noexcept
 	{
 		::fast_io::win32::nt::nt_unmap_view_of_section<family == ::fast_io::nt_family::zw>(
 			::fast_io::win32::nt::details::nt_file_loader_current_process(), param);
-		return 0u;
 	}
 
 	void init_from_handle(void *handle, bool own, ::std::size_t reserve_bytes, bool want_async_unmap)
@@ -875,11 +937,8 @@ private:
 					throw_nt_error(st);
 				}
 			}
-			::std::uint_least32_t tid{};
-			void *th{::fast_io::win32::CreateThread(nullptr, 65536u, unmap_reaper_proc, cur_addr, 0u, __builtin_addressof(tid))};
-			if (th != nullptr) [[likely]]
+			if (::fast_io::details::submit_global_detached_task(unmap_reaper_task_leaf, cur_addr)) [[likely]]
 			{
-				::fast_io::win32::nt::nt_close<family == ::fast_io::nt_family::zw>(th);
 				return;
 			}
 			::fast_io::win32::nt::nt_unmap_view_of_section<family == ::fast_io::nt_family::zw>(

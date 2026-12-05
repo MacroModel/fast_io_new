@@ -352,4 +352,152 @@ inline basic_transcode_drain_result<::std::byte> transcode_finish_define(utf_wir
 	}
 	return {out, transcode_drain_status::complete};
 }
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+	requires(sizeof(F) == 4u && sizeof(T) == 4u)
+inline constexpr ::fast_io::transcode_block_ratio
+	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, utf_wire<F, T, A, B, P>>) noexcept
+{
+	return {4u, 4u};
+}
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+	requires(sizeof(F) == 4u && sizeof(T) == 4u)
+inline ::std::byte *transcode_at_block_define(
+	utf_wire<F, T, A, B, P> const &, ::std::uint_least64_t,
+	::std::byte const *from_first, ::std::byte const *from_last,
+	::std::byte *to_first, ::std::byte *to_last) noexcept(P == utf_error_policy::replace)
+{
+	utf_wire<F, T, A, B, P> local{};
+	auto const r1{transcode_process_define(local, from_first, from_last, to_first, to_last)};
+	return transcode_finish_define(local, r1.to_next, to_last).to_next;
+}
+
+} // namespace fast_io::transcoders
+
+namespace fast_io::details::parallel_io_impl
+{
+[[nodiscard]] inline bool validate_utf8_and_count_u16(
+	unsigned char const *p, unsigned char const *last, ::std::size_t &u16_units_out) noexcept;
+
+template <::fast_io::encoding_scheme DstScheme>
+inline void convert_validated_utf8_to_u16_direct(
+	unsigned char const *p, unsigned char const *last, ::std::byte *dst_bytes) noexcept;
+
+template <::fast_io::encoding_scheme SrcScheme>
+[[nodiscard]] inline bool validate_utf16_and_count_utf8(
+	unsigned char const *p, unsigned char const *last, ::std::size_t &utf8_bytes_out) noexcept;
+
+template <::fast_io::encoding_scheme SrcScheme>
+inline void convert_validated_u16_to_utf8_direct(
+	unsigned char const *p, unsigned char const *last, ::std::byte *dst_bytes) noexcept;
+} // namespace fast_io::details::parallel_io_impl
+
+namespace fast_io::transcoders
+{
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+	requires(((sizeof(F) == 1u && sizeof(T) == 2u && A == encoding_scheme::utf) ||
+			  (sizeof(F) == 2u && sizeof(T) == 1u && B == encoding_scheme::utf)) &&
+			 P == utf_error_policy::strict)
+inline bool transcode_count_output_bytes_define(
+	utf_wire<F, T, A, B, P> const &, ::std::byte const *first, ::std::byte const *last, ::std::size_t &out_bytes) noexcept
+{
+	auto const *const f{reinterpret_cast<unsigned char const *>(first)};
+	auto const *const l{reinterpret_cast<unsigned char const *>(last)};
+	if constexpr (sizeof(F) == 1u && sizeof(T) == 2u)
+	{
+		::std::size_t u16_units{};
+		if (!::fast_io::details::parallel_io_impl::validate_utf8_and_count_u16(f, l, u16_units))
+		{
+			return false;
+		}
+		out_bytes = u16_units * 2u;
+		return true;
+	}
+	else
+	{
+		return ::fast_io::details::parallel_io_impl::validate_utf16_and_count_utf8<A>(f, l, out_bytes);
+	}
+}
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+	requires(((sizeof(F) == 1u && sizeof(T) == 2u && A == encoding_scheme::utf) ||
+			  (sizeof(F) == 2u && sizeof(T) == 1u && B == encoding_scheme::utf)) &&
+			 P == utf_error_policy::strict)
+inline void transcode_validated_emit_bytes_define(
+	utf_wire<F, T, A, B, P> const &, ::std::byte const *first, ::std::byte const *last, ::std::byte *dst) noexcept
+{
+	auto const *const f{reinterpret_cast<unsigned char const *>(first)};
+	auto const *const l{reinterpret_cast<unsigned char const *>(last)};
+	if constexpr (sizeof(F) == 1u && sizeof(T) == 2u)
+	{
+		::fast_io::details::parallel_io_impl::convert_validated_utf8_to_u16_direct<B>(f, l, dst);
+	}
+	else
+	{
+		::fast_io::details::parallel_io_impl::convert_validated_u16_to_utf8_direct<A>(f, l, dst);
+	}
+}
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+inline constexpr ::std::size_t transcode_sync_boundary_define(
+	utf_wire<F, T, A, B, P> const &,
+	::std::byte const *first, ::std::byte const *last, ::std::size_t approx_pos) noexcept
+{
+	::std::size_t const total{static_cast<::std::size_t>(last - first)};
+	if (approx_pos == 0u || approx_pos >= total)
+	{
+		return approx_pos < total ? approx_pos : total;
+	}
+	if constexpr (sizeof(F) == 1u)
+	{
+		::std::size_t pos{approx_pos};
+		for (unsigned step{}; step != 4u && pos < total; ++step)
+		{
+			if ((static_cast<unsigned char>(first[pos]) & 0xC0u) != 0x80u)
+			{
+				break;
+			}
+			++pos;
+		}
+		return pos;
+	}
+	else if constexpr (sizeof(F) == 2u)
+	{
+		::std::size_t pos{approx_pos & ~static_cast<::std::size_t>(1u)};
+		if (pos + 2u <= total)
+		{
+			unsigned const b0{static_cast<unsigned char>(first[pos])};
+			unsigned const b1{static_cast<unsigned char>(first[pos + 1u])};
+			constexpr bool big{
+				A == encoding_scheme::utf_be ||
+				(A == encoding_scheme::utf && ::std::endian::native == ::std::endian::big)};
+			unsigned const u16{big ? ((b0 << 8u) | b1) : (b0 | (b1 << 8u))};
+			if ((u16 & 0xFC00u) == 0xDC00u)
+			{
+				pos += 2u;
+			}
+		}
+		return pos < total ? pos : total;
+	}
+	else
+	{
+		::std::size_t const pos{approx_pos & ~static_cast<::std::size_t>(3u)};
+		return pos < total ? pos : total;
+	}
+}
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+inline constexpr ::std::size_t transcode_max_expansion_define(
+	::fast_io::io_reserve_type_t<char, utf_wire<F, T, A, B, P>>, ::std::size_t bytes) noexcept
+{
+	return bytes * 4u + 16u;
+}
+
+template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
+inline constexpr utf_wire<F, T, A, B, P> transcode_fresh_engine_define(utf_wire<F, T, A, B, P> const &) noexcept
+{
+	return {};
+}
 } // namespace fast_io::transcoders

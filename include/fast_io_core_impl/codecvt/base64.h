@@ -270,6 +270,11 @@ public:
 	using from_value_type = ::std::byte;
 	using to_value_type = ::std::byte;
 
+	constexpr bool is_block_aligned() const noexcept
+	{
+		return used == 0u && !finished;
+	}
+
 	constexpr basic_transcode_process_result<::std::byte, ::std::byte>
 	process(::std::byte const *p, ::std::byte const *last, ::std::byte *out, ::std::byte *end) noexcept
 	{
@@ -419,6 +424,37 @@ inline constexpr basic_transcode_drain_result<::std::byte>
 transcode_finish_define(base64_encode &st, ::std::byte *out, ::std::byte *end) noexcept
 {
 	return st.finish(out, end);
+}
+
+inline constexpr ::fast_io::transcode_block_ratio
+	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_encode>) noexcept
+{
+	return {3u, 4u};
+}
+
+inline constexpr bool transcode_block_aligned_define(base64_encode const &st) noexcept
+{
+	return st.is_block_aligned();
+}
+
+inline constexpr ::std::byte *transcode_at_block_define(
+	base64_encode const &, ::std::uint_least64_t,
+	::std::byte const *from_first, ::std::byte const *from_last,
+	::std::byte *to_first, ::std::byte *to_last) noexcept
+{
+	::std::size_t const in_bytes{static_cast<::std::size_t>(from_last - from_first)};
+	::std::size_t const groups{in_bytes / 3u};
+	if (!::std::is_constant_evaluated() && (in_bytes % 3u) == 0u &&
+		static_cast<::std::size_t>(to_last - to_first) >= groups * 4u)
+	{
+		base64_encode_blocks(
+			reinterpret_cast<unsigned char const *>(from_first), groups, reinterpret_cast<char *>(to_first));
+		return to_first + groups * 4u;
+	}
+	base64_encode local{};
+	auto const r1{local.process(from_first, from_last, to_first, to_last)};
+	auto const r2{local.finish(r1.to_next, to_last)};
+	return r2.to_next;
 }
 
 enum class base64_decode_status : unsigned char
@@ -689,6 +725,34 @@ transcode_finish_define(base64_decode &st, ::std::byte *out, ::std::byte *)
 		::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
 	}
 	return {out, transcode_drain_status::complete};
+}
+
+inline constexpr ::fast_io::transcode_block_ratio
+	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_decode>) noexcept
+{
+	return {4u, 3u};
+}
+
+inline constexpr bool transcode_block_aligned_define(base64_decode const &st) noexcept
+{
+	return st.pending_bytes() == 0u;
+}
+
+inline constexpr ::std::true_type
+	transcode_keep_final_block_serial_define(::fast_io::io_reserve_type_t<char, base64_decode>) noexcept
+{
+	return {};
+}
+
+inline ::std::byte *transcode_at_block_define(
+	base64_decode const &, ::std::uint_least64_t,
+	::std::byte const *from_first, ::std::byte const *from_last,
+	::std::byte *to_first, ::std::byte *to_last)
+{
+	base64_decode local{};
+	auto const r1{transcode_process_define(local, from_first, from_last, to_first, to_last)};
+	auto const r2{transcode_finish_define(local, r1.to_next, to_last)};
+	return r2.to_next;
 }
 
 } // namespace fast_io::transcoders

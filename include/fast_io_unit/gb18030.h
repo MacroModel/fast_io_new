@@ -292,7 +292,7 @@ inline constexpr ::std::size_t get_gb18030_code_units(char32_t cdpt, char *p_dst
 {
 	if (cdpt < 0x80) [[likely]]
 	{
-		*p_dst = static_cast<char unsigned>(static_cast<char unsigned>(cdpt));
+		*p_dst = static_cast<char>(static_cast<char unsigned>(cdpt));
 		return 1;
 	}
 	return get_gb18030_code_units_unhappy(cdpt, p_dst);

@@ -18,6 +18,79 @@ namespace fast_io
 namespace details
 {
 
+/** @brief Detects pure I/O stream/device objects (even when wrapped in `mnp::parallel*`/`mnp::async`) that are NOT printable/scannable values.
+ * @details Preserves completeness safety for incomplete types (`requires { sizeof(clean_t); }`).
+ */
+template <typename T>
+consteval bool is_pure_io_device_not_printable_impl() noexcept
+{
+	using clean_t = ::std::remove_cvref_t<T>;
+	if constexpr (!requires { sizeof(clean_t); })
+	{
+		return false;
+	}
+	else if constexpr (!::std::is_void_v<typename ::fast_io::details::annotation_inner_type<clean_t>::type>)
+	{
+		return is_pure_io_device_not_printable_impl<typename ::fast_io::details::annotation_inner_type<clean_t>::type>();
+	}
+	else
+	{
+		constexpr bool is_stream{
+			::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_t &> ||
+			::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_t &> ||
+			::fast_io::random_writable_sink<clean_t>};
+		if constexpr (!is_stream)
+		{
+			return false;
+		}
+		else
+		{
+			return !::fast_io::alias_printable<T> &&
+				   !::fast_io::reserve_printable<char, clean_t> &&
+				   !::fast_io::dynamic_reserve_printable<char, clean_t> &&
+				   !::fast_io::scatter_printable<char, clean_t> &&
+				   !::fast_io::context_printable<char, clean_t>;
+		}
+	}
+}
+
+template <typename T>
+inline constexpr bool is_pure_io_device_not_printable_v = is_pure_io_device_not_printable_impl<T>();
+
+template <typename T>
+consteval bool is_pure_io_device_not_scannable_impl() noexcept
+{
+	using clean_t = ::std::remove_cvref_t<T>;
+	if constexpr (::std::same_as<clean_t, ::fast_io::io_null_t> || !requires { sizeof(clean_t); })
+	{
+		return false;
+	}
+	else if constexpr (!::std::is_void_v<typename ::fast_io::details::annotation_inner_type<clean_t>::type>)
+	{
+		return is_pure_io_device_not_scannable_impl<typename ::fast_io::details::annotation_inner_type<clean_t>::type>();
+	}
+	else
+	{
+		constexpr bool is_stream{
+			::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_t &> ||
+			::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_t &> ||
+			::fast_io::random_writable_sink<clean_t>};
+		if constexpr (!is_stream)
+		{
+			return false;
+		}
+		else
+		{
+			return !::fast_io::alias_scannable<T> &&
+				   !::fast_io::context_scannable<char, clean_t> &&
+				   !::fast_io::contiguous_scannable<char, clean_t>;
+		}
+	}
+}
+
+template <typename T>
+inline constexpr bool is_pure_io_device_not_scannable_v = is_pure_io_device_not_scannable_impl<T>();
+
 template <typename T>
 concept pack_value_transferable =
 	::fast_io::details::io_print_forward_transport_by_value<T>;
@@ -51,6 +124,7 @@ using pack_alias_type = ::std::conditional_t<
 /// @brief Tests whether constructing one stored pack element is non-throwing.
 template <typename T>
 concept pack_alias_storable =
+	!::fast_io::details::is_pure_io_device_not_printable_v<T> &&
 	requires {
 		static_cast<::fast_io::details::pack_alias_type<T>>(
 			::fast_io::io_print_alias(::std::declval<T>()));
@@ -156,15 +230,16 @@ using scan_pack_alias_type = ::std::conditional_t<
 
 template <typename T>
 concept scan_pack_alias_storable =
-	(::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>) ||
-	(::std::is_lvalue_reference_v<T &&> && !::std::is_function_v<::std::remove_reference_t<T>>) ||
-	(requires {
-		static_cast<::fast_io::details::scan_pack_alias_type<T>>(
-			::fast_io::io_scan_alias(::std::declval<T>()));
-	} &&
-	 ::std::constructible_from<
-		 ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>>,
-		 ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>> &&>);
+	!::fast_io::details::is_pure_io_device_not_scannable_v<T> &&
+	((::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>) ||
+	 (::std::is_lvalue_reference_v<T &&> && !::std::is_function_v<::std::remove_reference_t<T>>) ||
+	 (requires {
+		 static_cast<::fast_io::details::scan_pack_alias_type<T>>(
+			 ::fast_io::io_scan_alias(::std::declval<T>()));
+	 } &&
+	  ::std::constructible_from<
+		  ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>>,
+		  ::std::remove_cvref_t<::fast_io::details::scan_pack_alias_type<T>> &&>));
 
 template <typename T>
 inline constexpr bool scan_pack_alias_nothrow_constructible = []() constexpr {
@@ -255,5 +330,32 @@ inline constexpr ::std::true_type prfch_cacheable_read_provenance_define(
 {
 	return {};
 }
+
+namespace details
+{
+template <typename... Args>
+struct parallel_intent_container_probe<::fast_io::manipulators::pack_t<Args...>>
+{
+	static inline constexpr bool value = (contains_parallel_intent<Args>() || ...);
+};
+
+template <typename... Args>
+struct parallel_intent_container_probe<::fast_io::manipulators::scan_pack_t<Args...>>
+{
+	static inline constexpr bool value = (contains_parallel_intent<Args>() || ...);
+};
+
+template <typename... Args>
+struct async_intent_container_probe<::fast_io::manipulators::pack_t<Args...>>
+{
+	static inline constexpr bool value = (::fast_io::async::details::contains_async_intent<Args>() || ...);
+};
+
+template <typename... Args>
+struct async_intent_container_probe<::fast_io::manipulators::scan_pack_t<Args...>>
+{
+	static inline constexpr bool value = (::fast_io::async::details::contains_async_intent<Args>() || ...);
+};
+} // namespace details
 
 } // namespace fast_io

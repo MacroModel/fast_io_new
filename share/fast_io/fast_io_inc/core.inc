@@ -292,6 +292,13 @@ using ::fast_io::manipulators::bin0b_get;
 using ::fast_io::manipulators::hex0x_get;
 using ::fast_io::manipulators::hexfloat_get;
 using ::fast_io::manipulators::hexfloat0x_get;
+using ::fast_io::manipulators::parallel;
+using ::fast_io::manipulators::parallel_static;
+using ::fast_io::manipulators::parallel_affinity;
+using ::fast_io::manipulators::parallel_numa;
+using ::fast_io::manipulators::parallel_streaming;
+using ::fast_io::manipulators::parallel_grained;
+using ::fast_io::manipulators::at;
 } // namespace manipulators
 
 namespace char_category
@@ -486,4 +493,36 @@ using ::fast_io::io_print_forward;
 using ::fast_io::io_print_alias;
 
 using ::fast_io::uint_least64_subseconds_per_second;
+
+inline namespace io
+{
+using ::fast_io::io::commit;
+using ::fast_io::io::fill_at;
+using ::fast_io::io::print_at;
+using ::fast_io::io::println_at;
+using ::fast_io::io::random_commit;
+using ::fast_io::io::random_fill_at;
+using ::fast_io::io::random_print_at;
+using ::fast_io::io::random_println_at;
+using ::fast_io::io::random_read_at;
+using ::fast_io::io::random_scan_at;
+using ::fast_io::io::random_scatter_read_at;
+using ::fast_io::io::random_scatter_write_at;
+using ::fast_io::io::random_stream_fill_at;
+using ::fast_io::io::random_stream_write_at;
+#ifndef FAST_IO_DISABLE_CODECVT
+using ::fast_io::io::random_transcode_at;
+using ::fast_io::io::transcode_at;
+#endif
+using ::fast_io::io::random_transmit_at;
+using ::fast_io::io::random_write_at;
+using ::fast_io::io::read_at;
+using ::fast_io::io::scan_at;
+using ::fast_io::io::scatter_read_at;
+using ::fast_io::io::scatter_write_at;
+using ::fast_io::io::stream_fill_at;
+using ::fast_io::io::stream_write_at;
+using ::fast_io::io::transmit_at;
+using ::fast_io::io::write_at;
+} // namespace io
 } // namespace fast_io

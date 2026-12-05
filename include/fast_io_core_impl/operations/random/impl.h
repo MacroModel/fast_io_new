@@ -24,10 +24,11 @@
  *    unless explicitly invoked via `random_stream_write_at` or pre-faulted arena.
  */
 
+#include "../parallel/isa_kernels.h"
+
 #if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && \
 	(defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
 #if __has_include(<immintrin.h>)
-#include <immintrin.h>
 #define FAST_IO_HAS_X86_NT_STREAM 1
 #endif
 #endif
@@ -49,204 +50,19 @@ concept normalized_positioned_byte_output =
 	::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<S>;
 
 /**
- * @brief Pointer-converged leaf: Non-temporal cache-bypass memory copy (`VMOVNTDQ` / `MOVNTDQ` + `SFENCE`).
- * @details Eliminates 50% DRAM Read-For-Ownership (RFO) traffic when destination exceeds L3 cache.
+ * @brief Pointer-converged leaf: Dispatches non-temporal cache-bypass memory copy through the `simd_memory_accelerator` CPO.
  */
 inline void non_temporal_copy_bytes_leaf(::std::byte *__restrict dst, ::std::byte const *__restrict src, ::std::size_t count) noexcept
 {
-	if (count == 0u)
-	{
-		return;
-	}
-#if defined(FAST_IO_HAS_X86_NT_STREAM)
-	if (count >= 262144u)
-	{
-#if defined(__AVX512F__)
-		::std::uintptr_t const addr{reinterpret_cast<::std::uintptr_t>(dst)};
-		::std::size_t const misalign{addr & 63u};
-		if (misalign != 0u)
-		{
-			::std::size_t const head{64u - misalign};
-			::fast_io::details::non_overlapped_copy_n(src, head, dst);
-			dst += head;
-			src += head;
-			count -= head;
-		}
-		while (count >= 256u)
-		{
-			_mm_prefetch(reinterpret_cast<char const *>(src + 512u), _MM_HINT_NTA);
-			__m512i const v0{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 0u))};
-			__m512i const v1{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 64u))};
-			__m512i const v2{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 128u))};
-			__m512i const v3{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 192u))};
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 0u), v0);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 64u), v1);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 128u), v2);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 192u), v3);
-			src += 256u;
-			dst += 256u;
-			count -= 256u;
-		}
-		while (count >= 64u)
-		{
-			__m512i const v0{_mm512_loadu_si512(reinterpret_cast<void const *>(src))};
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst), v0);
-			src += 64u;
-			dst += 64u;
-			count -= 64u;
-		}
-#else
-		::std::uintptr_t const addr{reinterpret_cast<::std::uintptr_t>(dst)};
-		::std::size_t const misalign{addr & 31u};
-		if (misalign != 0u)
-		{
-			::std::size_t const head{32u - misalign};
-			::fast_io::details::non_overlapped_copy_n(src, head, dst);
-			dst += head;
-			src += head;
-			count -= head;
-		}
-#if defined(__AVX2__)
-		while (count >= 128u)
-		{
-			_mm_prefetch(reinterpret_cast<char const *>(src + 512u), _MM_HINT_NTA);
-			__m256i const v0{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 0u))};
-			__m256i const v1{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 32u))};
-			__m256i const v2{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 64u))};
-			__m256i const v3{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 96u))};
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 0u), v0);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 32u), v1);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 64u), v2);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 96u), v3);
-			src += 128u;
-			dst += 128u;
-			count -= 128u;
-		}
-		while (count >= 32u)
-		{
-			__m256i const v0{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src))};
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst), v0);
-			src += 32u;
-			dst += 32u;
-			count -= 32u;
-		}
-#else
-		while (count >= 64u)
-		{
-			__m128i const v0{_mm_loadu_si128(reinterpret_cast<__m128i const *>(src + 0u))};
-			__m128i const v1{_mm_loadu_si128(reinterpret_cast<__m128i const *>(src + 16u))};
-			__m128i const v2{_mm_loadu_si128(reinterpret_cast<__m128i const *>(src + 32u))};
-			__m128i const v3{_mm_loadu_si128(reinterpret_cast<__m128i const *>(src + 48u))};
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 0u), v0);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 16u), v1);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 32u), v2);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 48u), v3);
-			src += 64u;
-			dst += 64u;
-			count -= 64u;
-		}
-#endif
-#endif
-		_mm_sfence();
-		if (count != 0u)
-		{
-			::fast_io::details::non_overlapped_copy_n(src, count, dst);
-		}
-		return;
-	}
-#endif
-	::fast_io::details::non_overlapped_copy_n(src, count, dst);
+	::fast_io::operations::isa_non_temporal_copy(dst, src, count);
 }
 
 /**
- * @brief Pointer-converged leaf: Non-temporal cache-bypass memory fill (`VMOVNTDQ` + `SFENCE`).
- * @details Eliminates 50% DRAM Read-For-Ownership (RFO) bus traffic when zeroing/filling > L3/2 arenas!
+ * @brief Pointer-converged leaf: Dispatches non-temporal cache-bypass memory fill through the `simd_memory_accelerator` CPO.
  */
 inline void non_temporal_fill_bytes_leaf(::std::byte *dst, ::std::byte byte_val, ::std::size_t count) noexcept
 {
-	if (count == 0u)
-	{
-		return;
-	}
-#if defined(FAST_IO_HAS_X86_NT_STREAM)
-	if (count >= 262144u)
-	{
-		char const ch{static_cast<char>(byte_val)};
-#if defined(__AVX512F__)
-		::std::uintptr_t const addr{reinterpret_cast<::std::uintptr_t>(dst)};
-		::std::size_t const misalign{addr & 63u};
-		if (misalign != 0u)
-		{
-			::std::size_t const head{64u - misalign};
-			::fast_io::freestanding::my_memset(dst, static_cast<unsigned char>(byte_val), head);
-			dst += head;
-			count -= head;
-		}
-		__m512i const vfill{_mm512_set1_epi8(ch)};
-		while (count >= 256u)
-		{
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 0u), vfill);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 64u), vfill);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 128u), vfill);
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 192u), vfill);
-			dst += 256u;
-			count -= 256u;
-		}
-		while (count >= 64u)
-		{
-			_mm512_stream_si512(reinterpret_cast<__m512i *>(dst), vfill);
-			dst += 64u;
-			count -= 64u;
-		}
-#else
-		::std::uintptr_t const addr{reinterpret_cast<::std::uintptr_t>(dst)};
-		::std::size_t const misalign{addr & 31u};
-		if (misalign != 0u)
-		{
-			::std::size_t const head{32u - misalign};
-			::fast_io::freestanding::my_memset(dst, static_cast<unsigned char>(byte_val), head);
-			dst += head;
-			count -= head;
-		}
-#if defined(__AVX2__)
-		__m256i const vfill{_mm256_set1_epi8(ch)};
-		while (count >= 128u)
-		{
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 0u), vfill);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 32u), vfill);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 64u), vfill);
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 96u), vfill);
-			dst += 128u;
-			count -= 128u;
-		}
-		while (count >= 32u)
-		{
-			_mm256_stream_si256(reinterpret_cast<__m256i *>(dst), vfill);
-			dst += 32u;
-			count -= 32u;
-		}
-#else
-		__m128i const vfill{_mm_set1_epi8(ch)};
-		while (count >= 64u)
-		{
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 0u), vfill);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 16u), vfill);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 32u), vfill);
-			_mm_stream_si128(reinterpret_cast<__m128i *>(dst + 48u), vfill);
-			dst += 64u;
-			count -= 64u;
-		}
-#endif
-#endif
-		_mm_sfence();
-		if (count != 0u)
-		{
-			::fast_io::freestanding::my_memset(dst, static_cast<unsigned char>(byte_val), count);
-		}
-		return;
-	}
-#endif
-	::fast_io::freestanding::my_memset(dst, static_cast<unsigned char>(byte_val), count);
+	::fast_io::operations::isa_non_temporal_fill(dst, byte_val, count);
 }
 
 inline constexpr void random_bounds_verify(::std::size_t total, ::std::size_t offset, ::std::size_t count) noexcept
@@ -262,6 +78,8 @@ inline constexpr void random_bounds_verify(::std::size_t total, ::std::size_t of
 /** @brief Tier R1 Concept: Stream object whose normalized byte observer supports stateless `pread`. */
 template <typename T>
 concept positioned_byte_input_device =
+	!::fast_io::has_parallel_intent<T> &&
+	!::fast_io::async::details::has_async_intent<T> &&
 	!random_input_view<T> &&
 	::fast_io::operations::defines::has_input_or_io_stream_ref_define<T> &&
 	requires(T &&t) {
@@ -272,6 +90,8 @@ concept positioned_byte_input_device =
 /** @brief Tier R1 Concept: Stream object whose normalized byte observer supports stateless `pwrite`. */
 template <typename T>
 concept positioned_byte_output_device =
+	!::fast_io::has_parallel_intent<T> &&
+	!::fast_io::async::details::has_async_intent<T> &&
 	!random_output_arena<T> &&
 	::fast_io::operations::defines::has_output_or_io_stream_ref_define<T> &&
 	requires(T &&t) {
@@ -647,6 +467,24 @@ inline constexpr ::std::size_t random_println_at(Dst &&dst, ::std::size_t byte_o
 namespace random_scan_details
 {
 
+[[nodiscard]] inline ::std::uint_least64_t swar_load_le64_any_endian(char const *p) noexcept
+{
+	::std::uint_least64_t chunk{};
+	__builtin_memcpy(__builtin_addressof(chunk), p, 8u);
+#if defined(__BIG_ENDIAN__) || (defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+	chunk = __builtin_bswap64(chunk);
+#endif
+	return chunk;
+}
+
+[[nodiscard]] inline constexpr ::std::uint_least64_t swar_fold_8_digits(::std::uint_least64_t sub) noexcept
+{
+	::std::uint_least64_t v{
+		((sub & 0x00FF00FF00FF00FFULL) * 10ULL) + ((sub >> 8u) & 0x00FF00FF00FF00FFULL)};
+	v = ((v & 0x0000FFFF0000FFFFULL) * 100ULL) + ((v >> 16u) & 0x0000FFFF0000FFFFULL);
+	return ((v & 0xFFFFFFFFULL) * 10000ULL) + (v >> 32u);
+}
+
 template <::std::unsigned_integral U>
 [[nodiscard]] inline constexpr ::std::size_t try_swar_scan_unsigned_base10(
 	char const *base, ::std::size_t total, ::std::size_t pos, U &out_val) noexcept
@@ -673,31 +511,59 @@ template <::std::unsigned_integral U>
 		return SIZE_MAX;
 	}
 	U acc{};
-#if defined(__LITTLE_ENDIAN__) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 	if (!::std::is_constant_evaluated() && sizeof(U) >= 8u && total - pos >= 8u)
 	{
-		::std::uint_least64_t chunk{};
-		__builtin_memcpy(__builtin_addressof(chunk), base + pos, 8u);
+		// Dual-SWAR 16-digit fast path across ALL Little-Endian & Big-Endian (`lrvg`/`bswap64`) 64-bit ISAs!
+		if (total - pos >= 16u)
+		{
+			::std::uint_least64_t const c0{swar_load_le64_any_endian(base + pos)};
+			::std::uint_least64_t const c1{swar_load_le64_any_endian(base + pos + 8u)};
+			::std::uint_least64_t const sub0{c0 - 0x3030303030303030ULL};
+			::std::uint_least64_t const hi0{0x3939393939393939ULL - c0};
+			::std::uint_least64_t const sub1{c1 - 0x3030303030303030ULL};
+			::std::uint_least64_t const hi1{0x3939393939393939ULL - c1};
+			if (((sub0 | hi0 | sub1 | hi1) & 0x8080808080808080ULL) == 0ULL)
+			{
+				acc = static_cast<U>(swar_fold_8_digits(sub0) * 100000000ULL + swar_fold_8_digits(sub1));
+				pos += 16u;
+				if (pos < total)
+				{
+					unsigned char const next_d{static_cast<unsigned char>(static_cast<unsigned char>(base[pos]) - static_cast<unsigned char>('0'))};
+					if (next_d <= 9u)
+					{
+						::std::size_t const start_rem{pos};
+						while (pos < total)
+						{
+							unsigned char const d{static_cast<unsigned char>(static_cast<unsigned char>(base[pos]) - static_cast<unsigned char>('0'))};
+							if (d > 9u)
+							{
+								break;
+							}
+							if (pos - start_rem >= 3u) [[unlikely]]
+							{
+								return SIZE_MAX;
+							}
+							acc = static_cast<U>(acc * 10u + d);
+							++pos;
+						}
+					}
+				}
+				out_val = acc;
+				return pos;
+			}
+		}
+		::std::uint_least64_t const chunk{swar_load_le64_any_endian(base + pos)};
 		::std::uint_least64_t const sub{chunk - 0x3030303030303030ULL};
 		::std::uint_least64_t const hi{0x3939393939393939ULL - chunk};
 		if (((sub | hi) & 0x8080808080808080ULL) == 0ULL)
 		{
-			// Classic SWAR 8-digit little-endian decimal reduction in 3 parallel multiply-add stages:
-			// Stage 1: pair(d0,d1)=d0*10+d1, pair(d2,d3)=d2*10+d3, pair(d4,d5)=d4*10+d5, pair(d6,d7)=d6*10+d7
-			::std::uint_least64_t v{
-				((sub & 0x00FF00FF00FF00FFULL) * 10ULL) + ((sub >> 8u) & 0x00FF00FF00FF00FFULL)};
-			// Stage 2: quad(d0..d3)=pair0*100+pair1, quad(d4..d7)=pair2*100+pair3
-			v = ((v & 0x0000FFFF0000FFFFULL) * 100ULL) + ((v >> 16u) & 0x0000FFFF0000FFFFULL);
-			// Stage 3: oct(d0..d7)=quad0*10000+quad1
-			v = ((v & 0xFFFFFFFFULL) * 10000ULL) + (v >> 32u);
-			acc = static_cast<U>(v);
+			acc = static_cast<U>(swar_fold_8_digits(sub));
 			pos += 8u;
 			if (pos < total)
 			{
 				unsigned char const next_d{static_cast<unsigned char>(static_cast<unsigned char>(base[pos]) - static_cast<unsigned char>('0'))};
 				if (next_d <= 9u)
 				{
-					// Potential >= 9 digit integer (up to 20 digits): continue scalar accumulation with overflow check
 					::std::size_t const start_rem{pos};
 					while (pos < total)
 					{
@@ -708,7 +574,7 @@ template <::std::unsigned_integral U>
 						}
 						if (pos - start_rem >= 11u) [[unlikely]]
 						{
-							return SIZE_MAX; // fallback to full overflow-exact scanner for >= 20 digits
+							return SIZE_MAX;
 						}
 						acc = static_cast<U>(acc * 10u + d);
 						++pos;
@@ -719,7 +585,6 @@ template <::std::unsigned_integral U>
 			return pos;
 		}
 	}
-#endif
 	::std::size_t digits{};
 	while (pos < total)
 	{
@@ -740,6 +605,12 @@ template <::std::unsigned_integral U>
 	return pos;
 }
 
+template <typename First, typename...>
+struct first_arg_type
+{
+	using type = First;
+};
+
 } // namespace random_scan_details
 
 /** @brief Scans `args...` starting at `byte_offset` of a `random_input_view` and returns the new byte offset. */
@@ -754,7 +625,7 @@ inline constexpr ::std::size_t random_scan_at(Src const &src, ::std::size_t byte
 	}
 	if constexpr (::std::same_as<Char, char> && sizeof...(Args) == 1u)
 	{
-		using first_arg_t = ::std::tuple_element_t<0u, ::std::tuple<Args...>>;
+		using first_arg_t = typename random_scan_details::first_arg_type<Args...>::type;
 		if constexpr (::std::is_lvalue_reference_v<first_arg_t> &&
 					  !::std::is_const_v<::std::remove_reference_t<first_arg_t>> &&
 					  ::std::unsigned_integral<::std::remove_reference_t<first_arg_t>> &&
@@ -893,14 +764,107 @@ inline constexpr void random_commit(Arena &arena, ::std::size_t final_bytes)
 	random_commit_define(arena, final_bytes);
 }
 
+template <::fast_io::random_commit_arena Arena>
+inline constexpr void commit(Arena &arena, ::std::size_t final_bytes)
+{
+	random_commit_define(arena, final_bytes);
+}
+
+template <::fast_io::random_writable_sink Dst>
+inline constexpr void fill_at(Dst &&dst, ::std::size_t offset, ::std::byte byte_value, ::std::size_t count)
+{
+	random_fill_at(::std::forward<Dst>(dst), offset, byte_value, count);
+}
+
+template <::std::integral Char = char, ::fast_io::random_writable_sink Dst, typename... Args>
+	requires(!::fast_io::has_parallel_intent<Args...> && !::fast_io::async::details::has_async_intent<Args...>)
+inline constexpr ::std::size_t print_at(Dst &&dst, ::std::size_t offset, Args &&...args)
+{
+	return random_print_at<Char>(::std::forward<Dst>(dst), offset, ::std::forward<Args>(args)...);
+}
+
+template <::std::integral Char = char, ::fast_io::random_writable_sink Dst, typename... Args>
+	requires(!::fast_io::has_parallel_intent<Args...> && !::fast_io::async::details::has_async_intent<Args...>)
+inline constexpr ::std::size_t println_at(Dst &&dst, ::std::size_t offset, Args &&...args)
+{
+	return random_println_at<Char>(::std::forward<Dst>(dst), offset, ::std::forward<Args>(args)...);
+}
+
+template <::fast_io::random_readable_source Src>
+inline constexpr ::std::size_t read_at(Src &&src, ::std::size_t offset, void *dst, ::std::size_t count)
+{
+	return random_read_at(::std::forward<Src>(src), offset, dst, count);
+}
+
+template <::std::integral Char = char, ::fast_io::random_readable_source Src, typename... Args>
+	requires(!::fast_io::has_parallel_intent<Args...> && !::fast_io::async::details::has_async_intent<Args...>)
+inline constexpr ::std::size_t scan_at(Src &&src, ::std::size_t offset, Args &&...args)
+{
+	return random_scan_at<Char>(::std::forward<Src>(src), offset, ::std::forward<Args>(args)...);
+}
+
+template <::fast_io::random_readable_source Src>
+inline constexpr ::std::size_t scatter_read_at(Src &&src, ::std::size_t offset, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	return random_scatter_read_at(::std::forward<Src>(src), offset, pscatters, n);
+}
+
+template <::fast_io::random_writable_sink Dst>
+inline constexpr void scatter_write_at(Dst &&dst, ::std::size_t offset, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	random_scatter_write_at(::std::forward<Dst>(dst), offset, pscatters, n);
+}
+
+template <::fast_io::random_writable_sink Dst>
+inline void stream_fill_at(Dst &&dst, ::std::size_t offset, ::std::byte byte_value, ::std::size_t count)
+{
+	random_stream_fill_at(::std::forward<Dst>(dst), offset, byte_value, count);
+}
+
+template <::fast_io::random_writable_sink Dst>
+inline void stream_write_at(Dst &&dst, ::std::size_t offset, void const *src, ::std::size_t count)
+{
+	random_stream_write_at(::std::forward<Dst>(dst), offset, src, count);
+}
+
+#ifndef FAST_IO_DISABLE_CODECVT
+template <
+	::fast_io::encoding_scheme SrcScheme = ::fast_io::encoding_scheme::execution_charset,
+	::fast_io::encoding_scheme DstScheme = ::fast_io::encoding_scheme::execution_charset,
+	::std::integral DstChar = char,
+	::std::integral SrcChar,
+	::fast_io::random_writable_sink Dst>
+inline constexpr ::std::size_t transcode_at(
+	Dst &&dst, ::std::size_t dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last)
+{
+	return random_transcode_at<SrcScheme, DstScheme, DstChar>(
+		::std::forward<Dst>(dst), dst_byte_offset, src_first, src_last);
+}
+#endif
+
+template <::fast_io::random_writable_sink Dst, ::fast_io::random_readable_source Src>
+inline constexpr void transmit_at(
+	Dst &&dst, ::std::size_t dst_offset, Src &&src, ::std::size_t src_offset, ::std::size_t byte_count)
+{
+	random_transmit_at(::std::forward<Dst>(dst), dst_offset, ::std::forward<Src>(src), src_offset, byte_count);
+}
+
+template <::fast_io::random_writable_sink Dst>
+inline constexpr void write_at(Dst &&dst, ::std::size_t offset, void const *src, ::std::size_t count)
+{
+	random_write_at(::std::forward<Dst>(dst), offset, src, count);
+}
+
 } // namespace operations
 
 inline namespace io
 {
+using ::fast_io::operations::commit;
+using ::fast_io::operations::fill_at;
+using ::fast_io::operations::print_at;
+using ::fast_io::operations::println_at;
 using ::fast_io::operations::random_commit;
 using ::fast_io::operations::random_fill_at;
-using ::fast_io::operations::random_ibuffer_slice;
-using ::fast_io::operations::random_obuffer_slice;
 using ::fast_io::operations::random_print_at;
 using ::fast_io::operations::random_println_at;
 using ::fast_io::operations::random_read_at;
@@ -909,15 +873,20 @@ using ::fast_io::operations::random_scatter_read_at;
 using ::fast_io::operations::random_scatter_write_at;
 using ::fast_io::operations::random_stream_fill_at;
 using ::fast_io::operations::random_stream_write_at;
-using ::fast_io::operations::random_subarena;
-using ::fast_io::operations::random_subarena_unchecked;
-using ::fast_io::operations::random_subview;
-using ::fast_io::operations::random_subview_unchecked;
 #ifndef FAST_IO_DISABLE_CODECVT
 using ::fast_io::operations::random_transcode_at;
+using ::fast_io::operations::transcode_at;
 #endif
 using ::fast_io::operations::random_transmit_at;
 using ::fast_io::operations::random_write_at;
+using ::fast_io::operations::read_at;
+using ::fast_io::operations::scan_at;
+using ::fast_io::operations::scatter_read_at;
+using ::fast_io::operations::scatter_write_at;
+using ::fast_io::operations::stream_fill_at;
+using ::fast_io::operations::stream_write_at;
+using ::fast_io::operations::transmit_at;
+using ::fast_io::operations::write_at;
 } // namespace io
 
 } // namespace fast_io

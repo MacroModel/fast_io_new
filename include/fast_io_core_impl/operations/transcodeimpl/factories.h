@@ -49,6 +49,28 @@ struct itranscoder_public_char_selector<void, transformed_unit,
 									  transformed_unit, underlying_char>;
 };
 
+/** @brief Enforces that transcoder decorators ONLY wrap valid I/O stream objects (never bare printable/scannable values). */
+template <typename Handle>
+concept transcoder_output_handle =
+	requires(Handle &&h) {
+		::fast_io::details::make_otranscoder_handle_storage(::std::forward<Handle>(h));
+	} &&
+	requires(decltype(::fast_io::details::make_otranscoder_handle_storage(::std::declval<Handle &&>())) &st) {
+		::fast_io::operations::output_stream_ref(st.get());
+	};
+
+template <typename Handle>
+concept transcoder_input_handle =
+	requires(Handle &&h) {
+		::fast_io::details::make_itranscoder_handle_storage(::std::forward<Handle>(h));
+	} &&
+	requires(decltype(::fast_io::details::make_itranscoder_handle_storage(::std::declval<Handle &&>())) &st) {
+		::fast_io::operations::input_stream_ref(st.get());
+	};
+
+template <typename Handle>
+concept transcoder_io_handle = transcoder_input_handle<Handle> && transcoder_output_handle<Handle>;
+
 } // namespace details
 
 /**
@@ -59,7 +81,8 @@ struct itranscoder_public_char_selector<void, transformed_unit,
  */
 template <typename requested_public_char = void, typename handle,
 		  typename engine, typename Capacity = transcode_buffer_capacity<>>
-	requires((::std::same_as<requested_public_char, void> ||
+	requires(::fast_io::details::transcoder_output_handle<handle> &&
+			 (::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
@@ -97,7 +120,8 @@ inline auto make_otranscoder(handle &&output, engine &&transcode_engine, Capacit
  */
 template <typename requested_public_char = void, typename handle,
 		  typename engine, typename Capacity = transcode_buffer_capacity<>>
-	requires((::std::same_as<requested_public_char, void> ||
+	requires(::fast_io::details::transcoder_input_handle<handle> &&
+			 (::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&> && details::is_transcode_buffer_capacity<Capacity>)
@@ -136,7 +160,8 @@ template <typename requested_input_char = void,
 		  typename requested_output_char = void, typename handle,
 		  typename input_engine, typename output_engine, typename InputCapacity = transcode_buffer_capacity<>,
 		  typename OutputCapacity = transcode_buffer_capacity<>>
-	requires((::std::same_as<requested_input_char, void> ||
+	requires(::fast_io::details::transcoder_io_handle<handle> &&
+			 (::std::same_as<requested_input_char, void> ||
 			  ::std::integral<requested_input_char>) &&
 			 (::std::same_as<requested_output_char, void> ||
 			  ::std::integral<requested_output_char>) &&
@@ -192,7 +217,8 @@ inline auto make_iotranscoder(handle &&io, input_engine &&input_transcode_engine
 /** @brief Creates a default-capacity output adapter with the original two-argument factory signature. */
 template <typename requested_public_char = void, typename handle,
 		  typename engine>
-	requires((::std::same_as<requested_public_char, void> ||
+	requires(::fast_io::details::transcoder_output_handle<handle> &&
+			 (::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
@@ -205,7 +231,8 @@ inline auto make_otranscoder(handle &&output, engine &&transcode_engine)
 /** @brief Creates a default-capacity input adapter with the original two-argument factory signature. */
 template <typename requested_public_char = void, typename handle,
 		  typename engine>
-	requires((::std::same_as<requested_public_char, void> ||
+	requires(::fast_io::details::transcoder_input_handle<handle> &&
+			 (::std::same_as<requested_public_char, void> ||
 			  ::std::integral<requested_public_char>) &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<engine>> &&
 			 ::std::constructible_from<::std::remove_cvref_t<engine>, engine &&>)
@@ -219,7 +246,8 @@ inline auto make_itranscoder(handle &&input, engine &&transcode_engine)
 template <typename requested_input_char = void,
 		  typename requested_output_char = void, typename handle,
 		  typename input_engine, typename output_engine>
-	requires((::std::same_as<requested_input_char, void> ||
+	requires(::fast_io::details::transcoder_io_handle<handle> &&
+			 (::std::same_as<requested_input_char, void> ||
 			  ::std::integral<requested_input_char>) &&
 			 (::std::same_as<requested_output_char, void> ||
 			  ::std::integral<requested_output_char>) &&
@@ -269,8 +297,9 @@ inline auto make_iotranscoder(Handle &&io, Input &&input, Output &&output)
  * downstream engines before finishing the next owned layer. PublicChar applies to the outermost layer.
  */
 template <typename PublicChar = void, typename Handle, typename Inner, typename Outer, typename... More>
-	requires (::fast_io::bounded_transcoder<::std::remove_cvref_t<Inner>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<Outer>> &&
-			  (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
+	requires(::fast_io::details::transcoder_output_handle<Handle> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Inner>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<Outer>> &&
+			 (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
 inline auto make_otranscoder(Handle &&sink, Inner &&inner, Outer &&outer, More &&...more)
 {
 	return ::fast_io::make_otranscoder<PublicChar>(
@@ -284,8 +313,9 @@ inline auto make_otranscoder(Handle &&sink, Inner &&inner, Outer &&outer, More &
  * before signalling EOF to the next. Intermediate adapters own their buffers across partial reads.
  */
 template <typename PublicChar = void, typename Handle, typename Inner, typename Outer, typename... More>
-	requires (::fast_io::bounded_transcoder<::std::remove_cvref_t<Inner>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<Outer>> &&
-			  (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
+	requires(::fast_io::details::transcoder_input_handle<Handle> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Inner>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<Outer>> &&
+			 (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
 inline auto make_itranscoder(Handle &&source, Inner &&inner, Outer &&outer, More &&...more)
 {
 	return ::fast_io::make_itranscoder<PublicChar>(
@@ -300,9 +330,10 @@ inline auto make_itranscoder(Handle &&source, Inner &&inner, Outer &&outer, More
  */
 template <typename InputChar = void, typename OutputChar = void, typename Handle, typename InnerIn, typename InnerOut,
 		  typename OuterIn, typename OuterOut, typename... More>
-	requires (sizeof...(More) % 2u == 0u && ::fast_io::bounded_transcoder<::std::remove_cvref_t<InnerIn>> &&
-			  ::fast_io::bounded_transcoder<::std::remove_cvref_t<InnerOut>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<OuterIn>> &&
-			  ::fast_io::bounded_transcoder<::std::remove_cvref_t<OuterOut>> && (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
+	requires(::fast_io::details::transcoder_io_handle<Handle> &&
+			 sizeof...(More) % 2u == 0u && ::fast_io::bounded_transcoder<::std::remove_cvref_t<InnerIn>> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<InnerOut>> && ::fast_io::bounded_transcoder<::std::remove_cvref_t<OuterIn>> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<OuterOut>> && (::fast_io::bounded_transcoder<::std::remove_cvref_t<More>> && ...))
 inline auto make_iotranscoder(Handle &&handle, InnerIn &&inner_in, InnerOut &&inner_out, OuterIn &&outer_in,
 							 OuterOut &&outer_out, More &&...more)
 {

@@ -2050,22 +2050,28 @@ concept selectable_operand = accepts_file_marker<false, T, Selection>() || accep
 							 || (::std::integral<__int128_t> && value_marker_in<T, Selection, __int128_t>) ||
 							 (::std::integral<__uint128_t> && value_marker_in<T, Selection, __uint128_t>)
 #endif
-	;
+							 || (Selection::all && (::fast_io::has_parallel_intent<T> || ::fast_io::random_writable_sink<T> ||
+													::fast_io::random_readable_source<T> || ::fast_io::random_sequence_source<T> ||
+													::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>));
 } // namespace details
+} // namespace fast_io::async
 
+namespace fast_io::manipulators
+{
 /** @brief Marks a locally supported asynchronous operand; an empty selector pack selects all its work.
  * @details The marker borrows a named object or owns a temporary. An explicit numeric index must exist
  * in one possible role; an enum must belong to that provider. The I/O algorithm checks the chosen
  * direction, character type and value category again when it binds the complete expression.
  */
 template <auto... Indices, typename T>
-	requires(valid_point_selector<Indices> && ...) && (!annotated_operand<T>) && details::capturable<T> && point_selection<Indices...>::well_formed &&
-			details::selectable_operand<T, point_selection<Indices...>>
+	requires(::fast_io::async::valid_point_selector<Indices> && ...) && (!::fast_io::async::annotated_operand<T>) &&
+			::fast_io::async::details::capturable<T> && ::fast_io::async::point_selection<Indices...>::well_formed &&
+			::fast_io::async::details::selectable_operand<T, ::fast_io::async::point_selection<Indices...>>
 [[nodiscard]] inline constexpr auto async(T &&value)
 {
-	return basic_async<point_selection<Indices...>, T>{static_cast<T &&>(value)};
+	return ::fast_io::async::basic_async<::fast_io::async::point_selection<Indices...>, T>{static_cast<T &&>(value)};
 }
-} // namespace fast_io::async
+} // namespace fast_io::manipulators
 
 namespace fast_io::async::details
 {
@@ -2143,9 +2149,11 @@ inline namespace io
 {
 /** @brief Preserves the original synchronous transmit call when neither endpoint is annotated. */
 template <typename I, typename O>
-	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) && async::details::transfer_pair<I, O>
+	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
+			(!async::details::has_async_intent<I, O>) && (!::fast_io::has_parallel_intent<I, O>) &&
+			async::details::transfer_pair<I, O>
 #if defined(__HERBCEPTIONS__)
-																									  && (!::fast_io::details::uses_checked_transmit_eof<false, true, O, I>)
+			&& (!::fast_io::details::uses_checked_transmit_eof<false, true, O, I>)
 #endif
 inline constexpr auto transmit(I &&in, O &&out)
 {
@@ -2154,6 +2162,7 @@ inline constexpr auto transmit(I &&in, O &&out)
 #if defined(__HERBCEPTIONS__)
 template <typename I, typename O>
 	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
+			(!async::details::has_async_intent<I, O>) && (!::fast_io::has_parallel_intent<I, O>) &&
 			async::details::transfer_pair<I, O> && ::fast_io::details::uses_checked_transmit_eof<false, true, O, I>
 inline constexpr auto transmit(I &&in, O &&out) throws
 {
@@ -2163,7 +2172,8 @@ inline constexpr auto transmit(I &&in, O &&out) throws
 
 /** @brief Formats a record using the selections attached to its file and original values. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O, Args...> && async::output_device<async::details::unannotated_t<O>> &&
+	requires async::details::has_annotation<O, Args...> && (!::fast_io::has_parallel_intent<O, Args...>) &&
+			 async::output_device<async::details::unannotated_t<O>> &&
 			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
 			 (async::details::async_print_pack<false, async::details::unannotated_t<O>, Args...>())
 inline auto print(O &&out, Args &&...args)
@@ -2174,7 +2184,8 @@ inline auto print(O &&out, Args &&...args)
 
 /** @brief Appends the newline to the same owned record before submitting it to the output. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O, Args...> && async::output_device<async::details::unannotated_t<O>> &&
+	requires async::details::has_annotation<O, Args...> && (!::fast_io::has_parallel_intent<O, Args...>) &&
+			 async::output_device<async::details::unannotated_t<O>> &&
 			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
 			 (async::details::async_print_pack<true, async::details::unannotated_t<O>, Args...>())
 inline auto println(O &&out, Args &&...args)
@@ -2185,7 +2196,8 @@ inline auto println(O &&out, Args &&...args)
 
 /** @brief Binds scan targets at issue. Joining the result completes with void or raises the first failure. */
 template <typename I, typename... Args>
-	requires async::details::has_annotation<I, Args...> && async::input_device<async::details::unannotated_t<I>> &&
+	requires async::details::has_annotation<I, Args...> && (!::fast_io::has_parallel_intent<I, Args...>) &&
+			 async::input_device<async::details::unannotated_t<I>> &&
 			 async::details::binds_points<async::details::input_request<I, Args...>, async::details::scan_graph<async::details::unannotated_t<I>, Args...>> &&
 			 (async::details::async_scan_pack<async::details::unannotated_t<I>, Args...>())
 inline auto scan(I &&in, Args &&...args)
@@ -2197,6 +2209,7 @@ inline auto scan(I &&in, Args &&...args)
 /** @brief Drains the input until EOF with independently selected input and output drivers. */
 template <typename I, typename O>
 	requires(async::details::contains_annotation<I>() || async::details::contains_annotation<O>()) &&
+			(!::fast_io::has_parallel_intent<I, O>) &&
 			async::details::transfer_pair<async::details::unannotated_t<I>, async::details::unannotated_t<O>> &&
 			async::details::binds_points<async::details::transmit_request<I, O>, async::details::transfer_graph<async::details::unannotated_t<I>, async::details::unannotated_t<O>>>
 inline auto transmit(I &&in, O &&out)

@@ -154,11 +154,12 @@
  *
  * 9. Multi-Threaded Work-Stealing, Cache/NUMA Topology, & Coroutine Task I/O
  * --------------------------------------------------------------------------
- *   - Models hardware cache/NUMA topology (`hardware_cache_topology`,
- *     `numa_allocator_device`), lock-free Chase-Lev work-stealing execution
- *     (`work_stealing_scheduler`, `coroutine_task_scheduler`), and unified
- *     multi-threaded Stream I/O + Random I/O + Coroutine Transcoder CPOs
- *     (Theorems 15, 16, and 17).
+ *   - Clean 4-level CDP scheduler lattice (`parallel_scheduler` ->
+ *     `work_stealing_scheduler` -> `locality_affinity_scheduler`, plus
+ *     compile-time `deterministic_serial_scheduler`), hardware cache/NUMA
+ *     topology (`cache_topology_provider`, `numa_allocator_device`),
+ *     splittable ranges (`splittable_parallel_range`), and unified
+ *     Stream + Random + Async + Parallel CPOs.
  */
 
 #if !defined(__cplusplus)

@@ -12,7 +12,10 @@ using blake3_lanes = blake_u32x8;
 inline constexpr ::std::size_t blake3_parallel_chunks{8};
 
 /** @brief Transposes eight little-endian lanes between chunk order and word order. */
-inline void blake3_transpose(blake_u32x8 *a) noexcept { crypto_transpose_words<8>(a); }
+inline void blake3_transpose(blake_u32x8 *a) noexcept
+{
+	crypto_transpose_words<8>(a);
+}
 
 #else
 using blake3_lanes = blake_u32x4;
@@ -37,14 +40,17 @@ using blake3_lanes_wide [[gnu::vector_size(64)]] = ::std::uint32_t;
 inline constexpr ::std::size_t blake3_full_width{16};
 
 /** @brief Transposes sixteen lanes without reading a partial chunk. */
-inline void blake3_transpose(blake3_lanes_wide *a) noexcept { crypto_transpose_words<16>(a); }
+inline void blake3_transpose(blake3_lanes_wide *a) noexcept
+{
+	crypto_transpose_words<16>(a);
+}
 #else
 inline constexpr ::std::size_t blake3_full_width{blake3_parallel_chunks};
 #endif
 
 // The assembly consumes eight-byte pointers and uses the sixteen AVX2 registers.
 #if defined(FAST_IO_DETAIL_BLAKE3_AVX2_PAIR) && defined(__x86_64__) && __SIZEOF_POINTER__ == 8 && \
-	!defined(__AVX512VL__) && \
+	!defined(__AVX512VL__) &&                                                                     \
 	(defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
 #define FAST_IO_DETAIL_BLAKE3_AVX2_EIGHT
 #include "blake3_avx2_eight.h"
@@ -56,6 +62,78 @@ inline void blake3_vector_round(V (&v)[16], V const (&m)[16]) noexcept
 {
 	blake_independent_round<32, 16, 12, 8, 7>(v, m, blake3_schedule[Round]);
 }
+
+#ifdef FAST_IO_DETAIL_CRYPTO_VECTOR256
+/**
+ * @brief Generates 8 contiguous 64-byte BLAKE3 XOF output blocks (`512` bytes) in parallel via 8-lane SIMD!
+ * @details All 8 lanes share identical root `cv`, `words[0..15]`, `used`, and `flags | blake3_root`,
+ *          requiring ZERO input transposition — only counters `[block .. block + 7]` vary across lanes.
+ */
+template <bool Secret>
+#if defined(__AVX2__) && defined(__GNUC__) && !defined(__clang__) && \
+	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+[[gnu::flatten]]
+#endif
+inline void blake3_xof_eight_blocks(
+	blake3_node const &node, ::std::uint64_t block, ::std::byte *out) noexcept
+{
+	using V = blake_u32x8;
+	V m[16];
+	for (unsigned i{}; i != 16u; ++i)
+	{
+		m[i] = V{} + node.words[i];
+	}
+	V v[16];
+	for (unsigned i{}; i != 8u; ++i)
+	{
+		v[i] = V{} + node.cv.lane[i];
+	}
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		v[i + 8u] = V{} + blake_iv32[i];
+	}
+	V lows{}, highs{};
+	for (unsigned lane{}; lane != 8u; ++lane)
+	{
+		::std::uint64_t const ctr{block + lane};
+		lows[lane] = static_cast<::std::uint32_t>(ctr);
+		highs[lane] = static_cast<::std::uint32_t>(ctr >> 32u);
+	}
+	v[12] = lows;
+	v[13] = highs;
+	v[14] = V{} + node.used;
+	v[15] = V{} + (node.flags | blake3_root);
+
+	blake3_vector_round<0>(v, m);
+	blake3_vector_round<1>(v, m);
+	blake3_vector_round<2>(v, m);
+	blake3_vector_round<3>(v, m);
+	blake3_vector_round<4>(v, m);
+	blake3_vector_round<5>(v, m);
+	blake3_vector_round<6>(v, m);
+
+	V lo_w[8], hi_w[8];
+	for (unsigned i{}; i != 8u; ++i)
+	{
+		lo_w[i] = v[i] ^ v[i + 8u];
+		hi_w[i] = v[i + 8u] ^ (V{} + node.cv.lane[i]);
+	}
+	blake3_transpose(lo_w);
+	blake3_transpose(hi_w);
+	for (unsigned lane{}; lane != 8u; ++lane)
+	{
+		crypto_copy_bytes(out + lane * 64u, reinterpret_cast<::std::byte const *>(__builtin_addressof(lo_w[lane])), 32u);
+		crypto_copy_bytes(out + lane * 64u + 32u, reinterpret_cast<::std::byte const *>(__builtin_addressof(hi_w[lane])), 32u);
+	}
+	if constexpr (Secret)
+	{
+		::fast_io::secure_clear(v, sizeof(v));
+		::fast_io::secure_clear(m, sizeof(m));
+		::fast_io::secure_clear(lo_w, sizeof(lo_w));
+		::fast_io::secure_clear(hi_w, sizeof(hi_w));
+	}
+}
+#endif
 
 /**
  * @brief Hashes complete consecutive chunks into independent chaining values.
@@ -73,13 +151,16 @@ template <bool Secret, ::std::size_t lanes = blake3_parallel_chunks>
 [[gnu::flatten]]
 #endif
 inline void blake3_hash_chunks(::std::byte const *input, blake3_cv const &key, ::std::uint64_t counter,
-	::std::uint32_t flags, blake3_cv *out, ::std::size_t count) noexcept
+							   ::std::uint32_t flags, blake3_cv *out, ::std::size_t count) noexcept
 {
 #ifdef FAST_IO_DETAIL_BLAKE3_AVX2_EIGHT
 	if constexpr (!Secret && lanes == 8u)
 	{
 		::std::byte const *chunks[8];
-		for (unsigned i{}; i != 8u; ++i) { chunks[i] = input + (i < count ? i * blake3_chunk_bytes : 0u); }
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			chunks[i] = input + (i < count ? i * blake3_chunk_bytes : 0u);
+		}
 		blake3_avx2_eight(chunks, key, counter, flags, out);
 		return;
 	}
@@ -91,12 +172,21 @@ inline void blake3_hash_chunks(::std::byte const *input, blake3_cv const &key, :
 #endif
 	static_assert(sizeof(blake3_cv) == 32);
 	V cv[lanes > 8 ? lanes : 8], lows{}, highs{};
-	for (unsigned i{}; i != 8; ++i) { cv[i] = V{} + key.lane[i]; }
+	for (unsigned i{}; i != 8; ++i)
+	{
+		cv[i] = V{} + key.lane[i];
+	}
 	::std::byte const *chunks[lanes];
 	for (unsigned i{}; i != lanes; ++i)
 	{
-		if constexpr (lanes == 16) { chunks[i] = input + i * blake3_chunk_bytes; }
-		else { chunks[i] = input + (i < count ? i * blake3_chunk_bytes : 0); }
+		if constexpr (lanes == 16)
+		{
+			chunks[i] = input + i * blake3_chunk_bytes;
+		}
+		else
+		{
+			chunks[i] = input + (i < count ? i * blake3_chunk_bytes : 0);
+		}
 		lows[i] = static_cast<::std::uint32_t>(counter + i);
 		highs[i] = static_cast<::std::uint32_t>((counter + i) >> 32u);
 	}
@@ -122,8 +212,14 @@ inline void blake3_hash_chunks(::std::byte const *input, blake3_cv const &key, :
 			}
 			blake3_transpose(m + group);
 		}
-		for (unsigned i{}; i != 8; ++i) { v[i] = cv[i]; }
-		for (unsigned i{}; i != 4; ++i) { v[i + 8] = V{} + blake_iv32[i]; }
+		for (unsigned i{}; i != 8; ++i)
+		{
+			v[i] = cv[i];
+		}
+		for (unsigned i{}; i != 4; ++i)
+		{
+			v[i + 8] = V{} + blake_iv32[i];
+		}
 		v[12] = lows;
 		v[13] = highs;
 		v[14] = V{} + 64u;
@@ -144,17 +240,23 @@ inline void blake3_hash_chunks(::std::byte const *input, blake3_cv const &key, :
 		blake3_vector_round<5>(v, m);
 		blake3_vector_round<6>(v, m);
 #endif
-		for (unsigned i{}; i != 8; ++i) { cv[i] = v[i] ^ v[i + 8]; }
+		for (unsigned i{}; i != 8; ++i)
+		{
+			cv[i] = v[i] ^ v[i + 8];
+		}
 	}
 	// Pad the absent word rows of the sixteen-lane output transpose.
-	for (unsigned i{8}; i < lanes; ++i) { cv[i] = V{}; }
+	for (unsigned i{8}; i < lanes; ++i)
+	{
+		cv[i] = V{};
+	}
 	for (unsigned group{}; group < 8; group += lanes)
 	{
 		blake3_transpose(cv + group);
 		for (unsigned i{}; i != lanes; ++i)
 		{
 			crypto_copy_bytes(reinterpret_cast<::std::byte *>(out[i].lane + group),
-				reinterpret_cast<::std::byte const *>(&cv[group + i]), lanes > 8 ? sizeof(blake3_cv) : sizeof(V));
+							  reinterpret_cast<::std::byte const *>(&cv[group + i]), lanes > 8 ? sizeof(blake3_cv) : sizeof(V));
 		}
 	}
 	if constexpr (Secret)
@@ -176,7 +278,7 @@ template <unsigned Side>
 inline blake_u32x8 blake3_parent_words(blake_u32x8 first, blake_u32x8 second) noexcept
 {
 	auto const paired{__builtin_shufflevector(first, second, Side, Side + 2u, 8u + Side, 10u + Side,
-		4u + Side, 6u + Side, 12u + Side, 14u + Side)};
+											  4u + Side, 6u + Side, 12u + Side, 14u + Side)};
 	return __builtin_shufflevector(paired, paired, 0, 1, 4, 5, 2, 3, 6, 7);
 }
 
@@ -200,8 +302,8 @@ inline blake_u32x8 blake3_parent_words(blake_u32x8 first, blake_u32x8 second) no
  */
 template <unsigned Level>
 [[gnu::noinline]] inline blake3_node blake3_avx2_subtree(::std::byte const *first,
-	blake3_cv const &key, ::std::uint64_t counter, ::std::uint32_t flags,
-	::std::size_t available) noexcept
+														 blake3_cv const &key, ::std::uint64_t counter, ::std::uint32_t flags,
+														 ::std::size_t available) noexcept
 {
 	static_assert(3u <= Level && Level <= 6u);
 	constexpr auto groups{::std::size_t{1} << (Level - 3u)};
@@ -223,7 +325,10 @@ template <unsigned Level>
 			}
 		}
 		::std::byte const *inputs[8];
-		for (unsigned j{}; j != 8u; ++j) { inputs[j] = first + (8u * i + j) * blake3_chunk_bytes; }
+		for (unsigned j{}; j != 8u; ++j)
+		{
+			inputs[j] = first + (8u * i + j) * blake3_chunk_bytes;
+		}
 		blake3_avx2_init<false>(work, key, counter + 8u * i, flags, values[i]);
 		blake3_avx2_eight_words(work, inputs);
 	}

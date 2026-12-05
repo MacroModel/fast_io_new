@@ -13112,6 +13112,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstringop-overflow"
+#pragma GCC diagnostic ignored "-Warray-bounds"
 #endif
 
 template <::std::integral char_type>
@@ -13177,7 +13178,7 @@ inline constexpr char_type *print_semantic_copy_long_cold(
 	return ::fast_io::details::non_overlapped_copy_n(src, count, dst);
 }
 
-template <::std::integral char_type>
+template <::std::size_t max_count = static_cast<::std::size_t>(-1), ::std::integral char_type>
 #if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
 	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
 	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
@@ -13194,36 +13195,54 @@ FAST_IO_GNU_ALWAYS_INLINE
 #endif
 	if (!::std::is_constant_evaluated() && sizeof(char_type) == 1u && count <= 32u) [[likely]]
 	{
-		if (count >= 8u)
+		if constexpr (max_count >= 8u)
 		{
-			if (count <= 16u) [[likely]]
+			if (count >= 8u)
 			{
-				::std::uint_least64_t head, tail;
-				__builtin_memcpy(&head, src, 8u);
-				__builtin_memcpy(&tail, src + count - 8u, 8u);
-				__builtin_memcpy(dst, &head, 8u);
-				__builtin_memcpy(dst + count - 8u, &tail, 8u);
+				if constexpr (max_count <= 16u)
+				{
+					::std::uint_least64_t head, tail;
+					__builtin_memcpy(&head, src, 8u);
+					__builtin_memcpy(&tail, src + count - 8u, 8u);
+					__builtin_memcpy(dst, &head, 8u);
+					__builtin_memcpy(dst + count - 8u, &tail, 8u);
+					return dst + count;
+				}
+				else
+				{
+					if (count <= 16u) [[likely]]
+					{
+						::std::uint_least64_t head, tail;
+						__builtin_memcpy(&head, src, 8u);
+						__builtin_memcpy(&tail, src + count - 8u, 8u);
+						__builtin_memcpy(dst, &head, 8u);
+						__builtin_memcpy(dst + count - 8u, &tail, 8u);
+						return dst + count;
+					}
+					::std::uint_least64_t h0, h1, t0, t1;
+					__builtin_memcpy(&h0, src, 8u);
+					__builtin_memcpy(&h1, src + 8u, 8u);
+					__builtin_memcpy(&t0, src + count - 16u, 8u);
+					__builtin_memcpy(&t1, src + count - 8u, 8u);
+					__builtin_memcpy(dst, &h0, 8u);
+					__builtin_memcpy(dst + 8u, &h1, 8u);
+					__builtin_memcpy(dst + count - 16u, &t0, 8u);
+					__builtin_memcpy(dst + count - 8u, &t1, 8u);
+					return dst + count;
+				}
+			}
+		}
+		if constexpr (max_count >= 4u)
+		{
+			if (count >= 4u)
+			{
+				::std::uint_least32_t head, tail;
+				__builtin_memcpy(&head, src, 4u);
+				__builtin_memcpy(&tail, src + count - 4u, 4u);
+				__builtin_memcpy(dst, &head, 4u);
+				__builtin_memcpy(dst + count - 4u, &tail, 4u);
 				return dst + count;
 			}
-			::std::uint_least64_t h0, h1, t0, t1;
-			__builtin_memcpy(&h0, src, 8u);
-			__builtin_memcpy(&h1, src + 8u, 8u);
-			__builtin_memcpy(&t0, src + count - 16u, 8u);
-			__builtin_memcpy(&t1, src + count - 8u, 8u);
-			__builtin_memcpy(dst, &h0, 8u);
-			__builtin_memcpy(dst + 8u, &h1, 8u);
-			__builtin_memcpy(dst + count - 16u, &t0, 8u);
-			__builtin_memcpy(dst + count - 8u, &t1, 8u);
-			return dst + count;
-		}
-		if (count >= 4u)
-		{
-			::std::uint_least32_t head, tail;
-			__builtin_memcpy(&head, src, 4u);
-			__builtin_memcpy(&tail, src + count - 4u, 4u);
-			__builtin_memcpy(dst, &head, 4u);
-			__builtin_memcpy(dst + count - 4u, &tail, 4u);
-			return dst + count;
 		}
 		if (count != 0u)
 		{
@@ -13595,7 +13614,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 							::std::size_t const len{static_cast<::std::size_t>(child_end - child_buf)};
 							if (width <= len)
 							{
-								return print_semantic_copy_short_no_plt(child_buf, len, first);
+								return print_semantic_copy_short_no_plt<rsv_size>(child_buf, len, first);
 							}
 							::std::size_t const padding{width - len};
 							if (placement_code == 2u)
@@ -13603,7 +13622,7 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 								::std::size_t const left_padding{padding >> 1u};
 								::std::size_t const right_padding{padding - left_padding};
 								char_type *dst{print_semantic_fill_short_no_plt(first, left_padding, fillch)};
-								dst = print_semantic_copy_short_no_plt(child_buf, len, dst);
+								dst = print_semantic_copy_short_no_plt<rsv_size>(child_buf, len, dst);
 								return print_semantic_fill_short_no_plt(dst, right_padding, fillch);
 							}
 							if (placement_code == 4u)
@@ -13613,14 +13632,14 @@ inline constexpr char_type *print_semantic_emit_unchecked(char_type *iter, T &&t
 										node_ref.reference)};
 								if (internal_len != 0u && internal_len <= len)
 								{
-									char_type *dst{print_semantic_copy_short_no_plt(child_buf, internal_len, first)};
+									char_type *dst{print_semantic_copy_short_no_plt<rsv_size>(child_buf, internal_len, first)};
 									dst = print_semantic_fill_short_no_plt(dst, padding, fillch);
-									return print_semantic_copy_short_no_plt(
+									return print_semantic_copy_short_no_plt<rsv_size>(
 										child_buf + internal_len, len - internal_len, dst);
 								}
 							}
 							char_type *const dst{print_semantic_fill_short_no_plt(first, padding, fillch)};
-							return print_semantic_copy_short_no_plt(child_buf, len, dst);
+							return print_semantic_copy_short_no_plt<rsv_size>(child_buf, len, dst);
 						};
 						if (!::std::is_constant_evaluated())
 						{

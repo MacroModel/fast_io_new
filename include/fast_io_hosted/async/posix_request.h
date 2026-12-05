@@ -72,7 +72,7 @@ struct posix_request : work_request
 
 #if defined(FAST_IO_ASYNC_SPLICE)
 	/** @brief Reserves a request slot before a regular-file batch determines its two descriptors and length. */
-	constexpr posix_request() noexcept : posix_request(-1, nullptr, 0, true)
+	constexpr posix_request() noexcept : posix_request(-1, static_cast<void const *>(nullptr), ::std::size_t{0u}, true)
 	{}
 #endif
 
@@ -92,7 +92,9 @@ struct posix_request : work_request
 	}
 
 	/** @brief Records a vectored scatter batch (`io_scatter_t const *`) at stream cursor or explicit offset. */
-	constexpr posix_request(int descriptor, ::fast_io::io_scatter_t const *scatters, unsigned count,
+	template <typename ScatterPtr>
+		requires ::std::same_as<ScatterPtr, ::fast_io::io_scatter_t const *>
+	constexpr posix_request(int descriptor, ScatterPtr scatters, unsigned count,
 							bool output, ::std::int_least64_t offset_val = -1) noexcept
 		: fd(descriptor), buffer(scatters), size(count), write(output), iov_count(count), explicit_offset(offset_val)
 	{

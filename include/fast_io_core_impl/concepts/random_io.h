@@ -123,6 +123,11 @@ template <typename T>
 concept default_contiguous_byte_output_range =
 	!::std::is_array_v<::std::remove_cvref_t<T>> &&
 	!::std::is_const_v<::std::remove_reference_t<T>> &&
+	!requires(T &t) {
+		t.begin_ptr;
+		t.curr_ptr;
+		t.end_ptr;
+	} &&
 	requires(T &t) {
 		{ t.data() } noexcept;
 		{ t.size() } noexcept -> ::std::convertible_to<::std::size_t>;

@@ -49,6 +49,12 @@ struct owned_otranscoder_handle
 		return value;
 	}
 
+	/** @brief Returns the owned const handle for read-only option/intent inspection. */
+	inline constexpr handle_type const &get() const noexcept
+	{
+		return value;
+	}
+
 	/** @brief Finishes a nested output message for which this storage owns the terminal responsibility.
 	 * @details An opted-in owner may need to write a trailer after its last input. Reuse the observer
 	 * already normalized by the caller so all bytes and the terminal operation reach the same layer.

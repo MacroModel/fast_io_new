@@ -58,6 +58,8 @@ export namespace fast_io
         using ::fast_io::manipulators::hash_compress_raw_bytes;
         using ::fast_io::manipulators::aes128_gcm_encode;
         using ::fast_io::manipulators::aes128_gcm_decoded_get;
+        using ::fast_io::manipulators::blake3_xof;
+        using ::fast_io::manipulators::aes_ctr_stream;
     }
     namespace secure
     {

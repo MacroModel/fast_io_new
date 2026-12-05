@@ -25,6 +25,10 @@ template <typename Selection, typename T>
 inline constexpr bool temporary_output_finish_enabled<::fast_io::async::basic_async<Selection, T>> =
 	!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>;
 
+template <typename S, typename T>
+inline constexpr bool temporary_output_finish_enabled<::fast_io::basic_parallel_hint<S, T>> =
+	!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>;
+
 namespace operations
 {
 

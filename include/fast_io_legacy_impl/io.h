@@ -40,7 +40,8 @@ inline namespace io
 template <typename T, typename... Args>
 	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<false, T, Args...>) &&
 			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
-			 (!::fast_io::async::annotated_operand<Args> && ...))
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::has_parallel_intent<T, Args...> && !::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>)
 inline void print(T &&t, Args &&...args) throws
 {
 	if constexpr (::fast_io::details::has_sync_transcode_print<T>)
@@ -59,7 +60,9 @@ template <typename T, typename... Args>
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<false, T, Args...> &&
 #endif
-		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() && (!::fast_io::async::annotated_operand<Args> && ...))
+		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+		(!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+		!::fast_io::has_parallel_intent<T, Args...> && !::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>)
 // GCC 11--16 leave this facade outlined at -O3. That boundary hides source-expression constants from the core
 // __builtin_constant_p gate and adds a public-wrapper call to the unknown-value path. Removing only this marker makes
 // every tested constant int/double obuffer wrapper call the runtime formatter; on GCC 11 and 12 it also slows a runtime
@@ -166,7 +169,8 @@ static_assert(device_and_type_ok, "some types are not printable for print");
 template <typename T, typename... Args>
 	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<true, T, Args...>) &&
 			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
-			 (!::fast_io::async::annotated_operand<Args> && ...))
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::has_parallel_intent<T, Args...> && !::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>)
 inline void println(T &&t, Args &&...args) throws
 {
 	if constexpr (::fast_io::details::has_sync_transcode_print<T>)
@@ -185,7 +189,9 @@ template <typename T, typename... Args>
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<true, T, Args...> &&
 #endif
-		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() && (!::fast_io::async::annotated_operand<Args> && ...))
+		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+		(!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+		!::fast_io::has_parallel_intent<T, Args...> && !::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>)
 // Keep the line-terminating facade on the same measured GCC policy as print. GCC 11--16 otherwise outline it and lose
 // both caller-expression constant discovery and the small unknown-value hot path, whereas Clang 17--23 needs no
 // override. The lower continuation remains compiler-shareable, which bounds text growth at larger call-site counts.
@@ -780,7 +786,9 @@ scan(::fast_io::basic_ibuffer_view<char_type> &in, T &value) FAST_IO_HERBCEPTION
 
 /** @brief Scans each field in order. Exhaustion before the next required field raises end_of_file. */
 template <typename input, typename... Args>
-	requires(!::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() && (!::fast_io::async::annotated_operand<Args> && ...))
+	requires(!::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
+			 !::fast_io::has_parallel_intent<input, Args...> && !::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<input>>)
 inline constexpr void scan(input &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// Normalization observes the named input as an lvalue, including when the
@@ -834,6 +842,58 @@ scan<::fast_io::basic_ibuffer_view<char> &, unsigned &>(::fast_io::basic_ibuffer
 	{
 		return ::fast_io::operations::scan_explicit(input, target);
 	}
+}
+#endif
+
+template <typename T, bool HasLen, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 !::fast_io::has_parallel_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 ::fast_io::random_writable_sink<T>)
+inline constexpr ::std::size_t print(::fast_io::basic_positioned_endpoint<T, HasLen> ep, Args &&...args)
+{
+	return ::fast_io::operations::random_print_at<char>(ep.target, ep.offset, ::std::forward<Args>(args)...);
+}
+
+template <typename T, bool HasLen, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 !::fast_io::has_parallel_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 ::fast_io::random_writable_sink<T>)
+inline constexpr ::std::size_t println(::fast_io::basic_positioned_endpoint<T, HasLen> ep, Args &&...args)
+{
+	return ::fast_io::operations::random_println_at<char>(ep.target, ep.offset, ::std::forward<Args>(args)...);
+}
+
+template <typename T, bool HasLen, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 !::fast_io::has_parallel_intent<::fast_io::basic_positioned_endpoint<T, HasLen>, Args...> &&
+			 ::fast_io::random_readable_source<T>)
+inline constexpr ::std::size_t scan(::fast_io::basic_positioned_endpoint<T, HasLen> ep, Args &&...args)
+{
+	return ::fast_io::operations::random_scan_at<char>(ep.target, ep.offset, ::std::forward<Args>(args)...);
+}
+
+#if ((__STDC_HOSTED__ == 1 && (!defined(_GLIBCXX_HOSTED) || _GLIBCXX_HOSTED == 1) && \
+	  !defined(_LIBCPP_FREESTANDING)) ||                                             \
+	 defined(FAST_IO_ENABLE_HOSTED_FEATURES)) &&                                     \
+	__has_include(<stdio.h>)
+template <typename T, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<T, Args...> &&
+			 ::fast_io::has_parallel_intent<T, Args...> &&
+			 !::fast_io::details::parallel_io_kernels::is_parallel_output_endpoint<T>())
+inline void print(T &&t, Args &&...args)
+{
+	auto output{::fast_io::c_stdout()};
+	::fast_io::io::print(output, ::std::forward<T>(t), ::std::forward<Args>(args)...);
+}
+
+template <typename T, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<T, Args...> &&
+			 ::fast_io::has_parallel_intent<T, Args...> &&
+			 !::fast_io::details::parallel_io_kernels::is_parallel_output_endpoint<T>())
+inline void println(T &&t, Args &&...args)
+{
+	auto output{::fast_io::c_stdout()};
+	::fast_io::io::println(output, ::std::forward<T>(t), ::std::forward<Args>(args)...);
 }
 #endif
 

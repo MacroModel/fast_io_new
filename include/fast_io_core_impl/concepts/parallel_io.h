@@ -1,5 +1,9 @@
 #pragma once
 
+#if __has_include(<atomic>)
+#include <atomic>
+#endif
+
 /*
  * ============================================================================
  * MULTI-ISA CPU/CACHE/NUMA TOPOLOGY, SINGLE-THREAD FALLBACK, WORK-STEALING,
@@ -48,7 +52,10 @@
 namespace fast_io
 {
 
-/** @brief Target Instruction Set Architecture (ISA) classification for multi-threading & cache tuning. */
+/**
+ * @brief Target Instruction Set Architecture (ISA) classification covering ALL Linux kernel `arch/` ports
+ *        plus WebAssembly and embedded/retro targets.
+ */
 enum class cpu_isa_kind : unsigned char
 {
 	unknown = 0,
@@ -57,31 +64,52 @@ enum class cpu_isa_kind : unsigned char
 	aarch64 = 3,
 	arm32 = 4,
 	riscv64 = 5,
-	ppc64 = 6,
-	s390x = 7,
-	loongarch64 = 8,
-	wasm32 = 9
+	riscv32 = 6,
+	ppc64 = 7,
+	ppc32 = 8,
+	s390x = 9,
+	loongarch64 = 10,
+	mips64 = 11,
+	mips32 = 12,
+	sparc64 = 13,
+	sparc32 = 14,
+	alpha = 15,
+	parisc = 16,
+	m68k = 17,
+	sh = 18,
+	arc = 19,
+	csky = 20,
+	hexagon = 21,
+	microblaze = 22,
+	nios2 = 23,
+	openrisc = 24,
+	xtensa = 25,
+	wasm32 = 26,
+	wasm64 = 27
 };
 
-/** @brief Hardware memory-consistency model governing atomic RMW, fence, and NT-store barriers. */
+/** @brief Hardware memory-consistency model governing atomic RMW, fence, and NT-store barriers across all ISAs. */
 enum class isa_memory_model_kind : unsigned char
 {
 	/** @brief Strictly single-threaded sequential execution (`__SINGLE_THREAD__`, `wasm32` without atomics, 16-bit). */
 	single_thread_seq = 0,
-	/** @brief Total Store Ordering (`x86_64`, `x86_32`, `IBM s390x` z/Architecture): acquire/release are free on normal loads/stores. */
+	/** @brief Total Store Ordering (`x86_64`, `x86_32`, `IBM s390x`, `SPARC` TSO): acquire/release free on normal loads/stores. */
 	tso_strong = 1,
 	/** @brief Weakly-ordered ARMv8/v9 (`AArch64` LDAPR/STLR + LSE `ldadd`, requires `dmb ishst` after `STNP` non-temporal stores!). */
 	rcpc_lse_weak = 2,
-	/** @brief Weakly-ordered RISC-V RVWMO / PowerISA / LoongArch (`fence` / `lwsync` / `dbar`, higher AMO/LL-SC contention cost). */
-	rvwmo_weak = 3
+	/** @brief Weakly-ordered RISC-V RVWMO / PowerISA / LoongArch / MIPS / ARMv7 / ARC / C-SKY / Hexagon / Xtensa. */
+	rvwmo_weak = 3,
+	/** @brief DEC Alpha split-cache weakest memory model (even data-dependent loads require explicit `mb`!). */
+	alpha_weakest = 4
 };
 
-/** @brief Compile-time destructive interference alignment covering 64B, 128B (Apple M-series / POWER / x86 pair), and 256B (`s390x`). */
+/** @brief Compile-time destructive interference alignment covering 64B, 128B (Apple M / POWER / x86 pair / LoongArch / SPARC64), and 256B (`s390x`). */
 inline constexpr ::std::size_t hardware_destructive_interference_align{
-#if defined(__s390x__) || defined(__zarch__) || defined(__SYSC_ZARCH__)
+#if defined(__s390x__) || defined(__s390__) || defined(__zarch__) || defined(__SYSC_ZARCH__)
 	256u
 #elif defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64) || \
-	defined(__powerpc64__) || defined(__ppc64__) || defined(_ARCH_PPC64) || defined(__loongarch64)
+	defined(__powerpc64__) || defined(__ppc64__) || defined(_ARCH_PPC64) ||                  \
+	defined(__loongarch64) || defined(__sparcv9) || (defined(__sparc__) && defined(__arch64__))
 	128u
 #else
 	64u
@@ -100,12 +128,48 @@ inline constexpr ::std::size_t hardware_destructive_interference_align{
 	return cpu_isa_kind::arm32;
 #elif defined(__riscv) && (__riscv_xlen == 64)
 	return cpu_isa_kind::riscv64;
+#elif defined(__riscv)
+	return cpu_isa_kind::riscv32;
 #elif defined(__powerpc64__) || defined(__ppc64__) || defined(_ARCH_PPC64)
 	return cpu_isa_kind::ppc64;
-#elif defined(__s390x__) || defined(__zarch__)
+#elif defined(__powerpc__) || defined(__ppc__) || defined(_ARCH_PPC)
+	return cpu_isa_kind::ppc32;
+#elif defined(__s390x__) || defined(__s390__) || defined(__zarch__)
 	return cpu_isa_kind::s390x;
-#elif defined(__loongarch64)
+#elif defined(__loongarch64) || defined(__loongarch__)
 	return cpu_isa_kind::loongarch64;
+#elif defined(__mips64) || (defined(__mips__) && defined(_ABI64))
+	return cpu_isa_kind::mips64;
+#elif defined(__mips__) || defined(__mips)
+	return cpu_isa_kind::mips32;
+#elif defined(__sparcv9) || (defined(__sparc__) && defined(__arch64__))
+	return cpu_isa_kind::sparc64;
+#elif defined(__sparc__)
+	return cpu_isa_kind::sparc32;
+#elif defined(__alpha__) || defined(_M_ALPHA)
+	return cpu_isa_kind::alpha;
+#elif defined(__hppa__) || defined(__HPPA__)
+	return cpu_isa_kind::parisc;
+#elif defined(__m68k__) || defined(__MC68K__)
+	return cpu_isa_kind::m68k;
+#elif defined(__sh__)
+	return cpu_isa_kind::sh;
+#elif defined(__arc__)
+	return cpu_isa_kind::arc;
+#elif defined(__csky__)
+	return cpu_isa_kind::csky;
+#elif defined(__hexagon__)
+	return cpu_isa_kind::hexagon;
+#elif defined(__MICROBLAZE__) || defined(__microblaze__)
+	return cpu_isa_kind::microblaze;
+#elif defined(__NIOS2__) || defined(__nios2__)
+	return cpu_isa_kind::nios2;
+#elif defined(__OR1K__) || defined(__or1k__)
+	return cpu_isa_kind::openrisc;
+#elif defined(__XTENSA__) || defined(__xtensa__)
+	return cpu_isa_kind::xtensa;
+#elif defined(__wasm64__)
+	return cpu_isa_kind::wasm64;
 #elif defined(__wasm__)
 	return cpu_isa_kind::wasm32;
 #else
@@ -117,11 +181,14 @@ inline constexpr ::std::size_t hardware_destructive_interference_align{
 {
 #if defined(__SINGLE_THREAD__) || defined(FAST_IO_SINGLE_THREAD) || defined(__pdp11__) || defined(__AVR__) || defined(__MSDOS__)
 	return isa_memory_model_kind::single_thread_seq;
-#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86) || defined(__s390x__) || defined(__zarch__)
+#elif defined(__alpha__) || defined(_M_ALPHA)
+	return isa_memory_model_kind::alpha_weakest;
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86) || \
+	defined(__s390x__) || defined(__s390__) || defined(__zarch__) || defined(__sparc__) || defined(__m68k__)
 	return isa_memory_model_kind::tso_strong;
 #elif defined(__aarch64__) || defined(_M_ARM64)
 	return isa_memory_model_kind::rcpc_lse_weak;
-#elif defined(__wasm__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#elif defined(__wasm__) && !defined(_REENTRANT) && !defined(__EMSCRIPTEN_PTHREADS__)
 	return isa_memory_model_kind::single_thread_seq;
 #else
 	return isa_memory_model_kind::rvwmo_weak;
@@ -164,7 +231,59 @@ struct cache_numa_topology_info
 	::std::size_t non_temporal_threshold_bytes{16u * 1024u * 1024u};
 	::std::size_t optimal_slab_bytes{262144u};
 	::std::uint_least32_t adaptive_spin_iterations{4096u};
+	::std::size_t p_core_threads{0u};
+	::std::size_t e_core_threads{0u};
+	::std::uint_least64_t p_core_mask[2]{};
 	bool has_asymmetric_cores{false};
+	bool has_avx2{
+#if defined(__AVX2__)
+		true
+#else
+		false
+#endif
+	};
+	bool has_avx512{
+#if defined(__AVX512F__)
+		true
+#else
+		false
+#endif
+	};
+	bool has_neon{
+#if defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
+		true
+#else
+		false
+#endif
+	};
+	bool has_sve{
+#if defined(__ARM_FEATURE_SVE)
+		true
+#else
+		false
+#endif
+	};
+	bool has_sve2{
+#if defined(__ARM_FEATURE_SVE2)
+		true
+#else
+		false
+#endif
+	};
+	bool has_sme{
+#if defined(__ARM_FEATURE_SME)
+		true
+#else
+		false
+#endif
+	};
+	bool has_sme2{
+#if defined(__ARM_FEATURE_SME2)
+		true
+#else
+		false
+#endif
+	};
 
 	/** @brief Recomputes cache-budget, non-temporal threshold, and ISA-calibrated spin counts from raw topology fields. */
 	inline constexpr void recompute_derived_thresholds() noexcept
@@ -177,13 +296,21 @@ struct cache_numa_topology_info
 		{
 			smt_degree = 1u;
 		}
+		if (physical_cores <= 1u && logical_cpus > 1u)
+		{
+			if (has_asymmetric_cores && p_core_threads != 0u && e_core_threads != 0u)
+			{
+				::std::size_t const p_phys{(p_core_threads + smt_degree - 1u) / smt_degree};
+				physical_cores = p_phys + e_core_threads;
+			}
+			else
+			{
+				physical_cores = (logical_cpus + smt_degree - 1u) / smt_degree;
+			}
+		}
 		if (physical_cores == 0u)
 		{
-			physical_cores = (logical_cpus + smt_degree - 1u) / smt_degree;
-			if (physical_cores == 0u)
-			{
-				physical_cores = 1u;
-			}
+			physical_cores = 1u;
 		}
 		if (numa_nodes == 0u)
 		{
@@ -226,22 +353,28 @@ struct cache_numa_topology_info
 			{
 			case cpu_isa_kind::x86_64:
 			case cpu_isa_kind::x86_32:
-				base_spins = 8192u; // `_mm_pause` ~65-140 cycles on Zen4 / Raptor Lake
+				base_spins = 32768u; // Two-stage user-space spin (~150-220 us) eliminates inter-pass futex storms
 				break;
 			case cpu_isa_kind::aarch64:
 			case cpu_isa_kind::arm32:
-				base_spins = 3072u; // paired `isb + yield` (~25-35 cycles pipeline throttle without bus chatter)
+				base_spins = 12288u; // paired `isb + yield` pipeline throttle without bus chatter
 				break;
 			case cpu_isa_kind::ppc64:
+			case cpu_isa_kind::ppc32:
 			case cpu_isa_kind::s390x:
-				base_spins = 2048u; // SMT-4/8 `or 27,27,27` priority yield
+			case cpu_isa_kind::sparc64:
+			case cpu_isa_kind::sparc32:
+				base_spins = 8192u; // SMT-4/8 `or 27,27,27` / `rd %ccr` priority yield
 				break;
 			case cpu_isa_kind::riscv64:
+			case cpu_isa_kind::riscv32:
 			case cpu_isa_kind::loongarch64:
-				base_spins = 4096u; // `Zihintpause` / `dbar`
+			case cpu_isa_kind::mips64:
+			case cpu_isa_kind::mips32:
+				base_spins = 12288u; // `Zihintpause` / `dbar` / `pause`
 				break;
 			default:
-				base_spins = 2048u;
+				base_spins = 8192u;
 				break;
 			}
 			::std::uint_least32_t const scaled{
@@ -484,11 +617,55 @@ using parallel_range_leaf_fn = void (*)(void *, ::std::size_t, ::std::size_t, ::
 /** @brief Pointer-converged task/coroutine callback signature (`(ctx, worker_slot)`). */
 using parallel_task_leaf_fn = void (*)(void *, ::std::size_t) noexcept;
 
+/** @brief Unified execution hint for task submission (replaces fragmented ad-hoc scheduler concepts). */
+enum class parallel_task_kind : unsigned char
+{
+	compute = 0,
+	detached = 1,
+	blocking_io = 2
+};
+
+/** @brief Cacheline-isolated intrusive completion counter for zero-allocation structured fork-join & task groups. */
+struct alignas(hardware_destructive_interference_align) parallel_wait_token
+{
+	::std::atomic<::std::size_t> pending{0u};
+};
+
+/**
+ * @brief Cache-affinity partitioner (oneTBB `affinity_partitioner` analogue + L2/L3 hot-slice replay).
+ * @details Records deterministic worker-to-subrange assignments on pass 1 and replays identical core
+ *          ownership across subsequent passes (`scan_relocations` -> `copy_buf`), keeping per-object
+ *          working sets hot in private L2 / shared CCX L3 cache while permitting tail work-stealing.
+ */
+struct parallel_affinity_partitioner
+{
+	static constexpr ::std::size_t max_slots{128u};
+	::std::size_t recorded_span{};
+	::std::uint_least16_t recorded_workers{};
+	::std::size_t boundaries[max_slots + 1u]{};
+
+	inline constexpr void reset() noexcept
+	{
+		recorded_span = 0u;
+		recorded_workers = 0u;
+	}
+};
+
 namespace details
 {
 /** @brief Hosted hook submitting fire-and-forget cleanup tasks (e.g. `close_async_unmap`) onto `global_parallel_scheduler()`. */
 inline bool submit_global_detached_task(parallel_task_leaf_fn fn, void *ctx) noexcept;
+/** @brief Hosted hook executing a parallel range on `global_parallel_scheduler()` (falls back serially on single-thread targets). */
+inline void submit_global_parallel_range(::std::size_t first, ::std::size_t last, ::std::size_t grain, parallel_range_leaf_fn fn, void *ctx) noexcept;
 } // namespace details
+
+/** @brief Concept: Splittable parallel range (`blocked_range` or custom binary-splittable domain). */
+template <typename R>
+concept splittable_parallel_range = requires(::std::remove_cvref_t<R> &r) {
+	{ r.empty() } -> ::std::convertible_to<bool>;
+	{ r.is_divisible() } -> ::std::convertible_to<bool>;
+	{ r.split() } -> ::std::same_as<::std::remove_cvref_t<R>>;
+};
 
 /** @brief Concept: Provider exposing hardware ISA, cacheline, SMT, L3 cluster, & NUMA topology. */
 template <typename T>
@@ -508,9 +685,19 @@ concept numa_allocator_device =
 		{ numa_bind_memory_define(a, ptr, bytes, node) } noexcept -> ::std::same_as<bool>;
 	};
 
-/** @brief Concept: Pointer-converging data-parallel scheduler (TBB/OpenMP-capable, with single-thread fallback). */
+/*
+ * ============================================================================
+ * 4-LEVEL ORTHOGONAL PARALLEL SCHEDULER CONCEPT LATTICE (CDP)
+ *   Level 0: `parallel_scheduler<S>`            — pointer-converged range execution
+ *   Level 1a: `deterministic_serial_scheduler<S>`— compile-time 1T witness (0 atomics, 1-pass algorithms)
+ *   Level 1b: `work_stealing_scheduler<S>`       — lock-free Chase-Lev submit + work-helping wait barrier
+ *   Level 2: `locality_affinity_scheduler<S>`   — CCX/NUMA topology + hot-cache `parallel_affinity_partitioner`
+ * ============================================================================
+ */
+
+/** @brief Level 0 Concept: Pointer-converging data-parallel scheduler. */
 template <typename S>
-concept parallel_range_scheduler = requires(
+concept parallel_scheduler = requires(
 	S &s, S const &cs, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
 	parallel_schedule_kind kind, parallel_range_leaf_fn fn, void *ctx) {
 	{ scheduler_concurrency_define(cs) } noexcept -> ::std::same_as<::std::size_t>;
@@ -518,61 +705,39 @@ concept parallel_range_scheduler = requires(
 	{ parallel_for_range_define(s, first, last, grain, kind, fn, ctx) } noexcept;
 };
 
-/** @brief Concept: Compile-time statically single-threaded fallback scheduler (`0` atomics, `0` threads, `0` slabs). */
+/** @brief Level 1a Concept: Statically single-threaded scheduler (`0` atomics, `0` threads, `0` slabs). */
 template <typename S>
-concept single_thread_fallback_scheduler =
-	parallel_range_scheduler<S> &&
+concept deterministic_serial_scheduler =
+	parallel_scheduler<S> &&
 	requires(S const &cs) {
-		{ scheduler_compile_time_single_thread_define(cs) } noexcept -> ::std::same_as<::std::true_type>;
+		{ scheduler_serial_execution_define(cs) } noexcept -> ::std::same_as<::std::true_type>;
 	};
 
-/** @brief Concept: Hierarchical CCX/L3-cluster and NUMA locality-aware scheduler (Theorem 19). */
+/** @brief Level 1b Concept: Work-stealing scheduler with unified task submission and work-helping join barrier. */
 template <typename S>
-concept hierarchical_locality_scheduler =
-	parallel_range_scheduler<S> &&
+concept work_stealing_scheduler =
+	parallel_scheduler<S> &&
+	requires(S &s, parallel_task_leaf_fn fn, void *ctx, parallel_task_kind kind, parallel_wait_token &tok) {
+		{ parallel_submit_define(s, fn, ctx, kind) } noexcept -> ::std::same_as<bool>;
+		{ parallel_wait_define(s, tok) } noexcept;
+	};
+
+/** @brief Level 2 Concept: Hardware CCX/NUMA topology & cache-affinity replay scheduler. */
+template <typename S>
+concept locality_affinity_scheduler =
+	work_stealing_scheduler<S> &&
 	cache_topology_provider<S> &&
-	requires(S const &cs, ::std::size_t worker_slot) {
-		{ scheduler_worker_l3_cluster_define(cs, worker_slot) } noexcept -> ::std::same_as<::std::size_t>;
-		{ scheduler_worker_numa_node_define(cs, worker_slot) } noexcept -> ::std::same_as<::std::size_t>;
-	};
-
-/** @brief Concept: Work-stealing scheduler supporting zero-allocation coroutine/task resumption. */
-template <typename S>
-concept coroutine_task_scheduler =
-	parallel_range_scheduler<S> &&
-	requires(S &s, parallel_task_leaf_fn fn, void *ctx, ::std::size_t numa_node) {
-		{ schedule_task_define(s, fn, ctx) } noexcept;
-		{ schedule_task_on_node_define(s, numa_node, fn, ctx) } noexcept;
-	};
-
-/** @brief Concept: Scheduler supporting bulk/batch coroutine continuation submission with 1 wakeup (Theorem 21). */
-template <typename S>
-concept coroutine_batch_scheduler =
-	coroutine_task_scheduler<S> &&
-	requires(S &s, void *const *coro_addrs, ::std::size_t count) {
-		{ schedule_coroutine_batch_define(s, coro_addrs, count) } noexcept;
-	};
-
-/** @brief Concept: Scheduler supporting tracked fire-and-forget background cleanup tasks (`close_async_unmap`). */
-template <typename S>
-concept detached_background_scheduler =
-	coroutine_task_scheduler<S> &&
-	requires(S &s, parallel_task_leaf_fn fn, void *ctx) {
-		{ schedule_detached_task_define(s, fn, ctx) } noexcept -> ::std::same_as<bool>;
-	};
-
-/** @brief Concept: Elastic scheduler supporting potentially-blocking kernel I/O fallback tasks without pool deadlock. */
-template <typename S>
-concept blocking_io_task_scheduler =
-	coroutine_task_scheduler<S> &&
-	requires(S &s, parallel_task_leaf_fn fn, void *ctx) {
-		{ schedule_blocking_io_task_define(s, fn, ctx) } noexcept -> ::std::same_as<bool>;
+	requires(S &s, S const &cs, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
+			 parallel_affinity_partitioner &aff, parallel_range_leaf_fn fn, void *ctx, ::std::size_t slot) {
+		{ scheduler_worker_l3_cluster_define(cs, slot) } noexcept -> ::std::same_as<::std::size_t>;
+		{ scheduler_worker_numa_node_define(cs, slot) } noexcept -> ::std::same_as<::std::size_t>;
+		{ parallel_for_affinity_define(s, first, last, grain, aff, fn, ctx) } noexcept;
 	};
 
 /**
  * @brief Freestanding zero-overhead single-threaded fallback scheduler (`inline_serial_scheduler` / `single_thread_scheduler`).
- * @details Satisfies `single_thread_fallback_scheduler`, `hierarchical_locality_scheduler`, `coroutine_batch_scheduler`,
- *          `detached_background_scheduler`, and `blocking_io_task_scheduler` inline with zero atomics or heap allocations.
+ * @details Models `deterministic_serial_scheduler`, `work_stealing_scheduler`, and `locality_affinity_scheduler`
+ *          inline with zero atomics and zero heap allocations.
  */
 struct inline_serial_scheduler
 {
@@ -607,7 +772,7 @@ struct inline_serial_scheduler
 
 using single_thread_scheduler = inline_serial_scheduler;
 
-inline constexpr ::std::true_type scheduler_compile_time_single_thread_define(inline_serial_scheduler const &) noexcept
+inline constexpr ::std::true_type scheduler_serial_execution_define(inline_serial_scheduler const &) noexcept
 {
 	return {};
 }
@@ -638,7 +803,7 @@ inline constexpr ::std::size_t scheduler_worker_numa_node_define(inline_serial_s
 }
 
 inline void parallel_for_range_define(
-	inline_serial_scheduler &, ::std::size_t first, ::std::size_t last,
+	inline_serial_scheduler const &, ::std::size_t first, ::std::size_t last,
 	[[maybe_unused]] ::std::size_t grain, [[maybe_unused]] parallel_schedule_kind kind,
 	parallel_range_leaf_fn fn, void *ctx) noexcept
 {
@@ -648,28 +813,383 @@ inline void parallel_for_range_define(
 	}
 }
 
-inline void schedule_task_define(inline_serial_scheduler &, parallel_task_leaf_fn fn, void *ctx) noexcept
+inline void parallel_for_affinity_define(
+	inline_serial_scheduler const &, ::std::size_t first, ::std::size_t last,
+	[[maybe_unused]] ::std::size_t grain, [[maybe_unused]] parallel_affinity_partitioner &aff,
+	parallel_range_leaf_fn fn, void *ctx) noexcept
 {
-	fn(ctx, 0u);
+	if (first < last)
+	{
+		fn(ctx, first, last, 0u);
+	}
 }
 
-inline void schedule_task_on_node_define(
-	inline_serial_scheduler &, [[maybe_unused]] ::std::size_t numa_node,
-	parallel_task_leaf_fn fn, void *ctx) noexcept
+inline bool parallel_submit_define(
+	inline_serial_scheduler const &, parallel_task_leaf_fn fn, void *ctx, parallel_task_kind kind) noexcept
 {
-	fn(ctx, 0u);
-}
-
-inline constexpr bool schedule_detached_task_define(
-	inline_serial_scheduler &, [[maybe_unused]] parallel_task_leaf_fn fn, [[maybe_unused]] void *ctx) noexcept
-{
+	if (kind == parallel_task_kind::compute)
+	{
+		fn(ctx, 0u);
+		return true;
+	}
 	return false;
 }
 
-inline constexpr bool schedule_blocking_io_task_define(
-	inline_serial_scheduler &, [[maybe_unused]] parallel_task_leaf_fn fn, [[maybe_unused]] void *ctx) noexcept
+inline void parallel_wait_define(inline_serial_scheduler const &, parallel_wait_token &) noexcept
 {
+}
+
+/**
+ * @brief Compact 2-pointer type-erased scheduler reference (`parallel_executor_ref`).
+ * @details Collapses `Kernels x Schedulers` template instantiations to `Kernels + Schedulers` (slashing compile time,
+ *          compiler RAM, and `.text` binary size) and enables zero-overhead pluggable runtime backend switching
+ *          (`fast_io_parallel`, `tbb_parallel`, `omp_parallel`, or user-defined `parallel_scheduler` types).
+ */
+struct parallel_async_range_cookie
+{
+	void *rs{};
+	::std::size_t span{};
+	::std::size_t my_slot{};
+	::std::size_t my_p{};
+	::std::uint_least64_t slot_bit{};
+};
+
+struct parallel_executor_vtable
+{
+	::std::size_t (*concurrency)(void *) noexcept;
+	::std::size_t (*worker_index)(void *) noexcept;
+	void (*for_range)(void *, ::std::size_t, ::std::size_t, ::std::size_t, parallel_schedule_kind, parallel_range_leaf_fn, void *) noexcept;
+	void (*for_affinity)(void *, ::std::size_t, ::std::size_t, ::std::size_t, parallel_affinity_partitioner &, parallel_range_leaf_fn, void *) noexcept;
+	bool (*submit)(void *, parallel_task_leaf_fn, void *, parallel_task_kind) noexcept;
+	void (*wait)(void *, parallel_wait_token &) noexcept;
+	::std::size_t (*worker_l3_cluster)(void *, ::std::size_t) noexcept;
+	::std::size_t (*worker_numa_node)(void *, ::std::size_t) noexcept;
+	parallel_async_range_cookie (*start_async_range)(void *, ::std::size_t, ::std::size_t, ::std::size_t, parallel_range_leaf_fn, void *) noexcept;
+	void (*finish_async_range)(void *, parallel_async_range_cookie) noexcept;
+	cache_numa_topology_info (*topology)(void *) noexcept;
+	bool is_serial{};
+};
+
+struct parallel_executor_ref
+{
+	void *ctx{};
+	parallel_executor_vtable const *vt{};
+
+	[[nodiscard]] inline constexpr bool valid() const noexcept
+	{
+		return vt != nullptr;
+	}
+
+	[[nodiscard]] inline parallel_async_range_cookie start_async_range(
+		::std::size_t first, ::std::size_t last, ::std::size_t grain,
+		parallel_range_leaf_fn fn, void *body_ctx) const noexcept
+	{
+		if (vt != nullptr && vt->start_async_range != nullptr)
+		{
+			return vt->start_async_range(ctx, first, last, grain, fn, body_ctx);
+		}
+		if (first < last)
+		{
+			if (vt != nullptr)
+			{
+				vt->for_range(ctx, first, last, grain, parallel_schedule_kind::work_stealing, fn, body_ctx);
+			}
+			else
+			{
+				fn(body_ctx, first, last, 0u);
+			}
+		}
+		return {};
+	}
+
+	inline void finish_async_range(parallel_async_range_cookie h) const noexcept
+	{
+		if (h.rs != nullptr && vt != nullptr && vt->finish_async_range != nullptr)
+		{
+			vt->finish_async_range(ctx, h);
+		}
+	}
+};
+
+inline ::std::size_t scheduler_concurrency_define(parallel_executor_ref const &e) noexcept
+{
+	return e.vt != nullptr ? e.vt->concurrency(e.ctx) : 1u;
+}
+
+inline ::std::size_t scheduler_worker_index_define(parallel_executor_ref const &e) noexcept
+{
+	return e.vt != nullptr ? e.vt->worker_index(e.ctx) : 0u;
+}
+
+inline cache_numa_topology_info cache_numa_topology_define(parallel_executor_ref const &e) noexcept
+{
+	return e.vt != nullptr ? e.vt->topology(e.ctx) : isa_topology_presets::single_core_fallback();
+}
+
+inline ::std::size_t scheduler_worker_l3_cluster_define(parallel_executor_ref const &e, ::std::size_t slot) noexcept
+{
+	return (e.vt != nullptr && e.vt->worker_l3_cluster != nullptr) ? e.vt->worker_l3_cluster(e.ctx, slot) : 0u;
+}
+
+inline ::std::size_t scheduler_worker_numa_node_define(parallel_executor_ref const &e, ::std::size_t slot) noexcept
+{
+	return (e.vt != nullptr && e.vt->worker_numa_node != nullptr) ? e.vt->worker_numa_node(e.ctx, slot) : 0u;
+}
+
+inline void parallel_for_range_define(
+	parallel_executor_ref const &e, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
+	parallel_schedule_kind kind, parallel_range_leaf_fn fn, void *body_ctx) noexcept
+{
+	if (first >= last)
+	{
+		return;
+	}
+	if (e.vt != nullptr) [[likely]]
+	{
+		e.vt->for_range(e.ctx, first, last, grain, kind, fn, body_ctx);
+	}
+	else
+	{
+		fn(body_ctx, first, last, 0u);
+	}
+}
+
+inline void parallel_for_affinity_define(
+	parallel_executor_ref const &e, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
+	parallel_affinity_partitioner &aff, parallel_range_leaf_fn fn, void *body_ctx) noexcept
+{
+	if (first >= last)
+	{
+		return;
+	}
+	if (e.vt != nullptr) [[likely]]
+	{
+		e.vt->for_affinity(e.ctx, first, last, grain, aff, fn, body_ctx);
+	}
+	else
+	{
+		fn(body_ctx, first, last, 0u);
+	}
+}
+
+inline bool parallel_submit_define(
+	parallel_executor_ref const &e, parallel_task_leaf_fn fn, void *body_ctx, parallel_task_kind kind) noexcept
+{
+	if (e.vt != nullptr && e.vt->submit != nullptr) [[likely]]
+	{
+		return e.vt->submit(e.ctx, fn, body_ctx, kind);
+	}
+	if (kind == parallel_task_kind::compute)
+	{
+		fn(body_ctx, 0u);
+		return true;
+	}
 	return false;
+}
+
+inline void parallel_wait_define(parallel_executor_ref const &e, parallel_wait_token &tok) noexcept
+{
+	if (e.vt != nullptr && e.vt->wait != nullptr) [[likely]]
+	{
+		e.vt->wait(e.ctx, tok);
+	}
+}
+
+namespace details
+{
+template <parallel_scheduler S>
+inline constexpr parallel_executor_vtable executor_vtable_for{
+	[](void *p) noexcept -> ::std::size_t {
+		return scheduler_concurrency_define(*static_cast<S *>(p));
+	},
+	[](void *p) noexcept -> ::std::size_t {
+		return scheduler_worker_index_define(*static_cast<S *>(p));
+	},
+	[](void *p, ::std::size_t f, ::std::size_t l, ::std::size_t g, parallel_schedule_kind k, parallel_range_leaf_fn fn, void *bctx) noexcept {
+		parallel_for_range_define(*static_cast<S *>(p), f, l, g, k, fn, bctx);
+	},
+	[](void *p, ::std::size_t f, ::std::size_t l, ::std::size_t g, parallel_affinity_partitioner &aff, parallel_range_leaf_fn fn, void *bctx) noexcept {
+		if constexpr (locality_affinity_scheduler<S>)
+		{
+			parallel_for_affinity_define(*static_cast<S *>(p), f, l, g, aff, fn, bctx);
+		}
+		else
+		{
+			parallel_for_range_define(*static_cast<S *>(p), f, l, g, parallel_schedule_kind::static_balanced, fn, bctx);
+		}
+	},
+	[](void *p, parallel_task_leaf_fn fn, void *bctx, parallel_task_kind kind) noexcept -> bool {
+		if constexpr (work_stealing_scheduler<S>)
+		{
+			return parallel_submit_define(*static_cast<S *>(p), fn, bctx, kind);
+		}
+		else
+		{
+			if (kind == parallel_task_kind::compute)
+			{
+				fn(bctx, scheduler_worker_index_define(*static_cast<S *>(p)));
+				return true;
+			}
+			return false;
+		}
+	},
+	[](void *p, parallel_wait_token &tok) noexcept {
+		if constexpr (work_stealing_scheduler<S>)
+		{
+			parallel_wait_define(*static_cast<S *>(p), tok);
+		}
+		else
+		{
+#if !defined(__SINGLE_THREAD__) && __has_include(<atomic>)
+			while (tok.pending.load(::std::memory_order_acquire) != 0u)
+			{
+			}
+#else
+			(void)p;
+			(void)tok;
+#endif
+		}
+	},
+	[](void *p, ::std::size_t slot) noexcept -> ::std::size_t {
+		if constexpr (locality_affinity_scheduler<S>)
+		{
+			return scheduler_worker_l3_cluster_define(*static_cast<S *>(p), slot);
+		}
+		else
+		{
+			(void)p;
+			(void)slot;
+			return 0u;
+		}
+	},
+	[](void *p, ::std::size_t slot) noexcept -> ::std::size_t {
+		if constexpr (locality_affinity_scheduler<S>)
+		{
+			return scheduler_worker_numa_node_define(*static_cast<S *>(p), slot);
+		}
+		else
+		{
+			(void)p;
+			(void)slot;
+			return 0u;
+		}
+	},
+	[](void *p, ::std::size_t f, ::std::size_t l, ::std::size_t g, parallel_range_leaf_fn fn, void *bctx) noexcept -> parallel_async_range_cookie {
+		if constexpr (requires(S &sc) {
+						  sc.finish_async_range(sc.start_async_range(f, l, g, fn, bctx));
+					  })
+		{
+			auto h{static_cast<S *>(p)->start_async_range(f, l, g, fn, bctx)};
+			return {static_cast<void *>(h.rs), h.span, h.my_slot, h.my_p, h.slot_bit};
+		}
+		else
+		{
+			parallel_for_range_define(*static_cast<S *>(p), f, l, g, parallel_schedule_kind::work_stealing, fn, bctx);
+			return {};
+		}
+	},
+	[](void *p, parallel_async_range_cookie ck) noexcept {
+		if constexpr (requires(S &sc, typename S::async_range_handle h) { sc.finish_async_range(h); })
+		{
+			using handle_t = typename S::async_range_handle;
+			using rs_ptr_t = decltype(handle_t{}.rs);
+			static_cast<S *>(p)->finish_async_range(
+				handle_t{static_cast<rs_ptr_t>(ck.rs), ck.span, ck.my_slot, ck.my_p, ck.slot_bit});
+		}
+		else
+		{
+			(void)p;
+			(void)ck;
+		}
+	},
+	[](void *p) noexcept -> cache_numa_topology_info {
+		if constexpr (cache_topology_provider<S>)
+		{
+			return cache_numa_topology_define(*static_cast<S *>(p));
+		}
+		else
+		{
+			cache_numa_topology_info info{};
+			info.logical_cpus = scheduler_concurrency_define(*static_cast<S *>(p));
+			info.physical_cores = info.logical_cpus;
+			info.recompute_derived_thresholds();
+			return info;
+		}
+	},
+	deterministic_serial_scheduler<S>};
+
+struct global_parallel_backend_slot
+{
+#if !defined(__SINGLE_THREAD__) && __has_include(<atomic>)
+	::std::atomic<void *> ctx{nullptr};
+	::std::atomic<parallel_executor_vtable const *> vt{nullptr};
+#else
+	void *ctx{};
+	parallel_executor_vtable const *vt{};
+#endif
+};
+
+[[nodiscard]] inline global_parallel_backend_slot &default_parallel_backend_slot() noexcept
+{
+	static global_parallel_backend_slot slot{};
+	return slot;
+}
+
+inline void set_global_parallel_backend_ref(parallel_executor_ref ref) noexcept
+{
+	auto &slot{default_parallel_backend_slot()};
+#if !defined(__SINGLE_THREAD__) && __has_include(<atomic>)
+	slot.ctx.store(ref.ctx, ::std::memory_order_relaxed);
+	slot.vt.store(ref.vt, ::std::memory_order_release);
+#else
+	slot.ctx = ref.ctx;
+	slot.vt = ref.vt;
+#endif
+}
+
+inline void clear_global_parallel_backend_ref() noexcept
+{
+	auto &slot{default_parallel_backend_slot()};
+#if !defined(__SINGLE_THREAD__) && __has_include(<atomic>)
+	slot.vt.store(nullptr, ::std::memory_order_release);
+	slot.ctx.store(nullptr, ::std::memory_order_relaxed);
+#else
+	slot.vt = nullptr;
+	slot.ctx = nullptr;
+#endif
+}
+
+[[nodiscard]] inline parallel_executor_ref load_global_parallel_backend_ref() noexcept
+{
+	auto &slot{default_parallel_backend_slot()};
+#if !defined(__SINGLE_THREAD__) && __has_include(<atomic>)
+	auto const *const v{slot.vt.load(::std::memory_order_acquire)};
+	if (v != nullptr) [[unlikely]]
+	{
+		return {slot.ctx.load(::std::memory_order_relaxed), v};
+	}
+#else
+	if (slot.vt != nullptr)
+	{
+		return {slot.ctx, slot.vt};
+	}
+#endif
+	return {};
+}
+} // namespace details
+
+template <parallel_scheduler S>
+[[nodiscard]] inline constexpr parallel_executor_ref make_parallel_executor_ref(S &s) noexcept
+{
+	if constexpr (::std::same_as<::std::remove_cvref_t<S>, parallel_executor_ref>)
+	{
+		return s;
+	}
+	else
+	{
+		return {const_cast<void *>(static_cast<void const *>(__builtin_addressof(s))),
+				__builtin_addressof(details::executor_vtable_for<S>)};
+	}
 }
 
 namespace operations
@@ -697,10 +1217,10 @@ template <typename S>
 }
 
 /** @brief Returns `true` at compile-time or runtime when `s` executes strictly on 1 thread (`Theorem 18`). */
-template <parallel_range_scheduler S>
+template <parallel_scheduler S>
 [[nodiscard]] inline constexpr bool scheduler_is_single_threaded(S const &s) noexcept
 {
-	if constexpr (single_thread_fallback_scheduler<S>)
+	if constexpr (deterministic_serial_scheduler<S>)
 	{
 		return true;
 	}
@@ -744,23 +1264,90 @@ inline bool numa_bind_memory(A &a, void *ptr, ::std::size_t bytes, ::std::size_t
 	return numa_bind_memory_define(a, ptr, bytes, node);
 }
 
-template <parallel_range_scheduler S>
+template <parallel_scheduler S>
 [[nodiscard]] inline constexpr ::std::size_t scheduler_concurrency(S const &s) noexcept
 {
 	return scheduler_concurrency_define(s);
 }
 
-template <parallel_range_scheduler S>
+template <parallel_scheduler S>
 [[nodiscard]] inline constexpr ::std::size_t scheduler_worker_index(S const &s) noexcept
 {
 	return scheduler_worker_index_define(s);
+}
+
+template <work_stealing_scheduler S>
+inline bool parallel_submit(
+	S &sched, parallel_task_leaf_fn fn, void *ctx,
+	parallel_task_kind kind = parallel_task_kind::compute) noexcept
+{
+	return parallel_submit_define(sched, fn, ctx, kind);
+}
+
+template <work_stealing_scheduler S>
+inline void parallel_wait(S &sched, parallel_wait_token &tok) noexcept
+{
+	parallel_wait_define(sched, tok);
+}
+
+template <work_stealing_scheduler S>
+inline void schedule_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
+{
+	if (!parallel_submit_define(sched, fn, ctx, parallel_task_kind::compute)) [[unlikely]]
+	{
+		fn(ctx, scheduler_worker_index_define(sched));
+	}
+}
+
+template <work_stealing_scheduler S>
+inline void schedule_task_on_node(
+	S &sched, [[maybe_unused]] ::std::size_t numa_node, parallel_task_leaf_fn fn, void *ctx) noexcept
+{
+	schedule_task(sched, fn, ctx);
+}
+
+template <work_stealing_scheduler S>
+[[nodiscard]] inline bool schedule_detached_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
+{
+	return parallel_submit_define(sched, fn, ctx, parallel_task_kind::detached);
+}
+
+template <work_stealing_scheduler S>
+[[nodiscard]] inline bool schedule_blocking_io_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
+{
+	return parallel_submit_define(sched, fn, ctx, parallel_task_kind::blocking_io);
+}
+
+template <work_stealing_scheduler S>
+inline void schedule_task_batch(
+	S &sched, parallel_task_leaf_fn fn, void *const *ctxs, ::std::size_t count,
+	parallel_task_kind kind = parallel_task_kind::compute) noexcept
+{
+	if constexpr (requires(S &s) { parallel_submit_batch_define(s, fn, ctxs, count, kind); })
+	{
+		parallel_submit_batch_define(sched, fn, ctxs, count, kind);
+	}
+	else
+	{
+		for (::std::size_t i{}; i != count; ++i)
+		{
+			(void)parallel_submit_define(sched, fn, ctxs[i], kind);
+		}
+	}
+}
+
+template <work_stealing_scheduler S>
+inline void schedule_coroutine_batch(
+	S &sched, parallel_task_leaf_fn fn, void *const *coro_addrs, ::std::size_t count) noexcept
+{
+	schedule_task_batch(sched, fn, coro_addrs, count, parallel_task_kind::compute);
 }
 
 /**
  * @brief Pointer-converging `parallel_for`: erases lambda `Body` into `(parallel_range_leaf_fn, void*)` at boundary!
  * @details Zero-overhead inline single-thread fallback when `scheduler_is_single_threaded(sched)` or `range.size() <= grain`.
  */
-template <parallel_range_scheduler S, typename Body>
+template <parallel_scheduler S, typename Body>
 	requires(::std::invocable<Body &, ::std::size_t, ::std::size_t, ::std::size_t> ||
 			 ::std::invocable<Body &, blocked_range<::std::size_t>> ||
 			 ::std::invocable<Body &, ::std::size_t>)
@@ -795,7 +1382,6 @@ inline constexpr void parallel_for(
 		}
 		return;
 	}
-	// Theorem 18 Single-Thread Fast Path: skip function-pointer type erasure altogether!
 	if (scheduler_is_single_threaded(sched) || range.size() <= range.grain())
 	{
 		if constexpr (::std::invocable<Body &, ::std::size_t, ::std::size_t, ::std::size_t>)
@@ -841,8 +1427,115 @@ inline constexpr void parallel_for(
 		const_cast<void *>(static_cast<void const *>(body_ptr)));
 }
 
+/** @brief Cache-affinity `parallel_for` overload replaying worker-to-slice ownership across multi-pass pipelines. */
+template <locality_affinity_scheduler S, typename Body>
+	requires(::std::invocable<Body &, ::std::size_t, ::std::size_t, ::std::size_t> ||
+			 ::std::invocable<Body &, blocked_range<::std::size_t>> ||
+			 ::std::invocable<Body &, ::std::size_t>)
+inline void parallel_for(
+	S &sched, blocked_range<::std::size_t> range, Body &&body,
+	parallel_affinity_partitioner &aff) noexcept
+{
+	if (range.empty())
+	{
+		return;
+	}
+	if (scheduler_is_single_threaded(sched) || range.size() <= range.grain())
+	{
+		parallel_for(sched, range, static_cast<Body &&>(body), parallel_schedule_kind::static_balanced);
+		return;
+	}
+	auto *body_ptr{__builtin_addressof(body)};
+	using body_ref_t = decltype(*body_ptr);
+	parallel_range_leaf_fn const leaf{
+		[](void *raw, ::std::size_t b, ::std::size_t e, ::std::size_t worker_idx) noexcept {
+			auto &fn{*static_cast<::std::remove_reference_t<body_ref_t> *>(raw)};
+			if constexpr (::std::invocable<body_ref_t, ::std::size_t, ::std::size_t, ::std::size_t>)
+			{
+				fn(b, e, worker_idx);
+			}
+			else if constexpr (::std::invocable<body_ref_t, blocked_range<::std::size_t>>)
+			{
+				fn(blocked_range<::std::size_t>{b, e, e - b});
+			}
+			else
+			{
+				for (::std::size_t i{b}; i != e; ++i)
+				{
+					fn(i);
+				}
+			}
+		}};
+	parallel_for_affinity_define(
+		sched, range.first, range.last, range.grain_size, aff, leaf,
+		const_cast<void *>(static_cast<void const *>(body_ptr)));
+}
+
+/** @brief Direct integral index `[first, last)` `parallel_for` with automatic L1/P-adaptive grain sizing. */
+template <parallel_scheduler S, ::std::integral Index, typename Body>
+	requires(::std::invocable<Body &, Index>)
+inline constexpr void parallel_for(S &sched, Index first, Index last, Body &&body) noexcept
+{
+	if (last <= first)
+	{
+		return;
+	}
+	::std::size_t const n{static_cast<::std::size_t>(last - first)};
+	if (scheduler_is_single_threaded(sched) || n <= 1u)
+	{
+		for (Index i{first}; i < last; ++i)
+		{
+			body(i);
+		}
+		return;
+	}
+	::std::size_t const P{scheduler_concurrency_define(sched)};
+	::std::size_t const grain{(n / (P * 4u)) > 1u ? (n / (P * 4u)) : 1u};
+	parallel_for(
+		sched, blocked_range<::std::size_t>{0u, n, grain},
+		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+			for (::std::size_t k{b}; k != e; ++k)
+			{
+				body(static_cast<Index>(first + static_cast<Index>(k)));
+			}
+		},
+		parallel_schedule_kind::work_stealing);
+}
+
+/** @brief Direct integral index `[first, last)` `parallel_for` with `parallel_affinity_partitioner`. */
+template <locality_affinity_scheduler S, ::std::integral Index, typename Body>
+	requires(::std::invocable<Body &, Index>)
+inline void parallel_for(
+	S &sched, Index first, Index last, Body &&body, parallel_affinity_partitioner &aff) noexcept
+{
+	if (last <= first)
+	{
+		return;
+	}
+	::std::size_t const n{static_cast<::std::size_t>(last - first)};
+	if (scheduler_is_single_threaded(sched) || n <= 1u)
+	{
+		for (Index i{first}; i < last; ++i)
+		{
+			body(i);
+		}
+		return;
+	}
+	::std::size_t const P{scheduler_concurrency_define(sched)};
+	::std::size_t const grain{(n / (P * 4u)) > 1u ? (n / (P * 4u)) : 1u};
+	parallel_for(
+		sched, blocked_range<::std::size_t>{0u, n, grain},
+		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+			for (::std::size_t k{b}; k != e; ++k)
+			{
+				body(static_cast<Index>(first + static_cast<Index>(k)));
+			}
+		},
+		aff);
+}
+
 /** @brief Deterministic parallel reduction with ISA-exact cacheline padding (`hardware_destructive_interference_align`). */
-template <parallel_range_scheduler S, typename Value, typename MapRangeFn, typename CombineFn>
+template <parallel_scheduler S, typename Value, typename MapRangeFn, typename CombineFn>
 [[nodiscard]] inline constexpr Value parallel_reduce(
 	S &sched, blocked_range<::std::size_t> range, Value identity,
 	MapRangeFn &&map_fn, CombineFn &&combine_fn,
@@ -900,12 +1593,11 @@ template <parallel_range_scheduler S, typename Value, typename MapRangeFn, typen
 /** @brief C++23 `static operator()` zero-`this` CPO functor for `parallel_for`. */
 struct parallel_for_fn
 {
-	template <parallel_range_scheduler S, typename Body>
-	FAST_IO_STATIC_CALL_OPERATOR inline constexpr void operator()(
-		S &sched, blocked_range<::std::size_t> range, Body &&body,
-		parallel_schedule_kind kind = parallel_schedule_kind::work_stealing) FAST_IO_STATIC_CALL_CONST noexcept
+	template <typename... Args>
+		requires requires(Args &&...args) { parallel_for(static_cast<Args &&>(args)...); }
+	FAST_IO_STATIC_CALL_OPERATOR inline constexpr void operator()(Args &&...args) FAST_IO_STATIC_CALL_CONST noexcept
 	{
-		parallel_for(sched, range, static_cast<Body &&>(body), kind);
+		parallel_for(static_cast<Args &&>(args)...);
 	}
 };
 inline constexpr parallel_for_fn parallel_for_cpo{};
@@ -913,65 +1605,520 @@ inline constexpr parallel_for_fn parallel_for_cpo{};
 /** @brief C++23 `static operator()` zero-`this` CPO functor for `parallel_reduce`. */
 struct parallel_reduce_fn
 {
-	template <parallel_range_scheduler S, typename Value, typename MapRangeFn, typename CombineFn>
-	[[nodiscard]] FAST_IO_STATIC_CALL_OPERATOR inline constexpr Value operator()(
-		S &sched, blocked_range<::std::size_t> range, Value identity,
-		MapRangeFn &&map_fn, CombineFn &&combine_fn,
-		parallel_schedule_kind kind = parallel_schedule_kind::work_stealing) FAST_IO_STATIC_CALL_CONST noexcept
+	template <typename... Args>
+		requires requires(Args &&...args) { parallel_reduce(static_cast<Args &&>(args)...); }
+	[[nodiscard]] FAST_IO_STATIC_CALL_OPERATOR inline constexpr decltype(auto) operator()(Args &&...args) FAST_IO_STATIC_CALL_CONST noexcept
 	{
-		return parallel_reduce(
-			sched, range, static_cast<Value &&>(identity), static_cast<MapRangeFn &&>(map_fn),
-			static_cast<CombineFn &&>(combine_fn), kind);
+		return parallel_reduce(static_cast<Args &&>(args)...);
 	}
 };
 inline constexpr parallel_reduce_fn parallel_reduce_cpo{};
 
-template <coroutine_task_scheduler S>
-inline void schedule_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
-{
-	schedule_task_define(sched, fn, ctx);
-}
-
-template <coroutine_task_scheduler S>
-inline void schedule_task_on_node(S &sched, ::std::size_t numa_node, parallel_task_leaf_fn fn, void *ctx) noexcept
-{
-	schedule_task_on_node_define(sched, numa_node, fn, ctx);
-}
-
-template <detached_background_scheduler S>
-[[nodiscard]] inline bool schedule_detached_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
-{
-	return schedule_detached_task_define(sched, fn, ctx);
-}
-
-template <blocking_io_task_scheduler S>
-[[nodiscard]] inline bool schedule_blocking_io_task(S &sched, parallel_task_leaf_fn fn, void *ctx) noexcept
-{
-	return schedule_blocking_io_task_define(sched, fn, ctx);
-}
-
 } // namespace operations
 
-inline namespace io
+/*
+ * ============================================================================
+ * TYPE-LEVEL PARALLEL HINT ANNOTATIONS & ORTHOGONAL I/O TRANSFORM CONCEPTS
+ * ============================================================================
+ *
+ * Mirrors `fast_io::mnp::async(x)`:
+ *   - `fast_io::mnp::parallel(x)` / `fast_io::mnp::parallel(sched, x)` lowers multi-threaded
+ *     intent as zero-overhead type information into `fast_io::io` (`print`, `println`,
+ *     `scan`, `transmit`, `print_at`, `scan_at`, `read_at`, `write_at`, `fill_at`).
+ *   - When no explicit scheduler is bound, `fast_io::io` defaults to the global
+ *     work-stealing scheduler (`fast_io::parallel::global_scheduler()`).
+ *   - Completely orthogonal to `fast_io::mnp::async(...)`: sync vs async governs
+ *     whether the caller suspends/blocks; serial vs parallel governs whether the
+ *     underlying transform/copy/hash/format algorithm partitions across workers.
+ */
+
+struct default_parallel_scheduler_tag
 {
+};
+
+struct parallel_io_options
+{
+	parallel_schedule_kind schedule{parallel_schedule_kind::work_stealing};
+	parallel_affinity_partitioner *affinity{};
+	::std::size_t grain{};
+	::std::size_t numa_node{static_cast<::std::size_t>(-1)};
+	bool force_non_temporal{};
+};
+
+template <typename SchedBind, typename T>
+struct basic_parallel_hint
+{
+	using scheduler_binding_type = SchedBind;
+	using operand_type = T;
+
+	[[no_unique_address]] SchedBind sched_bind{};
+	T value;
+	parallel_io_options options{};
+
+	[[nodiscard]] inline constexpr T &get() & noexcept
+	{
+		return value;
+	}
+	[[nodiscard]] inline constexpr T const &get() const & noexcept
+	{
+		return value;
+	}
+	[[nodiscard]] inline constexpr T &&get() && noexcept
+	{
+		return static_cast<T &&>(value);
+	}
+
+	/** @brief Mirrors `basic_async`: exposes an owned wrapped transcoder/endpoint for stage composition. */
+	friend constexpr T &transcode_stage_owned_operand_define(basic_parallel_hint &hint) noexcept
+		requires(!::std::is_lvalue_reference_v<T>)
+	{
+		return hint.value;
+	}
+};
+
+/** @brief Positioned endpoint wrapper `mnp::at(device, offset [, length])` for unified `io::print` / `io::scan` / `io::transmit`! */
+template <typename T, bool HasExplicitLength = false>
+struct basic_positioned_endpoint
+{
+	T target;
+	::std::size_t offset{};
+	::std::size_t length{};
+};
+
+namespace details
+{
+template <typename U>
+inline constexpr bool is_parallel_hint_v = false;
+
+template <typename SchedBind, typename T>
+inline constexpr bool is_parallel_hint_v<basic_parallel_hint<SchedBind, T>> = true;
+
+template <typename U>
+inline constexpr bool is_parallel_descriptor_v = false;
+
+template <typename U>
+inline constexpr bool is_positioned_endpoint_v = false;
+
+template <typename T, bool HasExplicitLength>
+inline constexpr bool is_positioned_endpoint_v<basic_positioned_endpoint<T, HasExplicitLength>> = true;
+
+template <typename U>
+struct annotation_inner_type
+{
+	using type = void;
+};
+
+template <typename SchedBind, typename T>
+struct annotation_inner_type<basic_parallel_hint<SchedBind, T>>
+{
+	using type = T;
+};
+
+template <typename T, bool HasExplicitLength>
+struct annotation_inner_type<basic_positioned_endpoint<T, HasExplicitLength>>
+{
+	using type = T;
+};
+
+/** @brief Extension point specialized by semantic composite nodes (`pack_t`, `scan_pack_t`, `width_*`, `condition`, `scan_condition`). */
+template <typename U>
+struct parallel_intent_container_probe
+{
+	static inline constexpr bool value = false;
+};
+
+template <typename U>
+consteval bool contains_parallel_intent() noexcept
+{
+	using clean_t = ::std::remove_cvref_t<U>;
+	if constexpr (is_parallel_hint_v<clean_t> || is_parallel_descriptor_v<clean_t>)
+	{
+		return true;
+	}
+	else if constexpr (parallel_intent_container_probe<clean_t>::value)
+	{
+		return true;
+	}
+	else if constexpr (requires { typename clean_t::decorated_stream_type; })
+	{
+		return contains_parallel_intent<typename clean_t::decorated_stream_type>();
+	}
+	else if constexpr (requires { typename clean_t::buffered_stream_type; })
+	{
+		return contains_parallel_intent<typename clean_t::buffered_stream_type>();
+	}
+	else
+	{
+		using inner_t = typename annotation_inner_type<clean_t>::type;
+		if constexpr (!::std::is_void_v<inner_t>)
+		{
+			return contains_parallel_intent<inner_t>();
+		}
+		else
+		{
+			return false;
+		}
+	}
+}
+} // namespace details
+
+template <typename U>
+concept parallel_annotated = details::is_parallel_hint_v<::std::remove_cvref_t<U>>;
+
+template <typename... Args>
+concept has_parallel_annotation = (parallel_annotated<Args> || ...);
+
+template <typename... Args>
+concept has_parallel_intent = (details::contains_parallel_intent<Args>() || ...);
+
+template <typename U>
+[[nodiscard]] inline constexpr decltype(auto) unparallel_operand(U &&u) noexcept
+{
+	if constexpr (parallel_annotated<U>)
+	{
+		return static_cast<U &&>(u).get();
+	}
+	else
+	{
+		return static_cast<U &&>(u);
+	}
+}
+
+template <typename U>
+using unparallel_t = decltype(::fast_io::unparallel_operand(::std::declval<U>()));
+
+/** @brief Fixed input-to-output unit block ratio for random-access / counter-seekable transcoders (`B_in == 0` => pure generator). */
+struct transcode_block_ratio
+{
+	::std::size_t from_units{};
+	::std::size_t to_units{};
+};
+
+/**
+ * @brief Concept: Counter-seekable / bijective block transcoder (`aes_ctr`, `base64_encode`, `base64_decode`, `UTF-32`, `EBCDIC`, `Latin1->UTF16/32`).
+ * @details Enables zero-scratch, zero-prefix-sum parallel transcoding directly into disjoint destination offsets!
+ */
+template <typename Engine>
+concept random_access_transcoder = requires(::std::remove_cvref_t<Engine> const &eng) {
+	typename ::std::remove_cvref_t<Engine>::from_value_type;
+	typename ::std::remove_cvref_t<Engine>::to_value_type;
+	{ transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, ::std::remove_cvref_t<Engine>>) } noexcept
+		-> ::std::same_as<transcode_block_ratio>;
+	requires(transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, ::std::remove_cvref_t<Engine>>).to_units != 0u);
+	{
+		transcode_at_block_define(
+			eng,
+			::std::uint_least64_t{0u},
+			static_cast<typename ::std::remove_cvref_t<Engine>::from_value_type const *>(nullptr),
+			static_cast<typename ::std::remove_cvref_t<Engine>::from_value_type const *>(nullptr),
+			static_cast<typename ::std::remove_cvref_t<Engine>::to_value_type *>(nullptr),
+			static_cast<typename ::std::remove_cvref_t<Engine>::to_value_type *>(nullptr))
+	} -> ::std::same_as<typename ::std::remove_cvref_t<Engine>::to_value_type *>;
+};
+
+/**
+ * @brief Concept: Self-synchronizing variable-width stream transcoder (`utf_wire`, `utf8_gbk_engine`, `legacy_wire`, `basic_eol`).
+ * @details Advances an approximate shard cut in O(1) units to an exact scalar/delimiter synchronization boundary!
+ */
+template <typename Engine>
+concept boundary_synchronizable_transcoder = requires(::std::remove_cvref_t<Engine> const &eng) {
+	typename ::std::remove_cvref_t<Engine>::from_value_type;
+	typename ::std::remove_cvref_t<Engine>::to_value_type;
+	{
+		transcode_sync_boundary_define(
+			eng,
+			static_cast<typename ::std::remove_cvref_t<Engine>::from_value_type const *>(nullptr),
+			static_cast<typename ::std::remove_cvref_t<Engine>::from_value_type const *>(nullptr),
+			::std::size_t{0u})
+	} noexcept -> ::std::same_as<::std::size_t>;
+	{
+		transcode_max_expansion_define(
+			::fast_io::io_reserve_type<char, ::std::remove_cvref_t<Engine>>, ::std::size_t{1u})
+	} noexcept -> ::std::same_as<::std::size_t>;
+	{ transcode_fresh_engine_define(eng) } noexcept -> ::std::same_as<::std::remove_cvref_t<Engine>>;
+};
+
+/**
+ * @brief Concept: Two-pass exact-length direct-write transcoder (`UTF-8 -> UTF-16`, `UTF-16 -> UTF-8`).
+ * @details Pass 1 validates each shard in SIMD and counts exact output bytes; Pass 2 emits directly into
+ *          disjoint destination slices with ZERO temporary slabs and ZERO `memcpy`!
+ */
+template <typename Engine>
+concept exact_two_pass_transcoder =
+	boundary_synchronizable_transcoder<Engine> &&
+	requires(::std::remove_cvref_t<Engine> const &eng,
+			 typename ::std::remove_cvref_t<Engine>::from_value_type const *f,
+			 ::std::byte *dst, ::std::size_t &out_bytes) {
+		{ transcode_count_output_bytes_define(eng, f, f, out_bytes) } noexcept -> ::std::same_as<bool>;
+		{ transcode_validated_emit_bytes_define(eng, f, f, dst) } noexcept;
+	};
+
+/**
+ * @brief Concept: Output sink natively absorbing contiguous byte spans in parallel (`as_file(blake3_context)` Merkle tree).
+ */
+template <typename S, typename Out>
+concept parallel_absorbable_sink =
+	parallel_scheduler<S> &&
+	requires(S &sched, Out &out, ::std::byte const *p) {
+		parallel_write_all_bytes_define(sched, out, p, p);
+	};
+
+/**
+ * @brief Concept: Output sink fusing a `random_access_transcoder` directly into L1D-resident parallel absorption
+ *        (`itranscoder[aes_ctr] -> as_file(blake3_context)` with ZERO intermediate DRAM writes!).
+ */
+template <typename S, typename Engine, typename Out>
+concept parallel_transcode_absorbable_sink =
+	parallel_scheduler<S> &&
+	random_access_transcoder<Engine> &&
+	requires(S &sched, Engine &eng,
+			 typename ::std::remove_cvref_t<Engine>::from_value_type const *f,
+			 Out &out, parallel_io_options const &opts) {
+		{ parallel_absorb_random_transcode_define(sched, eng, f, ::std::size_t{0u}, out, opts) }
+		-> ::std::same_as<::std::size_t>;
+	};
+
+/**
+ * @brief Concept: Scalar numeric value supporting order-preserving bijection for multi-ISA SIMD `vqsort` & `simd_timsort`.
+ */
+template <typename T>
+concept simd_sortable_value =
+	(!::std::is_const_v<T> && !::std::is_volatile_v<T>) &&
+	((::std::integral<T> && !::std::same_as<T, bool> && (sizeof(T) == 1u || sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u)) ||
+	 (::std::floating_point<T> && (sizeof(T) == 4u || sizeof(T) == 8u) && ::std::numeric_limits<T>::is_iec559));
+
+/**
+ * @brief Concept: Pluggable parallel execution backend token or scheduler (`fast_io_parallel`, `tbb_parallel`, `omp_parallel`, custom CPO).
+ */
+template <typename B>
+concept parallel_backend = parallel_scheduler<B>;
+
+namespace details
+{
+template <typename B>
+inline constexpr bool is_native_default_parallel_backend_v = false;
+} // namespace details
+
+/** @brief In-call / global backend switch marker `mnp::parallel_enter(backend)` / `mnp::parallel_global_enter(backend)`. */
+template <typename BackendPtr, bool PersistGlobal = false>
+struct basic_parallel_enter_marker
+{
+	using manip_tag = manip_tag_t;
+	static inline constexpr bool persist_global{PersistGlobal};
+	static inline constexpr bool resets_native_default{
+		details::is_native_default_parallel_backend_v<::std::remove_cvref_t<::std::remove_pointer_t<BackendPtr>>>};
+	BackendPtr backend_ptr{};
+};
+
+namespace details
+{
+template <typename U>
+inline constexpr bool is_parallel_enter_marker_v = false;
+
+template <typename BackendPtr, bool PersistGlobal>
+inline constexpr bool is_parallel_enter_marker_v<basic_parallel_enter_marker<BackendPtr, PersistGlobal>> = true;
+
+template <typename BackendPtr, bool PersistGlobal>
+inline constexpr bool is_parallel_descriptor_v<basic_parallel_enter_marker<BackendPtr, PersistGlobal>> = true;
+} // namespace details
+
+template <::std::integral char_type, typename BackendPtr, bool PersistGlobal>
+inline constexpr ::std::size_t print_reserve_size(
+	io_reserve_type_t<char_type, basic_parallel_enter_marker<BackendPtr, PersistGlobal>>) noexcept
+{
+	return 0u;
+}
+
+template <::std::integral char_type, typename BackendPtr, bool PersistGlobal>
+inline constexpr char_type *print_reserve_define(
+	io_reserve_type_t<char_type, basic_parallel_enter_marker<BackendPtr, PersistGlobal>>,
+	char_type *iter, basic_parallel_enter_marker<BackendPtr, PersistGlobal>) noexcept
+{
+	return iter;
+}
+
+/**
+ * @brief Concept: Seekable random-sequence byte generator (`mnp::blake3_xof`, `mnp::aes_ctr_stream`).
+ */
+template <typename Gen>
+concept random_sequence_source = requires(::std::remove_cvref_t<Gen> const &gen, ::std::uint_least64_t off, ::std::byte *p) {
+	{ random_sequence_size_define(gen) } noexcept -> ::std::same_as<::std::size_t>;
+	{ random_sequence_read_at_define(gen, off, p, p) } noexcept;
+};
+
+namespace parallel
+{
+using ::fast_io::blocked_range;
+using ::fast_io::inline_serial_scheduler;
+using ::fast_io::parallel_affinity_partitioner;
+using ::fast_io::parallel_schedule_kind;
+using ::fast_io::parallel_task_kind;
+using ::fast_io::parallel_wait_token;
+using ::fast_io::single_thread_scheduler;
 using ::fast_io::operations::cache_numa_topology;
-using ::fast_io::operations::numa_allocate;
-using ::fast_io::operations::numa_bind_memory;
-using ::fast_io::operations::numa_current_node;
-using ::fast_io::operations::numa_deallocate;
-using ::fast_io::operations::numa_node_count;
 using ::fast_io::operations::parallel_for;
 using ::fast_io::operations::parallel_for_cpo;
 using ::fast_io::operations::parallel_reduce;
 using ::fast_io::operations::parallel_reduce_cpo;
-using ::fast_io::operations::schedule_blocking_io_task;
-using ::fast_io::operations::schedule_detached_task;
-using ::fast_io::operations::schedule_task;
-using ::fast_io::operations::schedule_task_on_node;
+using ::fast_io::operations::parallel_submit;
+using ::fast_io::operations::parallel_wait;
 using ::fast_io::operations::scheduler_concurrency;
 using ::fast_io::operations::scheduler_is_single_threaded;
-using ::fast_io::operations::scheduler_optimal_slab_bytes;
 using ::fast_io::operations::scheduler_worker_index;
-} // namespace io
+} // namespace parallel
+
+namespace manipulators
+{
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel(T &&value) noexcept
+{
+	return {{}, static_cast<T &&>(value), {}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel(S &sched, T &&value) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {}};
+}
+
+/** @brief Single-call backend binding `mnp::parallel_on(backend, target)` (routes this operation to `backend`). */
+template <parallel_backend B, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<B *, T> parallel_on(B &backend, T &&value) noexcept
+{
+	return {__builtin_addressof(backend), static_cast<T &&>(value), {}};
+}
+
+/** @brief Argument-stream backend switcher `mnp::parallel_enter(backend)`: routes subsequent items in the call to `backend`! */
+template <parallel_backend B>
+[[nodiscard]] inline constexpr basic_parallel_enter_marker<B *, false> parallel_enter(B &backend) noexcept
+{
+	return {__builtin_addressof(backend)};
+}
+
+/** @brief Two-argument overload `mnp::parallel_enter(backend, target)` binding `backend` to `target`. */
+template <parallel_backend B, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<B *, T> parallel_enter(B &backend, T &&value) noexcept
+{
+	return {__builtin_addressof(backend), static_cast<T &&>(value), {}};
+}
+
+/** @brief Global persistent backend switcher `mnp::parallel_global_enter(backend)`: switches global default AND active call to `backend`! */
+template <parallel_backend B>
+[[nodiscard]] inline constexpr basic_parallel_enter_marker<B *, true> parallel_global_enter(B &backend) noexcept
+{
+	return {__builtin_addressof(backend)};
+}
+
+/** @brief Ergonomic alias `mnp::parallel_use(...)` -> `mnp::parallel_enter(...)`. */
+template <parallel_backend B>
+[[nodiscard]] inline constexpr basic_parallel_enter_marker<B *, false> parallel_use(B &backend) noexcept
+{
+	return {__builtin_addressof(backend)};
+}
+
+template <parallel_backend B, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<B *, T> parallel_use(B &backend, T &&value) noexcept
+{
+	return {__builtin_addressof(backend), static_cast<T &&>(value), {}};
+}
+
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel_static(
+	T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {{}, static_cast<T &&>(value), {parallel_schedule_kind::static_balanced, nullptr, grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel_static(
+	S &sched, T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {parallel_schedule_kind::static_balanced, nullptr, grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel_affinity(
+	parallel_affinity_partitioner &part, T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {{}, static_cast<T &&>(value), {parallel_schedule_kind::numa_affinity, __builtin_addressof(part), grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel_affinity(
+	S &sched, parallel_affinity_partitioner &part, T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {parallel_schedule_kind::numa_affinity, __builtin_addressof(part), grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel_numa(
+	::std::size_t numa_node, T &&value) noexcept
+{
+	return {{}, static_cast<T &&>(value), {parallel_schedule_kind::numa_affinity, nullptr, 0u, numa_node, false}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel_numa(
+	S &sched, ::std::size_t numa_node, T &&value) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {parallel_schedule_kind::numa_affinity, nullptr, 0u, numa_node, false}};
+}
+
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel_streaming(
+	T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {{}, static_cast<T &&>(value), {parallel_schedule_kind::work_stealing, nullptr, grain, static_cast<::std::size_t>(-1), true}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel_streaming(
+	S &sched, T &&value, ::std::size_t grain = 0u) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {parallel_schedule_kind::work_stealing, nullptr, grain, static_cast<::std::size_t>(-1), true}};
+}
+
+template <typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<default_parallel_scheduler_tag, T> parallel_grained(
+	::std::size_t grain, T &&value) noexcept
+{
+	return {{}, static_cast<T &&>(value), {parallel_schedule_kind::work_stealing, nullptr, grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <parallel_scheduler S, typename T>
+	requires(!parallel_annotated<T>)
+[[nodiscard]] inline constexpr basic_parallel_hint<S *, T> parallel_grained(
+	S &sched, ::std::size_t grain, T &&value) noexcept
+{
+	return {__builtin_addressof(sched), static_cast<T &&>(value), {parallel_schedule_kind::work_stealing, nullptr, grain, static_cast<::std::size_t>(-1), false}};
+}
+
+template <typename T>
+[[nodiscard]] inline constexpr basic_positioned_endpoint<T, false> at(T &&target, ::std::size_t byte_offset) noexcept
+{
+	return {::std::forward<T>(target), byte_offset, 0u};
+}
+
+template <typename T>
+[[nodiscard]] inline constexpr basic_positioned_endpoint<T, true> at(
+	T &&target, ::std::size_t byte_offset, ::std::size_t byte_length) noexcept
+{
+	return {::std::forward<T>(target), byte_offset, byte_length};
+}
+} // namespace manipulators
 
 } // namespace fast_io

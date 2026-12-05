@@ -8,36 +8,25 @@ namespace fast_io::async::details
 {
 
 /**
- * @brief Executes opaque synchronous CPOs while their coroutines are suspended.
- * @details Workers publish completions to the issuer, which alone resumes continuations. Workers are reused and created only when all existing workers have pending I/O. For backends with native waits, a kernel notification also wakes the issuer.
+ * @brief Executes opaque synchronous CPOs while their coroutines are suspended by multiplexing directly
+ *        onto `::fast_io::global_parallel_scheduler()` (Theorem 21: `0` per-loop `pthread_create`, `0` `malloc`,
+ *        elastic blocking-I/O compensation, and automatic single-thread fallback).
  */
 class workers
 {
-	struct thread_node
-	{
-		thread_node *next;
-		workers *pool;
-#if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-		::std::size_t slot;
-#endif
-		::pthread_t id;
-	};
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
 	static inline thread_local ::std::size_t local_slot{};
 	static inline thread_local file_cpu_placement placement{};
+	static inline thread_local decltype(work_request::execute) previous_exec{};
 #endif
-	using node_allocator = ::fast_io::native_typed_global_allocator<thread_node>;
 	::fast_io::posix_pthread_mutex mutex;
-	::pthread_cond_t work_available = PTHREAD_COND_INITIALIZER;
 	::pthread_cond_t completion_available = PTHREAD_COND_INITIALIZER;
-	request_queue incoming, completed;
-	thread_node *threads{};
-	::std::size_t thread_count{}, outstanding{}, completed_count{};
+	request_queue completed;
+	::std::size_t outstanding{}, completed_count{};
 	bool descriptor_armed{}, token_pending{}, condition_waiting{};
-	bool shutting_down{};
 	int wake_read{-1}, wake_write{-1};
 
-	/** @brief Opens a nonblocking kernel notification shared by all workers of this issuer. */
+	/** @brief Opens a nonblocking kernel notification shared by all pool completions targeting this issuer. */
 	bool open_notification() noexcept
 	{
 #if defined(FAST_IO_ASYNC_LINUX) && defined(O_CLOEXEC)
@@ -60,7 +49,6 @@ class workers
 			return false;
 		}
 #endif
-		// The same eight-byte wakeup protocol works on kernels predating eventfd.
 		int ends[2];
 		if (::fast_io::details::linux_private_pipe(ends, true) < 0)
 		{
@@ -109,11 +97,6 @@ class workers
 		wake_read = wake_write = -1;
 	}
 
-	/**
-	 * @brief Publishes or consumes the single eight-byte notification belonging to a queue transition.
-	 * @details Both eventfd and the legacy private pipe use the same token. The existing byte request
-	 * retries EINTR and selects the raw Linux syscall or the host POSIX primitive at compile time.
-	 */
 	template <bool signal>
 	void transfer_notification() noexcept
 	{
@@ -122,58 +105,44 @@ class workers
 		request.perform();
 	}
 
-	/** @brief Runs an I/O work item without holding the completion queue lock. */
-	void work() noexcept
+	static void execute_on_shared_pool(void *raw_req, [[maybe_unused]] ::std::size_t worker_slot) noexcept
 	{
+		auto &request{*static_cast<work_request *>(raw_req)};
+		auto *self{reinterpret_cast<workers *>(request.next)};
+		request.next = nullptr;
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-		decltype(work_request::execute) previous{};
-#endif
-		mutex.lock();
-		for (;;)
+		local_slot = worker_slot;
+		if (request.execute != previous_exec)
 		{
-			while (!shutting_down && incoming.empty())
-			{
-				::pthread_cond_wait(&work_available, &mutex.mutex);
-			}
-			if (shutting_down)
-			{
-				mutex.unlock();
-				return;
-			}
-			auto &request{static_cast<work_request &>(incoming.pop())};
-			mutex.unlock();
-#if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-			// An opaque operation may inspect or change its thread affinity. Restore the inherited set
-			// before crossing the executor boundary, even when the previous job exited with an error.
-			if (request.execute != previous)
-			{
-				placement.release();
-				previous = request.execute;
-			}
+			placement.release();
+			previous_exec = request.execute;
+		}
 #endif
-			request.execute(request);
-			mutex.lock();
-			if (completed.empty())
+		request.execute(request);
+
+		::fast_io::io_lock_guard lock{self->mutex};
+		if (self->completed.empty())
+		{
+			if (self->descriptor_armed)
 			{
-				// Only the wait primitive the issuer actually armed needs a wakeup.
-				if (descriptor_armed)
-				{
-					transfer_notification<true>();
-					token_pending = true;
-				}
-				else if (condition_waiting)
-				{
-					::pthread_cond_signal(&completion_available);
-				}
+				self->transfer_notification<true>();
+				self->token_pending = true;
 			}
-			completed.push(request);
-			++completed_count;
+			else if (self->condition_waiting)
+			{
+				::pthread_cond_signal(&self->completion_available);
+			}
+		}
+		self->completed.push(request);
+		++self->completed_count;
+		if (self->condition_waiting && self->completed_count == self->outstanding)
+		{
+			::pthread_cond_broadcast(&self->completion_available);
 		}
 	}
 
 public:
 #if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-	/** @brief Reuses this worker's CPU placement while it services a saturated run of regular-file copies. */
 	static void place_file(::std::size_t width) noexcept
 	{
 		placement.select(width, local_slot);
@@ -184,34 +153,22 @@ public:
 	workers(workers const &) = delete;
 	workers &operator=(workers const &) = delete;
 
-	/** @brief Stops idle workers and releases the loop's kernel notification. */
+	/** @brief Drains any in-flight pool items belonging to this issuer and releases kernel notification. */
 	~workers()
 	{
-		if (threads != nullptr)
 		{
+			::fast_io::io_lock_guard lock{mutex};
+			while (outstanding != completed_count)
 			{
-				::fast_io::io_lock_guard lock{mutex};
-				shutting_down = true;
-			}
-			::pthread_cond_broadcast(&work_available);
-			while (threads != nullptr)
-			{
-				auto *node{threads};
-				threads = node->next;
-				::pthread_join(node->id, nullptr);
-				node_allocator::deallocate_n(node, 1u);
+				condition_waiting = true;
+				::pthread_cond_wait(&completion_available, &mutex.mutex);
+				condition_waiting = false;
 			}
 		}
 		::pthread_cond_destroy(&completion_available);
-		::pthread_cond_destroy(&work_available);
 		close_notification();
 	}
 
-	/**
-	 * @brief Queues one work item, or leaves it with the caller if workers cannot be started.
-	 * @details Keep a single copy of lazy thread and notification setup across the opaque and descriptor
-	 * submission paths. GCC otherwise expands both copies into the issuer.
-	 */
 #if defined(__GNUC__) && !defined(__clang__) && __has_cpp_attribute(__gnu__::__noinline__)
 	[[__gnu__::__noinline__]]
 #endif
@@ -221,65 +178,43 @@ public:
 		{
 			return false;
 		}
-		static constexpr ::std::size_t max_worker_threads{64u};
-		if (outstanding >= thread_count && thread_count < max_worker_threads)
-		{
-			// A queued writer can unblock an earlier blocking reader. Keep that writer runnable.
-			auto *node{::new (static_cast<void *>(node_allocator::allocate(1u))) thread_node{threads, this,
-#if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-																							 thread_count,
-#endif
-																							 {}}};
-			auto const status{::pthread_create(&node->id, nullptr, [](void *state) noexcept -> void * {
-				auto *worker{static_cast<thread_node *>(state)};
-#if defined(FAST_IO_ASYNC_FILE_PLACEMENT)
-				local_slot = worker->slot;
-#endif
-				worker->pool->work();
-				return nullptr; }, node)};
-			if (status != 0)
-			{
-				node_allocator::deallocate_n(node, 1u);
-				if (threads == nullptr)
-				{
-					close_notification();
-				}
-				return false;
-			}
-			threads = node;
-			++thread_count;
-		}
-
 		{
 			::fast_io::io_lock_guard lock{mutex};
 			++outstanding;
-			incoming.push(request);
 		}
-		::pthread_cond_signal(&work_available);
-		return true;
+		request.next = reinterpret_cast<request_link *>(this);
+		if (::fast_io::operations::schedule_blocking_io_task(
+				::fast_io::global_parallel_scheduler(),
+				execute_on_shared_pool,
+				__builtin_addressof(request))) [[likely]]
+		{
+			return true;
+		}
+		request.next = nullptr;
+		{
+			::fast_io::io_lock_guard lock{mutex};
+			--outstanding;
+		}
+		return false;
 	}
 
-	/** @brief Reports whether any work remains queued, running, or completed but unread. */
 	bool busy() const noexcept
 	{
-		return outstanding != 0;
+		return outstanding != 0u;
 	}
 
-	/** @brief Arms the kernel notification while holding the same lock that publishes a worker completion. */
 	int arm_descriptor() noexcept
 	{
 		::fast_io::io_lock_guard lock{mutex};
 		descriptor_armed = true;
 		if (!completed.empty() && !token_pending)
 		{
-			// Completion may have raced with registration since the issuer's nonblocking queue check.
 			transfer_notification<true>();
 			token_pending = true;
 		}
 		return wake_read;
 	}
 
-	/** @brief Publishes completed work to the issuer, optionally waiting for the first completion. */
 	void reap(request_queue &ready, bool wait) noexcept
 	{
 		::fast_io::io_lock_guard lock{mutex};
@@ -292,7 +227,6 @@ public:
 		condition_waiting = false;
 		if (token_pending)
 		{
-			// A mixed wait consumes its one notification before this queue can be armed again.
 			transfer_notification<false>();
 			token_pending = false;
 		}

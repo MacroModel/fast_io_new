@@ -53,6 +53,7 @@ using width_storage_type = ::std::conditional_t<
 ///          intentionally needs no move proof. This is the same compositional contract used by condition and pack nodes.
 template <typename T>
 concept width_storable =
+	!::fast_io::details::is_pure_io_device_not_printable_v<T> &&
 	requires {
 		static_cast<::fast_io::details::width_storage_type<T>>(
 			::fast_io::io_print_alias(::std::declval<T>()));
@@ -327,6 +328,48 @@ inline constexpr ::std::true_type prfch_cacheable_read_provenance_define(
 
 namespace details
 {
+
+template <manipulators::scalar_placement placement, typename T>
+struct parallel_intent_container_probe<manipulators::width_t<placement, T>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T>();
+};
+template <manipulators::scalar_placement placement, typename T, ::std::integral char_type>
+struct parallel_intent_container_probe<manipulators::width_ch_t<placement, T, char_type>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T>();
+};
+template <typename T>
+struct parallel_intent_container_probe<manipulators::width_runtime_t<T>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T>();
+};
+template <typename T, ::std::integral char_type>
+struct parallel_intent_container_probe<manipulators::width_runtime_ch_t<T, char_type>>
+{
+	static inline constexpr bool value = contains_parallel_intent<T>();
+};
+
+template <manipulators::scalar_placement placement, typename T>
+struct async_intent_container_probe<manipulators::width_t<placement, T>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T>();
+};
+template <manipulators::scalar_placement placement, typename T, ::std::integral char_type>
+struct async_intent_container_probe<manipulators::width_ch_t<placement, T, char_type>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T>();
+};
+template <typename T>
+struct async_intent_container_probe<manipulators::width_runtime_t<T>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T>();
+};
+template <typename T, ::std::integral char_type>
+struct async_intent_container_probe<manipulators::width_runtime_ch_t<T, char_type>>
+{
+	static inline constexpr bool value = ::fast_io::async::details::contains_async_intent<T>();
+};
 
 /// @brief Recognizes a child whose cheap non-fatal materialization bound can pass through width layout.
 template <typename char_type, typename T>
