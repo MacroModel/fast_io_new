@@ -129,7 +129,7 @@
  *
  * Theorem 10 (Resident Async Zero-Allocation Fast Path & `herbceptions` O(1) Error Channel):
  *   1. When `output_stream_try_reserve_define(S, B)` succeeds on `basic_obuf` or
- *      `basic_otranscoder`, bounded semantic `async::print` formats directly into
+ *      `basic_otranscoder`, bounded semantic `io::print` formats directly into
  *      the reserved put area and returns a ready `async_result<void>` with 0 heap
  *      allocations and 0 staging copies; symmetrically, resident newline-complete
  *      `input_stream_try_scan_define` parses semantic rows in 0 coroutine allocations.
@@ -334,23 +334,11 @@ consteval bool transmit_endpoints_admissible() noexcept
 // Layer 0: Foundational Object Concepts (被输入输出对象 & 输入输出对象)
 // ============================================================================
 
-/// @brief Layer 0 Value Concept: `T` is a valid printable operand (leaf, non-semantic `mnp`, or semantic `mnp`) in `char_type`.
-template <typename char_type, typename T>
-concept printable_object =
-	::std::integral<char_type> &&
-	!::fast_io::details::has_raw_print_arg<T> &&
-	::fast_io::operations::defines::print_freestanding_params_okay<char_type, T>;
-
-/// @brief Layer 0 Value Concept: `T` is a valid scannable operand over terminal spans in `char_type`
-///        (leaf target, non-semantic `mnp`, or semantic `scan_pack` / `scan_cond` / `io_null`).
+/// @brief Layer 0 Value Concept: `T` is a valid scannable operand over terminal spans in `char_type`.
 template <typename char_type, typename T>
 concept terminal_scannable_object =
 	::std::integral<char_type> &&
 	::fast_io::details::decay::scan_semantic_terminal_admissible<char_type, T>();
-
-/// @brief Layer 0 Value Concept: `T` is a scannable operand in `char_type`.
-template <typename char_type, typename T>
-concept scannable_object = terminal_scannable_object<char_type, T>;
 
 /// @brief Layer 0 Stream Concept: `S` normalizes to a valid `fast_io` input stream observer (including transcoded inputs).
 template <typename S>
@@ -361,61 +349,6 @@ concept input_stream_object =
 template <typename S>
 concept output_stream_object =
 	::fast_io::operations::defines::has_output_or_io_stream_ref_define<::std::remove_reference_t<S> &>;
-
-/// @brief Layer 0 Stream Concept: `S` normalizes to a duplex I/O stream observer (`S_in n S_out`, e.g. socket, pipe, TLS).
-template <typename S>
-concept io_stream_object = input_stream_object<S> && output_stream_object<S>;
-
-// ============================================================================
-// Layer 1: The Four Canonical Operations & Variants (2x2 Morphism Matrix)
-// ============================================================================
-
-/// @brief Layer 1 (1a) `print`: V_out* -> S_out.
-template <typename Out, typename... Args>
-concept printable_to_stream =
-	output_stream_object<Out> &&
-	!::fast_io::details::has_raw_print_arg<Args...> &&
-	::fast_io::operations::defines::print_freestanding_okay_for_line<false, Out, Args...>;
-
-/// @brief Layer 1 (1b) `println`: V_out* -> S_out with trailing line terminator.
-template <typename Out, typename... Args>
-concept printlnable_to_stream =
-	output_stream_object<Out> &&
-	!::fast_io::details::has_raw_print_arg<Args...> &&
-	::fast_io::operations::defines::print_freestanding_okay_for_line<true, Out, Args...>;
-
-/// @brief Layer 1 (1c) `concat` variant: V_out* -> V_str (`strlike<char_type, Str>`).
-template <typename char_type, typename Str, typename... Args>
-concept concat_constructible =
-	::std::integral<char_type> &&
-	::fast_io::strlike<char_type, Str> &&
-	!::fast_io::details::has_raw_print_arg<Args...> &&
-	::fast_io::basic_general_concat_checked_available<false, char_type, Str, Args...>();
-
-/// @brief Layer 1 (2a) `scan`: S_in -> V_in*.
-template <typename In, typename... Args>
-concept scannable_from_stream =
-	input_stream_object<In> &&
-	(::fast_io::details::scannable_target_on_normalized_stream<
-		 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
-			 ::std::declval<::std::remove_reference_t<In> &>()))>,
-		 Args>() &&
-	 ...);
-
-/// @brief Layer 1 (2b) `parse_by_scan` variant: [char_type const*, char_type const*) -> V_in.
-template <typename char_type, typename T>
-concept parse_by_scannable = terminal_scannable_object<char_type, T>;
-
-/// @brief Layer 1 (3) `transmit`: S_in -> S_out (including single- and multi-stage transcoder fusion).
-template <typename Out, typename In>
-concept transmittable_between =
-	output_stream_object<Out> &&
-	input_stream_object<In> &&
-	::fast_io::details::transmit_endpoints_admissible<
-		::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
-			::std::declval<::std::remove_reference_t<Out> &>()))>,
-		::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
-			::std::declval<::std::remove_reference_t<In> &>()))>>();
 
 /// @brief Layer 1 (4a) `inplace_to` variant: (V_in&, V_out*) -> void.
 template <typename char_type, typename Target, typename... Args>
@@ -432,15 +365,5 @@ concept convertible_to =
 	((sizeof...(Args) == 0u && ::std::is_default_constructible_v<Target>) ||
 	 (sizeof...(Args) != 0u && ::std::is_default_constructible_v<Target> &&
 	  inplace_convertible_to<char_type, Target &, Args...>));
-
-/// @brief Certifies that a normalized scan target supports transactional prefix-deterministic
-///        in-register chunk stepping with range-proven cursor output (Theorem 6).
-template <typename char_type, typename T>
-concept prefix_deterministic_chunk_scannable =
-	::std::integral<char_type> &&
-	((::fast_io::current_chunk_context_scannable<char_type, T> &&
-	  ::fast_io::current_chunk_context_scanner_result_in_range<char_type, T>) ||
-	 (::fast_io::precise_reserve_scannable<char_type, T> &&
-	  !::fast_io::context_scannable<char_type, T>));
 
 } // namespace fast_io

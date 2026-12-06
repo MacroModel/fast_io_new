@@ -458,7 +458,7 @@ template <text_encoding F, text_encoding T>
 			  T == text_encoding::utf16le || T == text_encoding::utf16be ||
 			  T == text_encoding::utf32le || T == text_encoding::utf32be || T == text_encoding::utf32))
 inline constexpr ::fast_io::transcode_block_ratio
-	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, legacy_wire<F, T>>) noexcept
+	transcode_region_block_sizes_define(::fast_io::io_reserve_type_t<char, legacy_wire<F, T>>) noexcept
 {
 	return {1u, sizeof(wire_unit<T>)};
 }

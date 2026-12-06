@@ -125,16 +125,19 @@ input_value record_value(unsigned row) noexcept
 		{
 			std::uint64_t first{1};
 			for (unsigned i{1}; i < configured_width; ++i)
+			{
 				first *= 10u;
+			}
 			auto const lower{configured_width == 1u ? 0u : first};
 			auto const upper{configured_width == 10u ? static_cast<std::uint64_t>(mask) : first * 10u - 1u};
-			auto const value{row % 257u == 0u ? lower : row % 257u == 1u ? upper :
-				lower + hash_value(row) % (upper - lower + 1u)};
+			auto const value{row % 257u == 0u ? lower : row % 257u == 1u ? upper
+																		 : lower + hash_value(row) % (upper - lower + 1u)};
 			return {value, (row & 1u) != 0u && value != 0u};
 		}
 	}
 	auto const generated{(static_cast<digits_type>(hash_value(row ^ high_seed)) << 64u) | hash_value(row)};
-	auto const magnitude{row % 257u == 0u ? digits_type{} : row % 257u == 1u ? mask : generated & mask};
+	auto const magnitude{row % 257u == 0u ? digits_type{} : row % 257u == 1u ? mask
+																			 : generated & mask};
 	return {magnitude, signed_type && (row & 1u) != 0u && magnitude != 0u};
 }
 
@@ -187,7 +190,7 @@ template <typename Input>
 #if defined(STUDY_UPSTREAM)
 		co_await io::io::async_scan(ring, {}, input, values[row]);
 #else
-		co_await io::io::scan(io::async::async(input), values[row]);
+		co_await io::io::scan(io::mnp::async(input), values[row]);
 #endif
 	}
 }
@@ -291,8 +294,8 @@ int run(char const *path, unsigned count, unsigned passes) STUDY_THROWS
 	}
 	auto const digest{check_records(output)};
 	std::printf("verified,%u,%u,%llu,%llu,%llu,%llu\n", count, passes,
-	            static_cast<unsigned long long>(window.start), static_cast<unsigned long long>(elapsed),
-	            static_cast<unsigned long long>(input_digest(text)), static_cast<unsigned long long>(digest));
+				static_cast<unsigned long long>(window.start), static_cast<unsigned long long>(elapsed),
+				static_cast<unsigned long long>(input_digest(text)), static_cast<unsigned long long>(digest));
 	if constexpr (buffered)
 	{
 		check(std::remove(path) == 0, "remove fixture");
@@ -340,7 +343,7 @@ int main(int argc, char **argv)
 	{
 		return driver(argc, argv);
 	}
-	catch throws (std::error error)
+	catch throws(std::error error)
 	{
 		std::fprintf(stderr, "scan error %zu\n", error.code());
 		return 1;

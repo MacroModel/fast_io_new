@@ -427,7 +427,7 @@ transcode_finish_define(base64_encode &st, ::std::byte *out, ::std::byte *end) n
 }
 
 inline constexpr ::fast_io::transcode_block_ratio
-	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_encode>) noexcept
+	transcode_region_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_encode>) noexcept
 {
 	return {3u, 4u};
 }
@@ -728,7 +728,7 @@ transcode_finish_define(base64_decode &st, ::std::byte *out, ::std::byte *)
 }
 
 inline constexpr ::fast_io::transcode_block_ratio
-	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_decode>) noexcept
+	transcode_region_block_sizes_define(::fast_io::io_reserve_type_t<char, base64_decode>) noexcept
 {
 	return {4u, 3u};
 }

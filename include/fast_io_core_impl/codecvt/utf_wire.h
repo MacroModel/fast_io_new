@@ -356,7 +356,7 @@ inline basic_transcode_drain_result<::std::byte> transcode_finish_define(utf_wir
 template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
 	requires(sizeof(F) == 4u && sizeof(T) == 4u)
 inline constexpr ::fast_io::transcode_block_ratio
-	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, utf_wire<F, T, A, B, P>>) noexcept
+	transcode_region_block_sizes_define(::fast_io::io_reserve_type_t<char, utf_wire<F, T, A, B, P>>) noexcept
 {
 	return {4u, 4u};
 }
@@ -375,68 +375,76 @@ inline ::std::byte *transcode_at_block_define(
 
 } // namespace fast_io::transcoders
 
-namespace fast_io::details::parallel_io_impl
-{
-[[nodiscard]] inline bool validate_utf8_and_count_u16(
-	unsigned char const *p, unsigned char const *last, ::std::size_t &u16_units_out) noexcept;
-
-template <::fast_io::encoding_scheme DstScheme>
-inline void convert_validated_utf8_to_u16_direct(
-	unsigned char const *p, unsigned char const *last, ::std::byte *dst_bytes) noexcept;
-
-template <::fast_io::encoding_scheme SrcScheme>
-[[nodiscard]] inline bool validate_utf16_and_count_utf8(
-	unsigned char const *p, unsigned char const *last, ::std::size_t &utf8_bytes_out) noexcept;
-
-template <::fast_io::encoding_scheme SrcScheme>
-inline void convert_validated_u16_to_utf8_direct(
-	unsigned char const *p, unsigned char const *last, ::std::byte *dst_bytes) noexcept;
-} // namespace fast_io::details::parallel_io_impl
-
 namespace fast_io::transcoders
 {
 
 template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
-	requires(((sizeof(F) == 1u && sizeof(T) == 2u && A == encoding_scheme::utf) ||
-			  (sizeof(F) == 2u && sizeof(T) == 1u && B == encoding_scheme::utf)) &&
-			 P == utf_error_policy::strict)
+	requires(P == utf_error_policy::strict && (sizeof(F) != 1u || A == encoding_scheme::utf) &&
+			 (sizeof(T) != 1u || B == encoding_scheme::utf))
 inline bool transcode_count_output_bytes_define(
 	utf_wire<F, T, A, B, P> const &, ::std::byte const *first, ::std::byte const *last, ::std::size_t &out_bytes) noexcept
 {
+	namespace cv = ::fast_io::details::codecvt;
 	auto const *const f{reinterpret_cast<unsigned char const *>(first)};
 	auto const *const l{reinterpret_cast<unsigned char const *>(last)};
-	if constexpr (sizeof(F) == 1u && sizeof(T) == 2u)
+	::std::size_t units{};
+	if constexpr (sizeof(F) == 1u && sizeof(T) == 1u)
 	{
-		::std::size_t u16_units{};
-		if (!::fast_io::details::parallel_io_impl::validate_utf8_and_count_u16(f, l, u16_units))
+		if (!cv::validate_utf8_and_count_units<4u>(f, l, units))
 		{
 			return false;
 		}
-		out_bytes = u16_units * 2u;
+		out_bytes = static_cast<::std::size_t>(l - f);
 		return true;
+	}
+	else if constexpr (sizeof(F) == 1u)
+	{
+		if (!cv::validate_utf8_and_count_units<sizeof(T)>(f, l, units))
+		{
+			return false;
+		}
+		return ::fast_io::details::region_checked_mul(units, sizeof(T), out_bytes);
+	}
+	else if constexpr (sizeof(F) == 2u)
+	{
+		if (!cv::validate_utf16_and_count_units<A, sizeof(T)>(f, l, units))
+		{
+			return false;
+		}
+		return ::fast_io::details::region_checked_mul(units, sizeof(T), out_bytes);
 	}
 	else
 	{
-		return ::fast_io::details::parallel_io_impl::validate_utf16_and_count_utf8<A>(f, l, out_bytes);
+		if (!cv::validate_utf32_and_count_units<A, sizeof(T)>(f, l, units))
+		{
+			return false;
+		}
+		return ::fast_io::details::region_checked_mul(units, sizeof(T), out_bytes);
 	}
 }
 
 template <typename F, typename T, encoding_scheme A, encoding_scheme B, utf_error_policy P>
-	requires(((sizeof(F) == 1u && sizeof(T) == 2u && A == encoding_scheme::utf) ||
-			  (sizeof(F) == 2u && sizeof(T) == 1u && B == encoding_scheme::utf)) &&
-			 P == utf_error_policy::strict)
+	requires(P == utf_error_policy::strict && (sizeof(F) != 1u || A == encoding_scheme::utf) &&
+			 (sizeof(T) != 1u || B == encoding_scheme::utf))
 inline void transcode_validated_emit_bytes_define(
 	utf_wire<F, T, A, B, P> const &, ::std::byte const *first, ::std::byte const *last, ::std::byte *dst) noexcept
 {
-	auto const *const f{reinterpret_cast<unsigned char const *>(first)};
-	auto const *const l{reinterpret_cast<unsigned char const *>(last)};
-	if constexpr (sizeof(F) == 1u && sizeof(T) == 2u)
+	if (first == last)
 	{
-		::fast_io::details::parallel_io_impl::convert_validated_utf8_to_u16_direct<B>(f, l, dst);
+		return;
+	}
+	if constexpr (sizeof(F) == 1u && sizeof(T) == 1u)
+	{
+		::fast_io::freestanding::nonoverlapped_bytes_copy(first, last, dst);
 	}
 	else
 	{
-		::fast_io::details::parallel_io_impl::convert_validated_u16_to_utf8_direct<A>(f, l, dst);
+		namespace cv = ::fast_io::details::codecvt;
+		auto const available{(last - first) / static_cast<::std::ptrdiff_t>(sizeof(F))};
+		auto in_cur{cv::unicode_byte_cursor<F>(first)};
+		auto out_cur{cv::unicode_byte_cursor<T>(dst)};
+		(void)cv::unicode_convert_range<A, B, false>(
+			in_cur, in_cur + available, out_cur, (~::std::size_t{}) >> 1u);
 	}
 }
 

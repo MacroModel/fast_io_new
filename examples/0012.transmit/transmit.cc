@@ -3,5 +3,5 @@
 
 int main()
 {
-	transmit(fast_io::c_stdout(), fast_io::c_stdin());
+	fast_io::io::transmit(fast_io::c_stdin(), fast_io::c_stdout());
 }

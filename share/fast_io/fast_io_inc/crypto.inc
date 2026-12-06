@@ -66,8 +66,4 @@ export namespace fast_io
         using ::fast_io::secure::basic_gcm_input;
         using ::fast_io::secure::gcm_input;
     }
-    namespace details
-    {
-        using ::fast_io::details::support_hardware_crc32c;
-    }
 }

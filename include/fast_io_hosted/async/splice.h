@@ -326,7 +326,7 @@ inline ::std::uint_least64_t splice_size_hint(int input, int output, bool &same_
 				   : 0;
 	}
 #endif
-	using stat_type = ::fast_io::details::linux_struct_statx;
+	using stat_type = ::fast_io::linux_statxbuf;
 	static_assert(sizeof(stat_type) == 256u);
 	auto regular = [](int fd, stat_type &info) noexcept {
 		using mask_type = ::fast_io::linux_statx_mask;

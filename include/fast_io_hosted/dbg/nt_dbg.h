@@ -155,12 +155,6 @@ inline constexpr basic_nt_dbg<ch_type> io_stream_ref_define(basic_nt_dbg<ch_type
 }
 
 template <::std::integral ch_type>
-inline constexpr basic_nt_dbg<ch_type> io_bytes_stream_ref_define(basic_nt_dbg<ch_type> other) noexcept
-{
-    return other;
-}
-
-template <::std::integral ch_type>
 inline constexpr void write_all_bytes_overflow_define(basic_nt_dbg<ch_type> d, ::std::byte const* first, ::std::byte const* last) noexcept
 {
     constexpr bool is_wide{sizeof(ch_type) == 2};

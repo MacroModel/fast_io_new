@@ -232,6 +232,11 @@ inline constexpr void write_all_overflow_define(basic_io_buffer_ref<io_buffer_ty
 
 
 template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr typename io_buffer_type::output_char_type const *
 pwrite_some_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 							typename io_buffer_type::output_char_type const *first,
@@ -243,6 +248,11 @@ pwrite_some_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 }
 
 template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr void pwrite_all_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 												 typename io_buffer_type::output_char_type const *first,
 												 typename io_buffer_type::output_char_type const *last,

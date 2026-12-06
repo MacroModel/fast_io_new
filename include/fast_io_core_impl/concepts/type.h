@@ -76,21 +76,6 @@ struct io_scatter_status_t
 };
 
 template <typename T>
-struct basic_message_hdr
-{
-	T const *name;                    /* Optional address */
-	::std::size_t namelen;            /* Size of address */
-	basic_io_scatter_t<T> const *iov; /* Scatter/gather array */
-	::std::size_t iovlen;             /* # elements in msg_iov */
-	T const *control;                 /* Ancillary data, see below */
-	::std::size_t controllen;         /* Ancillary data buffer len */
-	int flags;                        /* Flags (unused) */
-};
-
-using message_hdr = basic_message_hdr<void>;
-// should be binary compatible with POSIX's msghdr
-
-template <typename T>
 struct io_type_t
 {
 	using type = T;

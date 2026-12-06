@@ -2252,7 +2252,9 @@ FAST_IO_GNU_ALWAYS_INLINE
 				instm, args...);
 		}
 	}
-	else if constexpr (::fast_io::operations::defines::available_add_ibuf<input>)
+	else if constexpr (requires(input &in_ref) {
+						   typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(in_ref))>::input_char_type;
+					   })
 	{
 		static_assert(::fast_io::operations::decay::defines::has_status_scan_define<input, Args &...>,
 					  "If you want to scan this type of file, please add ::fast_io::basic_ibuf.");

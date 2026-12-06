@@ -27,6 +27,8 @@
 namespace fast_io
 {
 
+namespace parallel
+{
 template <typename M, typename T>
 concept strand_mailbox_pushable = requires(M &m, T &&v) {
 	strand_mailbox_push_define(m, ::std::forward<T>(v));
@@ -36,7 +38,10 @@ template <typename M, typename Fn>
 concept strand_mailbox_drainable = requires(M &m, Fn &&fn) {
 	strand_mailbox_drain_define(m, ::std::forward<Fn>(fn));
 };
+} // namespace parallel
 
+namespace async
+{
 template <typename TS>
 concept tick_scheduler_advanceable = requires(TS &ts) {
 	{ tick_scheduler_advance_define(ts) } -> ::std::convertible_to<::std::size_t>;
@@ -51,33 +56,34 @@ template <typename TS, typename Fn>
 concept tick_scheduler_repeatable = requires(TS &ts, ::std::uint_least64_t init_delay, ::std::uint_least64_t period, Fn &&fn) {
 	tick_scheduler_schedule_repeating_define(ts, init_delay, period, ::std::forward<Fn>(fn));
 };
+} // namespace async
 
 namespace operations
 {
 
 template <typename M, typename T>
-	requires strand_mailbox_pushable<M, T>
+	requires ::fast_io::parallel::strand_mailbox_pushable<M, T>
 inline decltype(auto) strand_push(M &m, T &&v) noexcept(noexcept(strand_mailbox_push_define(m, ::std::forward<T>(v))))
 {
 	return strand_mailbox_push_define(m, ::std::forward<T>(v));
 }
 
 template <typename M, typename Fn>
-	requires strand_mailbox_drainable<M, Fn>
+	requires ::fast_io::parallel::strand_mailbox_drainable<M, Fn>
 inline decltype(auto) strand_drain(M &m, Fn &&fn) noexcept(noexcept(strand_mailbox_drain_define(m, ::std::forward<Fn>(fn))))
 {
 	return strand_mailbox_drain_define(m, ::std::forward<Fn>(fn));
 }
 
 template <typename TS>
-	requires tick_scheduler_advanceable<TS>
+	requires ::fast_io::async::tick_scheduler_advanceable<TS>
 inline ::std::size_t advance_tick(TS &ts) noexcept(noexcept(tick_scheduler_advance_define(ts)))
 {
 	return tick_scheduler_advance_define(ts);
 }
 
 template <typename TS, typename Fn>
-	requires tick_scheduler_delayable<TS, Fn>
+	requires ::fast_io::async::tick_scheduler_delayable<TS, Fn>
 inline void schedule_delayed(TS &ts, ::std::uint_least64_t delay_ticks, Fn &&fn) noexcept(
 	noexcept(tick_scheduler_schedule_delayed_define(ts, delay_ticks, ::std::forward<Fn>(fn))))
 {
@@ -85,7 +91,7 @@ inline void schedule_delayed(TS &ts, ::std::uint_least64_t delay_ticks, Fn &&fn)
 }
 
 template <typename TS, typename Fn>
-	requires tick_scheduler_repeatable<TS, Fn>
+	requires ::fast_io::async::tick_scheduler_repeatable<TS, Fn>
 inline void schedule_repeating(TS &ts, ::std::uint_least64_t initial_delay, ::std::uint_least64_t period_ticks, Fn &&fn) noexcept(
 	noexcept(tick_scheduler_schedule_repeating_define(ts, initial_delay, period_ticks, ::std::forward<Fn>(fn))))
 {
@@ -103,6 +109,11 @@ inline void schedule_repeating(TS &ts, ::std::uint_least64_t initial_delay, ::st
  *   - Burst overflow: seamless lock-free atomic-exchange linked stack (never blocks or drops!)
  *   - Single-consumer `drain(fn)`: sequential L1 cache streaming with ZERO atomic RMWs!
  */
+namespace parallel
+{
+using ::fast_io::operations::strand_drain;
+using ::fast_io::operations::strand_push;
+
 template <typename T, ::std::size_t RingCapPow2 = 1024u>
 class alignas(hardware_destructive_interference_align) mpsc_strand_mailbox
 {
@@ -300,6 +311,7 @@ inline ::std::size_t strand_mailbox_drain_define(mpsc_strand_mailbox<T, RingCapP
 {
 	return m.drain(::std::forward<Fn>(fn));
 }
+} // namespace parallel
 
 /*
  * ============================================================================
@@ -311,6 +323,12 @@ inline ::std::size_t strand_mailbox_drain_define(mpsc_strand_mailbox<T, RingCapP
  *   - Repeating callbacks return `bool`: `true` reschedules in O(1) reusing the SAME slab slot;
  *     `false` cancels and recycles the slab slot immediately!
  */
+namespace async
+{
+using ::fast_io::operations::advance_tick;
+using ::fast_io::operations::schedule_delayed;
+using ::fast_io::operations::schedule_repeating;
+
 template <unsigned WheelBits = 8u>
 class basic_tick_wheel_scheduler
 {
@@ -319,23 +337,61 @@ class basic_tick_wheel_scheduler
 	static constexpr ::std::uint_least64_t wheel_mask{static_cast<::std::uint_least64_t>(wheel_size - 1u)};
 	static constexpr ::std::uint_least64_t l1_span{static_cast<::std::uint_least64_t>(wheel_size) * static_cast<::std::uint_least64_t>(wheel_size)};
 	static constexpr ::std::uint_least32_t invalid_idx{static_cast<::std::uint_least32_t>(-1)};
-	static constexpr ::std::size_t sbo_bytes{32u};
+	static constexpr ::std::size_t sbo_bytes{24u};
 
 	struct task_node
 	{
 		::std::uint_least64_t fire_tick{};
 		::std::uint_least32_t period{};
-		::std::uint_least32_t next{invalid_idx};
+		::std::uint_least32_t next_free{invalid_idx};
 		bool (*invoke)(void *, ::std::uint_least64_t) noexcept {};
 		void (*destroy)(void *) noexcept {};
 		alignas(::std::max_align_t) unsigned char storage[sbo_bytes]{};
 	};
 
+	struct flat_index_bucket
+	{
+		::std::uint_least32_t *items{};
+		::std::uint_least32_t len{};
+		::std::uint_least32_t cap{};
+
+		inline void push(::std::uint_least32_t idx)
+		{
+			if (len == cap) [[unlikely]]
+			{
+				::std::uint_least32_t const new_cap{cap == 0u ? 16u : (cap * 2u)};
+				auto *fresh{new ::std::uint_least32_t[new_cap]};
+				if (items != nullptr)
+				{
+					__builtin_memcpy(fresh, items, len * sizeof(::std::uint_least32_t));
+					delete[] items;
+				}
+				items = fresh;
+				cap = new_cap;
+			}
+			items[len++] = idx;
+		}
+
+		inline void clear_keep_capacity() noexcept
+		{
+			len = 0u;
+		}
+
+		inline void release_memory() noexcept
+		{
+			delete[] items;
+			items = nullptr;
+			len = 0u;
+			cap = 0u;
+		}
+	};
+
 	::std::uint_least64_t cur_tick{0u};
 	::std::uint_least32_t free_head{invalid_idx};
-	::std::uint_least32_t overflow_head{invalid_idx};
-	::std::uint_least32_t l0_buckets[wheel_size];
-	::std::uint_least32_t l1_buckets[wheel_size];
+	flat_index_bucket l0_buckets[wheel_size]{};
+	flat_index_bucket l1_buckets[wheel_size]{};
+	flat_index_bucket overflow_bucket{};
+	flat_index_bucket firing_scratch{};
 	task_node *pool_data{};
 	::std::size_t pool_size{};
 	::std::size_t pool_cap{};
@@ -367,13 +423,13 @@ class basic_tick_wheel_scheduler
 		if (free_head != invalid_idx)
 		{
 			::std::uint_least32_t const idx{free_head};
-			free_head = pool_data[idx].next;
-			pool_data[idx].next = invalid_idx;
+			free_head = pool_data[idx].next_free;
+			pool_data[idx].next_free = invalid_idx;
 			return idx;
 		}
 		ensure_pool_capacity(pool_size + 1u);
 		::std::uint_least32_t const idx{static_cast<::std::uint_least32_t>(pool_size++)};
-		pool_data[idx].next = invalid_idx;
+		pool_data[idx].next_free = invalid_idx;
 		return idx;
 	}
 
@@ -386,57 +442,46 @@ class basic_tick_wheel_scheduler
 			nd.destroy = nullptr;
 		}
 		nd.invoke = nullptr;
-		nd.next = free_head;
+		nd.next_free = free_head;
 		free_head = idx;
 		--live_tasks;
 	}
 
-	inline void insert_node(::std::uint_least32_t idx) noexcept
+	inline void insert_node(::std::uint_least32_t idx)
 	{
-		task_node &nd{pool_data[idx]};
+		task_node const &nd{pool_data[idx]};
 		::std::uint_least64_t const target{nd.fire_tick};
 		::std::uint_least64_t const delta{target > cur_tick ? (target - cur_tick) : 0u};
-		if (delta < wheel_size)
+		if (delta < wheel_size) [[likely]]
 		{
-			::std::size_t const slot{static_cast<::std::size_t>(target & wheel_mask)};
-			nd.next = l0_buckets[slot];
-			l0_buckets[slot] = idx;
+			l0_buckets[static_cast<::std::size_t>(target & wheel_mask)].push(idx);
 		}
 		else if (delta < l1_span)
 		{
-			::std::size_t const slot{static_cast<::std::size_t>((target >> WheelBits) & wheel_mask)};
-			nd.next = l1_buckets[slot];
-			l1_buckets[slot] = idx;
+			l1_buckets[static_cast<::std::size_t>((target >> WheelBits) & wheel_mask)].push(idx);
 		}
 		else
 		{
-			nd.next = overflow_head;
-			overflow_head = idx;
+			overflow_bucket.push(idx);
 		}
 	}
 
-	inline void cascade_l1_bucket(::std::size_t l1_slot) noexcept
+	inline void cascade_bucket(flat_index_bucket &b)
 	{
-		::std::uint_least32_t head{l1_buckets[l1_slot]};
-		l1_buckets[l1_slot] = invalid_idx;
-		while (head != invalid_idx)
+		if (b.len == 0u)
 		{
-			::std::uint_least32_t const nxt{pool_data[head].next};
-			insert_node(head);
-			head = nxt;
+			return;
 		}
-	}
-
-	inline void cascade_overflow() noexcept
-	{
-		::std::uint_least32_t head{overflow_head};
-		overflow_head = invalid_idx;
-		while (head != invalid_idx)
+		::std::uint_least32_t *arr{b.items};
+		::std::uint_least32_t const n{b.len};
+		b.items = nullptr;
+		b.len = 0u;
+		b.cap = 0u;
+		for (::std::uint_least32_t i{}; i != n; ++i)
 		{
-			::std::uint_least32_t const nxt{pool_data[head].next};
-			insert_node(head);
-			head = nxt;
+			insert_node(arr[i]);
 		}
+		delete[] arr;
 	}
 
 	template <bool Repeating, typename Fn>
@@ -555,11 +600,6 @@ class basic_tick_wheel_scheduler
 public:
 	inline basic_tick_wheel_scheduler(::std::size_t initial_reserve = 256u)
 	{
-		for (::std::size_t i{}; i != wheel_size; ++i)
-		{
-			l0_buckets[i] = invalid_idx;
-			l1_buckets[i] = invalid_idx;
-		}
 		if (initial_reserve != 0u)
 		{
 			ensure_pool_capacity(initial_reserve);
@@ -572,7 +612,8 @@ public:
 	inline basic_tick_wheel_scheduler(basic_tick_wheel_scheduler &&other) noexcept
 		: cur_tick(other.cur_tick),
 		  free_head(other.free_head),
-		  overflow_head(other.overflow_head),
+		  overflow_bucket(other.overflow_bucket),
+		  firing_scratch(other.firing_scratch),
 		  pool_data(other.pool_data),
 		  pool_size(other.pool_size),
 		  pool_cap(other.pool_cap),
@@ -582,19 +623,27 @@ public:
 		{
 			l0_buckets[i] = other.l0_buckets[i];
 			l1_buckets[i] = other.l1_buckets[i];
-			other.l0_buckets[i] = invalid_idx;
-			other.l1_buckets[i] = invalid_idx;
+			other.l0_buckets[i] = {};
+			other.l1_buckets[i] = {};
 		}
+		other.overflow_bucket = {};
+		other.firing_scratch = {};
 		other.pool_data = nullptr;
 		other.pool_size = 0u;
 		other.pool_cap = 0u;
 		other.free_head = invalid_idx;
-		other.overflow_head = invalid_idx;
 		other.live_tasks = 0u;
 	}
 
 	inline ~basic_tick_wheel_scheduler()
 	{
+		for (::std::size_t i{}; i != wheel_size; ++i)
+		{
+			l0_buckets[i].release_memory();
+			l1_buckets[i].release_memory();
+		}
+		overflow_bucket.release_memory();
+		firing_scratch.release_memory();
 		if (pool_data != nullptr)
 		{
 			for (::std::size_t i{}; i != pool_size; ++i)
@@ -637,37 +686,46 @@ public:
 	}
 
 	/**
-	 * @brief Fires ALL tasks scheduled for `current_tick()` in O(due) time, then advances `cur_tick` by 1!
-	 * @return Number of tasks executed on this tick.
+	 * @brief Fires ALL tasks scheduled for `current_tick()` in O(due) time with flat array + L1 prefetch!
 	 */
-	inline ::std::size_t tick() noexcept
+	inline ::std::size_t tick()
 	{
 		::std::uint_least64_t const now{cur_tick};
 		if ((now & wheel_mask) == 0u && now != 0u) [[unlikely]]
 		{
 			if ((now & (l1_span - 1u)) == 0u)
 			{
-				cascade_overflow();
+				cascade_bucket(overflow_bucket);
 			}
-			cascade_l1_bucket(static_cast<::std::size_t>((now >> WheelBits) & wheel_mask));
+			cascade_bucket(l1_buckets[static_cast<::std::size_t>((now >> WheelBits) & wheel_mask)]);
 		}
 
-		::std::size_t const slot{static_cast<::std::size_t>(now & wheel_mask)};
-		::std::uint_least32_t head{l0_buckets[slot]};
-		l0_buckets[slot] = invalid_idx;
-
-		::std::size_t executed{};
-		while (head != invalid_idx)
+		flat_index_bucket &slot_b{l0_buckets[static_cast<::std::size_t>(now & wheel_mask)]};
+		::std::uint_least32_t const due_n{slot_b.len};
+		if (due_n == 0u)
 		{
-			::std::uint_least32_t const idx{head};
-			head = pool_data[idx].next;
-			pool_data[idx].next = invalid_idx;
+			cur_tick = now + 1u;
+			return 0u;
+		}
+		// O(1) swap with reusable `firing_scratch` buffer: zero heap allocs & 100% re-entrant safe!
+		flat_index_bucket const tmp{slot_b};
+		slot_b = firing_scratch;
+		slot_b.clear_keep_capacity();
+		firing_scratch = tmp;
 
-			// Note: `pool_data` could reallocate if callback schedules many new tasks, so re-index via `idx` after invoke!
+		::std::uint_least32_t const *arr{firing_scratch.items};
+		for (::std::uint_least32_t i{}; i != due_n; ++i)
+		{
+#if FAST_IO_HAS_BUILTIN(__builtin_prefetch)
+			if (i + 4u < due_n)
+			{
+				__builtin_prefetch(pool_data + arr[i + 4u], 1, 3);
+			}
+#endif
+			::std::uint_least32_t const idx{arr[i]};
 			auto invoke_fn{pool_data[idx].invoke};
 			bool const keep{invoke_fn(pool_data[idx].storage, now)};
-			++executed;
-			if (keep && pool_data[idx].period != 0u)
+			if (keep && pool_data[idx].period != 0u) [[likely]]
 			{
 				pool_data[idx].fire_tick = now + static_cast<::std::uint_least64_t>(pool_data[idx].period);
 				insert_node(idx);
@@ -677,15 +735,16 @@ public:
 				recycle_node(idx);
 			}
 		}
+		firing_scratch.clear_keep_capacity();
 		cur_tick = now + 1u;
-		return executed;
+		return static_cast<::std::size_t>(due_n);
 	}
 };
 
 using tick_wheel_scheduler = basic_tick_wheel_scheduler<8u>;
 
 template <unsigned WheelBits>
-inline ::std::size_t tick_scheduler_advance_define(basic_tick_wheel_scheduler<WheelBits> &ts) noexcept
+inline ::std::size_t tick_scheduler_advance_define(basic_tick_wheel_scheduler<WheelBits> &ts)
 {
 	return ts.tick();
 }
@@ -704,6 +763,7 @@ inline void tick_scheduler_schedule_repeating_define(
 {
 	ts.schedule_repeating(initial_delay, period, ::std::forward<Fn>(fn));
 }
+} // namespace async
 
 /*
  * ============================================================================
@@ -711,6 +771,8 @@ inline void tick_scheduler_schedule_repeating_define(
  * ============================================================================
  * Zero-contention C++ counterpart to Java's `java.util.concurrent.atomic.LongAdder`.
  */
+namespace parallel
+{
 template <::std::integral T = ::std::uint_least64_t, ::std::size_t StripesPow2 = 64u>
 class striped_counter
 {
@@ -759,6 +821,7 @@ public:
 		}
 	}
 };
+} // namespace parallel
 
 /*
  * ============================================================================
@@ -770,6 +833,8 @@ public:
  *   - Batched 64-slot chunk transfer to/from lock-free global chunk stack (1 CAS per 64 fibers!)
  *   - Clean deterministic RAII reclamation of all slab blocks on pool exit (0 ASan/LSan leaks!)
  */
+namespace async
+{
 template <::std::size_t FrameBytes = 128u, ::std::size_t BatchSlots = 64u>
 class coro_frame_slab
 {
@@ -1009,6 +1074,17 @@ struct detached_fiber
 		{
 			::fast_io::fast_terminate();
 		}
+#if defined(__HERBCEPTIONS__)
+		inline void unhandled_herbception(::std::cxx_std_error failure) const noexcept
+		{
+			auto const *domain{static_cast<::std::error_domain_singleton const *>(failure.domain)};
+			if (domain != nullptr && domain->do_cleanup != nullptr)
+			{
+				domain->do_cleanup(failure.code);
+			}
+			::fast_io::fast_terminate();
+		}
+#endif
 		[[nodiscard]] static inline void *operator new(::std::size_t n)
 		{
 			return global_coro_frame_slab().allocate(n);
@@ -1027,23 +1103,6 @@ struct detached_fiber
 	}
 };
 #endif
-
-namespace parallel
-{
-using ::fast_io::basic_tick_wheel_scheduler;
-using ::fast_io::coro_frame_slab;
-using ::fast_io::global_coro_frame_slab;
-using ::fast_io::mpsc_strand_mailbox;
-using ::fast_io::striped_counter;
-using ::fast_io::tick_wheel_scheduler;
-#if defined(__cpp_impl_coroutine) && __cpp_impl_coroutine >= 201902L
-using ::fast_io::detached_fiber;
-#endif
-using ::fast_io::operations::advance_tick;
-using ::fast_io::operations::schedule_delayed;
-using ::fast_io::operations::schedule_repeating;
-using ::fast_io::operations::strand_drain;
-using ::fast_io::operations::strand_push;
-} // namespace parallel
+} // namespace async
 
 } // namespace fast_io

@@ -393,4 +393,35 @@ scatter_pwrite_some_bytes_overflow_define(::fast_io::basic_posix_io_observer<cha
 	return ::fast_io::details::posix_scatter_pwrite_bytes_impl(piob.fd, pscatters, n, fpos);
 }
 
+#if defined(__linux__) && defined(__NR_copy_file_range) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__) && \
+	!defined(FAST_IO_SIMULATE_LEGACY_UNIX)
+template <::std::integral char_type>
+inline ::std::ptrdiff_t zero_copy_file_range_define(::fast_io::basic_posix_io_observer<char_type> piob,
+													::std::int_least64_t *in_off, int out_fd,
+													::std::int_least64_t *out_off, ::std::size_t len,
+													bool &unsupported)
+{
+	for (;;)
+	{
+		auto const ret{::fast_io::system_call<__NR_copy_file_range, ::std::ptrdiff_t>(
+			piob.fd, in_off, out_fd, out_off, len, 0u)};
+		if (ret >= 0)
+		{
+			return ret;
+		}
+		if (ret == -EINTR)
+		{
+			continue;
+		}
+		if (ret == -ENOSYS || ret == -EXDEV || ret == -EINVAL || ret == -EOPNOTSUPP ||
+			ret == -EBADF || ret == -EPERM || ret == -EISDIR)
+		{
+			unsupported = true;
+			return -1;
+		}
+		::fast_io::linux_system_call_throw_error(ret);
+	}
+}
+#endif
+
 } // namespace fast_io

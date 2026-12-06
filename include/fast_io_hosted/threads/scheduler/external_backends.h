@@ -14,17 +14,16 @@
  *      - `::fast_io::parallel::serial_parallel`
  *
  *   2. OpenMP (`#if defined(_OPENMP) && __has_include(<omp.h>)`):
- *      - `::fast_io::parallel::omp_parallel` / `::fast_io::parallel::fast_io_omp_parallel_enter`
+ *      - `::fast_io::parallel::omp_parallel`
  *
  *   3. Intel oneTBB (`#if __has_include(<oneapi/tbb/parallel_for.h>) || __has_include(<tbb/parallel_for.h>)`):
- *      - `::fast_io::parallel::tbb_parallel` / `::fast_io::parallel::fast_io_tbb_parallel_enter`
- *      - `::tbb::fast_io_tbb_parallel_enter`
+ *      - `::fast_io::parallel::tbb_parallel`
  *
  *   4. Future / User Thread Pools:
- *      Any type `S` modeling `::fast_io::parallel_scheduler` (`scheduler_concurrency_define`,
+ *      Any type `S` modeling `::fast_io::parallel::scheduler` (`scheduler_concurrency_define`,
  *      `scheduler_worker_index_define`, `parallel_for_range_define`) plugs directly into:
  *      - Single-item binding:   `io::print(out, mnp::parallel_on(backend, item))`
- *      - Stream-order switch:   `io::print(out, mnp::parallel_enter(fast_io_parallel), a, b, mnp::parallel_enter(tbb_parallel), c, d)`
+ *      - Stream-order switch:   `io::print(out, mnp::parallel_enter(parallel::fast_io_parallel), a, b, mnp::parallel_enter(parallel::tbb_parallel), c, d)`
  *      - Global default switch: `parallel::set_default_backend(backend)` / `mnp::parallel_global_enter(backend)`
  */
 
@@ -35,18 +34,18 @@
 
 #if !defined(FAST_IO_DISABLE_TBB_AUTO_DETECT) && !defined(__SINGLE_THREAD__) && !defined(FAST_IO_SINGLE_THREAD)
 #if __has_include(<oneapi/tbb/parallel_for.h>) && __has_include(<oneapi/tbb/blocked_range.h>) && \
-	__has_include(<oneapi/tbb/this_task_arena.h>) && __has_include(<oneapi/tbb/partitioner.h>)
+	__has_include(<oneapi/tbb/task_arena.h>) && __has_include(<oneapi/tbb/partitioner.h>)
 #include <oneapi/tbb/blocked_range.h>
 #include <oneapi/tbb/parallel_for.h>
 #include <oneapi/tbb/partitioner.h>
-#include <oneapi/tbb/this_task_arena.h>
+#include <oneapi/tbb/task_arena.h>
 #define FAST_IO_HAS_TBB_PARALLEL_BACKEND 1
 #elif __has_include(<tbb/parallel_for.h>) && __has_include(<tbb/blocked_range.h>) && \
-	__has_include(<tbb/this_task_arena.h>) && __has_include(<tbb/partitioner.h>)
+	__has_include(<tbb/task_arena.h>) && __has_include(<tbb/partitioner.h>)
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
 #include <tbb/partitioner.h>
-#include <tbb/this_task_arena.h>
+#include <tbb/task_arena.h>
 #define FAST_IO_HAS_TBB_PARALLEL_BACKEND 1
 #endif
 #endif
@@ -57,48 +56,49 @@ namespace fast_io
 namespace parallel
 {
 
-/** @brief Stateless global token forwarding directly to `::fast_io::global_parallel_scheduler()`. */
+/** @brief Stateless global token forwarding directly to `::fast_io::parallel::global_scheduler()`. */
 struct fast_io_parallel_backend_t
 {
-	using async_range_handle = decltype(::fast_io::global_parallel_scheduler().start_async_range(
-		::std::size_t{0u}, ::std::size_t{0u}, ::std::size_t{1u}, static_cast<::fast_io::parallel_range_leaf_fn>(nullptr), nullptr));
+#if defined(FAST_IO_HAS_HOSTED_PARALLEL_SCHEDULER) && !(defined(__wasi__) && defined(_REENTRANT))
+	using async_range_handle = decltype(global_scheduler().start_async_range(
+		::std::size_t{0u}, ::std::size_t{0u}, ::std::size_t{1u}, static_cast<range_leaf_fn>(nullptr), nullptr));
 
 	[[nodiscard]] inline async_range_handle start_async_range(
 		::std::size_t first, ::std::size_t last, ::std::size_t grain,
-		::fast_io::parallel_range_leaf_fn fn, void *ctx) const noexcept
+		range_leaf_fn fn, void *ctx) const noexcept
 	{
-		return ::fast_io::global_parallel_scheduler().start_async_range(first, last, grain, fn, ctx);
+		return global_scheduler().start_async_range(first, last, grain, fn, ctx);
 	}
 
 	inline void finish_async_range(async_range_handle h) const noexcept
 	{
-		::fast_io::global_parallel_scheduler().finish_async_range(h);
+		global_scheduler().finish_async_range(h);
 	}
+#endif
 };
 
 inline constexpr fast_io_parallel_backend_t fast_io_parallel{};
-inline constexpr fast_io_parallel_backend_t const &fast_io_parallel_enter{fast_io_parallel};
 
 inline ::fast_io::cache_numa_topology_info cache_numa_topology_define(fast_io_parallel_backend_t const &) noexcept
 {
-	return cache_numa_topology_define(::fast_io::global_parallel_scheduler());
+	return cache_numa_topology_define(global_scheduler());
 }
 
 inline ::std::size_t scheduler_concurrency_define(fast_io_parallel_backend_t const &) noexcept
 {
-	return scheduler_concurrency_define(::fast_io::global_parallel_scheduler());
+	return scheduler_concurrency_define(global_scheduler());
 }
 
 inline ::std::size_t scheduler_worker_index_define(fast_io_parallel_backend_t const &) noexcept
 {
-	return scheduler_worker_index_define(::fast_io::global_parallel_scheduler());
+	return scheduler_worker_index_define(global_scheduler());
 }
 
 inline ::std::size_t scheduler_worker_l3_cluster_define(fast_io_parallel_backend_t const &, ::std::size_t slot) noexcept
 {
-	if constexpr (::fast_io::locality_affinity_scheduler<::fast_io::native_parallel_scheduler>)
+	if constexpr (locality_affinity_scheduler<work_stealing_pool>)
 	{
-		return scheduler_worker_l3_cluster_define(::fast_io::global_parallel_scheduler(), slot);
+		return scheduler_worker_l3_cluster_define(global_scheduler(), slot);
 	}
 	else
 	{
@@ -108,9 +108,9 @@ inline ::std::size_t scheduler_worker_l3_cluster_define(fast_io_parallel_backend
 
 inline ::std::size_t scheduler_worker_numa_node_define(fast_io_parallel_backend_t const &, ::std::size_t slot) noexcept
 {
-	if constexpr (::fast_io::locality_affinity_scheduler<::fast_io::native_parallel_scheduler>)
+	if constexpr (locality_affinity_scheduler<work_stealing_pool>)
 	{
-		return scheduler_worker_numa_node_define(::fast_io::global_parallel_scheduler(), slot);
+		return scheduler_worker_numa_node_define(global_scheduler(), slot);
 	}
 	else
 	{
@@ -120,32 +120,32 @@ inline ::std::size_t scheduler_worker_numa_node_define(fast_io_parallel_backend_
 
 inline void parallel_for_range_define(
 	fast_io_parallel_backend_t const &, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	::fast_io::parallel_schedule_kind kind, ::fast_io::parallel_range_leaf_fn fn, void *ctx) noexcept
+	schedule_kind kind, range_leaf_fn fn, void *ctx) noexcept
 {
-	parallel_for_range_define(::fast_io::global_parallel_scheduler(), first, last, grain, kind, fn, ctx);
+	parallel_for_range_define(global_scheduler(), first, last, grain, kind, fn, ctx);
 }
 
 inline void parallel_for_affinity_define(
 	fast_io_parallel_backend_t const &, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	::fast_io::parallel_affinity_partitioner &aff, ::fast_io::parallel_range_leaf_fn fn, void *ctx) noexcept
+	affinity_partitioner &aff, range_leaf_fn fn, void *ctx) noexcept
 {
-	parallel_for_affinity_define(::fast_io::global_parallel_scheduler(), first, last, grain, aff, fn, ctx);
+	parallel_for_affinity_define(global_scheduler(), first, last, grain, aff, fn, ctx);
 }
 
 inline bool parallel_submit_define(
-	fast_io_parallel_backend_t const &, ::fast_io::parallel_task_leaf_fn fn, void *ctx,
-	::fast_io::parallel_task_kind kind) noexcept
+	fast_io_parallel_backend_t const &, task_leaf_fn fn, void *ctx,
+	task_kind kind) noexcept
 {
-	return parallel_submit_define(::fast_io::global_parallel_scheduler(), fn, ctx, kind);
+	return parallel_submit_define(global_scheduler(), fn, ctx, kind);
 }
 
-inline void parallel_wait_define(fast_io_parallel_backend_t const &, ::fast_io::parallel_wait_token &tok) noexcept
+inline void parallel_wait_define(fast_io_parallel_backend_t const &, wait_token &tok) noexcept
 {
-	parallel_wait_define(::fast_io::global_parallel_scheduler(), tok);
+	parallel_wait_define(global_scheduler(), tok);
 }
 
 /** @brief Stateless global single-threaded deterministic backend (`0` atomics, `0` threads). */
-inline constexpr ::fast_io::inline_serial_scheduler serial_parallel{};
+inline constexpr inline_serial_scheduler serial_parallel{};
 
 #if defined(FAST_IO_HAS_OMP_PARALLEL_BACKEND)
 /**
@@ -157,7 +157,6 @@ struct omp_parallel_backend_t
 };
 
 inline constexpr omp_parallel_backend_t omp_parallel{};
-inline constexpr omp_parallel_backend_t const &fast_io_omp_parallel_enter{omp_parallel};
 
 template <::std::same_as<omp_parallel_backend_t> B>
 inline ::std::size_t scheduler_concurrency_define(B const &) noexcept
@@ -185,7 +184,7 @@ inline ::fast_io::cache_numa_topology_info cache_numa_topology_define(B const &b
 template <::std::same_as<omp_parallel_backend_t> B>
 inline void parallel_for_range_define(
 	B const &, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	::fast_io::parallel_schedule_kind kind, ::fast_io::parallel_range_leaf_fn fn, void *ctx) noexcept
+	schedule_kind kind, range_leaf_fn fn, void *ctx) noexcept
 {
 	if (first >= last)
 	{
@@ -200,8 +199,8 @@ inline void parallel_for_range_define(
 		return;
 	}
 	::std::size_t const n_chunks{(span + g - 1u) / g};
-	if (kind == ::fast_io::parallel_schedule_kind::static_balanced ||
-		kind == ::fast_io::parallel_schedule_kind::numa_affinity)
+	if (kind == schedule_kind::static_balanced ||
+		kind == schedule_kind::numa_affinity)
 	{
 #pragma omp parallel
 		{
@@ -215,7 +214,7 @@ inline void parallel_for_range_define(
 			}
 		}
 	}
-	else if (kind == ::fast_io::parallel_schedule_kind::guided)
+	else if (kind == schedule_kind::guided)
 	{
 #pragma omp parallel
 		{
@@ -257,7 +256,6 @@ struct tbb_parallel_backend_t
 };
 
 inline constexpr tbb_parallel_backend_t tbb_parallel{};
-inline constexpr tbb_parallel_backend_t const &fast_io_tbb_parallel_enter{tbb_parallel};
 
 template <::std::same_as<tbb_parallel_backend_t> B>
 inline ::std::size_t scheduler_concurrency_define(B const &) noexcept
@@ -285,7 +283,7 @@ inline ::fast_io::cache_numa_topology_info cache_numa_topology_define(B const &b
 template <::std::same_as<tbb_parallel_backend_t> B>
 inline void parallel_for_range_define(
 	B const &, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	::fast_io::parallel_schedule_kind kind, ::fast_io::parallel_range_leaf_fn fn, void *ctx) noexcept
+	schedule_kind kind, range_leaf_fn fn, void *ctx) noexcept
 {
 	if (first >= last)
 	{
@@ -303,7 +301,7 @@ inline void parallel_for_range_define(
 		int const idx{::tbb::this_task_arena::current_thread_index()};
 		fn(ctx, r.begin(), r.end(), idx > 0 ? static_cast<::std::size_t>(idx) : 0u);
 	};
-	if (kind == ::fast_io::parallel_schedule_kind::static_balanced)
+	if (kind == schedule_kind::static_balanced)
 	{
 		::tbb::parallel_for(rng, body, ::tbb::static_partitioner{});
 	}
@@ -315,7 +313,7 @@ inline void parallel_for_range_define(
 #endif
 
 /** @brief Switches the process-wide default parallel backend used by `mnp::parallel(x)`. */
-template <::fast_io::parallel_backend B>
+template <backend B>
 inline void set_default_backend(B &backend) noexcept
 {
 	if constexpr (::std::same_as<::std::remove_cvref_t<B>, fast_io_parallel_backend_t>)
@@ -324,7 +322,7 @@ inline void set_default_backend(B &backend) noexcept
 	}
 	else
 	{
-		::fast_io::details::set_global_parallel_backend_ref(::fast_io::make_parallel_executor_ref(backend));
+		::fast_io::details::set_global_parallel_backend_ref(make_executor_ref(backend));
 	}
 }
 
@@ -346,24 +344,24 @@ inline void reset_default_backend() noexcept
 	return ::fast_io::details::scheduler_os::cached_hardware_topology();
 }
 
-/** @brief Returns the active global default `parallel_executor_ref` (`fast_io` pool when unset). */
-[[nodiscard]] inline ::fast_io::parallel_executor_ref default_backend_ref() noexcept
+/** @brief Returns the active global default `parallel::executor_ref` (`fast_io` pool when unset). */
+[[nodiscard]] inline executor_ref default_backend_ref() noexcept
 {
 	auto const custom{::fast_io::details::load_global_parallel_backend_ref()};
 	if (custom.valid()) [[unlikely]]
 	{
 		return custom;
 	}
-	return ::fast_io::make_parallel_executor_ref(::fast_io::global_parallel_scheduler());
+	return make_executor_ref(global_scheduler());
 }
 
 /** @brief RAII scope guard temporarily switching the global default parallel backend and restoring on exit. */
 class scoped_default_backend
 {
-	::fast_io::parallel_executor_ref prev{};
+	executor_ref prev{};
 
 public:
-	template <::fast_io::parallel_backend B>
+	template <backend B>
 	inline explicit scoped_default_backend(B &backend) noexcept
 		: prev(::fast_io::details::load_global_parallel_backend_ref())
 	{
@@ -395,10 +393,3 @@ inline constexpr bool is_native_default_parallel_backend_v<::fast_io::parallel::
 } // namespace details
 
 } // namespace fast_io
-
-#if defined(FAST_IO_HAS_TBB_PARALLEL_BACKEND)
-namespace tbb
-{
-inline constexpr ::fast_io::parallel::tbb_parallel_backend_t fast_io_tbb_parallel_enter{};
-} // namespace tbb
-#endif

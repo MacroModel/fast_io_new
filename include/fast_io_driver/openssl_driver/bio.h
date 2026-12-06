@@ -502,12 +502,6 @@ inline constexpr basic_bio_io_observer<ch_type> io_stream_ref_define(basic_bio_i
 }
 
 template <::std::integral ch_type>
-inline constexpr basic_bio_io_observer<char> io_bytes_stream_ref_define(basic_bio_io_observer<ch_type> other) noexcept
-{
-	return other;
-}
-
-template <::std::integral ch_type>
 inline constexpr posix_at_entry at(basic_bio_io_observer<ch_type> bio) noexcept
 {
 	return posix_at_entry{details::bio_to_fd(bio.bio)};

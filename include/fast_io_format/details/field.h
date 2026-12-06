@@ -92,7 +92,7 @@ template <::std::integral char_type, typename value_type>
 		char_type, value_type>
 inline constexpr ::std::true_type single_pass_bounded_materialization_preferred(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::printf_force_radix_t<value_type>>) noexcept
+								 ::fast_io::manipulators::printf_force_radix_t<value_type>>) noexcept
 {
 	return {};
 }
@@ -107,7 +107,7 @@ template <::std::integral char_type, typename value_type>
 	}
 inline constexpr ::std::true_type print_single_pass_bounded_direct_put_area_safe(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::printf_force_radix_t<value_type>>) noexcept
+								 ::fast_io::manipulators::printf_force_radix_t<value_type>>) noexcept
 {
 	return {};
 }
@@ -119,7 +119,7 @@ template <::std::integral char_type, typename value_type>
 		char_type, value_type>
 inline constexpr ::std::size_t single_pass_bounded_materialization_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::printf_force_radix_t<value_type>>,
+								 ::fast_io::manipulators::printf_force_radix_t<value_type>>,
 	::fast_io::manipulators::printf_force_radix_t<value_type> const &value,
 	::std::size_t maximum_size) noexcept
 {
@@ -579,6 +579,61 @@ template <format_specification specification, bool showbase, typename value_type
 }
 
 template <format_specification specification, typename value_type>
+[[nodiscard]] inline consteval bool brace_integer_uses_native_full_width() noexcept
+{
+	using clean_t = ::std::remove_cvref_t<value_type>;
+	if constexpr (::std::same_as<clean_t, bool>)
+	{
+		return false;
+	}
+	else if constexpr (::fast_io::details::my_unsigned_integral<clean_t> ||
+					   ::std::same_as<clean_t, ::std::byte>)
+	{
+		if constexpr (specification.width.kind == format_parameter_kind::literal &&
+					  specification.precision.kind == format_parameter_kind::none &&
+					  specification.zero_padding &&
+					  specification.alignment == format_alignment::none &&
+					  !specification.has_fill &&
+					  !specification.locale_specific &&
+					  specification.sign == format_sign::default_sign &&
+					  !(specification.alternate_form &&
+						specification.presentation == presentation_type::octal))
+		{
+			using calc_uint_t = ::std::conditional_t<
+				::std::same_as<clean_t, ::std::byte>, unsigned char, clean_t>;
+			constexpr auto base_flags{
+				integer_scalar_flags<specification>(specification.alternate_form)};
+			constexpr ::std::size_t prefix_len{
+				(specification.alternate_form && base_flags.base != 10u)
+					? (base_flags.base == 8u ? 1u : 2u)
+					: 0u};
+			constexpr ::std::size_t max_digits{
+				::fast_io::details::cal_max_int_size<calc_uint_t, base_flags.base>()};
+			return specification.width.value == prefix_len + max_digits;
+		}
+		else
+		{
+			return false;
+		}
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <format_specification specification, typename value_type>
+[[nodiscard]] inline constexpr auto make_brace_full_width_unsigned_scalar(value_type value)
+{
+	constexpr auto full_flags = []() consteval {
+		auto flags{integer_scalar_flags<specification>(specification.alternate_form)};
+		flags.full = true;
+		return flags;
+	}();
+	return ::fast_io::details::scalar_flags_int_cache<full_flags>(value);
+}
+
+template <format_specification specification, typename value_type>
 [[nodiscard]] inline constexpr auto make_brace_integer(value_type value)
 {
 	static_assert(specification.precision.kind == format_parameter_kind::none,
@@ -751,8 +806,14 @@ floating_scalar_flags() noexcept
 template <typename T>
 inline constexpr unsigned printf_decimal_width = []() consteval {
 	using traits = ::fast_io::details::interchange_floating_traits<::std::remove_cvref_t<T>>;
-	if constexpr (requires { traits::decimal_width; }) return traits::decimal_width;
-	else return 0u;
+	if constexpr (requires { traits::decimal_width; })
+	{
+		return traits::decimal_width;
+	}
+	else
+	{
+		return 0u;
+	}
 }();
 
 /// @brief True for the standard binary32/64 carriers and their representation-identical aliases.
@@ -774,7 +835,8 @@ template <::fast_io::manipulators::scalar_flags flags, typename T>
 				  flags.floating != ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		using carrier = ::std::conditional_t<::std::same_as<value_type, float> ||
-			::std::same_as<value_type, ::fast_io::details::float_alias_type<float>>, float, double>;
+												 ::std::same_as<value_type, ::fast_io::details::float_alias_type<float>>,
+											 float, double>;
 		return ::fast_io::manipulators::scalar_manip_precision_t<flags, carrier>{
 			::fast_io::bit_cast<carrier>(value), count};
 	}
@@ -784,6 +846,13 @@ template <::fast_io::manipulators::scalar_flags flags, typename T>
 		return ::fast_io::details::make_floating_scalar_manip_precision<flags>(value, count);
 	}
 }
+
+template <format_specification specification>
+inline constexpr bool floating_needs_format_scalar_wrapper{
+	specification.sign == format_sign::space ||
+	(specification.width.kind != format_parameter_kind::none &&
+	 specification.zero_padding &&
+	 specification.alignment == format_alignment::none)};
 
 template <format_specification specification, typename value_type>
 [[nodiscard]] inline constexpr auto make_brace_floating(
@@ -829,11 +898,11 @@ template <format_specification specification, typename value_type>
 	{
 		constexpr auto flags{floating_scalar_flags<specification, true>()};
 		return ::fast_io::manipulators::exact_hex_fraction_t<flags, ::std::remove_cvref_t<value_type>,
-			specification.precision.value>{::fast_io::details::get_punned_result(value)};
+															 specification.precision.value>{::fast_io::details::get_punned_result(value)};
 	}
 	else
 #endif
-	if constexpr (use_precision)
+		if constexpr (use_precision)
 	{
 		auto count{precision.present ? precision.value : 6u};
 		if constexpr ((specification.presentation == presentation_type::general_lower ||
@@ -853,11 +922,18 @@ template <format_specification specification, typename value_type>
 				return result;
 			}();
 			auto scalar{make_brace_precision_scalar<flags>(value, count ? count : 1u)};
-			return ::fast_io::manipulators::format_scalar_t<
-				decltype(scalar), 0u, specification.sign == format_sign::space>{scalar};
+			if constexpr (floating_needs_format_scalar_wrapper<specification>)
+			{
+				return ::fast_io::manipulators::format_scalar_t<
+					decltype(scalar), 0u, specification.sign == format_sign::space>{scalar};
+			}
+			else
+			{
+				return scalar;
+			}
 		}
 		else if constexpr (specification.presentation == presentation_type::general_lower ||
-					  specification.presentation == presentation_type::general_upper)
+						   specification.presentation == presentation_type::general_upper)
 		{
 			if (count == 0u)
 			{
@@ -900,21 +976,29 @@ template <format_specification specification, typename value_type>
 			auto scalar{
 				make_brace_precision_scalar<flags>(
 					value, count)};
-			constexpr ::std::size_t prefix_size{
-				flags.floating == ::fast_io::manipulators::floating_format::hexfloat && printf_decimal_width<value_type> == 0u ? 2u : 0u};
-			auto formatted{::fast_io::manipulators::format_scalar_t<
-				decltype(scalar), prefix_size, specification.sign == format_sign::space>{scalar}};
-			if constexpr (specification.alternate_form)
+			if constexpr (!specification.alternate_form &&
+						  !floating_needs_format_scalar_wrapper<specification>)
 			{
-				// The scalar's preserve policy supplies trailing zeroes, but a zero
-				// fractional precision still needs the grammar-mandated radix point.
-				return ::fast_io::manipulators::printf_force_radix_t<decltype(formatted)>{
-					::std::move(formatted), count == 0u &&
-												::fast_io::fmt::details::scalar_finite(value)};
+				return scalar;
 			}
 			else
 			{
-				return formatted;
+				constexpr ::std::size_t prefix_size{
+					flags.floating == ::fast_io::manipulators::floating_format::hexfloat && printf_decimal_width<value_type> == 0u ? 2u : 0u};
+				auto formatted{::fast_io::manipulators::format_scalar_t<
+					decltype(scalar), prefix_size, specification.sign == format_sign::space>{scalar}};
+				if constexpr (specification.alternate_form)
+				{
+					// The scalar's preserve policy supplies trailing zeroes, but a zero
+					// fractional precision still needs the grammar-mandated radix point.
+					return ::fast_io::manipulators::printf_force_radix_t<decltype(formatted)>{
+						::std::move(formatted), count == 0u &&
+													::fast_io::fmt::details::scalar_finite(value)};
+				}
+				else
+				{
+					return formatted;
+				}
 			}
 		}
 	}
@@ -923,22 +1007,13 @@ template <format_specification specification, typename value_type>
 		constexpr auto flags{floating_scalar_flags<specification, false>()};
 		auto scalar{
 			::fast_io::details::make_floating_scalar_manip<flags>(value)};
-		if constexpr (specification.presentation == presentation_type::none &&
-					  specification.width.kind == format_parameter_kind::none &&
-					  specification.sign == format_sign::default_sign &&
-					  !specification.has_fill &&
-					  specification.alignment == format_alignment::none &&
-					  !specification.alternate_form && !specification.zero_padding &&
-					  !specification.locale_specific)
+		if constexpr (!specification.alternate_form &&
+					  !floating_needs_format_scalar_wrapper<specification>)
 		{
-			// A plain `{}` floating field is exactly the core scalar protocol.  The
-			// format wrapper can only (1) add a base-prefix contribution to internal
-			// zero padding or (2) replace a leading plus by a space.  This branch has
-			// neither width/zero padding nor a space sign, and the default decimal
-			// presentation has a zero-size base prefix; therefore its reserve bound
-			// and every emitted code unit are identical to `scalar`.  Returning the
-			// native leaf also prevents a format-only forwarding CPO from becoming an
-			// inlining boundary for compiler-constant floating materialization.
+			// Without alternate-form radix forcing, space-sign rewriting, or
+			// internal zero padding, `format_scalar_t` adds neither prefix shift
+			// nor sign mutation; every emitted code unit and reserve bound is
+			// identical to `scalar`.
 			return scalar;
 		}
 		else
@@ -1165,10 +1240,22 @@ template <typename char_type, format_specification specification,
 				// fmt defines numeric character formatting through the code unit's
 				// unsigned representation, independent of plain-char signedness.
 				using unsigned_type = ::std::make_unsigned_t<clean_type>;
-				auto formatted{make_brace_integer<specification>(
-					static_cast<unsigned_type>(value))};
-				return apply_field_width<specification, true, false>(
-					::std::move(formatted), width);
+				if constexpr (brace_integer_uses_native_full_width<specification, unsigned_type>())
+				{
+					return make_brace_full_width_unsigned_scalar<specification>(
+						static_cast<unsigned_type>(value));
+				}
+				else
+				{
+					auto formatted{make_brace_integer<specification>(
+						static_cast<unsigned_type>(value))};
+					return apply_field_width<specification, true, false>(
+						::std::move(formatted), width);
+				}
+			}
+			else if constexpr (brace_integer_uses_native_full_width<specification, clean_type>())
+			{
+				return make_brace_full_width_unsigned_scalar<specification>(value);
 			}
 			else
 			{

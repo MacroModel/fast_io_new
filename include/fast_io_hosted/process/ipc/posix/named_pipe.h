@@ -527,13 +527,6 @@ io_stream_ref_define(basic_posix_named_pipe_ipc_observer<ch_type> observer) noex
 }
 
 template <::std::integral ch_type>
-inline constexpr basic_posix_named_pipe_ipc_observer<char>
-io_bytes_stream_ref_define(basic_posix_named_pipe_ipc_observer<ch_type> observer) noexcept
-{
-	return {observer.fd};
-}
-
-template <::std::integral ch_type>
 inline ::std::byte *read_some_bytes_underflow_define(
 	basic_posix_named_pipe_ipc_observer<ch_type> observer,
 	::std::byte *first, ::std::byte *last)

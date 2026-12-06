@@ -342,7 +342,123 @@ inline constexpr unicode_progress<From, To> unicode_convert(From const *first, F
 	auto r{unicode_convert_range<FromOrder, ToOrder, Replace>(first, last, out, room)};
 	return {r.input, r.output, r.status};
 }
+
+/** @brief Validates strict UTF-8 `[p, last)` and counts exact UTF-16 (`ToWidth=2`) or UTF-32 (`ToWidth=4`) units. */
+template <::std::size_t ToWidth = 2u>
+[[nodiscard]] inline constexpr bool validate_utf8_and_count_units(
+	unsigned char const *p, unsigned char const *const last, ::std::size_t &units_out) noexcept
+{
+	::std::size_t cnt{};
+#if defined(FAST_IO_UNICODE_SIMD_COUNT)
+	if (!::std::is_constant_evaluated())
+	{
+		if (!utf8_validate_and_count_simd_prefix<ToWidth>(p, last, cnt)) [[unlikely]]
+		{
+			return false;
+		}
+	}
+#endif
+	while (p < last)
+	{
+		auto const sc{unicode_decode<encoding_scheme::utf>(reinterpret_cast<char const *>(p),
+														   static_cast<::std::size_t>(last - p))};
+		if (sc.status != unicode_status::complete) [[unlikely]]
+		{
+			return false;
+		}
+		p += sc.units;
+		cnt += (ToWidth == 2u && sc.value > 0xFFFFu) ? 2u : 1u;
+	}
+	units_out = cnt;
+	return true;
+}
+
+[[nodiscard]] inline constexpr bool validate_utf8_and_count_u16(
+	unsigned char const *p, unsigned char const *const last, ::std::size_t &u16_units_out) noexcept
+{
+	return validate_utf8_and_count_units<2u>(p, last, u16_units_out);
+}
+
+/** @brief Validates strict UTF-16 (`SrcOrder`) `[p, last)` and counts exact UTF-8 bytes or UTF-32 units. */
+template <encoding_scheme SrcOrder, ::std::size_t ToWidth = 1u>
+[[nodiscard]] inline bool validate_utf16_and_count_units(
+	unsigned char const *p, unsigned char const *const last, ::std::size_t &units_out) noexcept
+{
+	::std::size_t const n_bytes{static_cast<::std::size_t>(last - p)};
+	if ((n_bytes & 1u) != 0u) [[unlikely]]
+	{
+		return false;
+	}
+	::std::size_t cnt{};
+#if defined(FAST_IO_UNICODE_SIMD_COUNT)
+	if constexpr (ToWidth == 1u)
+	{
+		utf16_validate_and_count_utf8_simd_prefix<SrcOrder>(p, last, cnt);
+	}
+#endif
+	auto cur{unicode_byte_cursor<char16_t>(reinterpret_cast<::std::byte const *>(p))};
+	auto const end{unicode_byte_cursor<char16_t>(reinterpret_cast<::std::byte const *>(last))};
+	while (cur != end)
+	{
+		auto const sc{unicode_decode<SrcOrder>(cur, static_cast<::std::size_t>(end - cur))};
+		if (sc.status != unicode_status::complete) [[unlikely]]
+		{
+			return false;
+		}
+		cur += sc.units;
+		if constexpr (ToWidth == 1u)
+		{
+			cnt += sc.value < 0x80u ? 1u : (sc.value < 0x800u ? 2u : (sc.value < 0x10000u ? 3u : 4u));
+		}
+		else
+		{
+			++cnt;
+		}
+	}
+	units_out = cnt;
+	return true;
+}
+
+/** @brief Validates strict UTF-32 (`SrcOrder`) `[p, last)` and counts exact UTF-8 (`ToWidth=1`) or UTF-16 (`ToWidth=2`) units. */
+template <encoding_scheme SrcOrder, ::std::size_t ToWidth>
+[[nodiscard]] inline bool validate_utf32_and_count_units(
+	unsigned char const *p, unsigned char const *const last, ::std::size_t &units_out) noexcept
+{
+	::std::size_t const n_bytes{static_cast<::std::size_t>(last - p)};
+	if ((n_bytes & 3u) != 0u) [[unlikely]]
+	{
+		return false;
+	}
+	::std::size_t cnt{};
+	auto cur{unicode_byte_cursor<char32_t>(reinterpret_cast<::std::byte const *>(p))};
+	auto const end{unicode_byte_cursor<char32_t>(reinterpret_cast<::std::byte const *>(last))};
+	while (cur != end)
+	{
+		auto const sc{unicode_decode<SrcOrder>(cur, 1u)};
+		if (sc.status != unicode_status::complete) [[unlikely]]
+		{
+			return false;
+		}
+		++cur;
+		if constexpr (ToWidth == 1u)
+		{
+			cnt += sc.value < 0x80u ? 1u : (sc.value < 0x800u ? 2u : (sc.value < 0x10000u ? 3u : 4u));
+		}
+		else if constexpr (ToWidth == 2u)
+		{
+			cnt += sc.value > 0xFFFFu ? 2u : 1u;
+		}
+		else
+		{
+			++cnt;
+		}
+	}
+	units_out = cnt;
+	return true;
+}
+
 } // namespace fast_io::details::codecvt
+#undef FAST_IO_UNICODE_SIMD_COUNT
 #undef FAST_IO_UNICODE_BLOCKS
 #undef FAST_IO_UNICODE_SHORT_WIDE
 #undef FAST_IO_UNICODE_SHORT_INPUT

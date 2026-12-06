@@ -60,11 +60,11 @@ operation scan_lane([[maybe_unused]] scheduler ring, std::string path, unsigned 
 #endif
 #else
 #if defined(GROUPED)
-		co_await io::io::scan(io::async::async(file), a, b, c);
+		co_await io::io::scan(io::mnp::async(file), a, b, c);
 #else
-		co_await io::io::scan(io::async::async(file), a);
-		co_await io::io::scan(io::async::async(file), b);
-		co_await io::io::scan(io::async::async(file), c);
+		co_await io::io::scan(io::mnp::async(file), a);
+		co_await io::io::scan(io::mnp::async(file), b);
+		co_await io::io::scan(io::mnp::async(file), c);
 #endif
 #endif
 		if (!expected_fields(i, a, b, c))
@@ -76,7 +76,7 @@ operation scan_lane([[maybe_unused]] scheduler ring, std::string path, unsigned 
 #if defined(UPSTREAM)
 	co_await io::io::async_scan(ring, {}, file, last);
 #else
-	co_await io::io::scan(io::async::async(file), last);
+	co_await io::io::scan(io::mnp::async(file), last);
 #endif
 	if (last != 918273u)
 	{

@@ -19,7 +19,8 @@ struct C : A, B
 
 int main()
 {
-	using namespace ::fast_io::iomnp;
+	using ::fast_io::io::println;
+	using ::fast_io::mnp::fieldptrvw;
 	println("&B::b = ", fieldptrvw(&B::b), "\n"
 										   "&C::b = ",
 			fieldptrvw(&C::b), "\n"

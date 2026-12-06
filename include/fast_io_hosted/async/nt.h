@@ -45,15 +45,17 @@ inline nt_open_mode classify_nt_open_mode(void *file) noexcept
 }
 
 /**
- * @brief Holds the event and IO_STATUS_BLOCK of a sequential native NT operation.
- * @details A private event distinguishes this request from other activity on the same handle. The public stream
- * cursor is preserved by passing the same implicit file offset as the synchronous NT stream CPO.
+ * @brief Holds the event and IO_STATUS_BLOCK of a sequential or positioned native NT operation.
+ * @details When `offset < 0`, the shared implicit file position is used (`ByteOffset = nullptr`);
+ *          when `offset >= 0`, stateless random-access semantics are preserved (`ByteOffset = &off_copy`)
+ *          and concurrent batches route through Windows 11 22H2+ `IoRing`.
  */
 struct nt_request : work_request
 {
 	void *stream;
 	void const *buffer;
 	::std::uint_least32_t size;
+	::std::int_least64_t offset{-1};
 	bool write;
 	::fast_io::win32::nt::io_status_block block{};
 	void *event{};
@@ -61,7 +63,7 @@ struct nt_request : work_request
 	::std::uint_least32_t status{};
 	nt_open_mode mode;
 
-	/** @brief Records a stable range and caps each native submission to an ULONG byte count. */
+	/** @brief Records a sequential range and caps each native submission to an ULONG byte count. */
 	constexpr nt_request(void *handle, void const *first, ::std::size_t length, bool output,
 						 nt_open_mode known_mode = nt_open_mode::unqueried) noexcept
 		: stream(handle), buffer(first), size(static_cast<::std::uint_least32_t>(
@@ -71,112 +73,21 @@ struct nt_request : work_request
 		execute = [](work_request &item) noexcept { static_cast<nt_request &>(item).perform_blocking(); };
 	}
 
+	/** @brief Records an explicit-offset positioned range (`offset >= 0`). */
+	constexpr nt_request(void *handle, void const *first, ::std::size_t length, bool output,
+						 ::std::int_least64_t byte_off,
+						 nt_open_mode known_mode = nt_open_mode::unqueried) noexcept
+		: stream(handle), buffer(first), size(static_cast<::std::uint_least32_t>(
+											 length > UINT32_MAX ? UINT32_MAX : length)),
+		  offset(byte_off), write(output), mode(known_mode)
+	{
+		execute = [](work_request &item) noexcept { static_cast<nt_request &>(item).perform_blocking(); };
+	}
+
 	nt_request(nt_request const &) = delete;
 
 	/** @brief Closes the private event after the issuer has observed completion. */
 	~nt_request()
-	{
-		if (event != nullptr)
-		{
-			::fast_io::win32::nt::NtClose(event);
-		}
-	}
-
-	/**
-	 * @brief Issues native I/O with an idle issuer event or creates a private event when needed.
-	 * @details A synchronization event is consumed by the request's only waiter. The status block
-	 * and buffer stay with the request until that wait succeeds or the I/O completes inline.
-	 */
-	void issue(void *idle_event = nullptr) noexcept
-	{
-		using namespace ::fast_io::win32::nt;
-		if (mode != nt_open_mode::synchronous)
-		{
-			event = idle_event;
-			if (event == nullptr)
-			{
-				status = NtCreateEvent(&event, 0x100002u, nullptr, event_type::SynchronizationEvent, 0);
-				if (status != 0) [[unlikely]]
-				{
-					return;
-				}
-			}
-		}
-		// A pending submission may leave the status block untouched until the kernel finishes.
-		block.Status = 0x103u;
-		status = write ? NtWriteFile(stream, event, nullptr, nullptr, &block, buffer, size, nullptr, nullptr)
-					   : NtReadFile(stream, event, nullptr, nullptr, &block, const_cast<void *>(buffer), size, nullptr, nullptr);
-	}
-
-	/** @brief Completes an operation issued on a synchronous or otherwise opaque handle. */
-	void perform_blocking() noexcept
-	{
-		issue();
-		if (status == 0x103u)
-		{
-			// Native synchronous opens carry SYNCHRONIZE. Opaque handles retain a private event.
-			auto const waited{::fast_io::win32::nt::NtWaitForSingleObject(event == nullptr ? stream : event, 0, nullptr)};
-			if (waited != 0) [[unlikely]]
-			{
-				::fast_io::fast_terminate();
-			}
-			status = block.Status;
-		}
-	}
-
-	/** @brief Checks the immutable open mode before issuing potentially blocking I/O on the loop. */
-	bool asynchronous_handle() noexcept
-	{
-		if (mode == nt_open_mode::unqueried)
-		{
-			mode = classify_nt_open_mode(stream);
-		}
-		return mode == nt_open_mode::overlapped;
-	}
-
-	/** @brief Supplies a scheduling hint even before the kernel signals the request event. */
-	bool may_have_completed() const noexcept
-	{
-		// The event wait still arbitrates completion and ownership. Read only the native status word here.
-		return *static_cast<::std::uint_least32_t const volatile *>(&block.Status) != 0x103u;
-	}
-};
-
-/**
- * @brief Holds an explicit-offset positioned native NT read or write operation.
- * @details Preserves stateless random-access semantics on overlapped handles and routes
- *          concurrent batches through Windows 11 22H2+ `IoRing` (1 `NtSubmitIoRing` per
- *          batch, 0 kernel Event handles) with transparent fallback on older NT releases.
- */
-struct nt_positioned_request : work_request
-{
-	void *stream;
-	void const *buffer;
-	::std::uint_least32_t size;
-	::std::int_least64_t offset;
-	bool write;
-	::fast_io::win32::nt::io_status_block block{};
-	void *event{};
-	void *owner_wait{};
-	::std::uint_least32_t status{};
-	nt_open_mode mode;
-
-	constexpr nt_positioned_request(void *handle, void const *first, ::std::size_t length, bool output,
-									::std::int_least64_t byte_off,
-									nt_open_mode known_mode = nt_open_mode::unqueried) noexcept
-		: stream(handle),
-		  buffer(first),
-		  size(static_cast<::std::uint_least32_t>(length > UINT32_MAX ? UINT32_MAX : length)),
-		  offset(byte_off),
-		  write(output),
-		  mode(known_mode)
-	{
-		execute = [](work_request &item) noexcept { static_cast<nt_positioned_request &>(item).perform_blocking(); };
-	}
-
-	nt_positioned_request(nt_positioned_request const &) = delete;
-
-	~nt_positioned_request()
 	{
 		if (event != nullptr)
 		{
@@ -201,8 +112,9 @@ struct nt_positioned_request : work_request
 		}
 		block.Status = 0x103u;
 		::std::int_least64_t off_copy{offset};
-		status = write ? NtWriteFile(stream, event, nullptr, nullptr, &block, buffer, size, &off_copy, nullptr)
-					   : NtReadFile(stream, event, nullptr, nullptr, &block, const_cast<void *>(buffer), size, &off_copy, nullptr);
+		::std::int_least64_t *off_ptr{offset >= 0 ? &off_copy : nullptr};
+		status = write ? NtWriteFile(stream, event, nullptr, nullptr, &block, buffer, size, off_ptr, nullptr)
+					   : NtReadFile(stream, event, nullptr, nullptr, &block, const_cast<void *>(buffer), size, off_ptr, nullptr);
 	}
 
 	void perform_blocking() noexcept
@@ -233,6 +145,8 @@ struct nt_positioned_request : work_request
 		return *static_cast<::std::uint_least32_t const volatile *>(&block.Status) != 0x103u;
 	}
 };
+
+using nt_positioned_request = nt_request;
 
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
 /** @brief General issuer-level Windows 11 22H2+ NT IoRing v300 engine (64 SQEs / 128 CQEs). */
@@ -671,6 +585,12 @@ public:
 	 */
 	bool push(nt_request &request, [[maybe_unused]] bool isolated) noexcept
 	{
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		if (request.offset >= 0 && !isolated && ioring.push(request))
+		{
+			return true;
+		}
+#endif
 		if (request.asynchronous_handle())
 		{
 			request.issue(take_event());
@@ -719,47 +639,6 @@ public:
 		}
 #if !defined(__SINGLE_THREAD__)
 		if (!isolated && push(static_cast<work_request &>(request)))
-		{
-			return true;
-		}
-#endif
-		request.perform_blocking();
-		return false;
-	}
-
-	bool push(nt_positioned_request &request, [[maybe_unused]] bool isolated) noexcept
-	{
-#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
-		if (!isolated && ioring.push(request))
-		{
-			return true;
-		}
-#endif
-		if (request.asynchronous_handle())
-		{
-			request.issue(take_event());
-			if (request.status != 0x103u)
-			{
-				if (request.event != nullptr &&
-					::fast_io::win32::nt::NtResetEvent(request.event, nullptr) == 0)
-				{
-					recycle_event(::std::exchange(request.event, nullptr));
-				}
-				return false;
-			}
-			request.owner_wait = this;
-			request.wait_source = work_request::wait_kind::callback_event;
-			request.execute = [](work_request &w) noexcept {
-				auto &r{static_cast<nt_positioned_request &>(w)};
-				r.status = r.block.Status;
-				static_cast<nt_wait *>(r.owner_wait)->recycle_positioned_event(r);
-			};
-			request.wait_handle = request.event;
-			add(request);
-			return true;
-		}
-#if !defined(__SINGLE_THREAD__)
-		if (!(isolated && request.mode == nt_open_mode::synchronous) && push(static_cast<work_request &>(request)))
 		{
 			return true;
 		}

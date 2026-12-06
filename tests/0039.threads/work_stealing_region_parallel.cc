@@ -12,7 +12,7 @@
 
 consteval ::std::uint_least64_t compile_time_parallel_pipeline()
 {
-	::fast_io::inline_serial_scheduler sched{};
+	::fast_io::parallel::inline_serial_scheduler sched{};
 	::std::size_t counts[6]{3u, 1u, 4u, 1u, 5u, 9u};
 	::std::size_t offsets[6]{};
 	::std::size_t const total{::fast_io::parallel::parallel_prefix_sum(sched, counts, offsets, 6u)};
@@ -53,7 +53,7 @@ consteval ::std::uint_least64_t compile_time_parallel_pipeline()
 		[&]() noexcept { b = 23u; });
 	::std::uint_least64_t const reduced{
 		::fast_io::parallel::parallel_reduce_cpo(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, 10u, 2u}, ::std::uint_least64_t{0u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 10u, 2u}, ::std::uint_least64_t{0u},
 			[](::std::size_t lo, ::std::size_t hi, ::std::uint_least64_t acc) noexcept {
 				for (::std::size_t i{lo}; i != hi; ++i)
 				{
@@ -84,24 +84,24 @@ int main()
 	(void)::fast_io::operations::numa_bind_memory(numa_alloc, numa_mem, 256u * 1024u, 0u);
 	::fast_io::operations::numa_deallocate(numa_alloc, numa_mem, 256u * 1024u, 128u);
 
-	// Verify runtime Single-Thread Fallback (`native_work_stealing_pool(1u)`) spawns 0 OS threads and runs 1-pass inline!
-	::fast_io::native_work_stealing_pool single_pool(1u);
+	// Verify runtime Single-Thread Fallback (`parallel::work_stealing_pool(1u)`) spawns 0 OS threads and runs 1-pass inline!
+	::fast_io::parallel::work_stealing_pool single_pool(1u);
 	if (!::fast_io::operations::scheduler_is_single_threaded(single_pool))
 	{
 		return 3;
 	}
 
-	::fast_io::native_work_stealing_pool pool(4u);
-	static_assert(::fast_io::parallel_scheduler<::fast_io::native_work_stealing_pool>);
-	static_assert(::fast_io::deterministic_serial_scheduler<::fast_io::inline_serial_scheduler>);
-	static_assert(::fast_io::work_stealing_scheduler<::fast_io::native_work_stealing_pool>);
-	static_assert(::fast_io::locality_affinity_scheduler<::fast_io::native_work_stealing_pool>);
-	static_assert(::fast_io::splittable_parallel_range<::fast_io::blocked_range<::std::size_t>>);
+	::fast_io::parallel::work_stealing_pool pool(4u);
+	static_assert(::fast_io::parallel::scheduler<::fast_io::parallel::work_stealing_pool>);
+	static_assert(::fast_io::parallel::deterministic_serial_scheduler<::fast_io::parallel::inline_serial_scheduler>);
+	static_assert(::fast_io::parallel::work_stealing_scheduler<::fast_io::parallel::work_stealing_pool>);
+	static_assert(::fast_io::parallel::locality_affinity_scheduler<::fast_io::parallel::work_stealing_pool>);
+	static_assert(::fast_io::parallel::splittable_range<::fast_io::parallel::blocked_range<::std::size_t>>);
 
 	// Test 0b: Zero-malloc `basic_parallel_task_group` with nested `parallel_for` + `parallel_affinity_partitioner`
 	{
 		::std::atomic<::std::uint_least64_t> tg_sum{0u};
-		::fast_io::parallel::basic_parallel_task_group tg{pool};
+		::fast_io::parallel::basic_task_group tg{pool};
 		for (::std::size_t u{}; u != 16u; ++u)
 		{
 			tg.run([&, u]() noexcept {
@@ -116,7 +116,7 @@ int main()
 			return 40;
 		}
 
-		::fast_io::parallel::parallel_affinity_partitioner aff{};
+		::fast_io::parallel::affinity_partitioner aff{};
 		::std::uint_least64_t aff_vals[128]{};
 		::fast_io::parallel::parallel_for(pool, ::std::size_t{0u}, ::std::size_t{128u}, [&](::std::size_t i) noexcept { aff_vals[i] = i * 3u; }, aff);
 		::fast_io::parallel::parallel_for(pool, ::std::size_t{0u}, ::std::size_t{128u}, [&](::std::size_t i) noexcept { aff_vals[i] += 1u; }, aff);
@@ -294,8 +294,8 @@ int main()
 	constexpr ::std::size_t arena_sz{2u * 1024u * 1024u + 64u};
 	::fast_io::cache_aligned_numa_buffer src_buf(arena_sz);
 	::fast_io::cache_aligned_numa_buffer dst_buf(arena_sz);
-	::fast_io::io::fill_at(::fast_io::mnp::parallel_streaming(pool, src_buf), 0u, static_cast<::std::byte>(0x5Au), arena_sz);
-	::fast_io::io::transmit_at(::fast_io::mnp::parallel_static(pool, dst_buf), 0u, src_buf, 0u, arena_sz);
+	(void)::fast_io::operations::rfill(::fast_io::mnp::parallel_streaming(pool, src_buf), 0u, arena_sz, static_cast<::std::byte>(0x5Au));
+	(void)::fast_io::io::rrtransmit_all(src_buf, 0u, ::fast_io::mnp::parallel_static(pool, dst_buf), 0u, arena_sz);
 	if (dst_buf[0u] != static_cast<::std::byte>(0x5Au) || dst_buf[arena_sz - 1u] != static_cast<::std::byte>(0x5Au))
 	{
 		return 13;
@@ -308,9 +308,9 @@ int main()
 	}
 #endif
 
-	// `mnp::parallel_records` + `mnp::parallel_lines` + `mnp::parallel_lines_ordered` + `io::scan_at`
+	// `mnp::parallel_records` + `mnp::parallel_lines` + `mnp::parallel_lines_ordered` + `io::rscan`
 	constexpr ::std::uint_least64_t base16{1000000000000000ULL};
-	::std::size_t const written{::fast_io::io::print_at(
+	::std::size_t const written{::fast_io::io::rprint(
 		::fast_io::mnp::parallel(pool, dst_buf), 0u,
 		::fast_io::mnp::parallel_records(
 			5000u, 32u,
@@ -319,22 +319,22 @@ int main()
 			}))};
 	::std::atomic<::std::uint_least64_t> scanned_sum{0u};
 	::std::atomic<::std::size_t> scanned_cnt{0u};
-	::fast_io::random_const_view const written_view{dst_buf.data(), written};
-	::fast_io::io::scan(
-		::fast_io::mnp::parallel(pool, written_view),
+	::fast_io::byte_iregion_view const written_view{dst_buf.data(), written};
+	(void)::fast_io::io::rscan(
+		::fast_io::mnp::parallel(pool, written_view), 0u,
 		::fast_io::mnp::parallel_lines(
-			[&](::fast_io::random_const_view shard, ::std::size_t) noexcept {
+			[&](::fast_io::byte_iregion_view shard, ::std::size_t) noexcept {
 				::std::uint_least64_t local_sum{};
 				::std::size_t local_cnt{};
 				::std::size_t pos{};
 				while (pos < shard.size())
 				{
 					::std::uint_least64_t val{};
-					pos = ::fast_io::io::scan_at(shard, pos, val);
+					pos = ::fast_io::io::rscan(shard, pos, val);
 					local_sum += (val - base16);
 					++local_cnt;
 					while (pos < shard.size() &&
-						   (shard.ptr[pos] == ::std::byte{'\n'} || shard.ptr[pos] == ::std::byte{'\r'}))
+						   (shard[pos] == ::std::byte{'\n'} || shard[pos] == ::std::byte{'\r'}))
 					{
 						++pos;
 					}
@@ -357,15 +357,15 @@ int main()
 	::fast_io::io::scan(
 		::fast_io::mnp::parallel(pool, stm_in),
 		::fast_io::mnp::parallel_lines_ordered(
-			[&](::fast_io::random_const_view shard, ::std::size_t) noexcept -> ::std::uint_least64_t {
+			[&](::fast_io::byte_iregion_view shard, ::std::size_t) noexcept -> ::std::uint_least64_t {
 				::std::uint_least64_t acc{};
 				::std::size_t pos{};
 				while (pos < shard.size())
 				{
 					::std::uint_least64_t val{};
-					pos = ::fast_io::io::scan_at(shard, pos, val);
+					pos = ::fast_io::io::rscan(shard, pos, val);
 					acc += (val - base16);
-					while (pos < shard.size() && shard.ptr[pos] == ::std::byte{'\n'})
+					while (pos < shard.size() && shard[pos] == ::std::byte{'\n'})
 					{
 						++pos;
 					}
@@ -384,9 +384,9 @@ int main()
 		return 16;
 	}
 
-	// `io::transmit(in, out)` (`in` first, `out` second!) with `mnp::parallel`
-	::fast_io::random_arena_view tx_dst{src_buf.data(), written};
-	if (::fast_io::io::transmit(::fast_io::mnp::parallel(pool, written_view), tx_dst) != written ||
+	// `io::rrtransmit(in, out)` (`in` first, `out` second!) with `mnp::parallel`
+	::fast_io::byte_ioregion_view tx_dst{src_buf.data(), written};
+	if (::fast_io::io::rrtransmit(::fast_io::mnp::parallel(pool, written_view), tx_dst).transmitted != written ||
 		::std::memcmp(src_buf.data(), dst_buf.data(), written) != 0)
 	{
 		return 17;
@@ -446,8 +446,8 @@ int main()
 	::fast_io::cache_aligned_numa_buffer xof_ser(xof_len);
 	::fast_io::cache_aligned_numa_buffer xof_par(xof_len);
 	b3_ser.read_at(0u, xof_ser.data(), xof_ser.data() + xof_len);
-	::fast_io::io::print(
-		::fast_io::mnp::parallel(pool, xof_par),
+	(void)::fast_io::io::rprint(
+		::fast_io::mnp::parallel(pool, xof_par), 0u,
 		::fast_io::mnp::blake3_xof(b3_par, xof_len));
 	if (::std::memcmp(xof_ser.data(), xof_par.data(), xof_len) != 0)
 	{

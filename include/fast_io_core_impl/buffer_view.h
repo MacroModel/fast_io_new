@@ -173,18 +173,6 @@ inline constexpr basic_ibuffer_view_ref<ch_type> input_stream_ref_define(basic_i
 }
 
 template <::std::integral ch_type>
-inline constexpr basic_ibuffer_view_ref<ch_type> input_bytes_stream_ref_define(basic_ibuffer_view<ch_type> &other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_ibuffer_view_ref<ch_type> input_bytes_stream_ref_define(basic_ibuffer_view<ch_type> &&other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
 [[nodiscard]] inline constexpr ch_type const *ibuffer_begin(basic_ibuffer_view_ref<ch_type> view) noexcept
 {
 	return view.ptr->begin_ptr;
@@ -230,20 +218,6 @@ input_stream_ref_define(basic_padded_ibuffer_view<ch_type> &other) noexcept
 template <::std::integral ch_type>
 inline constexpr basic_padded_ibuffer_view_ref<ch_type>
 input_stream_ref_define(basic_padded_ibuffer_view<ch_type> &&other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_padded_ibuffer_view_ref<ch_type>
-input_bytes_stream_ref_define(basic_padded_ibuffer_view<ch_type> &other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_padded_ibuffer_view_ref<ch_type>
-input_bytes_stream_ref_define(basic_padded_ibuffer_view<ch_type> &&other) noexcept
 {
 	return {__builtin_addressof(other)};
 }
@@ -543,18 +517,6 @@ inline constexpr basic_obuffer_view_ref<ch_type> output_stream_ref_define(basic_
 
 template <::std::integral ch_type>
 inline constexpr basic_obuffer_view_ref<ch_type> output_stream_ref_define(basic_obuffer_view<ch_type> &&other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_obuffer_view_ref<ch_type> output_bytes_stream_ref_define(basic_obuffer_view<ch_type> &other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_obuffer_view_ref<ch_type> output_bytes_stream_ref_define(basic_obuffer_view<ch_type> &&other) noexcept
 {
 	return {__builtin_addressof(other)};
 }

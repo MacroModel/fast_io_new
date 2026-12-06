@@ -1009,7 +1009,7 @@ using blake3_context = details::basic_blake3_context<details::blake3_mode::hash>
 using blake3_keyed_context = details::basic_blake3_context<details::blake3_mode::keyed>;
 using blake3_derive_key_context = details::basic_blake3_context<details::blake3_mode::derive_material>;
 
-/** @brief Seekable random-access BLAKE3 XOF / keystream source (`mnp::blake3_xof`) understood by `fast_io::io`! */
+/** @brief Seekable Region & Positioned BLAKE3 XOF / keystream source (`mnp::blake3_xof`) understood by `fast_io::io`! */
 template <details::blake3_mode Mode>
 struct basic_blake3_xof_source
 {
@@ -1020,13 +1020,13 @@ struct basic_blake3_xof_source
 
 template <details::blake3_mode Mode>
 [[nodiscard]] inline constexpr ::std::size_t
-random_sequence_size_define(basic_blake3_xof_source<Mode> const &s) noexcept
+region_sequence_size_define(basic_blake3_xof_source<Mode> const &s) noexcept
 {
 	return s.total_bytes;
 }
 
 template <details::blake3_mode Mode>
-inline constexpr void random_sequence_read_at_define(
+inline constexpr void region_sequence_read_at_define(
 	basic_blake3_xof_source<Mode> const &s, ::std::uint_least64_t byte_offset,
 	::std::byte *first, ::std::byte *last) noexcept
 {
@@ -1034,6 +1034,74 @@ inline constexpr void random_sequence_read_at_define(
 	{
 		s.ctx_ptr->read_at(s.base_offset + byte_offset, first, last);
 	}
+}
+
+template <details::blake3_mode Mode>
+[[nodiscard]] inline constexpr ::std::size_t
+region_size_define(basic_blake3_xof_source<Mode> const &s) noexcept
+{
+	return s.total_bytes;
+}
+
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_DETAIL_BLAKE3_HERB_THROWS throws
+#else
+#define FAST_IO_DETAIL_BLAKE3_HERB_THROWS
+#endif
+
+template <details::blake3_mode Mode>
+[[nodiscard]] inline constexpr basic_blake3_xof_source<Mode>
+region_subregion_define(basic_blake3_xof_source<Mode> const &s, ::std::size_t offset,
+						::std::size_t len) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
+{
+	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	return {s.ctx_ptr, len, s.base_offset + static_cast<::std::uint_least64_t>(offset)};
+}
+
+template <details::blake3_mode Mode>
+[[nodiscard]] inline constexpr ::std::byte *
+region_read_some_bytes_define(basic_blake3_xof_source<Mode> const &s, ::std::size_t offset,
+							  ::std::byte *first, ::std::byte *last) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
+{
+	if (offset > s.total_bytes) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::std::size_t const req{static_cast<::std::size_t>(last - first)};
+	::std::size_t const avail{s.total_bytes - offset};
+	::std::size_t const n{req < avail ? req : avail};
+	if (n != 0u && s.ctx_ptr != nullptr)
+	{
+		s.ctx_ptr->read_at(s.base_offset + static_cast<::std::uint_least64_t>(offset), first, first + n);
+	}
+	return first + (s.ctx_ptr != nullptr ? n : 0u);
+}
+
+template <details::blake3_mode Mode>
+[[nodiscard]] inline constexpr ::std::byte *
+pread_some_bytes_underflow_define(basic_blake3_xof_source<Mode> const &s, ::std::byte *first,
+								  ::std::byte *last, ::fast_io::intfpos_t off) noexcept
+{
+	if (off < 0 || s.ctx_ptr == nullptr)
+	{
+		return first;
+	}
+	::std::uint_least64_t const uoff{static_cast<::std::uint_least64_t>(off)};
+	if (uoff >= s.total_bytes)
+	{
+		return first;
+	}
+	::std::size_t const req{static_cast<::std::size_t>(last - first)};
+	::std::size_t const avail{s.total_bytes - static_cast<::std::size_t>(uoff)};
+	::std::size_t const n{req < avail ? req : avail};
+	if (n != 0u)
+	{
+		s.ctx_ptr->read_at(s.base_offset + uoff, first, first + n);
+	}
+	return first + n;
 }
 
 namespace manipulators
@@ -1048,6 +1116,8 @@ blake3_xof(::fast_io::details::basic_blake3_context<Mode> const &finalized_ctx,
 } // namespace manipulators
 
 } // namespace fast_io
+
+#undef FAST_IO_DETAIL_BLAKE3_HERB_THROWS
 
 #undef FAST_IO_DETAIL_BLAKE3_AVX2_PAIR
 

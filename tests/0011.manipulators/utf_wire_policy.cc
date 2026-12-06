@@ -188,10 +188,16 @@ void mixed_surrogate_lanes()
 			check(converted.output == output.data() + 3 + 61 + 4 && *converted.output == byte{0xa5});
 			check(::std::memcmp(output.data(), replacement.data(), 3) == 0);
 			auto pair{output.data() + 3 + 7 + lane};
-			for (auto p{output.data() + 3}; p != pair; ++p) check(*p == byte{0x41});
+			for (auto p{output.data() + 3}; p != pair; ++p)
+			{
+				check(*p == byte{0x41});
+			}
 			check(pair[0] == byte{0xf4} && pair[1] == byte{0x8f} &&
 				  pair[2] == static_cast<byte>(0x8fu | (payload << 4u)) && pair[3] == byte{0xbf});
-			for (auto p{pair + 4}; p != converted.output; ++p) check(*p == byte{0x41});
+			for (auto p{pair + 4}; p != converted.output; ++p)
+			{
+				check(*p == byte{0x41});
+			}
 		}
 	}
 }
@@ -220,7 +226,9 @@ void strict_utf16_mixed_prefix()
 	for (unsigned i{}; i != group_units * groups; ++i)
 	{
 		auto const lane{i % group_units};
-		put(i, lane == 6u ? 0x20acu : lane == 7u ? 0xd83du : lane == 8u ? 0xde42u : 0x41u);
+		put(i, lane == 6u ? 0x20acu : lane == 7u ? 0xd83du
+								  : lane == 8u   ? 0xde42u
+												 : 0x41u);
 	}
 	auto const verify = [&](std::size_t size) {
 		for (std::size_t i{}; i != size; ++i)
@@ -354,7 +362,7 @@ void public_entry_points()
 	check(capture.next == storage + expected.size() && ::std::memcmp(storage, expected.data(), expected.size()) == 0);
 
 	capture.next = storage;
-	io::io::print(io::async::async(io::make_otranscoder<char>(capture, engine{})), io::string_view{head.data(), head.size()},
+	io::io::print(io::mnp::async(io::make_otranscoder<char>(capture, engine{})), io::string_view{head.data(), head.size()},
 				  io::string_view{tail.data(), tail.size()})
 		.get();
 	check(capture.next == storage + expected.size() && ::std::memcmp(storage, expected.data(), expected.size()) == 0);

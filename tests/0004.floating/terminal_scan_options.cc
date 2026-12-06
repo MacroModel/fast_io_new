@@ -30,7 +30,7 @@ using precision = mnp::floating_precision;
 using rounding = mnp::floating_rounding;
 
 static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24 &&
-	std::numeric_limits<float>::max_exponent == 128);
+			  std::numeric_limits<float>::max_exponent == 128);
 constexpr float sentinel{-42.25f};
 constexpr auto sentinel_bits{std::bit_cast<std::uint32_t>(sentinel)};
 constexpr std::uint32_t sign_bit{0x80000000u};
@@ -81,12 +81,12 @@ parse_code public_scan(Input &in, Field field, bool marked)
 #if !defined(FAST_IO_TEST_SYNC_ONLY)
 		if (marked)
 		{
-			auto job{fio::io::scan(fio::async::async(in), field)};
+			auto job{fio::io::scan(fio::mnp::async(in), field)};
 			job.get();
 		}
 		else
 #else
-		(void)marked;
+	(void)marked;
 #endif
 		{
 			fio::io::scan(in, field);
@@ -94,7 +94,7 @@ parse_code public_scan(Input &in, Field field, bool marked)
 		return parse_code::ok;
 #if defined(__HERBCEPTIONS__)
 	}
-	catch throws (std::error error)
+	catch throws(std::error error)
 	{
 		for (auto code : {parse_code::end_of_file, parse_code::invalid, parse_code::overflow})
 		{
@@ -106,18 +106,18 @@ parse_code public_scan(Input &in, Field field, bool marked)
 		std::abort();
 	}
 #elif defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	}
-	catch (fio::error error)
+}
+catch (fio::error error)
+{
+	for (auto code : {parse_code::end_of_file, parse_code::invalid, parse_code::overflow})
 	{
-		for (auto code : {parse_code::end_of_file, parse_code::invalid, parse_code::overflow})
+		if (error == code)
 		{
-			if (error == code)
-			{
-				return code;
-			}
+			return code;
 		}
-		std::abort();
 	}
+	std::abort();
+}
 #endif
 }
 
@@ -154,7 +154,7 @@ bool equivalent_bits(std::uint32_t want, std::uint32_t actual, bool legacy_nativ
 	{
 		// Native legacy NaNs reverse the quiet bit. The payload is implementation-defined.
 		return (actual & (sign_bit | infinity_bits)) == (want & (sign_bit | infinity_bits)) &&
-			(actual & 0x007fffffu) != 0u && ((actual ^ want) & nan_kind_bit) != 0u;
+			   (actual & 0x007fffffu) != 0u && ((actual ^ want) & nan_kind_bit) != 0u;
 	}
 	return want == actual;
 }
@@ -170,11 +170,11 @@ void compare(char const *name, std::string_view text, expected const &want, std:
 		if (++failed <= 200u)
 		{
 			std::fprintf(stderr, "%s %s %s '%.*s', split=%zu bytewise=%d, got %u/%zu/%08lx, expected %u/%zu/%08lx%s\n",
-				name, marked ? "async" : "sync", borrowed ? "borrowed" : "refill",
-				static_cast<int>(text.size()), text.data(), split,
-				static_cast<int>(bytewise), static_cast<unsigned>(code), consumed, static_cast<unsigned long>(bits),
-				static_cast<unsigned>(want.code), expected_cursor, static_cast<unsigned long>(want.bits),
-				legacy_native_nan ? " (native legacy NaN rules apply)" : "");
+						 name, marked ? "async" : "sync", borrowed ? "borrowed" : "refill",
+						 static_cast<int>(text.size()), text.data(), split,
+						 static_cast<int>(bytewise), static_cast<unsigned>(code), consumed, static_cast<unsigned long>(bits),
+						 static_cast<unsigned>(want.code), expected_cursor, static_cast<unsigned long>(want.bits),
+						 legacy_native_nan ? " (native legacy NaN rules apply)" : "");
 		}
 	}
 }
@@ -204,8 +204,7 @@ void check_input(char const *name, std::string_view text, expected want, MakeFie
 #endif
 	auto scan_target = [&](auto &in, T &target, bool marked) {
 #if defined(FAST_IO_HAS_FLOATING_POINT_ENVIRONMENT) && defined(FE_INVALID)
-		bool const signaling{std::same_as<T, fio::float8_e5m2> ? (want.bits & 0x7fu) == 0x7du :
-																(want.bits & ~sign_bit) == signaling_nan_bits};
+		bool const signaling{std::same_as<T, fio::float8_e5m2> ? (want.bits & 0x7fu) == 0x7du : (want.bits & ~sign_bit) == signaling_nan_bits};
 		if (signaling)
 		{
 			std::feclearexcept(FE_INVALID);
@@ -218,7 +217,7 @@ void check_input(char const *name, std::string_view text, expected want, MakeFie
 			if (++failed <= 200u)
 			{
 				std::fprintf(stderr, "%s raised FE_INVALID while scanning '%.*s'\n",
-					name, static_cast<int>(text.size()), text.data());
+							 name, static_cast<int>(text.size()), text.data());
 			}
 		}
 #endif
@@ -241,19 +240,19 @@ void check_input(char const *name, std::string_view text, expected want, MakeFie
 			expected_cursor = bytewise ? text.size() - 1u : split;
 		}
 		compare(name, text, want, expected_cursor, code, consumed, representation(target), split, bytewise, marked,
-			false, legacy_native_nan);
+				false, legacy_native_nan);
 		if (trailing_field && code == parse_code::ok && consumed == want.consumed)
 		{
 			char delimiter{};
 			bool const semicolon_ok{text[consumed] != ';' ||
-				(public_scan(in, mnp::ch_get(delimiter), marked) == parse_code::ok && delimiter == ';')};
+									(public_scan(in, mnp::ch_get(delimiter), marked) == parse_code::ok && delimiter == ';')};
 			unsigned following{};
 			if (!semicolon_ok ||
 				public_scan(in, fio::scan_alias_define(fio::io_alias, following), marked) != parse_code::ok ||
 				following != 47u)
 			{
 				std::fprintf(stderr, "%s lost the delimiter or following field in '%.*s'\n",
-					name, static_cast<int>(text.size()), text.data());
+							 name, static_cast<int>(text.size()), text.data());
 				++failed;
 			}
 		}
@@ -270,8 +269,8 @@ void check_input(char const *name, std::string_view text, expected want, MakeFie
 		auto const code{scan_target(terminal, target, marked)};
 		auto const expected_cursor{want.rewind_last_at_eof ? std::size_t{} : want.consumed};
 		compare(name, text, want, expected_cursor, code,
-			static_cast<std::size_t>(terminal.curr_ptr - text.data()), representation(target), 0u, false, marked,
-			true, legacy_native_nan);
+				static_cast<std::size_t>(terminal.curr_ptr - text.data()), representation(target), 0u, false, marked,
+				true, legacy_native_nan);
 		run(0u, false, marked);
 		for (std::size_t split{1u}; split < text.size(); ++split)
 		{
@@ -320,9 +319,9 @@ void grammar()
 	check("decimal/underflow", "-1e-1000", {sign_bit, parse_code::overflow}, decimal);
 	check("decimal/comma is a delimiter", "12,5", number(12.0f, 2u), decimal);
 	check("decimal/comma", " +12,5E-1", number(1.25f),
-		[](float &value) { return mnp::comma_decimal_get<rounding::nearest_to_even, true>(value); });
+		  [](float &value) { return mnp::comma_decimal_get<rounding::nearest_to_even, true>(value); });
 	check("decimal/dot is a delimiter", "12.5", number(12.0f, 2u),
-		[](float &value) { return mnp::comma_decimal_get(value); });
+		  [](float &value) { return mnp::comma_decimal_get(value); });
 
 	constexpr auto general{scalar<mnp::scalar_flags{.floating = format::general}>};
 	check("general/fixed spelling", " \r-12.5", number(-12.5f), general);
@@ -332,14 +331,14 @@ void grammar()
 	check("fixed/EOF", "-12.5", number(-12.5f), fixed);
 	check("fixed/does not consume exponent", "-12.5e+1", number(-12.5f, 5u), fixed);
 	check("fixed/comma", " +12,5E1", number(12.5f, 6u),
-		[](float &value) { return mnp::comma_fixed_get<rounding::nearest_to_even, true>(value); });
+		  [](float &value) { return mnp::comma_fixed_get<rounding::nearest_to_even, true>(value); });
 
 	check("scientific/mandatory exponent", "12.5", error(parse_code::invalid), scientific);
 	check("scientific/bare exponent marker", "12.5e", error(parse_code::invalid), scientific);
 	check("scientific/bare exponent sign", "12.5E-", error(parse_code::invalid), scientific);
 	check("scientific/exponent", "-12.5e+1", number(-125.0f), scientific);
 	check("scientific/comma", "+12,5E1", number(125.0f),
-		[](float &value) { return mnp::comma_scientific_get<rounding::nearest_to_even, true>(value); });
+		  [](float &value) { return mnp::comma_scientific_get<rounding::nearest_to_even, true>(value); });
 
 	constexpr auto tight{scalar<mnp::scalar_flags{
 		.noskipws = true, .floating = format::decimal, .allow_leading_plus = true}>};
@@ -347,7 +346,7 @@ void grammar()
 	check("decimal/noskipws plus", "+1", number(1.0f), tight);
 	// The integer skip-leading-zero flag is irrelevant to the floating grammar.
 	check("decimal/leading zero with full flag", "00012.5", number(12.5f),
-		scalar<mnp::scalar_flags{.full = true, .floating = format::decimal}>);
+		  scalar<mnp::scalar_flags{.full = true, .floating = format::decimal}>);
 
 	check("hex/prefix", " \t-0X1.Ap-1", number(-0x1.ap-1f), prefixed_hex);
 	check("hex/zero", "-0x0.0P+321", number(-0.0f), prefixed_hex);
@@ -358,7 +357,7 @@ void grammar()
 	check("hex/overflow", "0x1p2000", error(parse_code::overflow), prefixed_hex);
 	check("hex/underflow", "-0x1p-2000", error(parse_code::overflow), prefixed_hex);
 	check("hex/no prefix", "0001.aP+1", number(0x1.ap+1f),
-		[](float &value) { return mnp::hexfloat_get(value); });
+		  [](float &value) { return mnp::hexfloat_get(value); });
 	check("hex/leading plus forbidden", "+0x1p0", error(parse_code::invalid, 0u), prefixed_hex);
 	constexpr auto comma_hex = [](float &value) { return mnp::comma_hexfloat0x_get<true, true>(value); };
 	check("hex/comma", "+0x1,8P+1", number(3.0f), comma_hex);
@@ -448,9 +447,9 @@ void binary_rounding(char const *name, std::array<bool, 6> const &larger)
 			auto const bits{(sign ? sign_bit : 0u) | magnitude};
 			auto const prefix{sign ? "-" : ""};
 			check(name, prefix + std::string(decimal_texts[index]), {bits},
-				[](float &value) { return mnp::rounding_get<mode>(value); });
+				  [](float &value) { return mnp::rounding_get<mode>(value); });
 			check(name, prefix + std::string(hex_texts[index]), {bits},
-				[](float &value) { return mnp::hexfloat0x_get<mode>(value); });
+				  [](float &value) { return mnp::hexfloat0x_get<mode>(value); });
 		}
 	}
 }
@@ -481,9 +480,9 @@ void environment_rounding()
 		float expected_precision;
 	};
 	for (auto const &row : {environment_case{FE_TONEAREST, {0, 1, 0, 0, 1, 0}, 2.0f},
-							 environment_case{FE_UPWARD, {1, 1, 1, 0, 0, 0}, 3.0f},
-							 environment_case{FE_DOWNWARD, {0, 0, 0, 1, 1, 1}, 2.0f},
-							 environment_case{FE_TOWARDZERO, {0, 0, 0, 0, 0, 0}, 2.0f}})
+							environment_case{FE_UPWARD, {1, 1, 1, 0, 0, 0}, 3.0f},
+							environment_case{FE_DOWNWARD, {0, 0, 0, 1, 1, 1}, 2.0f},
+							environment_case{FE_TOWARDZERO, {0, 0, 0, 0, 0, 0}, 2.0f}})
 	{
 		if (std::fesetround(row.mode) != 0)
 		{
@@ -561,6 +560,6 @@ int main()
 	environment_rounding();
 	precision_modes();
 	std::printf("floating terminal options: %zu sync, %zu marked async (%zu borrowed), %zu failures\n",
-		sync_checks, async_checks, borrowed_checks, failed);
+				sync_checks, async_checks, borrowed_checks, failed);
 	return failed != 0u;
 }

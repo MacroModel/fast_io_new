@@ -68,8 +68,7 @@ inline constexpr void scatter_write_all_bytes(Output &&out, io_scatter_t const *
 /** @brief Preserves the checked element writer's exception channel across scatter boundaries. */
 template <typename Output>
 	requires decay::borrowed_checked_writer<Output>
-inline constexpr void scatter_write_all(Output &&out, basic_io_scatter_t<typename ::std::remove_cvref_t<
-	decltype(::fast_io::operations::output_stream_ref(out))>::output_char_type> const *segments, ::std::size_t count)
+inline constexpr void scatter_write_all(Output &&out, basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(out))>::output_char_type> const *segments, ::std::size_t count)
 	throws(decay::checked_write_all_throws<::std::remove_reference_t<Output>>)
 {
 	decay::write_checked_scatters(out, segments, count);
@@ -108,8 +107,7 @@ inline constexpr io_scatter_status_t scatter_write_some_bytes(Output &&out, io_s
 /** @brief Reports complete element-scatter progress after the last checked write. */
 template <typename Output>
 	requires decay::borrowed_checked_writer<Output>
-inline constexpr io_scatter_status_t scatter_write_some(Output &&out, basic_io_scatter_t<typename ::std::remove_cvref_t<
-	decltype(::fast_io::operations::output_stream_ref(out))>::output_char_type> const *segments, ::std::size_t count)
+inline constexpr io_scatter_status_t scatter_write_some(Output &&out, basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(out))>::output_char_type> const *segments, ::std::size_t count)
 	throws(decay::checked_write_all_throws<::std::remove_reference_t<Output>>)
 {
 	scatter_write_all(out, segments, count);
@@ -267,66 +265,72 @@ inline constexpr void pwrite_all(outstmtype &&outstm, char_type const *first, ch
 }
 
 /** @brief Partially writes a byte range at an explicit output offset. */
-template <typename outstmtype>
+template <typename outstmtype, typename FirstPtr>
+	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::std::byte const *pwrite_some_bytes(outstmtype &&outstm, ::std::byte const *first,
+inline constexpr ::std::byte const *pwrite_some_bytes(outstmtype &&outstm, FirstPtr first,
 													  ::std::byte const *last, ::fast_io::intfpos_t off)
 {
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
 	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_some_bytes_impl(outsm, first, last, off);
+		return ::fast_io::details::pwrite_some_bytes_impl(outsm, static_cast<::std::byte const *>(first), last, off);
 	});
 }
 
 /** @brief Writes a complete byte range at an explicit output offset. */
-template <typename outstmtype>
+template <typename outstmtype, typename FirstPtr>
+	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pwrite_all_bytes(outstmtype &&outstm, ::std::byte const *first, ::std::byte const *last,
+inline constexpr void pwrite_all_bytes(outstmtype &&outstm, FirstPtr first, ::std::byte const *last,
 									   ::fast_io::intfpos_t off)
 {
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
 	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_all_bytes_impl(outsm, first, last, off);
+		return ::fast_io::details::pwrite_all_bytes_impl(outsm, static_cast<::std::byte const *>(first), last, off);
 	});
 }
 
 /** @brief Partially writes byte scatters at an explicit output offset. */
-template <typename outstmtype>
+template <typename outstmtype, typename ScatterPtr>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr io_scatter_status_t scatter_pwrite_some_bytes(outstmtype &&outstm, io_scatter_t const *pscatter,
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes(outstmtype &&outstm, ScatterPtr pscatter,
 															   ::std::size_t len, ::fast_io::intfpos_t off)
 {
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
 	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatter, len, off);
+		return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, static_cast<io_scatter_t const *>(pscatter), len, off);
 	});
 }
 
 /** @brief Writes all byte scatters at an explicit output offset. */
-template <typename outstmtype>
+template <typename outstmtype, typename ScatterPtr>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void scatter_pwrite_all_bytes(outstmtype &&outstm, io_scatter_t const *pscatter, ::std::size_t len,
+inline constexpr void scatter_pwrite_all_bytes(outstmtype &&outstm, ScatterPtr pscatter, ::std::size_t len,
 											   ::fast_io::intfpos_t off)
 {
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
 	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, pscatter, len, off);
+		::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, static_cast<io_scatter_t const *>(pscatter), len, off);
 	});
 }
 

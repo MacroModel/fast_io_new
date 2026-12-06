@@ -25,6 +25,7 @@ struct ready_issuer : ::std::suspend_never
 struct run_t;
 struct run_with_t;
 struct pending_prefix_write;
+struct task_materialize_access;
 
 /** @brief Remembers the allocation underlying a coroutine frame, including any alignment padding. */
 struct alignas(::std::max_align_t) frame_allocation
@@ -46,7 +47,7 @@ struct alignas(::std::max_align_t) frame_allocation
 struct tls_coroutine_frame_cache
 {
 	static inline constexpr ::std::size_t bucket_bytes{1024u};
-	static inline constexpr ::std::size_t max_slots{8u};
+	static inline constexpr ::std::size_t max_slots{256u};
 	void *slots[max_slots]{};
 	::std::size_t count{};
 
@@ -59,7 +60,11 @@ struct tls_coroutine_frame_cache
 	}
 };
 
-inline thread_local tls_coroutine_frame_cache local_coroutine_frame_cache{};
+[[nodiscard]] inline tls_coroutine_frame_cache &get_local_coroutine_frame_cache() noexcept
+{
+	thread_local tls_coroutine_frame_cache cache{};
+	return cache;
+}
 #endif
 
 /** @brief Supplies alignment of private local spill types on coroutine ABIs that pass only allocation size. */
@@ -102,7 +107,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void *allocate_frame(::std::size_t size, ::std:
 			if (alignment <= max_cached_align &&
 				size <= tls_coroutine_frame_cache::bucket_bytes - max_cached_overhead) [[likely]]
 			{
-				auto &cache{local_coroutine_frame_cache};
+				auto &cache{get_local_coroutine_frame_cache()};
 				void *raw_base{};
 				if (cache.count != 0u) [[likely]]
 				{
@@ -178,7 +183,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void deallocate_frame(void *frame) noexcept
 			::std::size_t const bytes{header->bytes};
 			if (bytes == tls_coroutine_frame_cache::bucket_bytes) [[likely]]
 			{
-				auto &cache{local_coroutine_frame_cache};
+				auto &cache{get_local_coroutine_frame_cache()};
 				if (cache.count < tls_coroutine_frame_cache::max_slots) [[likely]]
 				{
 					cache.slots[cache.count++] = base;
@@ -514,6 +519,7 @@ private:
 	friend struct details::run_t;
 	friend struct details::run_with_t;
 	friend struct details::pending_prefix_write;
+	friend struct details::task_materialize_access;
 
 protected:
 	/** @brief Preserves a creation failure in the same result channel as a running frame. */
@@ -546,7 +552,6 @@ protected:
 		frame.resume();
 	}
 
-#if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	/** @brief Builds a result-free frame that carries a failure detected before an operation could start. */
 	static task failed_frame()
 	{
@@ -561,7 +566,6 @@ protected:
 		}
 	}
 
-#endif
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	/** @brief Preserves the original dynamic exception type when issue-time capture fails. */
 	static task from_creation_exception() noexcept
@@ -912,6 +916,25 @@ FAST_IO_GNU_ALWAYS_INLINE inline auto make_io_operation(Factory &&create, Args &
 	using result_type = io_operation<value_type, PrepareValues, IssuerOnly>;
 	return result_type::from_factory(static_cast<Factory &&>(create), static_cast<Args &&>(args)...);
 }
+
+/** @brief Internal friend bridge permitting positioned/region/parallel async factories to invoke `task<Owner>::materialize`. */
+struct task_materialize_access
+{
+	template <typename Owner, typename Factory, typename... Args>
+	FAST_IO_GNU_ALWAYS_INLINE static Owner call(Factory &&create, Args &&...args)
+	{
+		return Owner::materialize(static_cast<Factory &&>(create), static_cast<Args &&>(args)...);
+	}
+
+	template <typename Owner, typename ThrowFn>
+	FAST_IO_GNU_ALWAYS_INLINE static Owner call_throwing(ThrowFn &&fn)
+	{
+		return Owner::materialize([&]() FAST_IO_ASYNC_THROWS -> Owner {
+			fn();
+			return Owner::failed_frame();
+		});
+	}
+};
 
 } // namespace details
 } // namespace fast_io::async

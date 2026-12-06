@@ -1478,7 +1478,7 @@ template <typename T, typename... A>
 	requires async::details::returning_conversion<char, T, A...>
 [[nodiscard]] inline auto to(A &&...args)
 {
-	return async::details::make_conversion<char, T>(static_cast<A &&>(args)...);
+	return basic_to<char, T>(static_cast<A &&>(args)...);
 }
 
 /** @brief Converts char source fragments into the bound destination at its public argument position. */
@@ -1486,7 +1486,7 @@ template <typename T, typename... A>
 	requires async::details::inplace_conversion<char, T, A...>
 inline auto inplace_to(T &&target, A &&...args)
 {
-	return async::details::make_inplace_conversion<char>(static_cast<T &&>(target), static_cast<A &&>(args)...);
+	return basic_inplace_to<char>(static_cast<T &&>(target), static_cast<A &&>(args)...);
 }
 
 /** @brief Constructs the result from marked and ordinary wchar_t source fragments. */
@@ -1494,7 +1494,7 @@ template <typename T, typename... A>
 	requires async::details::returning_conversion<wchar_t, T, A...>
 [[nodiscard]] inline auto wto(A &&...args)
 {
-	return async::details::make_conversion<wchar_t, T>(static_cast<A &&>(args)...);
+	return basic_to<wchar_t, T>(static_cast<A &&>(args)...);
 }
 
 /** @brief Converts wchar_t source fragments into the bound destination at its public argument position. */
@@ -1502,7 +1502,7 @@ template <typename T, typename... A>
 	requires async::details::inplace_conversion<wchar_t, T, A...>
 inline auto winplace_to(T &&target, A &&...args)
 {
-	return async::details::make_inplace_conversion<wchar_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
+	return basic_inplace_to<wchar_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
 }
 
 /** @brief Constructs the result from marked and ordinary char8_t source fragments. */
@@ -1510,7 +1510,7 @@ template <typename T, typename... A>
 	requires async::details::returning_conversion<char8_t, T, A...>
 [[nodiscard]] inline auto u8to(A &&...args)
 {
-	return async::details::make_conversion<char8_t, T>(static_cast<A &&>(args)...);
+	return basic_to<char8_t, T>(static_cast<A &&>(args)...);
 }
 
 /** @brief Converts char8_t source fragments into the bound destination at its public argument position. */
@@ -1518,7 +1518,7 @@ template <typename T, typename... A>
 	requires async::details::inplace_conversion<char8_t, T, A...>
 inline auto u8inplace_to(T &&target, A &&...args)
 {
-	return async::details::make_inplace_conversion<char8_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
+	return basic_inplace_to<char8_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
 }
 
 /** @brief Constructs the result from marked and ordinary char16_t source fragments. */
@@ -1526,7 +1526,7 @@ template <typename T, typename... A>
 	requires async::details::returning_conversion<char16_t, T, A...>
 [[nodiscard]] inline auto u16to(A &&...args)
 {
-	return async::details::make_conversion<char16_t, T>(static_cast<A &&>(args)...);
+	return basic_to<char16_t, T>(static_cast<A &&>(args)...);
 }
 
 /** @brief Converts char16_t source fragments into the bound destination at its public argument position. */
@@ -1534,7 +1534,7 @@ template <typename T, typename... A>
 	requires async::details::inplace_conversion<char16_t, T, A...>
 inline auto u16inplace_to(T &&target, A &&...args)
 {
-	return async::details::make_inplace_conversion<char16_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
+	return basic_inplace_to<char16_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
 }
 
 /** @brief Constructs the result from marked and ordinary char32_t source fragments. */
@@ -1542,7 +1542,7 @@ template <typename T, typename... A>
 	requires async::details::returning_conversion<char32_t, T, A...>
 [[nodiscard]] inline auto u32to(A &&...args)
 {
-	return async::details::make_conversion<char32_t, T>(static_cast<A &&>(args)...);
+	return basic_to<char32_t, T>(static_cast<A &&>(args)...);
 }
 
 /** @brief Converts char32_t source fragments into the bound destination at its public argument position. */
@@ -1550,7 +1550,7 @@ template <typename T, typename... A>
 	requires async::details::inplace_conversion<char32_t, T, A...>
 inline auto u32inplace_to(T &&target, A &&...args)
 {
-	return async::details::make_inplace_conversion<char32_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
+	return basic_inplace_to<char32_t>(static_cast<T &&>(target), static_cast<A &&>(args)...);
 }
 
 } // namespace io

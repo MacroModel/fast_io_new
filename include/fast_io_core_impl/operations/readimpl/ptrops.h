@@ -152,56 +152,62 @@ inline constexpr void pread_all(instmtype &&instm, char_type *first, char_type *
 	return ::fast_io::details::pread_all_impl(insmref, first, last, off);
 }
 
-template <typename instmtype>
+template <typename instmtype, typename FirstPtr>
+	requires(::std::convertible_to<FirstPtr, ::std::byte *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::std::byte *pread_some_bytes(instmtype &&instm, ::std::byte *first, ::std::byte *last,
+inline constexpr ::std::byte *pread_some_bytes(instmtype &&instm, FirstPtr first, ::std::byte *last,
 											   ::fast_io::intfpos_t off)
 {
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(instm);
-	return ::fast_io::details::pread_some_bytes_impl(insmref, first, last, off);
+	return ::fast_io::details::pread_some_bytes_impl(insmref, static_cast<::std::byte *>(first), last, off);
 }
 
-template <typename instmtype>
+template <typename instmtype, typename FirstPtr>
+	requires(::std::convertible_to<FirstPtr, ::std::byte *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pread_all_bytes(instmtype &&instm, ::std::byte *first, ::std::byte *last,
+inline constexpr void pread_all_bytes(instmtype &&instm, FirstPtr first, ::std::byte *last,
 									  ::fast_io::intfpos_t off)
 {
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(instm);
-	return ::fast_io::details::pread_all_bytes_impl(insmref, first, last, off);
+	return ::fast_io::details::pread_all_bytes_impl(insmref, static_cast<::std::byte *>(first), last, off);
 }
 
-template <typename instmtype>
+template <typename instmtype, typename ScatterPtr>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr io_scatter_status_t scatter_pread_some_bytes(instmtype &&instm, io_scatter_t const *pscatter,
+inline constexpr io_scatter_status_t scatter_pread_some_bytes(instmtype &&instm, ScatterPtr pscatter,
 															  ::std::size_t len, ::fast_io::intfpos_t off)
 {
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(instm);
-	return ::fast_io::details::scatter_pread_some_bytes_impl(insmref, pscatter, len, off);
+	return ::fast_io::details::scatter_pread_some_bytes_impl(insmref, static_cast<io_scatter_t const *>(pscatter), len, off);
 }
 
-template <typename instmtype>
+template <typename instmtype, typename ScatterPtr>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void scatter_pread_all_bytes(instmtype &&instm, io_scatter_t const *pscatter, ::std::size_t len,
+inline constexpr void scatter_pread_all_bytes(instmtype &&instm, ScatterPtr pscatter, ::std::size_t len,
 											  ::fast_io::intfpos_t off)
 {
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(instm);
-	::fast_io::details::scatter_pread_all_bytes_impl(insmref, pscatter, len, off);
+	::fast_io::details::scatter_pread_all_bytes_impl(insmref, static_cast<io_scatter_t const *>(pscatter), len, off);
 }
 
 template <typename instmtype>

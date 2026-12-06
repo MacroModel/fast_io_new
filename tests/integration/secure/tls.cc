@@ -562,8 +562,8 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 		auto sent = co_await body;
 		check(sent.transmitted == payload.size() && body.state(ax::output_point<0>) == ax::point_state::unavailable &&
 			  body.state(ax::output_point<1>) == ax::point_state::started);
-		co_await fast_io::async::close_write(client);
-		co_await fast_io::async::shutdown(client);
+		co_await fast_io::io::close_write(fast_io::mnp::async(client));
+		co_await fast_io::io::shutdown(fast_io::mnp::async(client));
 	};
 	auto receive = [&]() FAST_IO_TEST_THROWS -> fast_io::async::task<void> {
 		std::string result(payload.size() + 100, '?');
@@ -578,7 +578,7 @@ void coroutines(sec::tls_server_context const &server_ctx, sec::tls_client_conte
 		check(eof.state(ax::input_point<0>) == ax::point_state::unused &&
 			  eof.state(ax::input_point<1>) == ax::point_state::started &&
 			  eof.state(ax::input_point<2>) == ax::point_state::unused);
-		co_await fast_io::async::shutdown(server);
+		co_await fast_io::io::shutdown(fast_io::mnp::async(server));
 	};
 	auto sender = send();
 	auto receiver = receive();
@@ -616,7 +616,7 @@ void stacked_transcoders(sec::tls_server_context const &server_ctx, sec::tls_cli
 	auto send = [&]() FAST_IO_TEST_THROWS -> ax::task<void> {
 		if constexpr (Async)
 		{
-			co_await ax::handshake(tls);
+			co_await fast_io::io::handshake(fast_io::mnp::async(tls));
 			auto job = fast_io::io::print(::fast_io::mnp::async(output), expected);
 			co_await job;
 			for (std::size_t depth{}; depth != points::count; ++depth)
@@ -627,20 +627,20 @@ void stacked_transcoders(sec::tls_server_context const &server_ctx, sec::tls_cli
 		}
 		else
 		{
-			tls.handshake();
+			fast_io::io::handshake(tls);
 			fast_io::io::print(output, expected);
 		}
 		output.finish();
 		inner.finish();
 		if constexpr (Async)
 		{
-			co_await ax::close_write(tls);
-			co_await ax::shutdown(tls);
+			co_await fast_io::io::close_write(fast_io::mnp::async(tls));
+			co_await fast_io::io::shutdown(fast_io::mnp::async(tls));
 		}
 		else
 		{
-			tls.close_write();
-			tls.shutdown();
+			fast_io::io::close_write(tls);
+			fast_io::io::shutdown(tls);
 		}
 	};
 	auto operation = send();

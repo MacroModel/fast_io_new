@@ -39,7 +39,7 @@ structural format IR
         ↓
 lower fields into typed manipulators / typed I/O arguments
         ↓
-fast_io::io::print
+fast_io::io::print (Stream S) / fast_io::io::pprint (Positioned P) / fast_io::io::rprint (Region R)
 ```
 
 There is no reason for formatted output to require a second runtime formatting engine.

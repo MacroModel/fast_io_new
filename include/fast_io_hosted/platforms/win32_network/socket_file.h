@@ -97,13 +97,6 @@ io_stream_ref_define(basic_win32_family_socket_io_observer<family, char_type> va
 }
 
 template <win32_family family, ::std::integral char_type>
-inline constexpr basic_win32_family_socket_io_observer<family, char>
-io_bytes_stream_ref_define(basic_win32_family_socket_io_observer<family, char_type> value) noexcept
-{
-	return {value.hsocket};
-}
-
-template <win32_family family, ::std::integral char_type>
 inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 	::fast_io::io_reserve_type_t<
 		char_type,

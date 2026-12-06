@@ -1309,13 +1309,6 @@ io_stream_ref_define(basic_nt_family_alpc_ipc_universal_observer<family, ch_type
 	return other;
 }
 
-template <nt_family family, ::std::integral ch_type>
-inline constexpr basic_nt_family_alpc_ipc_universal_observer<family, char>
-io_bytes_stream_ref_define(basic_nt_family_alpc_ipc_universal_observer<family, ch_type> other) noexcept
-{
-	return {other.handle};
-}
-
 /*
  * Endpoint roles:
  * - The server listener receives connection requests, client messages, and ALPC control messages.

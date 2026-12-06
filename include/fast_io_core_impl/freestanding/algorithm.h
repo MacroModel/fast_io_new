@@ -138,19 +138,24 @@ inline constexpr void fill(fwd_iter first, fwd_iter last, T value)
 {
 	if constexpr (::std::contiguous_iterator<fwd_iter>)
 	{
-		if constexpr (::std::is_trivially_copyable_v<fwd_iter> &&
-					  ::std::is_scalar_v<fwd_iter> && sizeof(fwd_iter) == 1)
+		using elem_type = ::std::remove_cv_t<::std::iter_value_t<fwd_iter>>;
+		if constexpr (sizeof(elem_type) == 1 && ::std::is_trivially_copyable_v<elem_type> &&
+					  (::std::integral<elem_type> || ::std::same_as<elem_type, ::std::byte>) &&
+					  (::std::integral<::std::remove_cvref_t<T>> || ::std::same_as<::std::remove_cvref_t<T>, ::std::byte>))
 		{
 			FAST_IO_IF_NOT_CONSTEVAL
 			{
+				auto const n{static_cast<::std::size_t>(last - first)};
+				if (n != 0u) [[likely]]
+				{
+					int const fill_byte{static_cast<unsigned char>(static_cast<elem_type>(value))};
 #if FAST_IO_HAS_BUILTIN(__builtin_memset)
-				__builtin_memset
+					__builtin_memset(::std::to_address(first), fill_byte, n);
 #else
-				::std::memset
+					::std::memset(::std::to_address(first), fill_byte, n);
 #endif
-					(::std::to_address(first),
-					 static_cast<fwd_iter>(value),
-					 static_cast<::std::size_t>(last - first));
+				}
+				return;
 			}
 		}
 	}
@@ -165,19 +170,23 @@ inline constexpr void fill_n(fwd_iter first, ::std::size_t n, T value)
 {
 	if constexpr (::std::contiguous_iterator<fwd_iter>)
 	{
-		if constexpr (::std::is_trivially_copyable_v<fwd_iter> &&
-					  ::std::is_scalar_v<fwd_iter> && sizeof(fwd_iter) == 1)
+		using elem_type = ::std::remove_cv_t<::std::iter_value_t<fwd_iter>>;
+		if constexpr (sizeof(elem_type) == 1 && ::std::is_trivially_copyable_v<elem_type> &&
+					  (::std::integral<elem_type> || ::std::same_as<elem_type, ::std::byte>) &&
+					  (::std::integral<::std::remove_cvref_t<T>> || ::std::same_as<::std::remove_cvref_t<T>, ::std::byte>))
 		{
 			FAST_IO_IF_NOT_CONSTEVAL
 			{
+				if (n != 0u) [[likely]]
+				{
+					int const fill_byte{static_cast<unsigned char>(static_cast<elem_type>(value))};
 #if FAST_IO_HAS_BUILTIN(__builtin_memset)
-				__builtin_memset
+					__builtin_memset(::std::to_address(first), fill_byte, n);
 #else
-				::std::memset
+					::std::memset(::std::to_address(first), fill_byte, n);
 #endif
-					(::std::to_address(first),
-					 static_cast<fwd_iter>(value),
-					 n);
+				}
+				return;
 			}
 		}
 	}

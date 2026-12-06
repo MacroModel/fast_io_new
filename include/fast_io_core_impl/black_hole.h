@@ -77,12 +77,6 @@ inline constexpr basic_black_hole<ch_type> io_stream_ref_define(basic_black_hole
 }
 
 template <::std::integral ch_type>
-inline constexpr basic_black_hole<ch_type> io_bytes_stream_ref_define(basic_black_hole<ch_type> other) noexcept
-{
-	return other;
-}
-
-template <::std::integral ch_type>
 inline constexpr void io_stream_buffer_flush_define(basic_black_hole<ch_type>) noexcept
 {
 }

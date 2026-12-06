@@ -8,17 +8,17 @@
 namespace fast_io
 {
 
-struct random_writer_options
+struct region_writer_options
 {
 	bool hugepage_hint{true};
 	bool populate_write_hint{};
 	bool preallocate_hint{};
 	bool allow_anonymous_fallback{true};
-	bool async_unmap_on_close{};
+	bool async_unmap_on_close{true};
 	bool prefer_anonymous_writeback{};
 };
 
-class allocation_random_file_writer
+class allocation_region_file_writer
 {
 public:
 	using value_type = ::std::byte;
@@ -32,7 +32,7 @@ private:
 	int owned_fd{-1};
 	bool committed{};
 
-	static ::std::byte *alloc_bytes(::std::size_t n)
+	static ::std::byte *alloc_bytes(::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		if (n == 0u)
 		{
@@ -62,7 +62,7 @@ private:
 		}
 	}
 
-	void flush_and_free(bool can_throw)
+	void destroy_nothrow() noexcept
 	{
 		if (owned_fd != -1)
 		{
@@ -70,20 +70,35 @@ private:
 			owned_fd = -1;
 			if (buf != nullptr && cur_size != 0u)
 			{
-				if (can_throw)
-				{
-					posix_io_observer piob{fd};
-					::fast_io::operations::decay::write_all_bytes_decay(piob, buf, buf + cur_size);
-				}
-				else
-				{
-					::fast_io::details::close_allocation_file_loader_impl(
-						fd, reinterpret_cast<char *>(buf), reinterpret_cast<char *>(buf + cur_size));
-					buf = nullptr;
-					cur_size = 0u;
-					cap_size = 0u;
-					return;
-				}
+				::fast_io::details::close_allocation_file_loader_impl(
+					fd, reinterpret_cast<char *>(buf), reinterpret_cast<char *>(buf + cur_size));
+				buf = nullptr;
+				cur_size = 0u;
+				cap_size = 0u;
+				return;
+			}
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__) && !defined(__BIONIC__)
+			::fast_io::noexcept_call(::_close, fd);
+#else
+			::fast_io::noexcept_call(::close, fd);
+#endif
+		}
+		free_bytes(buf);
+		buf = nullptr;
+		cur_size = 0u;
+		cap_size = 0u;
+	}
+
+	void flush_and_free() FAST_IO_HERBCEPTIONS_THROWS
+	{
+		if (owned_fd != -1)
+		{
+			int const fd{owned_fd};
+			owned_fd = -1;
+			if (buf != nullptr && cur_size != 0u)
+			{
+				posix_io_observer piob{fd};
+				::fast_io::operations::decay::write_all_bytes_decay(piob, buf, buf + cur_size);
 			}
 #if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__) && !defined(__BIONIC__)
 			::fast_io::noexcept_call(::_close, fd);
@@ -98,14 +113,14 @@ private:
 	}
 
 public:
-	inline constexpr allocation_random_file_writer() noexcept = default;
+	inline constexpr allocation_region_file_writer() noexcept = default;
 
 	template <::fast_io::constructible_to_os_c_str T>
-	inline explicit allocation_random_file_writer(
+	inline explicit allocation_region_file_writer(
 		T const &filename, ::std::size_t reserve_bytes,
 		open_mode om = open_mode::out | open_mode::creat | open_mode::trunc,
 		perms pm = static_cast<perms>(436),
-		[[maybe_unused]] random_writer_options const &opts = {})
+		[[maybe_unused]] region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		posix_file pf(filename, om, pm);
 		buf = alloc_bytes(reserve_bytes);
@@ -114,12 +129,12 @@ public:
 		owned_fd = pf.release();
 	}
 
-	inline allocation_random_file_writer(allocation_random_file_writer const &)
-		FAST_IO_DELETED_REASON("allocation_random_file_writer uniquely owns file descriptor and buffer");
-	inline allocation_random_file_writer &operator=(allocation_random_file_writer const &)
-		FAST_IO_DELETED_REASON("allocation_random_file_writer uniquely owns file descriptor and buffer");
+	inline allocation_region_file_writer(allocation_region_file_writer const &)
+		FAST_IO_DELETED_REASON("allocation_region_file_writer uniquely owns file descriptor and buffer");
+	inline allocation_region_file_writer &operator=(allocation_region_file_writer const &)
+		FAST_IO_DELETED_REASON("allocation_region_file_writer uniquely owns file descriptor and buffer");
 
-	inline constexpr allocation_random_file_writer(allocation_random_file_writer &&other) noexcept
+	inline constexpr allocation_region_file_writer(allocation_region_file_writer &&other) noexcept
 		: buf(other.buf), cur_size(other.cur_size), cap_size(other.cap_size),
 		  owned_fd(other.owned_fd), committed(other.committed)
 	{
@@ -130,13 +145,13 @@ public:
 		other.committed = false;
 	}
 
-	inline allocation_random_file_writer &operator=(allocation_random_file_writer &&other) noexcept
+	inline allocation_region_file_writer &operator=(allocation_region_file_writer &&other) noexcept
 	{
 		if (__builtin_addressof(other) == this) [[unlikely]]
 		{
 			return *this;
 		}
-		flush_and_free(false);
+		destroy_nothrow();
 		buf = other.buf;
 		cur_size = other.cur_size;
 		cap_size = other.cap_size;
@@ -150,7 +165,11 @@ public:
 		return *this;
 	}
 
-	inline constexpr pointer data() const noexcept
+	inline constexpr pointer data() noexcept
+	{
+		return buf;
+	}
+	inline constexpr const_pointer data() const noexcept
 	{
 		return buf;
 	}
@@ -176,88 +195,78 @@ public:
 		return buf[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr random_arena_view operator[](::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subview(offset, count);
+		return subregion(offset, count);
+	}
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return subregion(offset, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr random_arena_view subview(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (offset > cur_size || count > cur_size - offset) [[unlikely]]
+		if (!details::region_range_valid(cur_size, offset, count)) [[unlikely]]
 		{
-			::fast_io::fast_terminate();
+			details::raise_region_overflow();
 		}
 		return {buf == nullptr ? nullptr : buf + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr random_arena_view subview_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		if (!details::region_range_valid(cur_size, offset, count)) [[unlikely]]
+		{
+			details::raise_region_overflow();
+		}
+		return {buf == nullptr ? nullptr : buf + offset, count};
+	}
+
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
 		return {buf + offset, count};
 	}
 
-	inline void commit(::std::size_t final_bytes)
+	[[nodiscard]] inline constexpr byte_iregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	{
+		return {buf + offset, count};
+	}
+
+	inline void commit(::std::size_t final_bytes) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		if (final_bytes > cap_size) [[unlikely]]
 		{
-			throw_posix_error(EINVAL);
+			details::raise_region_overflow();
 		}
 		cur_size = final_bytes;
 		committed = true;
 	}
 
-	inline void close()
+	inline void close() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		flush_and_free(true);
+		flush_and_free();
 	}
 
-	inline void close_async_unmap()
+	inline void close_async_unmap() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		flush_and_free(true);
+		flush_and_free();
 	}
 
-	inline void close_for_process_exit()
+	inline void close_for_process_exit() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		flush_and_free(true);
+		flush_and_free();
 	}
 
-	inline ~allocation_random_file_writer()
+	inline ~allocation_region_file_writer()
 	{
-		flush_and_free(false);
+		destroy_nothrow();
 	}
 };
 
-inline constexpr ::std::byte *random_output_data_define(allocation_random_file_writer const &w) noexcept
-{
-	return w.data();
-}
-inline constexpr ::std::size_t random_output_size_define(allocation_random_file_writer const &w) noexcept
-{
-	return w.size();
-}
-inline constexpr ::std::byte const *random_input_data_define(allocation_random_file_writer const &w) noexcept
-{
-	return w.data();
-}
-inline constexpr ::std::size_t random_input_size_define(allocation_random_file_writer const &w) noexcept
-{
-	return w.size();
-}
-inline void random_commit_define(allocation_random_file_writer &w, ::std::size_t final_bytes)
-{
-	w.commit(final_bytes);
-}
-inline constexpr random_arena_cache_policy
-random_arena_cache_policy_define(io_reserve_type_t<char, allocation_random_file_writer>) noexcept
+inline constexpr region_cache_policy
+region_cache_policy_define(io_reserve_type_t<char, allocation_region_file_writer>) noexcept
 {
 	return {8u * 1024u * 1024u, 65536u, false};
-}
-inline basic_io_scatter_t<char> print_alias_define(io_alias_t, allocation_random_file_writer const &w) noexcept
-{
-	return {reinterpret_cast<char const *>(w.data()), w.size()};
-}
-inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_t<char, allocation_random_file_writer>) noexcept
-{
-	return {};
 }
 
 #if !defined(_WIN32) && !defined(__MSDOS__) && (!defined(__wasm__) || defined(_WASI_EMULATED_MMAN)) && \
@@ -332,7 +341,7 @@ inline void posix_dispatch_async_unmap(void *addr, ::std::size_t len, int fd) no
 	}
 }
 
-enum class posix_random_backing_kind : unsigned char
+enum class posix_region_backing_kind : unsigned char
 {
 	none = 0,
 	shared_mmap = 1,
@@ -340,18 +349,18 @@ enum class posix_random_backing_kind : unsigned char
 	anonymous_discard = 3
 };
 
-struct posix_random_mapping_state
+struct posix_region_mapping_state
 {
 	::std::byte *addr{};
 	::std::size_t logical_size{};
 	::std::size_t mapped_size{};
 	int fd{-1};
-	posix_random_backing_kind kind{posix_random_backing_kind::none};
+	posix_region_backing_kind kind{posix_region_backing_kind::none};
 	bool async_unmap{};
 };
 
-inline void posix_apply_random_madvise([[maybe_unused]] void *addr, [[maybe_unused]] ::std::size_t bytes,
-									   [[maybe_unused]] random_writer_options const &opts) noexcept
+inline void posix_apply_region_madvise([[maybe_unused]] void *addr, [[maybe_unused]] ::std::size_t bytes,
+									   [[maybe_unused]] region_writer_options const &opts) noexcept
 {
 #if defined(MADV_HUGEPAGE)
 	if (opts.hugepage_hint && bytes >= (2u * 1024u * 1024u))
@@ -367,8 +376,8 @@ inline void posix_apply_random_madvise([[maybe_unused]] void *addr, [[maybe_unus
 #endif
 }
 
-inline posix_random_mapping_state posix_create_random_mapping(
-	int fd, bool owns_fd, ::std::size_t reserve_bytes, random_writer_options const &opts)
+inline posix_region_mapping_state posix_create_region_mapping(
+	int fd, bool owns_fd, ::std::size_t reserve_bytes, region_writer_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	posix_file_factory fd_guard{owns_fd ? fd : -1};
 	if (reserve_bytes == 0u)
@@ -380,7 +389,7 @@ inline posix_random_mapping_state posix_create_random_mapping(
 		}
 		int const saved_fd{fd_guard.fd};
 		fd_guard.fd = -1;
-		return {nullptr, 0u, 0u, saved_fd, posix_random_backing_kind::none, opts.async_unmap_on_close};
+		return {nullptr, 0u, 0u, saved_fd, posix_region_backing_kind::none, opts.async_unmap_on_close};
 	}
 
 	struct ::stat st{};
@@ -392,17 +401,21 @@ inline posix_random_mapping_state posix_create_random_mapping(
 	{
 		if (!opts.prefer_anonymous_writeback)
 		{
-			if (static_cast<::std::uintmax_t>(st.st_size) != static_cast<::std::uintmax_t>(reserve_bytes))
-			{
-				posix_truncate_impl(fd, reserve_bytes);
-			}
+			bool size_ready{static_cast<::std::uintmax_t>(st.st_size) == static_cast<::std::uintmax_t>(reserve_bytes)};
 #if defined(__linux__) && defined(__NR_fallocate)
 			if (opts.preallocate_hint && sizeof(::std::size_t) >= 8u &&
 				static_cast<::std::uintmax_t>(st.st_size) < static_cast<::std::uintmax_t>(reserve_bytes))
 			{
-				static_cast<void>(::fast_io::system_call<__NR_fallocate, int>(fd, 0, 0u, reserve_bytes));
+				if (::fast_io::system_call<__NR_fallocate, int>(fd, 0, 0u, reserve_bytes) == 0)
+				{
+					size_ready = true;
+				}
 			}
 #endif
+			if (!size_ready)
+			{
+				posix_truncate_impl(fd, reserve_bytes);
+			}
 			int map_flags{MAP_SHARED};
 #if defined(MAP_ALIGNED_SUPER) && defined(__FreeBSD__)
 			if (opts.hugepage_hint && reserve_bytes >= (2u * 1024u * 1024u))
@@ -414,7 +427,7 @@ inline posix_random_mapping_state posix_create_random_mapping(
 					int const saved_fd{fd_guard.fd};
 					fd_guard.fd = -1;
 					return {static_cast<::std::byte *>(super_addr), reserve_bytes, reserve_bytes,
-							saved_fd, posix_random_backing_kind::shared_mmap, opts.async_unmap_on_close};
+							saved_fd, posix_region_backing_kind::shared_mmap, opts.async_unmap_on_close};
 				}
 			}
 #endif
@@ -433,11 +446,11 @@ inline posix_random_mapping_state posix_create_random_mapping(
 			};
 			if (mapped != MAP_FAILED) [[likely]]
 			{
-				posix_apply_random_madvise(mapped, reserve_bytes, opts);
+				posix_apply_region_madvise(mapped, reserve_bytes, opts);
 				int const saved_fd{fd_guard.fd};
 				fd_guard.fd = -1;
 				return {static_cast<::std::byte *>(mapped), reserve_bytes, reserve_bytes,
-						saved_fd, posix_random_backing_kind::shared_mmap, opts.async_unmap_on_close};
+						saved_fd, posix_region_backing_kind::shared_mmap, opts.async_unmap_on_close};
 			}
 			if (!opts.allow_anonymous_fallback)
 			{
@@ -457,7 +470,7 @@ inline posix_random_mapping_state posix_create_random_mapping(
 	anon_flags |= MAP_ANON;
 #endif
 	void *anon{sys_mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE, anon_flags, -1, 0)};
-	posix_apply_random_madvise(anon, reserve_bytes, opts);
+	posix_apply_region_madvise(anon, reserve_bytes, opts);
 	bool is_dev_null{};
 	if (is_chr)
 	{
@@ -474,18 +487,18 @@ inline posix_random_mapping_state posix_create_random_mapping(
 			reserve_bytes,
 			reserve_bytes,
 			saved_fd,
-			is_dev_null ? posix_random_backing_kind::anonymous_discard
-						: posix_random_backing_kind::anonymous_writeback,
+			is_dev_null ? posix_region_backing_kind::anonymous_discard
+						: posix_region_backing_kind::anonymous_writeback,
 			opts.async_unmap_on_close};
 }
 
 } // namespace details
 
 /**
- * @brief Cross-POSIX `MAP_SHARED` random-access output file arena with 2 MiB THP advisory hints,
+ * @brief Cross-POSIX `MAP_SHARED` bounded Region output file arena with 2 MiB THP advisory hints,
  *        special-file anonymous fallback, exact commit truncation, and async background `munmap`.
  */
-class posix_random_file_writer
+class posix_region_file_writer
 {
 public:
 	using value_type = ::std::byte;
@@ -493,17 +506,18 @@ public:
 	using const_pointer = ::std::byte const *;
 
 private:
-	details::posix_random_mapping_state state{};
+	details::posix_region_mapping_state state{};
 
-	void finish_internal(bool allow_throw, bool force_async_unmap)
+	template <bool ThrowOnError>
+	void finish_impl(bool force_async_unmap) noexcept(!ThrowOnError)
 	{
 		auto cur{state};
 		state = {};
-		if (cur.kind == details::posix_random_backing_kind::none)
+		if (cur.kind == details::posix_region_backing_kind::none)
 		{
 			if (cur.fd != -1)
 			{
-				if (allow_throw)
+				if constexpr (ThrowOnError)
 				{
 					details::sys_close_throw_error(cur.fd);
 				}
@@ -514,7 +528,7 @@ private:
 			}
 			return;
 		}
-		if (cur.kind == details::posix_random_backing_kind::anonymous_writeback &&
+		if (cur.kind == details::posix_region_backing_kind::anonymous_writeback &&
 			cur.fd != -1 && cur.logical_size != 0u)
 		{
 			struct ::stat st{};
@@ -523,8 +537,6 @@ private:
 #if !defined(__MSDOS__)
 			if (is_reg_out)
 			{
-				// Single contiguous `pwrite` from 2 MiB THP arena avoids Linux `ext4`/`xfs` `inode->i_rwsem`
-				// exclusive-lock ping-pong across worker threads and allocates 1 contiguous delayed-alloc extent!
 				auto const *p{cur.addr};
 				::std::size_t off{};
 				::std::size_t rem{cur.logical_size};
@@ -537,7 +549,7 @@ private:
 						{
 							continue;
 						}
-						if (allow_throw)
+						if constexpr (ThrowOnError)
 						{
 							int const err{errno != 0 ? errno : EIO};
 							if (cur.addr != nullptr && cur.mapped_size != 0u)
@@ -547,7 +559,10 @@ private:
 							details::sys_close(cur.fd);
 							throw_posix_error(err);
 						}
-						break;
+						else
+						{
+							break;
+						}
 					}
 					p += r;
 					off += static_cast<::std::size_t>(r);
@@ -555,7 +570,7 @@ private:
 				}
 				if (static_cast<::std::uintmax_t>(st.st_size) > static_cast<::std::uintmax_t>(cur.logical_size))
 				{
-					if (allow_throw)
+					if constexpr (ThrowOnError)
 					{
 						details::posix_truncate_impl(cur.fd, cur.logical_size);
 					}
@@ -568,9 +583,9 @@ private:
 			else
 #endif
 			{
-				posix_io_observer piob{cur.fd};
-				if (allow_throw)
+				if constexpr (ThrowOnError)
 				{
+					posix_io_observer piob{cur.fd};
 					::fast_io::operations::decay::write_all_bytes_decay(piob, cur.addr, cur.addr + cur.logical_size);
 				}
 				else
@@ -590,10 +605,10 @@ private:
 				}
 			}
 		}
-		else if (cur.kind == details::posix_random_backing_kind::shared_mmap &&
+		else if (cur.kind == details::posix_region_backing_kind::shared_mmap &&
 				 cur.fd != -1 && cur.logical_size < cur.mapped_size)
 		{
-			if (allow_throw)
+			if constexpr (ThrowOnError)
 			{
 				details::posix_truncate_impl(cur.fd, cur.logical_size);
 			}
@@ -607,7 +622,7 @@ private:
 		{
 			if (cur.fd != -1)
 			{
-				if (allow_throw)
+				if constexpr (ThrowOnError)
 				{
 					details::sys_close_throw_error(cur.fd);
 				}
@@ -627,7 +642,7 @@ private:
 			}
 			if (cur.fd != -1)
 			{
-				if (allow_throw)
+				if constexpr (ThrowOnError)
 				{
 					details::sys_close_throw_error(cur.fd);
 				}
@@ -639,70 +654,84 @@ private:
 		}
 	}
 
-public:
-	inline constexpr posix_random_file_writer() noexcept = default;
+	void finish_internal_nothrow() noexcept
+	{
+		finish_impl<false>(false);
+	}
 
-	inline explicit posix_random_file_writer(
-		posix_at_entry ent, ::std::size_t reserve_bytes, random_writer_options const &opts = {})
-		: state(details::posix_create_random_mapping(ent.fd, false, reserve_bytes, opts))
+	void finish_internal(bool force_async_unmap) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		finish_impl<true>(force_async_unmap);
+	}
+
+public:
+	inline constexpr posix_region_file_writer() noexcept = default;
+
+	inline explicit posix_region_file_writer(
+		posix_at_entry ent, ::std::size_t reserve_bytes, region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+		: state(details::posix_create_region_mapping(ent.fd, false, reserve_bytes, opts))
 	{
 	}
 
-	inline explicit posix_random_file_writer(
-		posix_file &&pf, ::std::size_t reserve_bytes, random_writer_options const &opts = {})
+	inline explicit posix_region_file_writer(
+		posix_file &&pf, ::std::size_t reserve_bytes, region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		int const raw_fd{pf.release()};
-		state = details::posix_create_random_mapping(raw_fd, true, reserve_bytes, opts);
+		state = details::posix_create_region_mapping(raw_fd, true, reserve_bytes, opts);
 	}
 
 	template <::fast_io::constructible_to_os_c_str T>
-	inline explicit posix_random_file_writer(
+	inline explicit posix_region_file_writer(
 		T const &filename, ::std::size_t reserve_bytes,
 		open_mode om = open_mode::out | open_mode::in | open_mode::creat | open_mode::trunc,
 		perms pm = static_cast<perms>(436),
-		random_writer_options const &opts = {})
+		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		posix_file pf(filename, om | open_mode::in | open_mode::out, pm);
 		int const raw_fd{pf.release()};
-		state = details::posix_create_random_mapping(raw_fd, true, reserve_bytes, opts);
+		state = details::posix_create_region_mapping(raw_fd, true, reserve_bytes, opts);
 	}
 
 	template <::fast_io::constructible_to_os_c_str T>
-	inline explicit posix_random_file_writer(
+	inline explicit posix_region_file_writer(
 		native_at_entry ent, T const &filename, ::std::size_t reserve_bytes,
 		open_mode om = open_mode::out | open_mode::in | open_mode::creat | open_mode::trunc,
 		perms pm = static_cast<perms>(436),
-		random_writer_options const &opts = {})
+		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		posix_file pf(ent, filename, om | open_mode::in | open_mode::out, pm);
 		int const raw_fd{pf.release()};
-		state = details::posix_create_random_mapping(raw_fd, true, reserve_bytes, opts);
+		state = details::posix_create_region_mapping(raw_fd, true, reserve_bytes, opts);
 	}
 
-	inline posix_random_file_writer(posix_random_file_writer const &)
-		FAST_IO_DELETED_REASON("posix_random_file_writer uniquely owns mmap region and descriptor");
-	inline posix_random_file_writer &operator=(posix_random_file_writer const &)
-		FAST_IO_DELETED_REASON("posix_random_file_writer uniquely owns mmap region and descriptor");
+	inline posix_region_file_writer(posix_region_file_writer const &)
+		FAST_IO_DELETED_REASON("posix_region_file_writer uniquely owns mmap region and descriptor");
+	inline posix_region_file_writer &operator=(posix_region_file_writer const &)
+		FAST_IO_DELETED_REASON("posix_region_file_writer uniquely owns mmap region and descriptor");
 
-	inline constexpr posix_random_file_writer(posix_random_file_writer &&other) noexcept
+	inline constexpr posix_region_file_writer(posix_region_file_writer &&other) noexcept
 		: state(other.state)
 	{
 		other.state = {};
 	}
 
-	inline posix_random_file_writer &operator=(posix_random_file_writer &&other) noexcept
+	inline posix_region_file_writer &operator=(posix_region_file_writer &&other) noexcept
 	{
 		if (__builtin_addressof(other) == this) [[unlikely]]
 		{
 			return *this;
 		}
-		finish_internal(false, false);
+		finish_internal_nothrow();
 		state = other.state;
 		other.state = {};
 		return *this;
 	}
 
-	inline constexpr pointer data() const noexcept
+	inline constexpr pointer data() noexcept
+	{
+		return state.addr;
+	}
+	inline constexpr const_pointer data() const noexcept
 	{
 		return state.addr;
 	}
@@ -736,49 +765,67 @@ public:
 		return state.addr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr random_arena_view operator[](::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subview(offset, count);
+		return subregion(offset, count);
+	}
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return subregion(offset, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr random_arena_view subview(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (offset > state.logical_size || count > state.logical_size - offset) [[unlikely]]
+		if (!details::region_range_valid(state.logical_size, offset, count)) [[unlikely]]
 		{
-			::fast_io::fast_terminate();
+			details::raise_region_overflow();
 		}
 		return {state.addr == nullptr ? nullptr : state.addr + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr random_arena_view subview_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		if (!details::region_range_valid(state.logical_size, offset, count)) [[unlikely]]
+		{
+			details::raise_region_overflow();
+		}
+		return {state.addr == nullptr ? nullptr : state.addr + offset, count};
+	}
+
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
 		return {state.addr + offset, count};
 	}
 
-	inline void commit(::std::size_t final_bytes)
+	[[nodiscard]] inline constexpr byte_iregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	{
+		return {state.addr + offset, count};
+	}
+
+	inline void commit(::std::size_t final_bytes) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		if (final_bytes > state.mapped_size) [[unlikely]]
 		{
-			throw_posix_error(EINVAL);
+			details::raise_region_overflow();
 		}
 		state.logical_size = final_bytes;
 	}
 
-	inline void close()
+	inline void close() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		finish_internal(true, false);
+		finish_internal(false);
 	}
 
-	inline void close_async_unmap()
+	inline void close_async_unmap() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		finish_internal(true, true);
+		finish_internal(true);
 	}
 
-	inline void close_for_process_exit()
+	inline void close_for_process_exit() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (state.kind != details::posix_random_backing_kind::shared_mmap)
+		if (state.kind != details::posix_region_backing_kind::shared_mmap)
 		{
-			finish_internal(true, true);
+			finish_internal(true);
 			return;
 		}
 		auto cur{state};
@@ -798,44 +845,28 @@ public:
 		return state.fd;
 	}
 
-	inline ~posix_random_file_writer()
+	[[nodiscard]] inline constexpr bool is_shared_file_mapping() const noexcept
 	{
-		finish_internal(false, false);
+		return state.kind == details::posix_region_backing_kind::shared_mmap;
+	}
+
+	inline ~posix_region_file_writer()
+	{
+		finish_internal_nothrow();
 	}
 };
 
-inline constexpr ::std::byte *random_output_data_define(posix_random_file_writer const &w) noexcept
-{
-	return w.data();
-}
-inline constexpr ::std::size_t random_output_size_define(posix_random_file_writer const &w) noexcept
-{
-	return w.size();
-}
-inline constexpr ::std::byte const *random_input_data_define(posix_random_file_writer const &w) noexcept
-{
-	return w.data();
-}
-inline constexpr ::std::size_t random_input_size_define(posix_random_file_writer const &w) noexcept
-{
-	return w.size();
-}
-inline void random_commit_define(posix_random_file_writer &w, ::std::size_t final_bytes)
-{
-	w.commit(final_bytes);
-}
-inline constexpr random_arena_cache_policy
-random_arena_cache_policy_define(io_reserve_type_t<char, posix_random_file_writer>) noexcept
+inline constexpr region_cache_policy
+region_cache_policy_define(io_reserve_type_t<char, posix_region_file_writer>) noexcept
 {
 	return {18u * 1024u * 1024u, 2u * 1024u * 1024u, true};
 }
-inline basic_io_scatter_t<char> print_alias_define(io_alias_t, posix_random_file_writer const &w) noexcept
+inline constexpr region_cache_policy
+region_cache_policy_define(posix_region_file_writer const &w) noexcept
 {
-	return {reinterpret_cast<char const *>(w.data()), w.size()};
-}
-inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_t<char, posix_random_file_writer>) noexcept
-{
-	return {};
+	return w.is_shared_file_mapping()
+			   ? region_cache_policy{18u * 1024u * 1024u, 2u * 1024u * 1024u, true}
+			   : region_cache_policy{8u * 1024u * 1024u, 262144u, false};
 }
 
 #endif
@@ -844,7 +875,7 @@ inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_
 
 template <::fast_io::nt_family family>
 	requires(family == ::fast_io::nt_family::nt || family == ::fast_io::nt_family::zw)
-class nt_family_random_file_writer
+class nt_family_region_file_writer
 {
 public:
 	using value_type = ::std::byte;
@@ -865,7 +896,8 @@ private:
 			::fast_io::win32::nt::details::nt_file_loader_current_process(), param);
 	}
 
-	void init_from_handle(void *handle, bool own, ::std::size_t reserve_bytes, bool want_async_unmap)
+	void init_from_handle(void *handle, bool own, ::std::size_t reserve_bytes,
+						  bool want_async_unmap) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		async_unmap = want_async_unmap;
 		::fast_io::nt_family_file_factory<family> guard{own ? handle : nullptr};
@@ -910,7 +942,8 @@ private:
 		guard.handle = nullptr;
 	}
 
-	void finish_internal(bool allow_throw, bool force_async_unmap)
+	template <bool ThrowOnError>
+	void finish_nt_impl(bool force_async_unmap) noexcept(!ThrowOnError)
 	{
 		auto *cur_addr{addr};
 		auto const cur_log{logical_size};
@@ -930,11 +963,18 @@ private:
 			if (cur_own && cur_fh != nullptr)
 			{
 				auto const st{::fast_io::win32::nt::nt_close<family == ::fast_io::nt_family::zw>(cur_fh)};
-				if (allow_throw && st != 0u) [[unlikely]]
+				if constexpr (ThrowOnError)
 				{
-					::fast_io::win32::nt::nt_unmap_view_of_section<family == ::fast_io::nt_family::zw>(
-						::fast_io::win32::nt::details::nt_file_loader_current_process(), cur_addr);
-					throw_nt_error(st);
+					if (st != 0u) [[unlikely]]
+					{
+						::fast_io::win32::nt::nt_unmap_view_of_section<family == ::fast_io::nt_family::zw>(
+							::fast_io::win32::nt::details::nt_file_loader_current_process(), cur_addr);
+						throw_nt_error(st);
+					}
+				}
+				else
+				{
+					(void)st;
 				}
 			}
 			if (::fast_io::details::submit_global_detached_task(unmap_reaper_task_leaf, cur_addr)) [[likely]]
@@ -953,7 +993,7 @@ private:
 		}
 		if (cur_fh != nullptr && cur_log < cur_map)
 		{
-			if (allow_throw)
+			if constexpr (ThrowOnError)
 			{
 				::fast_io::win32::nt::details::nt_truncate_impl<family == ::fast_io::nt_family::zw>(cur_fh, cur_log);
 			}
@@ -969,40 +1009,57 @@ private:
 		if (cur_own && cur_fh != nullptr)
 		{
 			auto const st{::fast_io::win32::nt::nt_close<family == ::fast_io::nt_family::zw>(cur_fh)};
-			if (allow_throw && st != 0u) [[unlikely]]
+			if constexpr (ThrowOnError)
 			{
-				throw_nt_error(st);
+				if (st != 0u) [[unlikely]]
+				{
+					throw_nt_error(st);
+				}
+			}
+			else
+			{
+				(void)st;
 			}
 		}
 	}
 
-public:
-	inline constexpr nt_family_random_file_writer() noexcept = default;
+	void finish_internal_nothrow() noexcept
+	{
+		finish_nt_impl<false>(false);
+	}
 
-	inline explicit nt_family_random_file_writer(
-		::fast_io::nt_at_entry ent, ::std::size_t reserve_bytes, random_writer_options const &opts = {})
+	void finish_internal(bool force_async_unmap) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		finish_nt_impl<true>(force_async_unmap);
+	}
+
+public:
+	inline constexpr nt_family_region_file_writer() noexcept = default;
+
+	inline explicit nt_family_region_file_writer(
+		::fast_io::nt_at_entry ent, ::std::size_t reserve_bytes, region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		init_from_handle(ent.handle, false, reserve_bytes, opts.async_unmap_on_close);
 	}
 
 	template <::fast_io::constructible_to_os_c_str T>
-	inline explicit nt_family_random_file_writer(
+	inline explicit nt_family_region_file_writer(
 		T const &filename, ::std::size_t reserve_bytes,
 		open_mode om = open_mode::out | open_mode::in | open_mode::creat | open_mode::trunc,
 		perms pm = static_cast<perms>(436),
-		random_writer_options const &opts = {})
+		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		::fast_io::basic_nt_family_file<family, char> nf(filename, om | open_mode::in | open_mode::out, pm);
 		void *raw{nf.release()};
 		init_from_handle(raw, true, reserve_bytes, opts.async_unmap_on_close);
 	}
 
-	inline nt_family_random_file_writer(nt_family_random_file_writer const &)
-		FAST_IO_DELETED_REASON("nt_family_random_file_writer uniquely owns NT section view and handle");
-	inline nt_family_random_file_writer &operator=(nt_family_random_file_writer const &)
-		FAST_IO_DELETED_REASON("nt_family_random_file_writer uniquely owns NT section view and handle");
+	inline nt_family_region_file_writer(nt_family_region_file_writer const &)
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer uniquely owns NT section view and handle");
+	inline nt_family_region_file_writer &operator=(nt_family_region_file_writer const &)
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer uniquely owns NT section view and handle");
 
-	inline constexpr nt_family_random_file_writer(nt_family_random_file_writer &&other) noexcept
+	inline constexpr nt_family_region_file_writer(nt_family_region_file_writer &&other) noexcept
 		: addr(other.addr), logical_size(other.logical_size), mapped_size(other.mapped_size),
 		  file_handle(other.file_handle), owns_file(other.owns_file), async_unmap(other.async_unmap)
 	{
@@ -1014,13 +1071,13 @@ public:
 		other.async_unmap = false;
 	}
 
-	inline nt_family_random_file_writer &operator=(nt_family_random_file_writer &&other) noexcept
+	inline nt_family_region_file_writer &operator=(nt_family_region_file_writer &&other) noexcept
 	{
 		if (__builtin_addressof(other) == this) [[unlikely]]
 		{
 			return *this;
 		}
-		finish_internal(false, false);
+		finish_internal_nothrow();
 		addr = other.addr;
 		logical_size = other.logical_size;
 		mapped_size = other.mapped_size;
@@ -1036,7 +1093,11 @@ public:
 		return *this;
 	}
 
-	inline constexpr pointer data() const noexcept
+	inline constexpr pointer data() noexcept
+	{
+		return addr;
+	}
+	inline constexpr const_pointer data() const noexcept
 	{
 		return addr;
 	}
@@ -1070,101 +1131,157 @@ public:
 		return addr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr random_arena_view operator[](::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subview(offset, count);
+		return subregion(offset, count);
+	}
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return subregion(offset, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr random_arena_view subview(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (offset > logical_size || count > logical_size - offset) [[unlikely]]
+		if (!details::region_range_valid(logical_size, offset, count)) [[unlikely]]
 		{
-			::fast_io::fast_terminate();
+			details::raise_region_overflow();
 		}
 		return {addr == nullptr ? nullptr : addr + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr random_arena_view subview_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		if (!details::region_range_valid(logical_size, offset, count)) [[unlikely]]
+		{
+			details::raise_region_overflow();
+		}
+		return {addr == nullptr ? nullptr : addr + offset, count};
+	}
+
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
 		return {addr + offset, count};
 	}
 
-	inline void commit(::std::size_t final_bytes)
+	[[nodiscard]] inline constexpr byte_iregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) const noexcept
+	{
+		return {addr + offset, count};
+	}
+
+	inline void commit(::std::size_t final_bytes) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		if (final_bytes > mapped_size) [[unlikely]]
 		{
-			throw_nt_error(0xC000000Du /*STATUS_INVALID_PARAMETER*/);
+			details::raise_region_overflow();
 		}
 		logical_size = final_bytes;
 	}
 
-	inline void close()
+	inline void close() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		finish_internal(true, false);
+		finish_internal(false);
 	}
 
-	inline void close_async_unmap()
+	inline void close_async_unmap() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		finish_internal(true, true);
+		finish_internal(true);
 	}
 
-	inline void close_for_process_exit()
+	inline void close_for_process_exit() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		finish_internal(true, true);
+		finish_internal(true);
 	}
 
-	inline ~nt_family_random_file_writer()
+	inline ~nt_family_region_file_writer()
 	{
-		finish_internal(false, false);
+		finish_internal_nothrow();
 	}
 };
 
-using nt_random_file_writer = nt_family_random_file_writer<::fast_io::nt_family::nt>;
-using zw_random_file_writer = nt_family_random_file_writer<::fast_io::nt_family::zw>;
-using win32_random_file_writer = nt_random_file_writer;
+using nt_region_file_writer = nt_family_region_file_writer<::fast_io::nt_family::nt>;
+using zw_region_file_writer = nt_family_region_file_writer<::fast_io::nt_family::zw>;
+using win32_region_file_writer = nt_region_file_writer;
 
 template <::fast_io::nt_family family>
-inline constexpr ::std::byte *random_output_data_define(nt_family_random_file_writer<family> const &w) noexcept
-{
-	return w.data();
-}
-template <::fast_io::nt_family family>
-inline constexpr ::std::size_t random_output_size_define(nt_family_random_file_writer<family> const &w) noexcept
-{
-	return w.size();
-}
-template <::fast_io::nt_family family>
-inline constexpr ::std::byte const *random_input_data_define(nt_family_random_file_writer<family> const &w) noexcept
-{
-	return w.data();
-}
-template <::fast_io::nt_family family>
-inline constexpr ::std::size_t random_input_size_define(nt_family_random_file_writer<family> const &w) noexcept
-{
-	return w.size();
-}
-template <::fast_io::nt_family family>
-inline void random_commit_define(nt_family_random_file_writer<family> &w, ::std::size_t final_bytes)
-{
-	w.commit(final_bytes);
-}
-template <::fast_io::nt_family family>
-inline constexpr random_arena_cache_policy
-random_arena_cache_policy_define(io_reserve_type_t<char, nt_family_random_file_writer<family>>) noexcept
+inline constexpr region_cache_policy
+region_cache_policy_define(io_reserve_type_t<char, nt_family_region_file_writer<family>>) noexcept
 {
 	return {16u * 1024u * 1024u, 2u * 1024u * 1024u, true};
 }
-template <::fast_io::nt_family family>
-inline basic_io_scatter_t<char> print_alias_define(io_alias_t, nt_family_random_file_writer<family> const &w) noexcept
+
+#endif
+
+namespace details
+{
+template <typename W>
+inline constexpr bool is_region_file_writer_v = ::std::same_as<W, allocation_region_file_writer>
+#if !defined(_WIN32) && !defined(__MSDOS__) && (!defined(__wasm__) || defined(_WASI_EMULATED_MMAN)) && \
+	!defined(_PICOLIBC__) && (!defined(__NEWLIB__) || defined(__CYGWIN__))
+												|| ::std::same_as<W, posix_region_file_writer>
+#endif
+#if defined(_WIN32) || defined(__CYGWIN__)
+												|| ::std::same_as<W, nt_region_file_writer> ||
+												::std::same_as<W, zw_region_file_writer>
+#endif
+	;
+} // namespace details
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr ::std::byte *region_output_data_define(W &w) noexcept
+{
+	return w.data();
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr ::std::byte const *region_input_data_define(W const &w) noexcept
+{
+	return w.data();
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr ::std::size_t region_size_define(W const &w) noexcept
+{
+	return w.size();
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr byte_ioregion_view
+region_subregion_define(W &w, ::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return w.subregion(offset, count);
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr byte_iregion_view
+region_subregion_define(W const &w, ::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return w.subregion(offset, count);
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline void region_commit_define(W &w, ::std::size_t final_bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	w.commit(final_bytes);
+}
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline basic_io_scatter_t<char> print_alias_define(io_alias_t, W const &w) noexcept
 {
 	return {reinterpret_cast<char const *>(w.data()), w.size()};
 }
-template <::fast_io::nt_family family>
-inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_t<char, nt_family_random_file_writer<family>>) noexcept
+
+template <typename W>
+	requires details::is_region_file_writer_v<W>
+inline constexpr ::std::true_type print_borrowed_scatter_source(io_reserve_type_t<char, W>) noexcept
 {
 	return {};
 }
-
-#endif
 
 } // namespace fast_io

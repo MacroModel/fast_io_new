@@ -3441,6 +3441,145 @@ inline bool unicode_block(Input &p, Input last, Output &out, ::std::size_t &room
 	room -= written;
 	return true;
 }
+
+#define FAST_IO_UNICODE_SIMD_COUNT 1
+
+/** @brief 9-ISA SIMD strict UTF-8 prefix validator & exact UTF-16/UTF-32 unit counter (reuses `utf_lookup_errors`). */
+template <::std::size_t ToWidth>
+[[nodiscard]] inline bool utf8_validate_and_count_simd_prefix(
+	unsigned char const *&p, unsigned char const *const last, ::std::size_t &units) noexcept
+{
+#if defined(FAST_IO_UTF_WIDE_LOOKUP)
+	if (static_cast<::std::size_t>(last - p) >= 36u)
+	{
+		unsigned char const *const limit{last - 4u};
+		utf_b32 prev{};
+		utf_b32 err{};
+		while (static_cast<::std::size_t>(limit - p) >= 32u)
+		{
+			auto const cur{utf_vector_load<utf_b32>(p)};
+			if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, cur)) == 0 &&
+				__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, prev)) == 0)
+			{
+				units += 32u;
+				prev = cur;
+				p += 32u;
+				continue;
+			}
+			err |= utf_lookup_errors(prev, cur);
+			unsigned const start_m{utf_start_mask(cur)};
+			units += static_cast<::std::size_t>(__builtin_popcount(start_m));
+			if constexpr (ToWidth == 2u)
+			{
+				unsigned const four_m{static_cast<unsigned>(
+					__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, cur >= 0xf0u)))};
+				units += static_cast<::std::size_t>(__builtin_popcount(four_m));
+			}
+			prev = cur;
+			p += 32u;
+		}
+		using words32 FAST_IO_UTF_LANES(32, unsigned long long) = unsigned long long;
+		auto const ew{__builtin_bit_cast(words32, err)};
+		if ((ew[0] | ew[1] | ew[2] | ew[3]) != 0ull) [[unlikely]]
+		{
+			return false;
+		}
+	}
+#else
+	if (static_cast<::std::size_t>(last - p) >= 20u)
+	{
+		using s16 FAST_IO_UTF_LANES(16, signed char) = signed char;
+		using w4 FAST_IO_UTF_LANES(16, unsigned) = unsigned;
+		unsigned char const *const limit{last - 4u};
+		utf_b16 prev{};
+		utf_b16 err{};
+		while (static_cast<::std::size_t>(limit - p) >= 16u)
+		{
+			auto const cur{utf_vector_load<utf_b16>(p)};
+			if (utf_mask(cur) == 0u && utf_mask(prev) == 0u)
+			{
+				units += 16u;
+				prev = cur;
+				p += 16u;
+				continue;
+			}
+			err |= utf_lookup_errors(prev, cur);
+			unsigned const start_m{utf_mask(__builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, cur) >= -64))};
+			units += static_cast<::std::size_t>(__builtin_popcount(start_m));
+			if constexpr (ToWidth == 2u)
+			{
+				unsigned const four_m{utf_mask(__builtin_bit_cast(utf_b16, cur >= 0xf0u))};
+				units += static_cast<::std::size_t>(__builtin_popcount(four_m));
+			}
+			prev = cur;
+			p += 16u;
+		}
+		auto const ew{__builtin_bit_cast(w4, err)};
+		if ((ew[0] | ew[1] | ew[2] | ew[3]) != 0u) [[unlikely]]
+		{
+			return false;
+		}
+	}
+#endif
+	// If the last SIMD vector ended mid-scalar, rewind up to 3 bytes so the scalar tail validates the full scalar.
+	if (p != last && (p[-1] & 0x80u) != 0u)
+	{
+		unsigned rew{};
+		while (rew < 3u && (p[-1] & 0xC0u) == 0x80u)
+		{
+			--p;
+			++rew;
+		}
+		if ((p[-1] & 0x80u) != 0u)
+		{
+			unsigned char const lead{p[-1]};
+			unsigned const seq_len{(lead < 0xE0u) ? 2u : ((lead < 0xF0u) ? 3u : 4u)};
+			if (rew + 1u < seq_len)
+			{
+				--p;
+				units -= (ToWidth == 2u && seq_len == 4u) ? 2u : 1u;
+			}
+			else
+			{
+				p += rew;
+			}
+		}
+		else
+		{
+			p += rew;
+		}
+	}
+	return true;
+}
+
+/** @brief 9-ISA SIMD strict UTF-16 prefix validator & exact UTF-8 byte counter. */
+template <encoding_scheme SrcOrder>
+inline void utf16_validate_and_count_utf8_simd_prefix(
+	unsigned char const *&p, unsigned char const *const last, ::std::size_t &u8_cnt) noexcept
+{
+	while (static_cast<::std::size_t>(last - p) >= 16u)
+	{
+		auto v{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p))};
+		auto const sur{__builtin_bit_cast(utf_b16, (v & 0xf800u) == 0xd800u)};
+		if (utf_mask(sur) != 0u)
+		{
+			break;
+		}
+		if (utf_mask(__builtin_bit_cast(utf_b16, v > 0x007fu)) == 0u)
+		{
+			u8_cnt += 8u;
+			p += 16u;
+			continue;
+		}
+		auto const gt7f{__builtin_bit_cast(utf_b16, v > 0x007fu)};
+		auto const gt7ff{__builtin_bit_cast(utf_b16, v > 0x07ffu)};
+		// Each 16-bit comparison sets all 16 bits (`2` MSB bits in `utf_mask`), so `popcount(mask) >> 1` is exact!
+		u8_cnt += 8u + static_cast<::std::size_t>(__builtin_popcount(utf_mask(gt7f)) >> 1u) +
+				  static_cast<::std::size_t>(__builtin_popcount(utf_mask(gt7ff)) >> 1u);
+		p += 16u;
+	}
+}
+
 } // namespace fast_io::details::codecvt
 #include "latin_simd.h"
 #undef FAST_IO_UTF_WIDE_LOOKUP

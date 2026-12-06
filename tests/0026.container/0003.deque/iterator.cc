@@ -9,7 +9,8 @@ int main()
 	::std::sort(dq.begin(), dq.end());
 	::std::sort(dq2.rbegin(), dq2.rend());
 	::fast_io::out_buf_type obf(::fast_io::out());
-	using namespace ::fast_io::iomnp;
+	using ::fast_io::io::print;
+	using ::fast_io::io::println;
 	print(obf, "dq:\n");
 	for (auto const &e : dq)
 	{

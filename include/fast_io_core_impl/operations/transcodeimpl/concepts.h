@@ -9,10 +9,75 @@
  * and place the process/drain CPOs on that observer type.
  */
 
-#include "../../concepts/transcode_protocol.h"
-
 namespace fast_io
 {
+
+/** @brief Certifies that a decoder may combine output from already available input into a larger public window. */
+template <typename Engine>
+concept batchable_transcode_input = requires {
+	{ transcode_input_batch_define(transcode_reserve<Engine>) } noexcept -> ::std::same_as<::std::true_type>;
+};
+
+/** @brief Allows adjacent public windows from the same completed conversion to be delivered together. */
+template <typename Engine>
+concept coalescible_transcode_result = requires {
+	{ transcode_verified_window_define(transcode_reserve<Engine>) } noexcept -> ::std::same_as<::std::true_type>;
+};
+
+/** @brief Selects the application operation whose arguments stay live until completion. */
+enum class protocol_action : unsigned char
+{
+	handshake,
+	read,
+	write,
+	close_write,
+	shutdown
+};
+
+/** @brief Carries one application range. Writes must stay immutable throughout the operation. */
+struct protocol_request
+{
+	protocol_action action{};
+	::std::byte *destination{};
+	::std::byte const *source{};
+	::std::size_t size{};
+};
+
+/** @brief Reports an engine result before outstanding wire output has been drained. */
+enum class protocol_status : unsigned char
+{
+	complete,
+	need_input,
+	need_output,
+	retry,
+	failed
+};
+
+/** @brief Counts application bytes only. A completed nonempty read of zero is authenticated EOF for TLS. */
+struct protocol_result
+{
+	protocol_status status{};
+	::std::size_t transferred{};
+	::fast_io::error error{};
+};
+
+/** @brief Describes a contiguous provider-owned wire buffer. */
+template <typename byte_type>
+struct basic_protocol_window
+{
+	byte_type *data{};
+	::std::size_t size{};
+};
+
+/** @brief Describes a stateful protocol engine independently of files, schedulers and cryptography. */
+template <typename engine>
+concept duplex_protocol_engine = requires(engine &e, protocol_request request, ::std::size_t n) {
+	{ protocol_step_define(e, request) } -> ::std::same_as<protocol_result>;
+	{ protocol_input_window_define(e) } -> ::std::same_as<basic_protocol_window<::std::byte>>;
+	{ protocol_output_window_define(e) } -> ::std::same_as<basic_protocol_window<::std::byte const>>;
+	{ protocol_input_commit_define(e, n) } -> ::std::same_as<void>;
+	{ protocol_output_consume_define(e, n) } -> ::std::same_as<void>;
+};
 
 /** @brief Obtains the source unit type advertised by an engine observer. */
 template <typename T>

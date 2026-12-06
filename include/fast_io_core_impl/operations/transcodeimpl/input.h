@@ -24,6 +24,25 @@ struct transcode_input_error_slot
 	// The owner delivers this error immediately after unwinding the current refill and its lock.
 	::std::cxx_std_error failure{};
 
+	transcode_input_error_slot() noexcept = default;
+	transcode_input_error_slot(transcode_input_error_slot const &) = delete;
+	transcode_input_error_slot &operator=(transcode_input_error_slot const &) = delete;
+
+	inline ~transcode_input_error_slot() noexcept
+	{
+		if (failure.domain != nullptr && failure.domain->do_cleanup != nullptr) [[unlikely]]
+		{
+			failure.domain->do_cleanup(failure.code);
+		}
+	}
+
+	[[nodiscard]] inline ::std::cxx_std_error take_failure() noexcept
+	{
+		auto const out{failure};
+		failure = {};
+		return out;
+	}
+
 	/** @brief Runs one deterministic step inside the synchronous cursor machinery. */
 	template <typename Result, typename Operation>
 	inline bool checked_step(Result &result, Operation operation)
@@ -31,6 +50,10 @@ struct transcode_input_error_slot
 		try { result = operation(); }
 		catch throws(::std::error error)
 		{
+			if (failure.domain != nullptr && failure.domain->do_cleanup != nullptr) [[unlikely]]
+			{
+				failure.domain->do_cleanup(failure.code);
+			}
 			failure = error.release();
 			return false;
 		}

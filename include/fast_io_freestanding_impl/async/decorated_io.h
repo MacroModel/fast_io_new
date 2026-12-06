@@ -865,7 +865,7 @@ inline task<bool> refill_layer(R &in, file_activity &activity, ::std::size_t out
 #if defined(__HERBCEPTIONS__)
 			if (window.failure.domain != nullptr) [[unlikely]]
 			{
-				throw throws window.failure;
+				throw throws window.take_failure();
 			}
 #endif
 			if (ready || owner.source_eof)

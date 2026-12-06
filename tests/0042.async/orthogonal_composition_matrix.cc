@@ -209,16 +209,16 @@ using left_with_par = decltype(::fast_io::mnp::left(::fast_io::mnp::parallel(42)
 using cond_with_par = decltype(::fast_io::mnp::cond(true, ::fast_io::mnp::parallel(42), 0));
 using pack_with_ap = decltype(::fast_io::mnp::pack("k=", ::fast_io::mnp::async(::fast_io::mnp::parallel(42))));
 
-static_assert(::fast_io::has_parallel_intent<stacked_inner_par>);
+static_assert(::fast_io::details::has_parallel_intent<stacked_inner_par>);
 static_assert(!::fast_io::async::details::has_async_intent<stacked_inner_par>);
-static_assert(::fast_io::has_parallel_intent<stacked_inner_ap>);
+static_assert(::fast_io::details::has_parallel_intent<stacked_inner_ap>);
 static_assert(::fast_io::async::details::has_async_intent<stacked_inner_ap>);
-static_assert(::fast_io::has_parallel_intent<stacked_inner_pa>);
+static_assert(::fast_io::details::has_parallel_intent<stacked_inner_pa>);
 static_assert(::fast_io::async::details::has_async_intent<stacked_inner_pa>);
-static_assert(::fast_io::has_parallel_intent<pack_with_par>);
-static_assert(::fast_io::has_parallel_intent<left_with_par>);
-static_assert(::fast_io::has_parallel_intent<cond_with_par>);
-static_assert(::fast_io::has_parallel_intent<pack_with_ap>);
+static_assert(::fast_io::details::has_parallel_intent<pack_with_par>);
+static_assert(::fast_io::details::has_parallel_intent<left_with_par>);
+static_assert(::fast_io::details::has_parallel_intent<cond_with_par>);
+static_assert(::fast_io::details::has_parallel_intent<pack_with_ap>);
 static_assert(::fast_io::async::details::has_async_intent<pack_with_ap>);
 } // namespace concept_checks
 
@@ -363,7 +363,7 @@ void test_transcoder_stack_matrix()
 		check(rt_ob.size() == utf8_text.size() && ::std::memcmp(roundtrip.data(), utf8_text.data(), utf8_text.size()) == 0,
 			  "S2_3layer_itranscoder_decode_roundtrip");
 
-		// Parallel itranscoder -> parallel_absorbable_sink (`as_file(blake3_context)`)
+		// Parallel itranscoder -> parallel::absorbable_sink (`as_file(blake3_context)`)
 		::fast_io::blake3_context b3_direct, b3_tx;
 		::fast_io::io::print(::fast_io::mnp::parallel(::fast_io::mnp::as_file(b3_direct)),
 							 ::fast_io::mnp::as_bytes(utf8_text.data(), utf8_text.size()));
@@ -525,32 +525,32 @@ void test_semantic_mnp_and_four_quadrants()
 			  "async_parallel_affinity_records_pack_width_cond");
 	}
 
-	// --- 3C. All Random-Access `*_at` Ops in Quadrant (1, 1): `fill_at`, `write_at`, `read_at`, `transmit_at`, `print_at`, `println_at`, `scan_at`, `transcode_at` ---
+	// --- 3C. All Region `r*` Ops in Quadrant (1, 1): `rfill`, `rwrite_all`, `rrtransmit_all`, `rread_some`, `rprint`, `rprintln`, `rscan` ---
 	{
 		constexpr ::std::size_t N{262144u};
 		::fast_io::cache_aligned_numa_buffer a(N), b(N);
-		::fast_io::io::fill_at(::fast_io::mnp::async(::fast_io::mnp::parallel_streaming(a)), 0u, ::std::byte{0x5Au}, N).get();
-		check(a.data()[0] == ::std::byte{0x5Au} && a.data()[N - 1u] == ::std::byte{0x5Au}, "Q11_fill_at");
+		(void)::fast_io::operations::rfill(::fast_io::mnp::async(::fast_io::mnp::parallel_streaming(a)), 0u, N, ::std::byte{0x5Au}).get();
+		check(a.data()[0] == ::std::byte{0x5Au} && a.data()[N - 1u] == ::std::byte{0x5Au}, "Q11_rfill");
 
-		::fast_io::io::write_at(::fast_io::mnp::async(::fast_io::mnp::parallel(a)), 128u, big.data(), big.size()).get();
-		::fast_io::io::transmit_at(::fast_io::mnp::async(::fast_io::mnp::parallel_streaming(b)), 128u, a, 128u, big.size()).get();
+		::fast_io::operations::rwrite_all(::fast_io::mnp::async(::fast_io::mnp::parallel(a)), 128u, big.data(), big.size()).get();
+		(void)::fast_io::io::rrtransmit_all(a, 128u, ::fast_io::mnp::async(::fast_io::mnp::parallel_streaming(b)), 128u, big.size()).get();
 		::std::string readback(big.size(), '\0');
-		auto got{::fast_io::io::read_at(::fast_io::mnp::async(::fast_io::mnp::parallel(b)), 128u, readback.data(), readback.size()).get()};
-		check(got == big.size() && readback == big, "Q11_write_transmit_read_at");
+		auto got{::fast_io::operations::rread_some(::fast_io::mnp::async(::fast_io::mnp::parallel(b)), 128u, readback.data(), readback.size()).get()};
+		check(got == big.size() && readback == big, "Q11_rwrite_rrtransmit_rread");
 
 		::fast_io::cache_aligned_numa_buffer txt(4096u);
-		auto off1{::fast_io::io::print_at(::fast_io::mnp::async(::fast_io::mnp::parallel(txt)), 0u,
-										  ::fast_io::mnp::pack("K=", ::fast_io::mnp::right(77, 4u, '0')))
+		auto off1{::fast_io::io::rprint(::fast_io::mnp::async(::fast_io::mnp::parallel(txt)), 0u,
+										::fast_io::mnp::pack("K=", ::fast_io::mnp::right(77, 4u, '0')))
 					  .get()};
-		auto off2{::fast_io::io::println_at(::fast_io::mnp::async(::fast_io::mnp::parallel(txt)), off1, " OK").get()};
-		check(::std::string_view(reinterpret_cast<char const *>(txt.data()), off2) == "K=0077 OK\n", "Q11_print_println_at");
+		auto off2{::fast_io::io::rprintln(::fast_io::mnp::async(::fast_io::mnp::parallel(txt)), off1, " OK").get()};
+		check(::std::string_view(reinterpret_cast<char const *>(txt.data()), off2) == "K=0077 OK\n", "Q11_rprint_rprintln");
 
-		// `scan_at` Q(1,1) with `parallel_lines` + `scan` Q(0,1) with `scan_pack` & `scan_cond`
+		// `rscan` Q(1,1) with `parallel_lines` + `scan` Q(0,1) with `scan_pack` & `scan_cond`
 		::std::atomic<::std::size_t> line_cnt{0u};
-		::fast_io::io::scan_at(
-			::fast_io::mnp::async(::fast_io::mnp::parallel(::fast_io::random_const_view{txt.data(), off2, 0u})),
+		(void)::fast_io::io::rscan(
+			::fast_io::mnp::async(::fast_io::mnp::parallel(::fast_io::byte_iregion_view{txt.data(), off2})),
 			0u,
-			::fast_io::mnp::parallel_lines([&](::fast_io::random_const_view v, ::std::size_t) noexcept {
+			::fast_io::mnp::parallel_lines([&](::fast_io::byte_iregion_view v, ::std::size_t) noexcept {
 				for (::std::size_t i{}; i != v.size(); ++i)
 				{
 					if (v.data()[i] == ::std::byte{'\n'})
@@ -560,7 +560,7 @@ void test_semantic_mnp_and_four_quadrants()
 				}
 			}))
 			.get();
-		check(line_cnt.load() == 1u, "Q11_scan_at_parallel_lines");
+		check(line_cnt.load() == 1u, "Q11_rscan_parallel_lines");
 
 		char const scan_src[]{"100 200 300"};
 		::fast_io::ibuffer_view scan_ib{scan_src, scan_src + sizeof(scan_src) - 1u};
@@ -573,7 +573,7 @@ void test_semantic_mnp_and_four_quadrants()
 
 // ============================================================================
 // 4. EXTENDED I/O OBJECTS (DISK posix_file / native_file_loader / duplex iot /
-//    parallel_pipeline / parallel_scatter / parallel_chunks / transcode_at /
+//    parallel_pipeline / parallel_scatter / parallel_chunks / rtranscode+ptranscode /
 //    blake3_xof / aes_ctr_stream / sha256 / concat / to / parse_by_scan)
 // ============================================================================
 #if __has_cpp_attribute(__gnu__::__noinline__)
@@ -622,21 +622,27 @@ void test_extended_objects_and_pipelines()
 			  "iotranscoder_duplex_roundtrip");
 	}
 
-	// --- 4B. `io::transcode_at` across Q(0,0), Q(0,1), Q(1,1) + `mnp::parallel_transcode` ---
+	// --- 4B. `::fast_io::operations::rtranscode` across Q(0,0), Q(0,1), Q(1,1) + `mnp::parallel_transcode` ---
 	{
 		::fast_io::cache_aligned_numa_buffer dst_00(payload.size() * 4u),
 			dst_01(payload.size() * 4u), dst_11(payload.size() * 4u);
-		auto n00{::fast_io::io::transcode_at<::fast_io::encoding_scheme::utf, ::fast_io::encoding_scheme::utf_le, char16_t>(
-			dst_00, 0u, payload.data(), payload.data() + payload.size())};
-		auto n01{::fast_io::io::transcode_at<::fast_io::encoding_scheme::utf, ::fast_io::encoding_scheme::utf_le, char16_t>(
-			::fast_io::mnp::parallel(dst_01), 0u, payload.data(), payload.data() + payload.size())};
-		auto n11{::fast_io::io::transcode_at<::fast_io::encoding_scheme::utf, ::fast_io::encoding_scheme::utf_le, char16_t>(
-					 ::fast_io::mnp::async(::fast_io::mnp::parallel(dst_11)), 0u, payload.data(), payload.data() + payload.size())
+		::fast_io::byte_iregion_view const pay_in{
+			reinterpret_cast<::std::byte const *>(payload.data()), payload.size()};
+		::fast_io::transcoders::utf_wire<char, char16_t,
+										 ::fast_io::encoding_scheme::utf,
+										 ::fast_io::encoding_scheme::utf_le>
+			u8_to_u16le{};
+		auto r00{::fast_io::operations::rtranscode(pay_in, 0u, pay_in.size(), dst_00, 0u, u8_to_u16le)};
+		auto r01{::fast_io::operations::rtranscode(pay_in, 0u, pay_in.size(), ::fast_io::mnp::parallel(dst_01), 0u, u8_to_u16le)};
+		auto r11{::fast_io::operations::rtranscode(
+					 pay_in, 0u, pay_in.size(),
+					 ::fast_io::mnp::async(::fast_io::mnp::parallel(dst_11)), 0u, u8_to_u16le)
 					 .get()};
-		check(n00 == n01 && n00 == n11 &&
+		auto const n00{r00.out_written};
+		check(n00 == r01.out_written && n00 == r11.out_written &&
 				  ::std::memcmp(dst_00.data(), dst_01.data(), n00) == 0 &&
 				  ::std::memcmp(dst_00.data(), dst_11.data(), n00) == 0,
-			  "transcode_at_quadrants");
+			  "rtranscode_quadrants");
 
 		::std::vector<char> pt_out(payload.size() * 2u + 64u);
 		::fast_io::obuffer_view pt_ob{pt_out.data(), pt_out.data() + pt_out.size()};
@@ -690,7 +696,7 @@ void test_extended_objects_and_pipelines()
 			::fast_io::mnp::parallel(lines_ib),
 			::fast_io::mnp::parallel_pipeline(
 				8u, 512u,
-				[](::fast_io::random_const_view v, ::std::size_t) noexcept -> ::std::size_t {
+				[](::fast_io::byte_iregion_view v, ::std::size_t) noexcept -> ::std::size_t {
 					::std::size_t c{};
 					for (::std::size_t i{}; i != v.size(); ++i)
 					{
@@ -705,19 +711,19 @@ void test_extended_objects_and_pipelines()
 		check(scanned_lines == 500u, "mnp_parallel_pipeline_scan");
 
 		::fast_io::cache_aligned_numa_buffer sc_dst(payload.size());
-		::std::vector<::fast_io::random_copy_spec> regs;
+		::std::vector<::fast_io::mnp::region_copy_spec> regs;
 		constexpr ::std::size_t seg{16384u};
 		for (::std::size_t off{}; off < payload.size(); off += seg)
 		{
 			regs.push_back({reinterpret_cast<::std::byte const *>(payload.data() + off), off, seg});
 		}
-		::fast_io::io::print(::fast_io::mnp::parallel(sc_dst), ::fast_io::mnp::parallel_scatter(regs.data(), regs.size()));
+		(void)::fast_io::io::rprint(::fast_io::mnp::parallel(sc_dst), 0u, ::fast_io::mnp::parallel_scatter(regs.data(), regs.size()));
 		check(::std::memcmp(sc_dst.data(), payload.data(), payload.size()) == 0, "mnp_parallel_scatter");
 
 		::std::atomic<::std::size_t> chunk_bytes{0u};
-		::fast_io::io::scan(
-			::fast_io::random_const_view{sc_dst.data(), sc_dst.size(), 0u},
-			::fast_io::mnp::parallel_chunks(16384u, [&](::fast_io::random_const_view v, ::std::size_t, ::std::size_t) noexcept {
+		(void)::fast_io::io::rscan(
+			::fast_io::byte_iregion_view{sc_dst.data(), sc_dst.size()}, 0u,
+			::fast_io::mnp::parallel_chunks(16384u, [&](::fast_io::byte_iregion_view v, ::std::size_t, ::std::size_t) noexcept {
 				chunk_bytes.fetch_add(v.size(), ::std::memory_order_relaxed);
 			}));
 		check(chunk_bytes.load() == payload.size(), "mnp_parallel_chunks");
@@ -730,9 +736,9 @@ void test_extended_objects_and_pipelines()
 							 ::fast_io::mnp::as_bytes(payload.data(), payload.size()));
 		b3.do_final();
 		::fast_io::cache_aligned_numa_buffer xof_buf(65536u), aes_buf(65536u);
-		::fast_io::io::transmit(::fast_io::mnp::parallel(::fast_io::mnp::blake3_xof(b3, 65536u)), xof_buf);
+		(void)::fast_io::io::rrtransmit(::fast_io::mnp::parallel(::fast_io::mnp::blake3_xof(b3, 65536u)), xof_buf);
 		::fast_io::aes_ctx<16> aes_c{key};
-		::fast_io::io::transmit(::fast_io::mnp::parallel(::fast_io::mnp::aes_ctr_stream(aes_c, nonce, 65536u)), aes_buf);
+		(void)::fast_io::io::rrtransmit(::fast_io::mnp::parallel(::fast_io::mnp::aes_ctr_stream(aes_c, nonce, 65536u)), aes_buf);
 		::std::byte xof_ref[65536];
 		b3.read_at(0u, xof_ref, xof_ref + 65536u);
 		check(::std::memcmp(xof_buf.data(), xof_ref, 65536u) == 0, "blake3_xof_parallel_transmit");

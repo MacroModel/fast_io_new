@@ -84,6 +84,15 @@ int main()
 	{
 		return 2;
 	}
+	auto invoked{::fast_io::async::invoke([&live] { return result{17, live}; })};
+	if (invoked.get().value != 17 || live != 1)
+	{
+		return 9;
+	}
+	if (live != 0)
+	{
+		return 10;
+	}
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	auto legacy{standard_failure()};
 	::fast_io::async::details::run(legacy);

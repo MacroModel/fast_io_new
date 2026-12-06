@@ -200,6 +200,13 @@ concept native_positioned_output = requires(T &stream, ::std::byte const *first,
 	{ async_pwrite_some_define(stream, first, bytes, off) } noexcept -> byte_io_awaiter;
 };
 
+/** @brief Recognizes explicit-offset vectored completion-based input (`io_uring` `IORING_OP_READV`). */
+template <typename T>
+concept native_scatter_positioned_input =
+	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off) {
+		{ async_scatter_pread_some_define(stream, scatters, count, off) } noexcept -> byte_io_awaiter;
+	};
+
 /** @brief Recognizes explicit-offset vectored completion-based output (`io_uring` `IORING_OP_WRITEV`). */
 template <typename T>
 concept native_scatter_positioned_output =

@@ -3,7 +3,7 @@ import FastIo.Buffers
 import FastIo.Scan
 import FastIo.Transcode
 import FastIo.Syscall
-import FastIo.Random
+import FastIo.Region
 import FastIo.Parallel
 import FastIo.Async
 import FastIo.Numeric.Itoa

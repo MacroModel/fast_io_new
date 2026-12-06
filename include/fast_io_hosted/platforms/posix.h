@@ -567,13 +567,6 @@ inline constexpr basic_posix_family_io_observer<family, ch_type> io_stream_ref_d
 	return other;
 }
 
-template <::fast_io::posix_family family, ::std::integral ch_type>
-inline constexpr basic_posix_family_io_observer<family, char>
-io_bytes_stream_ref_define(basic_posix_family_io_observer<family, ch_type> other) noexcept
-{
-	return {other.fd};
-}
-
 template <::fast_io::posix_family family, ::std::integral char_type>
 inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 	::fast_io::io_reserve_type_t<
@@ -1573,7 +1566,7 @@ inline int my_open_posix_fd_temp_file()
 #elif defined(__linux__) && defined(__NR_openat) && defined(__NR_close) && defined(O_CLOEXEC)
 #if defined(O_TMPFILE)
 	// Filesystems and kernels decide independently whether unnamed temporary files are available.
-	int fd{system_call<__NR_openat, int>(AT_FDCWD, "/tmp", O_EXCL | O_RDWR | O_TMPFILE | O_APPEND | O_CLOEXEC,
+	int fd{system_call<__NR_openat, int>(AT_FDCWD, "/tmp", O_EXCL | O_RDWR | O_TMPFILE | O_CLOEXEC,
 										 S_IRUSR | S_IWUSR)};
 	if (fd >= 0)
 	{
@@ -1611,7 +1604,7 @@ inline int my_open_posix_fd_temp_file()
 			name[sizeof("/tmp/fast_io_") - 1 + pos] = hex[bits & 15u];
 			bits >>= 4u;
 		}
-		constexpr int flags{O_CREAT | O_EXCL | O_APPEND | O_RDWR | O_CLOEXEC};
+		constexpr int flags{O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC};
 		int created{system_call<__NR_openat, int>(AT_FDCWD, name, flags, S_IRUSR | S_IWUSR)};
 #if defined(__NR_open)
 		if (created == -ENOSYS)
@@ -1650,7 +1643,7 @@ inline int my_open_posix_fd_temp_file()
 			name[sizeof("/tmp/fast_io_") - 1u + pos] = hex[bits & 15u];
 			bits >>= 4u;
 		}
-		int const flags{O_CREAT | O_EXCL | O_APPEND | O_RDWR
+		int const flags{O_CREAT | O_EXCL | O_RDWR
 #if defined(FAST_IO_LEGACY_UNIX_NO_AT)
 						| ::fast_io::details::legacy_unix::legacy_synthetic_o_cloexec
 #elif defined(O_CLOEXEC)
@@ -2142,19 +2135,7 @@ inline constexpr basic_posix_family_io_observer<family, ch_type> input_stream_re
 }
 
 template <::fast_io::posix_family family, ::std::integral ch_type>
-inline constexpr basic_posix_family_io_observer<family, char> input_bytes_stream_ref_define(basic_posix_family_pipe<family, ch_type> &pp) noexcept
-{
-	return {pp.in().fd};
-}
-
-template <::fast_io::posix_family family, ::std::integral ch_type>
 inline constexpr basic_posix_family_io_observer<family, ch_type> output_stream_ref_define(basic_posix_family_pipe<family, ch_type> &pp) noexcept
-{
-	return {pp.out().fd};
-}
-
-template <::fast_io::posix_family family, ::std::integral ch_type>
-inline constexpr basic_posix_family_io_observer<family, char> output_bytes_stream_ref_define(basic_posix_family_pipe<family, ch_type> &pp) noexcept
 {
 	return {pp.out().fd};
 }

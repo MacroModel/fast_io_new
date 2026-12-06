@@ -58,36 +58,36 @@ FAST_IO_GNU_ALWAYS_INLINE inline void freeze_print_record(print_record<Char> &re
 	{
 		return;
 	}
-	else if constexpr (!::std::is_volatile_v<source_type> &&
-					   requires { requires traits::available && traits::size <= inline_record_capacity; })
+	else if constexpr (!::std::is_volatile_v<source_type> && traits::available)
 	{
-		auto span{traits::define(source)};
-		record.template spell_inline<traits::size>([span](Char *dest) noexcept {
-			return ::fast_io::details::non_overlapped_copy_n(span.base, span.len, dest);
-		});
-	}
-	else
-	{
-		decltype(auto) adapted{text_operand<Char>(static_cast<decltype(source) &&>(source))};
-		if constexpr (::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
-						  Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, decltype(adapted)>>())
+		if constexpr (traits::size <= inline_record_capacity)
 		{
-			::std::size_t total{};
-			::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<Char>(
-				total, inline_record_capacity, adapted);
-			if (total <= inline_record_capacity) [[likely]]
-			{
-				record.template spell_inline<inline_record_capacity>([&](Char *dest) noexcept {
-					return ::fast_io::operations::decay::print_semantic_emit_unchecked_run<false>(
-						dest, ::fast_io::details::decay::print_semantic_input_forward<Char>(adapted));
-				});
-				return;
-			}
+			auto span{traits::define(source)};
+			record.template spell_inline<traits::size>([span](Char *dest) noexcept {
+				return ::fast_io::details::non_overlapped_copy_n(span.base, span.len, dest);
+			});
+			return;
 		}
-		typename print_record<Char>::base scratch;
-		::fast_io::details::print_snapshot_fields<false>(scratch, static_cast<decltype(adapted) &&>(adapted));
-		record.adopt(scratch);
 	}
+	decltype(auto) adapted{text_operand<Char>(static_cast<decltype(source) &&>(source))};
+	if constexpr (::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+					  Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, decltype(adapted)>>())
+	{
+		::std::size_t total{};
+		::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<Char>(
+			total, inline_record_capacity, adapted);
+		if (total <= inline_record_capacity) [[likely]]
+		{
+			record.template spell_inline<inline_record_capacity>([&](Char *dest) noexcept {
+				return ::fast_io::operations::decay::print_semantic_emit_unchecked_run<false>(
+					dest, ::fast_io::details::decay::print_semantic_input_forward<Char>(adapted));
+			});
+			return;
+		}
+	}
+	typename print_record<Char>::base scratch;
+	::fast_io::details::print_snapshot_fields<false>(scratch, static_cast<decltype(adapted) &&>(adapted));
+	record.adopt(scratch);
 }
 
 /** @brief Constructs each independent snapshot before issue returns and registers it for unwinding immediately. */

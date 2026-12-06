@@ -146,7 +146,7 @@ parse_code scan_one(input &in, Field operand, bool marked = false)
 #endif
 		if (marked)
 		{
-			auto job{io::scan(async::async(in), operand)};
+			auto job{io::scan(mnp::async(in), operand)};
 			job.get();
 		}
 		else

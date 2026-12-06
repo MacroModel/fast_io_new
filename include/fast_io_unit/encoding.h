@@ -409,16 +409,16 @@ consteval auto wire_conversion()
  */
 template <text_encoding From, text_encoding To, transcoders::utf_error_policy Policy = transcoders::utf_error_policy::strict,
 		  typename Handle>
-	requires async::io_device<Handle> && (Policy == transcoders::utf_error_policy::strict ||
-										  (Policy == transcoders::utf_error_policy::replace && transcoders::is_unicode_wire<From> && transcoders::is_unicode_wire<To>))
+	requires io::device<Handle> && (Policy == transcoders::utf_error_policy::strict ||
+									(Policy == transcoders::utf_error_policy::replace && transcoders::is_unicode_wire<From> && transcoders::is_unicode_wire<To>))
 inline auto cond(Handle &&handle)
 {
 	using engine = decltype(details::wire_conversion<From, To, Policy>());
-	if constexpr (async::input_device<Handle> && async::output_device<Handle>)
+	if constexpr (io::input_device<Handle> && io::output_device<Handle>)
 	{
 		return make_iotranscoder(::std::forward<Handle>(handle), engine{}, engine{});
 	}
-	else if constexpr (async::input_device<Handle>)
+	else if constexpr (io::input_device<Handle>)
 	{
 		return make_itranscoder(::std::forward<Handle>(handle), engine{});
 	}
@@ -430,7 +430,7 @@ inline auto cond(Handle &&handle)
 
 /** @brief Spells the UTF-8-to-GBK specialization at the operand being decorated. */
 template <typename Handle>
-	requires async::io_device<Handle>
+	requires io::device<Handle>
 inline auto cond_utf8_gbk(Handle &&handle)
 {
 	return cond<text_encoding::utf8, text_encoding::gbk>(::std::forward<Handle>(handle));
@@ -438,7 +438,7 @@ inline auto cond_utf8_gbk(Handle &&handle)
 
 /** @brief Spells the GBK-to-UTF-8 specialization at the operand being decorated. */
 template <typename Handle>
-	requires async::io_device<Handle>
+	requires io::device<Handle>
 inline auto cond_gbk_utf8(Handle &&handle)
 {
 	return cond<text_encoding::gbk, text_encoding::utf8>(::std::forward<Handle>(handle));

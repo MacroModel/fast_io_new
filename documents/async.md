@@ -5,7 +5,7 @@ An observable point identifies where a provider starts selected asynchronous wor
 ## Marking the operand
 
 ```cpp
-using fast_io::async::async;
+using fast_io::mnp::async;
 using fast_io::io::print;
 
 print(async(file), "id=", 2).get();
@@ -33,10 +33,30 @@ both.get();
 
 A plain `io::transmit(input, output)` calls the synchronous implementation. A compatible native device pair can copy in the kernel. A transformed pair must preserve the converter's output, cursor positions, error behavior and checked finish. [Transfer example](../examples/0044.async/transmit.cc)
 
+## Positioned, Region, and protocol I/O
+
+```cpp
+namespace io = fast_io::io;
+namespace ops = fast_io::operations;
+using fast_io::mnp::async;
+
+io::pprint(async(file), 0, "left", "right").get();
+char left[4], right[5];
+fast_io::async::wait_all(ops::pread_all(async(file), 0, left, sizeof left),
+                         ops::pread_all(async(file), 4, right, sizeof right));
+
+auto reg = ops::establish_file_region(file, 0u, 64u);
+io::rprint(async(reg), 9u, ":bounded").get();
+```
+
+`fast_io::operations::pread_all` reads the requested byte count at the given explicit byte offset without mutating any shared stream cursor, while `fast_io::operations::rread_all` / `rwrite_all` and `io::rprint` / `rscan` enforce strict `[0, region_size)` bounds without extending the underlying file. Keep borrowed destinations alive until completion. `io::pprint`, `io::pprintln`, `io::rprint` and `io::rprintln` format ordinary fields when the call is issued and return the ending byte offset on completion. An rvalue endpoint passed to `mnp::async` is owned by the operation when the marker is passed by value or moved into the call. [Runnable file example](../examples/0044.async/positioned_file.cc) · [Three I/O models example](../examples/0044.async/stream_positioned_region_models.cc)
+
+With the protocol coroutine driver included, a TLS session uses `co_await io::handshake(async(session))` and `co_await io::close_write(async(session))`. The synchronous forms take the session directly. Multiple connections can make progress independently. Complete each control operation before issuing the next one on the same session. [TLS examples](secure-protocols-zh.txt)
+
 ## Converting values in memory
 
 ```cpp
-using fast_io::async::async;
+using fast_io::mnp::async;
 auto operation = fast_io::io::to<unsigned>(async(numeral), 7u);
 auto number = operation.get();
 auto update = fast_io::io::inplace_to(async(destination), "12", async(numeral));
@@ -59,7 +79,7 @@ A user-defined move constructor can fail while delivering `T`, after every provi
 `inplace_to` has a caller-owned destination with an existing identity. In the following forms, `dst` and `src` stand for application types that support the indicated roles.
 
 ```cpp
-using fast_io::async::async;
+using fast_io::mnp::async;
 using fast_io::io::inplace_to;
 
 inplace_to(dst, src);

@@ -23,7 +23,7 @@ inline void verify(bool cond) noexcept
 	}
 }
 
-// Custom user-defined pluggable scheduler modeling `fast_io::parallel_backend` via ADL CPOs
+// Custom user-defined pluggable scheduler modeling `fast_io::parallel::backend` via ADL CPOs
 struct custom_counting_backend
 {
 	::std::atomic<::std::size_t> range_calls{};
@@ -46,8 +46,8 @@ inline ::fast_io::cache_numa_topology_info cache_numa_topology_define(custom_cou
 
 inline void parallel_for_range_define(
 	custom_counting_backend &b, ::std::size_t first, ::std::size_t last,
-	::std::size_t, ::fast_io::parallel_schedule_kind,
-	::fast_io::parallel_range_leaf_fn fn, void *ctx) noexcept
+	::std::size_t, ::fast_io::parallel::schedule_kind,
+	::fast_io::parallel::range_leaf_fn fn, void *ctx) noexcept
 {
 	b.range_calls.fetch_add(1u, ::std::memory_order_relaxed);
 	if (first < last)
@@ -56,7 +56,7 @@ inline void parallel_for_range_define(
 	}
 }
 
-static_assert(::fast_io::parallel_backend<custom_counting_backend>);
+static_assert(::fast_io::parallel::backend<custom_counting_backend>);
 static_assert(::fast_io::simd_memory_accelerator<::fast_io::active_isa_simd_tag>);
 static_assert(::fast_io::simd_sort_accelerator<::fast_io::active_isa_simd_tag>);
 
@@ -110,7 +110,7 @@ void test_pluggable_backends()
 		::fast_io::mnp::parallel_records(2048u, 8u, [](::fast_io::obuffer_view &v, ::std::size_t i) noexcept {
 			::fast_io::io::print(v, i & 7u);
 		}),
-		"|", ::fast_io::mnp::parallel_on(::fast_io::parallel::serial_parallel, ::fast_io::mnp::as_bytes(payload.data(), 1024u)));
+		"|", ::fast_io::mnp::parallel(::fast_io::parallel::serial_parallel, ::fast_io::mnp::as_bytes(payload.data(), 1024u)));
 
 	verify(usr.range_calls.load(::std::memory_order_relaxed) >= 1u);
 	verify(ob.size() == payload.size() + 1u + 2048u + 1u + 1024u);
@@ -145,12 +145,12 @@ void check_all_sorts(::std::vector<T> const &src, Cmp cmp = {})
 
 	{
 		::std::vector<T> a{src};
-		::fast_io::parallel::simd_vqsort(a, cmp);
+		::fast_io::operations::simd_vqsort(a, cmp);
 		verify(a == ref);
 	}
 	{
 		::std::vector<T> b{src};
-		::fast_io::parallel::simd_timsort(b, cmp);
+		::fast_io::operations::simd_timsort(b, cmp);
 		verify(b == ref);
 	}
 	{
@@ -234,7 +234,7 @@ void test_simd_vqsort_and_timsort()
 	// Verify NaN fallback safety (must neither crash nor corrupt non-NaN values)
 	{
 		::std::vector<double> nan_vec{3.0, -1.0, ::std::numeric_limits<double>::quiet_NaN(), 2.0, -0.0, +0.0};
-		::fast_io::parallel::simd_vqsort(nan_vec, [](double a, double b) noexcept {
+		::fast_io::operations::simd_vqsort(nan_vec, [](double a, double b) noexcept {
 			bool const na{::std::isnan(a)}, nb{::std::isnan(b)};
 			if (na != nb)
 			{

@@ -20,14 +20,16 @@ namespace fast_io
 template <typename T>
 inline constexpr bool temporary_output_finish_enabled = false;
 
-/** @brief An owned annotation retains its endpoint's terminal responsibility. A borrowed endpoint stays open. */
+/** @brief An owned annotation retains its endpoint's terminal responsibility; transactional endpoints always commit per operation. */
 template <typename Selection, typename T>
-inline constexpr bool temporary_output_finish_enabled<::fast_io::async::basic_async<Selection, T>> =
-	!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>;
+inline constexpr bool temporary_output_finish_enabled<::fast_io::manipulators::basic_async<Selection, T>> =
+	::fast_io::details::is_tx_endpoint_v<::std::remove_cvref_t<T>> ||
+	(!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>);
 
 template <typename S, typename T>
-inline constexpr bool temporary_output_finish_enabled<::fast_io::basic_parallel_hint<S, T>> =
-	!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>;
+inline constexpr bool temporary_output_finish_enabled<::fast_io::manipulators::basic_parallel_hint<S, T>> =
+	::fast_io::details::is_tx_endpoint_v<::std::remove_cvref_t<T>> ||
+	(!::std::is_lvalue_reference_v<T> && temporary_output_finish_enabled<::std::remove_cvref_t<T>>);
 
 namespace operations
 {
@@ -48,9 +50,10 @@ public:
 		::std::declval<output_type &>()));
 
 	static inline constexpr bool checked_finish{
-		!::std::is_lvalue_reference_v<lifetime_output> &&
-		::fast_io::temporary_output_finish_enabled<
-			::std::remove_cvref_t<lifetime_output>>};
+		::fast_io::details::is_tx_endpoint_v<::std::remove_cvref_t<output_type>> ||
+		(!::std::is_lvalue_reference_v<lifetime_output> &&
+		 ::fast_io::temporary_output_finish_enabled<
+			 ::std::remove_cvref_t<lifetime_output>>)};
 
 private:
 	normalized_ref_type normalized_ref;

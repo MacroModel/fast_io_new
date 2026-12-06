@@ -172,6 +172,12 @@ inline constexpr char_type *read_some_underflow_define(basic_io_buffer_ref<io_bu
 }
 
 template <typename io_buffer_type, ::std::integral char_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::std::same_as<char_type, typename io_buffer_type::input_char_type> &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr char_type *pread_some_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 														char_type *first, char_type *last, ::fast_io::intfpos_t off)
 {
@@ -185,6 +191,12 @@ inline constexpr char_type *pread_some_underflow_define(basic_io_buffer_ref<io_b
 }
 
 template <typename io_buffer_type, ::std::integral char_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::std::same_as<char_type, typename io_buffer_type::input_char_type> &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr void pread_all_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 												 char_type *first, char_type *last, ::fast_io::intfpos_t off)
 {

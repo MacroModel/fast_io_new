@@ -46,20 +46,6 @@ output_stream_ref_define(basic_omemory_map<ch_type> &&other) noexcept
 	return {__builtin_addressof(other)};
 }
 
-template <::std::integral ch_type>
-inline constexpr basic_omemory_map_ref<ch_type>
-output_bytes_stream_ref_define(basic_omemory_map<ch_type> &other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_omemory_map_ref<ch_type>
-output_bytes_stream_ref_define(basic_omemory_map<ch_type> &&other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
 #if 0
 namespace details
 {
@@ -226,20 +212,6 @@ input_stream_ref_define(basic_imemory_map<ch_type> &other) noexcept
 template <::std::integral ch_type>
 inline constexpr basic_imemory_map_ref<ch_type>
 input_stream_ref_define(basic_imemory_map<ch_type> &&other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_imemory_map_ref<ch_type>
-input_bytes_stream_ref_define(basic_imemory_map<ch_type> &other) noexcept
-{
-	return {__builtin_addressof(other)};
-}
-
-template <::std::integral ch_type>
-inline constexpr basic_imemory_map_ref<ch_type>
-input_bytes_stream_ref_define(basic_imemory_map<ch_type> &&other) noexcept
 {
 	return {__builtin_addressof(other)};
 }

@@ -80,6 +80,7 @@ freestanding ones.
 
 #include "fast_io_hosted/platforms/native.h"
 #include "fast_io_hosted/file_loaders/impl.h"
+#include "fast_io_hosted/platforms/transactional_os.h"
 #include "fast_io_hosted/wrapper.h"
 #include "fast_io_hosted/white_hole/white_hole.h"
 #include "fast_io_hosted/dbg/impl.h"

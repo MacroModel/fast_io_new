@@ -197,8 +197,8 @@ constexpr serial_write async_write_some_define(serial_output port, ::std::byte c
 }
 
 static_assert(::fast_io::async::native_output<serial_output>);
-static_assert(!::fast_io::async::input_device<serial_output>);
-static_assert(!::fast_io::async::io_device<char const (&)[4]>);
+static_assert(!::fast_io::io::input_device<serial_output>);
+static_assert(!::fast_io::io::device<char const (&)[4]>);
 
 /** @brief Tracks the shared cursors and direct-provider invocations for one board transfer. */
 struct pair_state

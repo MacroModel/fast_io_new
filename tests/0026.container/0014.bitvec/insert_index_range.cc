@@ -11,7 +11,7 @@ int main()
 		bv.push_back((i & 1u) != 0u);
 	}
 
-	using namespace ::fast_io::iomnp;
+	using ::fast_io::io::print;
 	print("Initial bitvec:\n", bv, "\nExpected:\n0101010101\n\n");
 
 	// Range to insert

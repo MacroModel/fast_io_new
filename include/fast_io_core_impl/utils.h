@@ -457,6 +457,99 @@ inline constexpr U little_endian(U u) noexcept
 namespace details
 {
 
+template <::std::endian Order, my_unsigned_integral U, typename ByteLike>
+	requires(sizeof(ByteLike) == 1u &&
+			 (::std::integral<::std::remove_cv_t<ByteLike>> ||
+			  ::std::same_as<::std::remove_cv_t<ByteLike>, ::std::byte>))
+[[nodiscard]] inline constexpr U load_ordered_word(ByteLike const *src) noexcept
+{
+	FAST_IO_IF_CONSTEVAL
+	{
+		U v{};
+		for (::std::size_t i{}; i != sizeof(U); ++i)
+		{
+			::std::size_t const idx{Order == ::std::endian::little ? i : (sizeof(U) - 1u - i)};
+			unsigned char b{};
+			if constexpr (::std::same_as<::std::remove_cv_t<ByteLike>, ::std::byte>)
+			{
+				b = ::std::to_integer<unsigned char>(src[idx]);
+			}
+			else
+			{
+				b = static_cast<unsigned char>(src[idx]);
+			}
+			v |= static_cast<U>(b) << (i * 8u);
+		}
+		return v;
+	}
+	U raw{};
+#if FAST_IO_HAS_BUILTIN(__builtin_memcpy)
+	__builtin_memcpy(__builtin_addressof(raw), src, sizeof(U));
+#else
+	::std::memcpy(__builtin_addressof(raw), src, sizeof(U));
+#endif
+	return ordered_integer<Order>(raw);
+}
+
+template <::std::endian Order, my_unsigned_integral U, typename ByteLike>
+	requires(sizeof(ByteLike) == 1u && !::std::is_const_v<ByteLike> &&
+			 (::std::integral<ByteLike> || ::std::same_as<ByteLike, ::std::byte>))
+inline constexpr void store_ordered_word(ByteLike *dst, U value) noexcept
+{
+	FAST_IO_IF_CONSTEVAL
+	{
+		for (::std::size_t i{}; i != sizeof(U); ++i)
+		{
+			::std::size_t const idx{Order == ::std::endian::little ? i : (sizeof(U) - 1u - i)};
+			unsigned char const b{static_cast<unsigned char>((value >> (i * 8u)) & 0xFFu)};
+			if constexpr (::std::same_as<ByteLike, ::std::byte>)
+			{
+				dst[idx] = static_cast<::std::byte>(b);
+			}
+			else
+			{
+				dst[idx] = static_cast<ByteLike>(b);
+			}
+		}
+		return;
+	}
+	U const wire{ordered_integer<Order>(value)};
+#if FAST_IO_HAS_BUILTIN(__builtin_memcpy)
+	__builtin_memcpy(dst, __builtin_addressof(wire), sizeof(U));
+#else
+	::std::memcpy(dst, __builtin_addressof(wire), sizeof(U));
+#endif
+}
+
+template <my_unsigned_integral U, typename ByteLike>
+[[nodiscard]] inline constexpr U load_le(ByteLike const *src) noexcept
+{
+	return load_ordered_word<::std::endian::little, U>(src);
+}
+
+template <my_unsigned_integral U, typename ByteLike>
+inline constexpr void store_le(ByteLike *dst, U value) noexcept
+{
+	store_ordered_word<::std::endian::little, U>(dst, value);
+}
+
+template <my_unsigned_integral U, typename ByteLike>
+[[nodiscard]] inline constexpr U load_be(ByteLike const *src) noexcept
+{
+	return load_ordered_word<::std::endian::big, U>(src);
+}
+
+template <my_unsigned_integral U, typename ByteLike>
+inline constexpr void store_be(ByteLike *dst, U value) noexcept
+{
+	store_ordered_word<::std::endian::big, U>(dst, value);
+}
+
+} // namespace details
+
+namespace details
+{
+
 template <typename range_type>
 inline
 #if (__cpp_if_consteval >= 202106L || __cpp_lib_is_constant_evaluated >= 201811L) && __cpp_lib_bit_cast >= 201806L

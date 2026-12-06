@@ -473,4 +473,24 @@ inline char const *write_some_overflow_define(protocol_file_ref<file> ref, char 
 	return first + ref.owner->write(reinterpret_cast<::std::byte const *>(first), static_cast<::std::size_t>(last - first));
 }
 
+inline namespace io
+{
+template <typename Storage, typename Engine>
+inline void handshake(basic_protocol_file<Storage, Engine> &file)
+{
+	file.handshake();
+}
+
+template <typename Storage, typename Engine>
+inline void close_write(basic_protocol_file<Storage, Engine> &file)
+{
+	file.close_write();
+}
+
+template <typename Storage, typename Engine>
+inline void shutdown(basic_protocol_file<Storage, Engine> &file)
+{
+	file.shutdown();
+}
+} // namespace io
 } // namespace fast_io

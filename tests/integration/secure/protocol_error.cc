@@ -80,7 +80,7 @@ void async_error(fast_io::secure::tls_client_context const &context, fast_io::se
 	bool caught{};
 	try
 	{
-		(void)fast_io::async::handshake(file).get();
+		(void)fast_io::io::handshake(fast_io::mnp::async(file)).get();
 	}
 #if defined(__HERBCEPTIONS__)
 	catch throws(std::error e)

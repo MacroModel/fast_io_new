@@ -510,7 +510,7 @@ struct released_win32_file_loader_mapping
 };
 
 template <win32_family family>
-class win32_family_file_loader 
+class win32_family_file_loader
 {
 public:
 	using value_type = char;
@@ -536,21 +536,21 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_address_impl<family>(ent.handle)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	inline explicit win32_family_file_loader(nt_fs_dirent fsdirent, open_mode om = open_mode::in,
 											 perms pm = static_cast<perms>(436))
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_impl<family>(fsdirent, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	inline explicit win32_family_file_loader(win32_9xa_fs_dirent fsdirent, open_mode om = open_mode::in,
 											 perms pm = static_cast<perms>(436))
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_impl<family>(fsdirent, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit win32_family_file_loader(T const &filename, open_mode om = open_mode::in,
@@ -558,7 +558,7 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_impl<family>(filename, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit win32_family_file_loader(nt_at_entry ent, T const &filename, open_mode om = open_mode::in,
@@ -566,7 +566,7 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_impl<family>(ent, filename, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit win32_family_file_loader(win32_9xa_at_entry ent, T const &filename, open_mode om = open_mode::in,
@@ -574,20 +574,20 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_impl<family>(ent, filename, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	inline explicit win32_family_file_loader(win32_mmap_options const &options, nt_at_entry ent)
 	{
 		auto ret{::fast_io::win32::details::win32_load_address_options_impl<family>(options, ent.handle)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	inline explicit win32_family_file_loader(win32_mmap_options const &options, nt_fs_dirent fsdirent,
 											 open_mode om = open_mode::in, perms pm = static_cast<perms>(436))
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_options_impl<family>(options, fsdirent, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit win32_family_file_loader(win32_mmap_options const &options, T const &filename,
@@ -595,7 +595,7 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_options_impl<family>(options, filename, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit win32_family_file_loader(win32_mmap_options const &options, nt_at_entry ent, T const &filename,
@@ -603,7 +603,7 @@ public:
 	{
 		auto ret{::fast_io::win32::details::win32_load_file_options_impl<family>(options, ent, filename, om, pm)};
 		storage = native_handle_type{ret.address_begin, ret.address_end, ret.address_capacity, ret.file_mapping_size,
-									  ret.anonymous_mapping_size};
+									 ret.anonymous_mapping_size};
 	}
 
 	inline win32_family_file_loader(win32_family_file_loader const &) = delete;
@@ -620,7 +620,7 @@ public:
 			return *this;
 		}
 		::fast_io::win32::details::win32_unload_address(storage.address_begin, storage.file_mapping_size,
-														 storage.anonymous_mapping_size);
+														storage.anonymous_mapping_size);
 		storage = other.storage;
 		other.storage = {};
 		return *this;
@@ -838,7 +838,7 @@ public:
 	inline void close()
 	{
 		::fast_io::win32::details::win32_unload_address(storage.address_begin, storage.file_mapping_size,
-														 storage.anonymous_mapping_size);
+														storage.anonymous_mapping_size);
 		storage = {};
 	}
 	inline ~win32_family_file_loader()
@@ -849,7 +849,7 @@ public:
 
 template <win32_family family>
 inline constexpr basic_io_scatter_t<char> print_alias_define(io_alias_t,
-														 win32_family_file_loader<family> const &load) noexcept
+															 win32_family_file_loader<family> const &load) noexcept
 {
 	return {load.data(), load.size()};
 }
@@ -875,6 +875,26 @@ inline constexpr ::std::true_type
 print_borrowed_scatter_source(io_reserve_type_t<char, win32_family_file_loader<family>>) noexcept
 {
 	return {};
+}
+
+template <win32_family family>
+inline constexpr ::std::size_t region_size_define(win32_family_file_loader<family> const &load) noexcept
+{
+	return load.size();
+}
+
+template <win32_family family>
+inline constexpr char const *region_input_data_define(win32_family_file_loader<family> const &load) noexcept
+{
+	return load.data();
+}
+
+template <win32_family family>
+inline constexpr padded_iregion_view
+region_subregion_define(win32_family_file_loader<family> const &load, ::std::size_t byte_offset,
+						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
 }
 
 using win32_file_loader_9xa = win32_family_file_loader<win32_family::ansi_9x>;

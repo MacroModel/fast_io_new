@@ -10,10 +10,57 @@ using ::fast_io::io::perrln;
 using ::fast_io::io::panic;
 using ::fast_io::io::panicln;
 using ::fast_io::io::scan;
+using ::fast_io::io::device;
+using ::fast_io::io::input_device;
+using ::fast_io::io::output_device;
+using ::fast_io::io::basic_to;
+using ::fast_io::io::basic_inplace_to;
+using ::fast_io::io::to;
+using ::fast_io::io::inplace_to;
+using ::fast_io::io::wto;
+using ::fast_io::io::winplace_to;
+using ::fast_io::io::u8to;
+using ::fast_io::io::u8inplace_to;
+using ::fast_io::io::u16to;
+using ::fast_io::io::u16inplace_to;
+using ::fast_io::io::u32to;
+using ::fast_io::io::u32inplace_to;
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
 
 using ::fast_io::io::transmit;
 #endif
+using ::fast_io::io::transmit_some;
+using ::fast_io::io::transmit_all;
+using ::fast_io::io::sptransmit;
+using ::fast_io::io::sptransmit_some;
+using ::fast_io::io::sptransmit_all;
+using ::fast_io::io::srtransmit;
+using ::fast_io::io::srtransmit_some;
+using ::fast_io::io::srtransmit_all;
+using ::fast_io::io::pstransmit;
+using ::fast_io::io::pstransmit_some;
+using ::fast_io::io::pstransmit_all;
+using ::fast_io::io::pptransmit;
+using ::fast_io::io::pptransmit_some;
+using ::fast_io::io::pptransmit_all;
+using ::fast_io::io::prtransmit;
+using ::fast_io::io::prtransmit_some;
+using ::fast_io::io::prtransmit_all;
+using ::fast_io::io::rstransmit;
+using ::fast_io::io::rstransmit_some;
+using ::fast_io::io::rstransmit_all;
+using ::fast_io::io::rptransmit;
+using ::fast_io::io::rptransmit_some;
+using ::fast_io::io::rptransmit_all;
+using ::fast_io::io::rrtransmit;
+using ::fast_io::io::rrtransmit_some;
+using ::fast_io::io::rrtransmit_all;
+using ::fast_io::io::pprint;
+using ::fast_io::io::pprintln;
+using ::fast_io::io::pscan;
+using ::fast_io::io::rprint;
+using ::fast_io::io::rprintln;
+using ::fast_io::io::rscan;
 
 #ifndef FAST_IO_DISABLE_DEBUG_PRINT
 using ::fast_io::io::debug_print;
@@ -26,7 +73,6 @@ using ::fast_io::io::debug_perrln;
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
 namespace async
 {
-using ::fast_io::async::basic_async;
 using ::fast_io::async::annotated_operand;
 using ::fast_io::async::async_operation;
 using ::fast_io::async::async_printable;
@@ -56,7 +102,16 @@ using ::fast_io::async::observable_point;
 using ::fast_io::async::point_state;
 using ::fast_io::async::point_side;
 using ::fast_io::async::point_kind;
+using ::fast_io::async::algorithm;
+using ::fast_io::async::point_selection;
+using ::fast_io::async::decorated_point_selection;
+using ::fast_io::async::no_point_selection;
+using ::fast_io::async::ordered_start_points;
+using ::fast_io::async::file_point_description;
 using ::fast_io::async::file_points;
+using ::fast_io::async::no_file_points;
+using ::fast_io::async::composed_file_points;
+using ::fast_io::async::operation_points;
 using ::fast_io::async::file_capabilities;
 using ::fast_io::async::wrapped_file_points;
 using ::fast_io::async::input_point;
@@ -72,18 +127,25 @@ using ::fast_io::async::immediate_output_reserve;
 using ::fast_io::async::immediate_input_scan;
 using ::fast_io::async::parse_code_input_scan;
 using ::fast_io::async::snapshot_printable;
-using ::fast_io::async::input_device;
-using ::fast_io::async::io_device;
 using ::fast_io::async::native_error;
 using ::fast_io::async::native_input;
 using ::fast_io::async::native_output;
-using ::fast_io::async::output_device;
+using ::fast_io::async::native_positioned_input;
+using ::fast_io::async::native_positioned_output;
+using ::fast_io::async::native_scatter_positioned_input;
+using ::fast_io::async::native_scatter_positioned_output;
+using ::fast_io::async::awaitable_input;
+using ::fast_io::async::awaitable_output;
 using ::fast_io::async::task;
+using ::fast_io::async::invoke;
+using ::fast_io::async::wait_all;
+using ::fast_io::async::wait_all_range;
 }
 
 namespace manipulators
 {
 using ::fast_io::manipulators::async;
+using ::fast_io::manipulators::basic_async;
 } // namespace manipulators
 #endif
 

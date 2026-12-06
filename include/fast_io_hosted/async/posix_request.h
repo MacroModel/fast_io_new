@@ -47,6 +47,8 @@ struct posix_request : work_request
 	void const *buffer;
 	::std::size_t size;
 	bool write;
+	::fast_io::tx::sync_op_kind sync_op{::fast_io::tx::sync_op_kind::none};
+	unsigned rw_flags{}; // Linux RWF_DSYNC (0x2) | RWF_SYNC (0x4) | RWF_ATOMIC (0x40)
 	unsigned iov_count{};
 	::std::int_least64_t explicit_offset{-1};
 #if defined(FAST_IO_ASYNC_URING)
@@ -91,12 +93,30 @@ struct posix_request : work_request
 		execute = [](work_request &item) noexcept { static_cast<posix_request &>(item).perform(); };
 	}
 
+	/** @brief Records an explicit-offset positioned byte range with optional Linux RWF_* flags. */
+	constexpr posix_request(int descriptor, void const *data, ::std::size_t bytes, bool output,
+							::std::int_least64_t offset_val, unsigned rwf) noexcept
+		: fd(descriptor), buffer(data), size(bytes), write(output), rw_flags(rwf), explicit_offset(offset_val)
+	{
+		execute = [](work_request &item) noexcept { static_cast<posix_request &>(item).perform(); };
+	}
+
+	/** @brief Records a descriptor or byte-range durability barrier (`IORING_OP_FSYNC` / `IORING_OP_SYNC_FILE_RANGE`). */
+	static constexpr posix_request make_sync_request(int descriptor, ::fast_io::tx::sync_op_kind kind,
+													 ::std::int_least64_t offset_val = 0,
+													 ::std::size_t bytes = 0u) noexcept
+	{
+		posix_request req{descriptor, static_cast<void const *>(nullptr), bytes, true, offset_val};
+		req.sync_op = kind;
+		return req;
+	}
+
 	/** @brief Records a vectored scatter batch (`io_scatter_t const *`) at stream cursor or explicit offset. */
 	template <typename ScatterPtr>
 		requires ::std::same_as<ScatterPtr, ::fast_io::io_scatter_t const *>
 	constexpr posix_request(int descriptor, ScatterPtr scatters, unsigned count,
-							bool output, ::std::int_least64_t offset_val = -1) noexcept
-		: fd(descriptor), buffer(scatters), size(count), write(output), iov_count(count), explicit_offset(offset_val)
+							bool output, ::std::int_least64_t offset_val = -1, unsigned rwf = 0u) noexcept
+		: fd(descriptor), buffer(scatters), size(count), write(output), rw_flags(rwf), iov_count(count), explicit_offset(offset_val)
 	{
 		execute = [](work_request &item) noexcept { static_cast<posix_request &>(item).perform(); };
 	}
@@ -117,25 +137,79 @@ struct posix_request : work_request
 	}
 
 #if defined(FAST_IO_ASYNC_URING)
-	/**
-	 * @brief Checks whether an implicit-offset ring operation can report every committed byte.
-	 * @details A short buffered ring write can return a positive CQE without advancing a seekable
-	 * file description. Retrying its suffix at that position overwrites the accepted prefix. A
-	 * zero displacement classifies streams without moving the descriptor. Unknown and seekable
-	 * writes use write(2), which commits its count and the shared position in the same operation.
-	 */
 	bool ring_offset_safe() const noexcept
 	{
-		return explicit_offset >= 0 || !write || position == ring_write_position::stream ||
+		return sync_op != ::fast_io::tx::sync_op_kind::none || explicit_offset >= 0 || !write ||
+			   position == ring_write_position::stream ||
 			   (position == ring_write_position::unknown && classify_ring_write_position(fd) == ring_write_position::stream);
 	}
 #endif
+
+	void perform_sync_fallback() noexcept
+	{
+		using sk = ::fast_io::tx::sync_op_kind;
+#if defined(FAST_IO_ASYNC_LINUX)
+		if (sync_op == sk::sync_file_range)
+		{
+#if defined(__NR_sync_file_range) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__)
+			result = ::fast_io::system_call<__NR_sync_file_range, ::std::ptrdiff_t>(fd, explicit_offset, size, 7u);
+			if (result != -ENOSYS && result != -EINVAL)
+			{
+				return;
+			}
+#endif
+		}
+#if defined(__NR_fdatasync)
+		if (sync_op == sk::fdatasync || sync_op == sk::sync_file_range)
+		{
+			result = ::fast_io::system_call<__NR_fdatasync, ::std::ptrdiff_t>(fd);
+			return;
+		}
+#endif
+		result = ::fast_io::system_call<__NR_fsync, ::std::ptrdiff_t>(fd);
+#else
+#if defined(__APPLE__)
+#if defined(F_FULLFSYNC)
+		if (sync_op == sk::fullfsync)
+		{
+			if (::fcntl(fd, F_FULLFSYNC) == 0)
+			{
+				result = 0;
+				return;
+			}
+		}
+#endif
+#if defined(F_BARRIERFSYNC)
+		if (sync_op == sk::fdatasync || sync_op == sk::sync_file_range)
+		{
+			if (::fcntl(fd, F_BARRIERFSYNC) == 0)
+			{
+				result = 0;
+				return;
+			}
+		}
+#endif
+#elif defined(_POSIX_SYNCHRONIZED_IO) && _POSIX_SYNCHRONIZED_IO > 0 && !defined(__OpenBSD__)
+		if (sync_op == sk::fdatasync || sync_op == sk::sync_file_range)
+		{
+			result = ::fdatasync(fd) == -1 ? -errno : 0;
+			return;
+		}
+#endif
+		result = ::fsync(fd) == -1 ? -errno : 0;
+#endif
+	}
 
 	/** @brief Performs one raw request, retrying interruptions that transferred no bytes. */
 	void perform() noexcept
 	{
 		do
 		{
+			if (sync_op != ::fast_io::tx::sync_op_kind::none)
+			{
+				perform_sync_fallback();
+				continue;
+			}
 #if defined(FAST_IO_ASYNC_SPLICE)
 			if (splice_source >= 0)
 			{
@@ -157,11 +231,9 @@ struct posix_request : work_request
 						continue;
 					}
 #endif
-					result = ::fast_io::details::linux_positional_scatter_prefix<true>(fd, scatters, iov_count, explicit_offset);
-					if (!write)
-					{
-						result = ::fast_io::details::linux_positional_scatter_prefix<false>(fd, scatters, iov_count, explicit_offset);
-					}
+					result = write
+								 ? ::fast_io::details::linux_positional_scatter_prefix<true>(fd, scatters, iov_count, explicit_offset)
+								 : ::fast_io::details::linux_positional_scatter_prefix<false>(fd, scatters, iov_count, explicit_offset);
 				}
 				else
 				{
@@ -176,7 +248,8 @@ struct posix_request : work_request
 					= struct iovec const *;
 				if (explicit_offset >= 0)
 				{
-#if (defined(__APPLE__) && defined(__MACH__)) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#if ((defined(__APPLE__) && defined(__MACH__) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 110000) || \
+	 defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__))
 					result = write ? ::pwritev(fd, reinterpret_cast<iovec_ptr>(scatters), static_cast<int>(iov_count), explicit_offset)
 								   : ::preadv(fd, reinterpret_cast<iovec_ptr>(scatters), static_cast<int>(iov_count), explicit_offset);
 #else
@@ -207,11 +280,34 @@ struct posix_request : work_request
 			}
 			if (explicit_offset >= 0)
 			{
+#if defined(FAST_IO_ASYNC_LINUX) && defined(__NR_pwritev2) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__)
+				if (write && rw_flags != 0u)
+				{
+					::fast_io::io_scatter_t const one_iov{buffer, size};
+					auto const lo{static_cast<unsigned long>(static_cast<::std::uint_least64_t>(explicit_offset))};
+					auto const hi{static_cast<unsigned long>(0u)};
+					result = ::fast_io::system_call<__NR_pwritev2, ::std::ptrdiff_t>(fd, &one_iov, 1u, lo, hi, rw_flags);
+					if (result >= 0 || (rw_flags & 0x40u) != 0u || (result != -ENOSYS && result != -EOPNOTSUPP))
+					{
+						continue;
+					}
+				}
+#endif
 #if defined(FAST_IO_ASYNC_LINUX) && defined(__NR_pwrite64) && defined(__NR_pread64) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__)
 				result = write ? ::fast_io::system_call<__NR_pwrite64, ::std::ptrdiff_t>(fd, buffer, size, explicit_offset)
 							   : ::fast_io::system_call<__NR_pread64, ::std::ptrdiff_t>(fd, const_cast<void *>(buffer), size, explicit_offset);
 				if (result != -ENOSYS)
 				{
+					if (result >= 0 && write && (rw_flags & 0x6u) != 0u)
+					{
+						auto const sres{(rw_flags & 0x4u) != 0u
+											? ::fast_io::system_call<__NR_fsync, ::std::ptrdiff_t>(fd)
+											: ::fast_io::system_call<__NR_fdatasync, ::std::ptrdiff_t>(fd)};
+						if (sres < 0)
+						{
+							result = sres;
+						}
+					}
 					continue;
 				}
 #endif

@@ -120,7 +120,7 @@ inline constexpr void write_all_bytes_overflow_define(basic_crypto_hash_as_file<
 }
 
 /** @brief Parallel Merkle-tree sink CPO for `basic_crypto_hash_as_file<Char, basic_blake3_context<Mode>>` (`0` heap allocs!). */
-template <::fast_io::parallel_scheduler S, ::std::integral ch_type, typename T>
+template <::fast_io::parallel::scheduler S, ::std::integral ch_type, typename T>
 	requires requires(T &ctx, ::std::byte const *p) {
 		{ ctx.can_parallel_absorb_16chunk_subtrees() } noexcept -> ::std::same_as<bool>;
 		{ ctx.completed_chunks() } noexcept -> ::std::same_as<::std::uint64_t>;
@@ -179,7 +179,7 @@ inline void parallel_write_all_bytes_define(
 			T const *const ctx_const{t.ptr};
 			::std::byte const *const win_base{first};
 			::fast_io::operations::parallel_for(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 2u},
 				[ctx_const, win_base, base_chunk, &cvs](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					for (::std::size_t k{b}; k != e; ++k)
 					{
@@ -187,7 +187,7 @@ inline void parallel_write_all_bytes_define(
 							win_base + k * large_subtree_bytes, base_chunk + static_cast<::std::uint64_t>(k * 256u));
 					}
 				},
-				::fast_io::parallel_schedule_kind::work_stealing);
+				::fast_io::parallel::schedule_kind::work_stealing);
 			for (::std::size_t k{}; k != batch; ++k)
 			{
 				t.ptr->template absorb_precomputed_subtree_cv<8u>(cvs[k]);
@@ -206,7 +206,7 @@ inline void parallel_write_all_bytes_define(
 		T const *const ctx_const{t.ptr};
 		::std::byte const *const win_base{first};
 		::fast_io::operations::parallel_for(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 2u},
 			[ctx_const, win_base, base_chunk, &cvs](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				for (::std::size_t k{b}; k != e; ++k)
 				{
@@ -214,7 +214,7 @@ inline void parallel_write_all_bytes_define(
 						win_base + k * subtree_bytes, base_chunk + static_cast<::std::uint64_t>(k * 16u));
 				}
 			},
-			::fast_io::parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 		for (::std::size_t k{}; k != batch; ++k)
 		{
 			t.ptr->absorb_precomputed_16chunk_cv(cvs[k]);
@@ -230,11 +230,11 @@ inline void parallel_write_all_bytes_define(
 }
 
 /**
- * @brief L1D-Fused Zero-Memory-Traffic CPO `parallel_absorb_random_transcode_define`:
- *        Decrypts/transforms `random_access_transcoder` blocks directly in 16 KiB L1D stack tiles
+ * @brief L1D-Fused Zero-Memory-Traffic CPO `parallel_absorb_region_transcode_define`:
+ *        Decrypts/transforms `region_block_transcoder` blocks directly in 16 KiB L1D stack tiles
  *        and hashes 256 KiB / 16 KiB BLAKE3 Merkle subtrees in a SINGLE parallel pass (`0` heap/DRAM writes!).
  */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_access_transcoder Engine, ::std::integral ch_type, typename T>
+template <::fast_io::parallel::scheduler S, ::fast_io::region_block_transcoder Engine, ::std::integral ch_type, typename T>
 	requires requires(T &ctx, ::std::byte const *p) {
 		{ ctx.template can_parallel_absorb_subtrees<8u>() } noexcept -> ::std::same_as<bool>;
 		{ ctx.can_parallel_absorb_16chunk_subtrees() } noexcept -> ::std::same_as<bool>;
@@ -247,12 +247,12 @@ template <::fast_io::parallel_scheduler S, ::fast_io::random_access_transcoder E
 #elif __has_cpp_attribute(msvc::noinline)
 [[msvc::noinline]]
 #endif
-inline ::std::size_t parallel_absorb_random_transcode_define(
+inline ::std::size_t parallel_absorb_region_transcode_define(
 	S &sched, Engine &eng,
 	typename ::std::remove_cvref_t<Engine>::from_value_type const *in_first,
 	::std::size_t in_units,
 	basic_crypto_hash_as_file<ch_type, T> out,
-	::fast_io::parallel_io_options const &opts)
+	::fast_io::parallel::io_options const &opts)
 {
 	using engine_t = ::std::remove_cvref_t<Engine>;
 	using to_t = typename engine_t::to_value_type;
@@ -267,7 +267,7 @@ inline ::std::size_t parallel_absorb_random_transcode_define(
 			return 0u;
 		}
 	}
-	constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, engine_t>)};
+	constexpr auto r{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, engine_t>)};
 	constexpr ::std::size_t out_blk_b{r.to_units * sizeof(to_t)};
 	static constexpr ::std::size_t tile16k_b{16384u};
 	if constexpr (r.from_units == 0u || out_blk_b == 0u || (tile16k_b % out_blk_b) != 0u || (tile16k_b % alignof(to_t)) != 0u)
@@ -321,7 +321,7 @@ inline ::std::size_t parallel_absorb_random_transcode_define(
 			::std::atomic<bool> failed{false};
 
 			::fast_io::operations::parallel_for(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 1u},
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 1u},
 				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					alignas(64)::std::byte l1_tile[tile16k_b];
 					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};
@@ -395,7 +395,7 @@ inline ::std::size_t parallel_absorb_random_transcode_define(
 			::std::atomic<bool> failed{false};
 
 			::fast_io::operations::parallel_for(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, batch, 2u},
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 2u},
 				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					alignas(64)::std::byte l1_tile[tile16k_b];
 					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};

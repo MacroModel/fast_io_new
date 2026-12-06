@@ -12,7 +12,7 @@ extern "C" FAST_IO_DLLIMPORT int FAST_IO_WINSTDCALL SetEvent(void *) noexcept;
 
 /**
  * @brief Multiplexes operation-owned events and blocking fallback requests on Windows by routing
- *        blocking work onto `::fast_io::global_parallel_scheduler()` (Theorem 21: `0` per-request
+ *        blocking work onto `::fast_io::parallel::global_scheduler()` (Theorem 21: `0` per-request
  *        `CreateThread` / `RtlCreateUserThread`, recycled kernel events, single-thread fallback).
  */
 class windows_wait
@@ -259,7 +259,7 @@ public:
 	}
 
 	/**
-	 * @brief Dispatches blocking work onto `global_parallel_scheduler()` (`0` OS threads spawned per call).
+	 * @brief Dispatches blocking work onto `parallel::global_scheduler()` (`0` OS threads spawned per call).
 	 * @return `true` if queued on pool; `false` in single-thread fallback mode so caller executes inline!
 	 */
 	bool push(work_request &request) noexcept
@@ -273,7 +273,7 @@ public:
 		request.wait_source = work_request::wait_kind::worker_event;
 		add(request);
 		if (::fast_io::operations::schedule_blocking_io_task(
-				::fast_io::global_parallel_scheduler(),
+				::fast_io::parallel::global_scheduler(),
 				execute_on_shared_pool,
 				__builtin_addressof(request))) [[likely]]
 		{

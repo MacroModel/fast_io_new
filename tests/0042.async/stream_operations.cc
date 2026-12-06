@@ -18,7 +18,7 @@ void check(bool value)
 
 /** @brief Tests admission at the user-facing marking boundary. */
 template <typename T>
-concept markable = ::fast_io::async::io_device<T>;
+concept markable = ::fast_io::io::device<T>;
 
 /** @brief Tests rejection of a stream used in an unsupported direction. */
 template <typename T>

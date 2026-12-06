@@ -3,6 +3,16 @@
 namespace fast_io::async::details
 {
 
+/** @brief Attaches a provider's completion pump when one is available. */
+template <typename Provider>
+inline void activate_scheduler() noexcept
+{
+	if constexpr (requires { async_scheduler_define(::fast_io::io_type<::std::remove_cvref_t<Provider>>)(); })
+	{
+		async_scheduler_define(::fast_io::io_type<::std::remove_cvref_t<Provider>>)();
+	}
+}
+
 /** @brief Couples an operation with a non-consuming test for issuer-local completion. */
 template <typename Operation, typename Ready>
 struct conditional_work
@@ -95,7 +105,9 @@ struct blocking_awaiter : work_request
 
 	/** @brief Leaves errors in the promise for delivery at the public await boundary. */
 	void await_resume() const noexcept
-	{ promise->history.received(activity); }
+	{
+		promise->history.received(activity);
+	}
 };
 
 /** @brief Runs the existing synchronous engine under the async completion protocol. */
@@ -176,3 +188,20 @@ inline auto invoke_device(Function function) FAST_IO_ASYNC_THROWS
 }
 
 } // namespace fast_io::async::details
+
+namespace fast_io::async
+{
+/** @brief Owns a callable and delivers its result or exception to the awaiting issuer.
+ * @details The active issuer may delegate the call or run it inline. The callable chooses how to partition its work.
+ */
+template <typename Function>
+	requires ::std::constructible_from<::std::decay_t<Function>, Function> && ::std::invocable<::std::decay_t<Function> &> &&
+			 (!::std::is_reference_v<::std::invoke_result_t<::std::decay_t<Function> &>>)
+[[nodiscard]] inline auto invoke(Function &&function) FAST_IO_ASYNC_THROWS
+{
+	details::activate_scheduler<Function>();
+	return details::invoke_blocking([call = static_cast<Function &&>(function)]() mutable FAST_IO_ASYNC_THROWS {
+		return call();
+	});
+}
+} // namespace fast_io::async

@@ -27,21 +27,54 @@
  *      `mnp::parallel_streaming`, `mnp::parallel_grained`, `mnp::parallel_pipeline`, `mnp::parallel_records`,
  *      `mnp::parallel_range`, `mnp::parallel_scatter`, `mnp::parallel_fill`, `mnp::parallel_lines`,
  *      `mnp::parallel_lines_ordered`, `mnp::parallel_chunks`, `mnp::parallel_feeder_print`, `mnp::parallel_transcode`).
- *   3. `inline namespace io` (`fast_io::io`): Inspects `mnp::parallel*` type intent on stream & random-access
- *      I/O operations (`print`, `println`, `scan`, `transmit`, `print_at`, `scan_at`, `fill_at`, `write_at`,
- *      `read_at`, `transmit_at`) and dispatches across workers with hardware-aware PMD/NT/SIMD kernels!
+ *   3. `inline namespace io` (`fast_io::io`): Inspects `mnp::parallel*` type intent on Stream (`S`), Positioned (`P`),
+ *      and Region (`R`) I/O operations (`print`, `println`, `scan`, `transmit*`, `p*`, `r*`, `*transmit*`)
+ *      and dispatches across workers with hardware-aware PMD/NT/SIMD kernels!
  */
 
 namespace fast_io
 {
 
+namespace manipulators
+{
 /** @brief Copy descriptor for multi-section parallel linker / archive emission (`mold` `copy_chunks` model). */
-struct random_copy_spec
+struct region_copy_spec
 {
 	::std::byte const *src{};
 	::std::size_t dst_offset{};
 	::std::size_t len{};
 };
+
+/** @brief Endian-deterministic relocation kinds for L1-cache-fused parallel section emission (`mold` `copy_buf`). */
+enum class region_relocation_kind : unsigned char
+{
+	abs32_le = 0,
+	abs64_le = 1,
+	pc32_le = 2,
+	add32_le = 3,
+	add64_le = 4
+};
+
+/** @brief Bounded intra-section relocation entry applied while the copied section resides in L1D cache. */
+struct region_relocation_patch
+{
+	::std::size_t rel_offset{};
+	::std::uint_least64_t target_value{};
+	::std::int_least64_t addend{};
+	region_relocation_kind kind{region_relocation_kind::pc32_le};
+};
+
+/** @brief Section copy + relocation batch descriptor (`mold` `InputSection::copy_buf` model). */
+struct region_relocated_copy_spec
+{
+	::std::byte const *src{};
+	::std::size_t dst_offset{};
+	::std::size_t len{};
+	::std::uint_least64_t section_vaddr{};
+	region_relocation_patch const *relocs{};
+	::std::size_t reloc_count{};
+};
+} // namespace manipulators
 
 namespace details::parallel_io_impl
 {
@@ -138,589 +171,6 @@ template <::std::integral SrcChar, ::std::integral DstChar>
 	return (found != nullptr) ? (static_cast<::std::size_t>(static_cast<::std::byte const *>(found) - base) + 1u) : total;
 }
 
-/**
- * @brief RFC-3629 strict UTF-8 validator & exact UTF-16 code-unit counter using Keiser-Lemire branchless AVX2 DFA!
- * @details Validates 32 arbitrary mixed UTF-8 bytes (ASCII/2B/3B/4B) & counts exact UTF-16 code units in ~10 cycles
- *          with ZERO branches, enabling zero-scratch 2-pass direct parallel transcoding with zero slab writes!
- */
-[[nodiscard]] inline bool validate_utf8_and_count_u16(
-	unsigned char const *p, unsigned char const *const last, ::std::size_t &u16_units_out) noexcept
-{
-	::std::size_t u16_cnt{};
-#if defined(FAST_IO_HAS_X86_NT_STREAM) && defined(__AVX2__)
-	if (static_cast<::std::size_t>(last - p) >= 36u)
-	{
-		// Keiser-Lemire 3-table UTF-8 validation LUTs (100% RFC-3629 exact):
-		// TOO_SHORT=0x01, TOO_LONG=0x02, OVERLONG_3=0x04, TOO_LARGE=0x08,
-		// SURROGATE=0x10, OVERLONG_2=0x20, TOO_LARGE_1000|OVERLONG_4=0x40, TWO_CONTS=0x80
-		__m256i const b1_hi_lut{_mm256_setr_epi8(
-			0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
-			static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80),
-			0x21, 0x01, 0x15, 0x49,
-			0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
-			static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80),
-			0x21, 0x01, 0x15, 0x49)};
-		__m256i const b1_lo_lut{_mm256_setr_epi8(
-			static_cast<char>(0xE7), static_cast<char>(0xA3), static_cast<char>(0x83), static_cast<char>(0x83),
-			static_cast<char>(0x8B), static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB),
-			static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB),
-			static_cast<char>(0xCB), static_cast<char>(0xDB), static_cast<char>(0xCB), static_cast<char>(0xCB),
-			static_cast<char>(0xE7), static_cast<char>(0xA3), static_cast<char>(0x83), static_cast<char>(0x83),
-			static_cast<char>(0x8B), static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB),
-			static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB), static_cast<char>(0xCB),
-			static_cast<char>(0xCB), static_cast<char>(0xDB), static_cast<char>(0xCB), static_cast<char>(0xCB))};
-		__m256i const b2_hi_lut{_mm256_setr_epi8(
-			0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-			static_cast<char>(0xE6), static_cast<char>(0xAE), static_cast<char>(0xBA), static_cast<char>(0xBA),
-			0x01, 0x01, 0x01, 0x01,
-			0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-			static_cast<char>(0xE6), static_cast<char>(0xAE), static_cast<char>(0xBA), static_cast<char>(0xBA),
-			0x01, 0x01, 0x01, 0x01)};
-		__m256i const mask_0f{_mm256_set1_epi8(0x0F)};
-		__m256i const c_df{_mm256_set1_epi8(static_cast<char>(0xDF))};
-		__m256i const c_ef{_mm256_set1_epi8(static_cast<char>(0xEF))};
-		__m256i const c_80{_mm256_set1_epi8(static_cast<char>(0x80))};
-		__m256i const c_neg64{_mm256_set1_epi8(static_cast<char>(0xC0))}; // -64 signed: signed v < -64 iff 0x80..0xBF
-		__m256i const c_6f{_mm256_set1_epi8(0x6F)};                       // (v ^ 0x80) > 0x6F signed iff 0xF0..0xFF
-		__m256i const zero{_mm256_setzero_si256()};
-
-		__m256i prev{zero};
-		__m256i err_acc{zero};
-		// Stop with >= 4 bytes remaining so we can rewind back to a clean code-point boundary for exact scalar tail.
-		unsigned char const *const vec_limit{last - 4u};
-		while (static_cast<::std::size_t>(vec_limit - p) >= 32u)
-		{
-			__m256i const cur{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(p))};
-			if (_mm256_movemask_epi8(cur) == 0 && _mm256_movemask_epi8(prev) == 0)
-			{
-				p += 32u;
-				u16_cnt += 32u;
-				prev = cur;
-				continue;
-			}
-			// Cross-lane prev1, prev2, prev3 via permute2x128 + alignr
-			__m256i const prev_hi_cur_lo{_mm256_permute2x128_si256(prev, cur, 0x21)};
-			__m256i const prev1{_mm256_alignr_epi8(cur, prev_hi_cur_lo, 15)};
-			__m256i const prev2{_mm256_alignr_epi8(cur, prev_hi_cur_lo, 14)};
-			__m256i const prev3{_mm256_alignr_epi8(cur, prev_hi_cur_lo, 13)};
-
-			__m256i const b1_hi{_mm256_shuffle_epi8(b1_hi_lut, _mm256_and_si256(_mm256_srli_epi16(prev1, 4), mask_0f))};
-			__m256i const b1_lo{_mm256_shuffle_epi8(b1_lo_lut, _mm256_and_si256(prev1, mask_0f))};
-			__m256i const b2_hi{_mm256_shuffle_epi8(b2_hi_lut, _mm256_and_si256(_mm256_srli_epi16(cur, 4), mask_0f))};
-			__m256i const sc{_mm256_and_si256(_mm256_and_si256(b1_hi, b1_lo), b2_hi)};
-
-			__m256i const is_3rd{_mm256_subs_epu8(prev2, c_df)};
-			__m256i const is_4th{_mm256_subs_epu8(prev3, c_ef)};
-			__m256i const must23{_mm256_cmpgt_epi8(_mm256_or_si256(is_3rd, is_4th), zero)};
-			__m256i const must23_80{_mm256_and_si256(must23, c_80)};
-			err_acc = _mm256_or_si256(err_acc, _mm256_xor_si256(sc, must23_80));
-
-			// Exact UTF-16 unit delta for these 32 bytes: 32 - #(continuation bytes) + #(4-byte leads)
-			unsigned const cont_mask{static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpgt_epi8(c_neg64, cur)))};
-			unsigned const four_mask{static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpgt_epi8(_mm256_xor_si256(cur, c_80), c_6f)))};
-			u16_cnt += 32u - static_cast<::std::size_t>(__builtin_popcount(cont_mask)) +
-					   static_cast<::std::size_t>(__builtin_popcount(four_mask));
-			prev = cur;
-			p += 32u;
-		}
-		if (!_mm256_testz_si256(err_acc, err_acc)) [[unlikely]]
-		{
-			return false;
-		}
-		// Rewind up to 3 bytes if the last 32-byte chunk ended mid-scalar so the scalar tail validates cleanly!
-		if (p > last - 4u || (p != last && (p[-1] & 0x80u) != 0u))
-		{
-			// Find last non-continuation byte within the last 3 bytes of the processed block
-			unsigned rew{};
-			while (rew < 3u && (p[-1] & 0xC0u) == 0x80u)
-			{
-				--p;
-				++rew;
-			}
-			if ((p[-1] & 0x80u) != 0u)
-			{
-				// Check whether p[-1] is a lead byte whose sequence extends past `p + rew`
-				unsigned char const lead{p[-1]};
-				unsigned const seq_len{(lead < 0xE0u) ? 2u : ((lead < 0xF0u) ? 3u : 4u)};
-				if (rew + 1u < seq_len)
-				{
-					// Undo this incomplete lead byte and its continuations from `u16_cnt`, then let scalar tail finish it!
-					--p;
-					// Note: `lead` contributed +1 (or +2 if 4-byte) and each of the `rew` continuations contributed 0!
-					u16_cnt -= (seq_len == 4u ? 2u : 1u);
-				}
-				else
-				{
-					p += rew;
-				}
-			}
-			else
-			{
-				p += rew;
-			}
-		}
-	}
-#endif
-	while (p < last)
-	{
-		unsigned char const b0{*p};
-		if (b0 < 0x80u)
-		{
-			++p;
-			++u16_cnt;
-		}
-		else if (b0 >= 0xC2u && b0 <= 0xDFu)
-		{
-			if (static_cast<::std::size_t>(last - p) < 2u || (p[1] & 0xC0u) != 0x80u) [[unlikely]]
-			{
-				return false;
-			}
-			p += 2u;
-			++u16_cnt;
-		}
-		else if (b0 >= 0xE0u && b0 <= 0xEFu)
-		{
-			if (static_cast<::std::size_t>(last - p) < 3u) [[unlikely]]
-			{
-				return false;
-			}
-			unsigned char const b1{p[1]};
-			unsigned char const b2{p[2]};
-			if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) [[unlikely]]
-			{
-				return false;
-			}
-			if ((b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u)) [[unlikely]]
-			{
-				return false;
-			}
-			p += 3u;
-			++u16_cnt;
-		}
-		else if (b0 >= 0xF0u && b0 <= 0xF4u)
-		{
-			if (static_cast<::std::size_t>(last - p) < 4u) [[unlikely]]
-			{
-				return false;
-			}
-			unsigned char const b1{p[1]};
-			unsigned char const b2{p[2]};
-			unsigned char const b3{p[3]};
-			if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) [[unlikely]]
-			{
-				return false;
-			}
-			if ((b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 >= 0x90u)) [[unlikely]]
-			{
-				return false;
-			}
-			p += 4u;
-			u16_cnt += 2u;
-		}
-		else [[unlikely]]
-		{
-			return false;
-		}
-	}
-	u16_units_out = u16_cnt;
-	return true;
-}
-
-template <::fast_io::encoding_scheme DstScheme>
-inline ::std::uint_least16_t encode_u16_unit(::std::uint_least16_t v) noexcept
-{
-	constexpr bool need_swap{
-		(DstScheme == ::fast_io::encoding_scheme::utf_be && ::std::endian::native == ::std::endian::little) ||
-		(DstScheme == ::fast_io::encoding_scheme::utf_le && ::std::endian::native == ::std::endian::big)};
-	if constexpr (need_swap)
-	{
-		return static_cast<::std::uint_least16_t>((v >> 8u) | (v << 8u));
-	}
-	else
-	{
-		return v;
-	}
-}
-
-/**
- * @brief Zero-bounds-check direct SIMD UTF-8 -> UTF-16 converter for pre-validated UTF-8 spans!
- * @details Uses 32-byte AVX2 `vpmovzxbw` ASCII runs, 12-byte -> 4-char CJK AVX2/SWAR runs, and zero validation branches.
- */
-template <::fast_io::encoding_scheme DstScheme>
-inline void convert_validated_utf8_to_u16_direct(
-	unsigned char const *p, unsigned char const *const last, ::std::byte *dst_bytes) noexcept
-{
-	auto *out{dst_bytes};
-	auto emit16 = [&](::std::uint_least16_t u) noexcept {
-		::std::uint_least16_t const encoded{encode_u16_unit<DstScheme>(u)};
-		__builtin_memcpy(out, __builtin_addressof(encoded), 2u);
-		out += 2u;
-	};
-#if defined(FAST_IO_HAS_X86_NT_STREAM) && defined(__AVX2__)
-	constexpr bool native_le{
-		(DstScheme == ::fast_io::encoding_scheme::utf_le || DstScheme == ::fast_io::encoding_scheme::utf) &&
-		::std::endian::native == ::std::endian::little};
-	if constexpr (native_le)
-	{
-		__m128i const cjk_shuf_b0{_mm_setr_epi8(0, -1, 3, -1, 6, -1, 9, -1, -1, -1, -1, -1, -1, -1, -1, -1)};
-		__m128i const cjk_shuf_b1{_mm_setr_epi8(1, -1, 4, -1, 7, -1, 10, -1, -1, -1, -1, -1, -1, -1, -1, -1)};
-		__m128i const cjk_shuf_b2{_mm_setr_epi8(2, -1, 5, -1, 8, -1, 11, -1, -1, -1, -1, -1, -1, -1, -1, -1)};
-		__m128i const mask_0f16{_mm_set1_epi16(0x000F)};
-		__m128i const mask_3f16{_mm_set1_epi16(0x003F)};
-		while (static_cast<::std::size_t>(last - p) >= 16u)
-		{
-			__m128i const v16{_mm_loadu_si128(reinterpret_cast<__m128i const *>(p))};
-			unsigned const mask{static_cast<unsigned>(_mm_movemask_epi8(v16))};
-			if (mask == 0u)
-			{
-				__m256i const wide{_mm256_cvtepu8_epi16(v16)};
-				_mm256_storeu_si256(reinterpret_cast<__m256i *>(out), wide);
-				p += 16u;
-				out += 32u;
-				continue;
-			}
-			// Fast 4-char CJK 3-byte UTF-8 vector decode (12 UTF-8 bytes -> 4 UTF-16LE units in 8 SSE instructions!)
-			if ((mask & 0x0FFFu) == 0x0FFFu &&
-				((p[0] & 0xF0u) == 0xE0u) && ((p[3] & 0xF0u) == 0xE0u) &&
-				((p[6] & 0xF0u) == 0xE0u) && ((p[9] & 0xF0u) == 0xE0u))
-			{
-				__m128i const b0{_mm_slli_epi16(_mm_and_si128(_mm_shuffle_epi8(v16, cjk_shuf_b0), mask_0f16), 12)};
-				__m128i const b1{_mm_slli_epi16(_mm_and_si128(_mm_shuffle_epi8(v16, cjk_shuf_b1), mask_3f16), 6)};
-				__m128i const b2{_mm_and_si128(_mm_shuffle_epi8(v16, cjk_shuf_b2), mask_3f16)};
-				__m128i const u16x4{_mm_or_si128(_mm_or_si128(b0, b1), b2)};
-				_mm_storel_epi64(reinterpret_cast<__m128i *>(out), u16x4);
-				p += 12u;
-				out += 8u;
-				continue;
-			}
-#if FAST_IO_HAS_BUILTIN(__builtin_ctz)
-			unsigned const ascii_run{static_cast<unsigned>(__builtin_ctz(mask))};
-			if (ascii_run >= 8u)
-			{
-				__m128i const wide8{_mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<__m128i const *>(p)))};
-				_mm_storeu_si128(reinterpret_cast<__m128i *>(out), wide8);
-				p += 8u;
-				out += 16u;
-				continue;
-			}
-			for (unsigned k{}; k != ascii_run; ++k)
-			{
-				emit16(static_cast<::std::uint_least16_t>(p[k]));
-			}
-			p += ascii_run;
-#endif
-			unsigned char const b0{*p};
-			if (b0 < 0x80u)
-			{
-				emit16(static_cast<::std::uint_least16_t>(b0));
-				++p;
-			}
-			else if (b0 < 0xE0u)
-			{
-				::std::uint_least16_t const cp{static_cast<::std::uint_least16_t>(
-					((static_cast<unsigned>(b0 & 0x1Fu)) << 6u) | static_cast<unsigned>(p[1] & 0x3Fu))};
-				emit16(cp);
-				p += 2u;
-			}
-			else if (b0 < 0xF0u)
-			{
-				::std::uint_least16_t const cp{static_cast<::std::uint_least16_t>(
-					((static_cast<unsigned>(b0 & 0x0Fu)) << 12u) |
-					((static_cast<unsigned>(p[1] & 0x3Fu)) << 6u) |
-					static_cast<unsigned>(p[2] & 0x3Fu))};
-				emit16(cp);
-				p += 3u;
-			}
-			else
-			{
-				::std::uint_least32_t const cp{
-					((static_cast<::std::uint_least32_t>(b0 & 0x07u)) << 18u) |
-					((static_cast<::std::uint_least32_t>(p[1] & 0x3Fu)) << 12u) |
-					((static_cast<::std::uint_least32_t>(p[2] & 0x3Fu)) << 6u) |
-					static_cast<::std::uint_least32_t>(p[3] & 0x3Fu)};
-				::std::uint_least32_t const adj{cp - 0x10000u};
-				emit16(static_cast<::std::uint_least16_t>(0xD800u | (adj >> 10u)));
-				emit16(static_cast<::std::uint_least16_t>(0xDC00u | (adj & 0x3FFu)));
-				p += 4u;
-			}
-		}
-	}
-#endif
-	while (p < last)
-	{
-		unsigned char const b0{*p};
-		if (b0 < 0x80u)
-		{
-			emit16(static_cast<::std::uint_least16_t>(b0));
-			++p;
-		}
-		else if (b0 < 0xE0u)
-		{
-			::std::uint_least16_t const cp{static_cast<::std::uint_least16_t>(
-				((static_cast<unsigned>(b0 & 0x1Fu)) << 6u) | static_cast<unsigned>(p[1] & 0x3Fu))};
-			emit16(cp);
-			p += 2u;
-		}
-		else if (b0 < 0xF0u)
-		{
-			::std::uint_least16_t const cp{static_cast<::std::uint_least16_t>(
-				((static_cast<unsigned>(b0 & 0x0Fu)) << 12u) |
-				((static_cast<unsigned>(p[1] & 0x3Fu)) << 6u) |
-				static_cast<unsigned>(p[2] & 0x3Fu))};
-			emit16(cp);
-			p += 3u;
-		}
-		else
-		{
-			::std::uint_least32_t const cp{
-				((static_cast<::std::uint_least32_t>(b0 & 0x07u)) << 18u) |
-				((static_cast<::std::uint_least32_t>(p[1] & 0x3Fu)) << 12u) |
-				((static_cast<::std::uint_least32_t>(p[2] & 0x3Fu)) << 6u) |
-				static_cast<::std::uint_least32_t>(p[3] & 0x3Fu)};
-			::std::uint_least32_t const adj{cp - 0x10000u};
-			emit16(static_cast<::std::uint_least16_t>(0xD800u | (adj >> 10u)));
-			emit16(static_cast<::std::uint_least16_t>(0xDC00u | (adj & 0x3FFu)));
-			p += 4u;
-		}
-	}
-}
-
-template <::fast_io::encoding_scheme SrcScheme>
-[[nodiscard]] inline ::std::uint_least16_t decode_u16_unit(unsigned char const *p) noexcept
-{
-	::std::uint_least16_t raw{};
-	__builtin_memcpy(__builtin_addressof(raw), p, 2u);
-	constexpr bool need_swap{
-		(SrcScheme == ::fast_io::encoding_scheme::utf_be && ::std::endian::native == ::std::endian::little) ||
-		(SrcScheme == ::fast_io::encoding_scheme::utf_le && ::std::endian::native == ::std::endian::big)};
-	if constexpr (need_swap)
-	{
-		return static_cast<::std::uint_least16_t>((raw >> 8u) | (raw << 8u));
-	}
-	else
-	{
-		return raw;
-	}
-}
-
-/**
- * @brief Multi-ISA SIMD UTF-16 validator + exact UTF-8 byte counter (`AVX2` / `AArch64 NEON` / portable scalar).
- * @details Uses the exact bijection `utf8_bytes = N + #{w >= 0x80} + #{w >= 0x800 && w not in [0xD800, 0xDFFF]}`
- *          while verifying `(hi_mask << 1 | carry_hi) == lo_mask` in 6 SIMD ops per 16 code units!
- */
-template <::fast_io::encoding_scheme SrcScheme>
-[[nodiscard]] inline bool validate_utf16_and_count_utf8(
-	unsigned char const *p, unsigned char const *const last, ::std::size_t &utf8_bytes_out) noexcept
-{
-	::std::size_t const n_bytes{static_cast<::std::size_t>(last - p)};
-	if ((n_bytes & 1u) != 0u) [[unlikely]]
-	{
-		return false;
-	}
-	::std::size_t u8_cnt{};
-	unsigned carry_hi{0u};
-	[[maybe_unused]] constexpr bool native_order{
-		SrcScheme == ::fast_io::encoding_scheme::utf ||
-		(SrcScheme == ::fast_io::encoding_scheme::utf_le && ::std::endian::native == ::std::endian::little) ||
-		(SrcScheme == ::fast_io::encoding_scheme::utf_be && ::std::endian::native == ::std::endian::big)};
-
-#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX2__)
-	if constexpr (native_order)
-	{
-		__m256i const sign_bias{_mm256_set1_epi16(static_cast<short>(0x8000u))};
-		__m256i const thr_7f{_mm256_set1_epi16(static_cast<short>(0x807Fu))};
-		__m256i const thr_7ff{_mm256_set1_epi16(static_cast<short>(0x87FFu))};
-		__m256i const mask_fc00{_mm256_set1_epi16(static_cast<short>(0xFC00u))};
-		__m256i const tag_d800{_mm256_set1_epi16(static_cast<short>(0xD800u))};
-		__m256i const tag_dc00{_mm256_set1_epi16(static_cast<short>(0xDC00u))};
-
-		while (static_cast<::std::size_t>(last - p) >= 32u)
-		{
-			__m256i const v{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(p))};
-			__m256i const vb{_mm256_xor_si256(v, sign_bias)};
-			__m256i const gt_7f{_mm256_cmpgt_epi16(vb, thr_7f)};
-			if (_mm256_testz_si256(gt_7f, gt_7f) && carry_hi == 0u)
-			{
-				u8_cnt += 16u;
-				p += 32u;
-				continue;
-			}
-			__m256i const top6{_mm256_and_si256(v, mask_fc00)};
-			__m256i const is_hi{_mm256_cmpeq_epi16(top6, tag_d800)};
-			__m256i const is_lo{_mm256_cmpeq_epi16(top6, tag_dc00)};
-			// Extract 1-bit-per-lane via high byte of each 16-bit mask (`movemask_epi8` even/odd bits -> mask `0xAAAA`):
-			unsigned const hi_m32{static_cast<unsigned>(_mm256_movemask_epi8(is_hi)) & 0xAAAAAAAAu};
-			unsigned const lo_m32{static_cast<unsigned>(_mm256_movemask_epi8(is_lo)) & 0xAAAAAAAAu};
-			unsigned const expected_lo{((hi_m32 << 2u) | (carry_hi << 1u))};
-			if (expected_lo != lo_m32) [[unlikely]]
-			{
-				return false;
-			}
-			carry_hi = (hi_m32 >> 31u) & 1u;
-
-			__m256i const gt_7ff{_mm256_cmpgt_epi16(vb, thr_7ff)};
-			__m256i const three{_mm256_andnot_si256(_mm256_or_si256(is_hi, is_lo), gt_7ff)};
-			unsigned const m2{static_cast<unsigned>(_mm256_movemask_epi8(gt_7f)) & 0xAAAAAAAAu};
-			unsigned const m3{static_cast<unsigned>(_mm256_movemask_epi8(three)) & 0xAAAAAAAAu};
-			u8_cnt += 16u + static_cast<::std::size_t>(__builtin_popcount(m2)) +
-					  static_cast<::std::size_t>(__builtin_popcount(m3));
-			p += 32u;
-		}
-	}
-#elif (defined(__aarch64__) || defined(_M_ARM64)) && __has_include(<arm_neon.h>)
-	if constexpr (native_order)
-	{
-		uint16x8_t const thr_7f{vdupq_n_u16(0x007Fu)};
-		uint16x8_t const thr_7ff{vdupq_n_u16(0x07FFu)};
-		uint16x8_t const mask_fc00{vdupq_n_u16(0xFC00u)};
-		uint16x8_t const tag_d800{vdupq_n_u16(0xD800u)};
-		uint16x8_t const tag_dc00{vdupq_n_u16(0xDC00u)};
-		uint16x8_t const one16{vdupq_n_u16(1u)};
-		while (static_cast<::std::size_t>(last - p) >= 16u && carry_hi == 0u)
-		{
-			uint16x8_t const v{vld1q_u16(reinterpret_cast<::std::uint16_t const *>(p))};
-			uint16x8_t const top6{vandq_u16(v, mask_fc00)};
-			if (vmaxvq_u16(vorrq_u16(vceqq_u16(top6, tag_d800), vceqq_u16(top6, tag_dc00))) != 0u)
-			{
-				break;
-			}
-			uint16x8_t const c2{vandq_u16(vcgtq_u16(v, thr_7f), one16)};
-			uint16x8_t const c3{vandq_u16(vcgtq_u16(v, thr_7ff), one16)};
-			u8_cnt += 8u + static_cast<::std::size_t>(vaddvq_u16(vaddq_u16(c2, c3)));
-			p += 16u;
-		}
-	}
-#endif
-
-	while (p < last)
-	{
-		::std::uint_least16_t const w{decode_u16_unit<SrcScheme>(p)};
-		p += 2u;
-		if (carry_hi != 0u)
-		{
-			if ((w & 0xFC00u) != 0xDC00u) [[unlikely]]
-			{
-				return false;
-			}
-			carry_hi = 0u;
-			u8_cnt += 2u;
-			continue;
-		}
-		if (w < 0x0080u)
-		{
-			++u8_cnt;
-		}
-		else if (w < 0x0800u)
-		{
-			u8_cnt += 2u;
-		}
-		else if ((w & 0xFC00u) == 0xD800u)
-		{
-			carry_hi = 1u;
-			u8_cnt += 2u;
-		}
-		else if ((w & 0xFC00u) == 0xDC00u) [[unlikely]]
-		{
-			return false;
-		}
-		else
-		{
-			u8_cnt += 3u;
-		}
-	}
-	if (carry_hi != 0u) [[unlikely]]
-	{
-		return false;
-	}
-	utf8_bytes_out = u8_cnt;
-	return true;
-}
-
-template <::fast_io::encoding_scheme SrcScheme>
-inline void convert_validated_u16_to_utf8_direct(
-	unsigned char const *p, unsigned char const *const last, ::std::byte *dst_bytes) noexcept
-{
-	auto *out{reinterpret_cast<unsigned char *>(dst_bytes)};
-	[[maybe_unused]] constexpr bool native_order{
-		SrcScheme == ::fast_io::encoding_scheme::utf ||
-		(SrcScheme == ::fast_io::encoding_scheme::utf_le && ::std::endian::native == ::std::endian::little) ||
-		(SrcScheme == ::fast_io::encoding_scheme::utf_be && ::std::endian::native == ::std::endian::big)};
-
-#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX2__)
-	if constexpr (native_order)
-	{
-		__m256i const mask_ff80{_mm256_set1_epi16(static_cast<short>(0xFF80u))};
-		while (static_cast<::std::size_t>(last - p) >= 32u)
-		{
-			__m256i const v{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(p))};
-			if (_mm256_testz_si256(v, mask_ff80))
-			{
-				__m128i const lo{_mm256_castsi256_si128(v)};
-				__m128i const hi{_mm256_extracti128_si256(v, 1)};
-				_mm_storeu_si128(reinterpret_cast<__m128i *>(out), _mm_packus_epi16(lo, hi));
-				out += 16u;
-				p += 32u;
-				continue;
-			}
-			break;
-		}
-	}
-#endif
-
-	while (p < last)
-	{
-#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX2__)
-		if constexpr (native_order)
-		{
-			if (static_cast<::std::size_t>(last - p) >= 32u)
-			{
-				__m256i const v{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(p))};
-				if (_mm256_testz_si256(v, _mm256_set1_epi16(static_cast<short>(0xFF80u))))
-				{
-					_mm_storeu_si128(reinterpret_cast<__m128i *>(out),
-									 _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)));
-					out += 16u;
-					p += 32u;
-					continue;
-				}
-			}
-		}
-#endif
-		::std::uint_least16_t const w{decode_u16_unit<SrcScheme>(p)};
-		p += 2u;
-		if (w < 0x0080u)
-		{
-			*out++ = static_cast<unsigned char>(w);
-		}
-		else if (w < 0x0800u)
-		{
-			out[0] = static_cast<unsigned char>(0xC0u | (w >> 6u));
-			out[1] = static_cast<unsigned char>(0x80u | (w & 0x3Fu));
-			out += 2u;
-		}
-		else if ((w & 0xFC00u) == 0xD800u)
-		{
-			::std::uint_least16_t const w2{decode_u16_unit<SrcScheme>(p)};
-			p += 2u;
-			::std::uint_least32_t const cp{
-				0x10000u + (((static_cast<::std::uint_least32_t>(w & 0x03FFu)) << 10u) |
-							static_cast<::std::uint_least32_t>(w2 & 0x03FFu))};
-			out[0] = static_cast<unsigned char>(0xF0u | (cp >> 18u));
-			out[1] = static_cast<unsigned char>(0x80u | ((cp >> 12u) & 0x3Fu));
-			out[2] = static_cast<unsigned char>(0x80u | ((cp >> 6u) & 0x3Fu));
-			out[3] = static_cast<unsigned char>(0x80u | (cp & 0x3Fu));
-			out += 4u;
-		}
-		else
-		{
-			out[0] = static_cast<unsigned char>(0xE0u | (w >> 12u));
-			out[1] = static_cast<unsigned char>(0x80u | ((w >> 6u) & 0x3Fu));
-			out[2] = static_cast<unsigned char>(0x80u | (w & 0x3Fu));
-			out += 3u;
-		}
-	}
-}
-
 } // namespace details::parallel_io_impl
 
 namespace operations
@@ -729,7 +179,7 @@ namespace operations
 /**
  * @brief Exclusive prefix sum `offsets_out[i] = sum_{j < i} counts[j]`; returns total sum `sum_{j=0}^{n-1} counts[j]`.
  */
-template <parallel_scheduler S>
+template <::fast_io::parallel::scheduler S>
 inline constexpr ::std::size_t parallel_prefix_sum(
 	S &sched, ::std::size_t const *counts, ::std::size_t *offsets_out, ::std::size_t n) noexcept
 {
@@ -738,7 +188,7 @@ inline constexpr ::std::size_t parallel_prefix_sum(
 		return 0u;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -767,7 +217,7 @@ inline constexpr ::std::size_t parallel_prefix_sum(
 	::std::size_t const per{(n + tiles - 1u) / tiles};
 	::std::size_t tile_sums[max_tiles]{};
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -786,7 +236,7 @@ inline constexpr ::std::size_t parallel_prefix_sum(
 				tile_sums[t] = s;
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	::std::size_t tile_bases[max_tiles]{};
 	::std::size_t total{};
 	for (::std::size_t t{}; t != tiles; ++t)
@@ -795,7 +245,7 @@ inline constexpr ::std::size_t parallel_prefix_sum(
 		total += tile_sums[t];
 	}
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -813,7 +263,7 @@ inline constexpr ::std::size_t parallel_prefix_sum(
 				}
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	return total;
 }
 
@@ -897,12 +347,12 @@ template <typename Inner, ::std::integral Ch>
 inline constexpr bool is_width_runtime_ch_v<::fast_io::manipulators::width_runtime_ch_t<Inner, Ch>> = true;
 
 template <typename U>
-inline constexpr void merge_one_parallel_option(::fast_io::parallel_io_options &acc, U const &u) noexcept
+inline constexpr void merge_one_parallel_option(::fast_io::parallel::io_options &acc, U const &u) noexcept
 {
 	using clean_t = ::std::remove_cvref_t<U>;
 	if constexpr (::fast_io::details::is_parallel_hint_v<clean_t>)
 	{
-		if (u.options.schedule != ::fast_io::parallel_schedule_kind::work_stealing)
+		if (u.options.schedule != ::fast_io::parallel::schedule_kind::work_stealing)
 		{
 			acc.schedule = u.options.schedule;
 		}
@@ -928,9 +378,13 @@ inline constexpr void merge_one_parallel_option(::fast_io::parallel_io_options &
 	{
 		merge_one_parallel_option(acc, u.get());
 	}
-	else if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_t>)
+	else if constexpr (::fast_io::details::is_region_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_itranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_iotranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_itranscoder_v<clean_t>)
 	{
-		merge_one_parallel_option(acc, u.target);
+		merge_one_parallel_option(acc, u.handle_storage.get());
 	}
 	else if constexpr (::fast_io::details::is_private_transcode_endpoint<clean_t>)
 	{
@@ -943,6 +397,10 @@ inline constexpr void merge_one_parallel_option(::fast_io::parallel_io_options &
 	else if constexpr (is_stock_iotranscoder_v<clean_t>)
 	{
 		merge_one_parallel_option(acc, u.handle.get());
+	}
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_t>)
+	{
+		merge_one_parallel_option(acc, u.get());
 	}
 	else if constexpr (is_pack_t_v<clean_t> || is_scan_pack_t_v<clean_t>)
 	{
@@ -963,9 +421,9 @@ inline constexpr void merge_one_parallel_option(::fast_io::parallel_io_options &
 }
 
 template <typename... Args>
-[[nodiscard]] inline constexpr ::fast_io::parallel_io_options extract_parallel_options(Args const &...args) noexcept
+[[nodiscard]] inline constexpr ::fast_io::parallel::io_options extract_parallel_options(Args const &...args) noexcept
 {
-	::fast_io::parallel_io_options opts{};
+	::fast_io::parallel::io_options opts{};
 	(merge_one_parallel_option(opts, args), ...);
 	return opts;
 }
@@ -1006,13 +464,21 @@ template <typename U>
 	{
 		return try_get_bound_scheduler_ptr(u.get());
 	}
-	else if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_t>)
+	else if constexpr (::fast_io::details::is_region_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_itranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_iotranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_itranscoder_v<clean_t>)
 	{
-		return try_get_bound_scheduler_ptr(u.target);
+		return try_get_bound_scheduler_ptr(u.handle_storage.get());
 	}
 	else if constexpr (::fast_io::details::is_private_transcode_endpoint<clean_t>)
 	{
 		return try_get_bound_scheduler_ptr(::fast_io::details::transcode_parallel_access::peek(u));
+	}
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_t>)
+	{
+		return try_get_bound_scheduler_ptr(u.get());
 	}
 	else if constexpr (is_stock_otranscoder_v<clean_t> || is_stock_itranscoder_v<clean_t> || is_stock_iotranscoder_v<clean_t>)
 	{
@@ -1062,6 +528,10 @@ consteval bool contains_enter_marker_tree() noexcept
 	{
 		return contains_enter_marker_tree<decltype(::fast_io::async::details::value_operand(::std::declval<clean_t &>()))>();
 	}
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_t>)
+	{
+		return contains_enter_marker_tree<typename clean_t::tx_inner_endpoint_type>();
+	}
 	else if constexpr (is_pack_t_v<clean_t> || is_scan_pack_t_v<clean_t>)
 	{
 		return []<::std::size_t... I>(::std::index_sequence<I...>) consteval {
@@ -1079,14 +549,14 @@ consteval bool contains_enter_marker_tree() noexcept
 	}
 }
 
-[[nodiscard]] inline ::fast_io::parallel_executor_ref resolve_default_parallel_executor() noexcept
+[[nodiscard]] inline ::fast_io::parallel::executor_ref resolve_default_parallel_executor() noexcept
 {
 	auto const custom{::fast_io::details::load_global_parallel_backend_ref()};
 	if (custom.valid()) [[unlikely]]
 	{
 		return custom;
 	}
-	return ::fast_io::make_parallel_executor_ref(::fast_io::global_parallel_scheduler());
+	return ::fast_io::parallel::make_executor_ref(::fast_io::parallel::global_scheduler());
 }
 
 template <bool AllowSerialStaticRef, typename First, typename... Rest>
@@ -1094,13 +564,13 @@ template <bool AllowSerialStaticRef, typename First, typename... Rest>
 {
 	if constexpr (!::std::is_void_v<First>)
 	{
-		if constexpr (AllowSerialStaticRef && ::fast_io::deterministic_serial_scheduler<First>)
+		if constexpr (AllowSerialStaticRef && ::fast_io::parallel::deterministic_serial_scheduler<First>)
 		{
 			return (*f);
 		}
 		else
 		{
-			return ::fast_io::make_parallel_executor_ref(*f);
+			return ::fast_io::parallel::make_executor_ref(*f);
 		}
 	}
 	else if constexpr (sizeof...(Rest) != 0u)
@@ -1128,13 +598,13 @@ template <typename Endpoint, typename... Args>
 	using ep_sched_t = ::std::remove_pointer_t<decltype(ep_ptr)>;
 	if constexpr (!::std::is_void_v<ep_sched_t>)
 	{
-		if constexpr (!has_enter && ::fast_io::deterministic_serial_scheduler<ep_sched_t>)
+		if constexpr (!has_enter && ::fast_io::parallel::deterministic_serial_scheduler<ep_sched_t>)
 		{
 			return (*ep_ptr);
 		}
 		else
 		{
-			return ::fast_io::make_parallel_executor_ref(*ep_ptr);
+			return ::fast_io::parallel::make_executor_ref(*ep_ptr);
 		}
 	}
 	else if constexpr (!has_enter && sizeof...(Args) == 1u)
@@ -1147,16 +617,6 @@ template <typename Endpoint, typename... Args>
 	}
 }
 
-template <typename Ep>
-struct positioned_endpoint_traits;
-
-template <typename T, bool HasLen>
-struct positioned_endpoint_traits<::fast_io::basic_positioned_endpoint<T, HasLen>>
-{
-	using target_type = T;
-	static inline constexpr bool has_explicit_length{HasLen};
-};
-
 template <typename T>
 consteval bool contains_any_hint_wrapper() noexcept
 {
@@ -1164,6 +624,18 @@ consteval bool contains_any_hint_wrapper() noexcept
 	if constexpr (::fast_io::details::is_parallel_hint_v<clean_t> || ::fast_io::async::annotated_operand<clean_t>)
 	{
 		return true;
+	}
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_t>)
+	{
+		return contains_any_hint_wrapper<typename clean_t::tx_inner_endpoint_type>();
+	}
+	else if constexpr (::fast_io::details::is_region_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_itranscoder_v<clean_t> ||
+					   ::fast_io::details::is_region_iotranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_otranscoder_v<clean_t> ||
+					   ::fast_io::details::is_positioned_itranscoder_v<clean_t>)
+	{
+		return contains_any_hint_wrapper<typename clean_t::decorated_stream_type>();
 	}
 	else if constexpr (is_pack_t_v<clean_t> || is_scan_pack_t_v<clean_t>)
 	{
@@ -1218,12 +690,30 @@ template <typename U>
 	{
 		return strip_hints(::fast_io::async::details::value_operand(static_cast<U &&>(u)));
 	}
-	else if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_t>)
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_t> && contains_any_hint_wrapper<clean_t>())
 	{
-		using inner_stripped_t = decltype(strip_hints(static_cast<U &&>(u).target));
-		constexpr bool has_len{positioned_endpoint_traits<clean_t>::has_explicit_length};
-		return ::fast_io::basic_positioned_endpoint<inner_stripped_t, has_len>{
-			strip_hints(static_cast<U &&>(u).target), u.offset, u.length};
+		return ::fast_io::manipulators::tx::details::wrap_tx_endpoint<clean_t::spec>(
+			strip_hints(static_cast<U &&>(u).get()));
+	}
+	else if constexpr ((::fast_io::details::is_region_otranscoder_v<clean_t> ||
+						::fast_io::details::is_positioned_otranscoder_v<clean_t>) &&
+					   contains_any_hint_wrapper<clean_t>())
+	{
+		return ::fast_io::make_otranscoder<typename clean_t::output_char_type>(
+			strip_hints(static_cast<U &&>(u).handle_storage.get()), u.transcode_engine);
+	}
+	else if constexpr ((::fast_io::details::is_region_itranscoder_v<clean_t> ||
+						::fast_io::details::is_positioned_itranscoder_v<clean_t>) &&
+					   contains_any_hint_wrapper<clean_t>())
+	{
+		return ::fast_io::make_itranscoder<typename clean_t::input_char_type>(
+			strip_hints(static_cast<U &&>(u).handle_storage.get()), u.transcode_engine);
+	}
+	else if constexpr (::fast_io::details::is_region_iotranscoder_v<clean_t> &&
+					   contains_any_hint_wrapper<clean_t>())
+	{
+		return ::fast_io::make_iotranscoder<typename clean_t::input_char_type, typename clean_t::output_char_type>(
+			strip_hints(static_cast<U &&>(u).handle_storage.get()), u.in_engine, u.out_engine);
 	}
 	else if constexpr (is_pack_t_v<clean_t> && contains_any_hint_wrapper<clean_t>())
 	{
@@ -1299,11 +789,11 @@ template <typename U>
 	}
 }
 
-template <::fast_io::parallel_scheduler S, typename BodyFn>
+template <::fast_io::parallel::scheduler S, typename BodyFn>
 inline void run_parallel_range(
-	S &sched, ::fast_io::blocked_range<::std::size_t> range, ::fast_io::parallel_io_options const &opts, BodyFn &&body) noexcept
+	S &sched, ::fast_io::parallel::blocked_range<::std::size_t> range, ::fast_io::parallel::io_options const &opts, BodyFn &&body) noexcept
 {
-	if constexpr (::fast_io::locality_affinity_scheduler<S>)
+	if constexpr (::fast_io::parallel::locality_affinity_scheduler<S>)
 	{
 		if (opts.affinity != nullptr)
 		{
@@ -1315,7 +805,7 @@ inline void run_parallel_range(
 }
 
 [[nodiscard]] inline ::std::size_t choose_slab_numa_node(
-	::std::size_t wid, ::std::size_t total_nodes, ::fast_io::parallel_io_options const &opts) noexcept
+	::std::size_t wid, ::std::size_t total_nodes, ::fast_io::parallel::io_options const &opts) noexcept
 {
 	if (opts.numa_node != static_cast<::std::size_t>(-1))
 	{
@@ -1324,7 +814,7 @@ inline void run_parallel_range(
 	return total_nodes != 0u ? (wid % total_nodes) : 0u;
 }
 
-template <::fast_io::parallel_scheduler S>
+template <::fast_io::parallel::scheduler S>
 [[nodiscard]] inline ::std::size_t scheduler_numa_nodes(S &sched) noexcept
 {
 	if constexpr (::fast_io::cache_topology_provider<S>)
@@ -1359,7 +849,7 @@ inline constexpr bool is_raw_bytes_span_v = ::std::same_as<::std::remove_cvref_t
 template <typename T>
 concept contiguous_byte_or_char_payload =
 	is_raw_bytes_span_v<T> ||
-	::fast_io::random_input_view<T> ||
+	::fast_io::contiguous_input_region<T> ||
 	requires(T const &v) {
 		{ v.data() };
 		{ v.size() } -> ::std::convertible_to<::std::size_t>;
@@ -1380,9 +870,10 @@ template <contiguous_byte_or_char_payload T>
 	{
 		return v;
 	}
-	else if constexpr (::fast_io::random_input_view<T>)
+	else if constexpr (::fast_io::contiguous_input_region<T>)
 	{
-		return {::fast_io::random_input_data(v), ::fast_io::random_input_size(v)};
+		return {::fast_io::details::region_as_byte_cptr(region_input_data_define(v)),
+				::fast_io::region_byte_size(v)};
 	}
 	else if constexpr (requires { v.data(); v.size(); })
 	{
@@ -1396,38 +887,34 @@ template <contiguous_byte_or_char_payload T>
 	}
 }
 
-/** @brief PMD/THP-aligned multi-threaded random-access byte fill (`2 MiB` shard alignment avoids PTE lock contention). */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_writable_sink Dst>
-inline void random_fill(
-	S &sched, Dst &&dst, ::std::size_t offset, ::std::byte byte_val, ::std::size_t count,
-	::fast_io::parallel_io_options const &opts = {})
+/** @brief PMD/THP-aligned multi-threaded bounded Region byte fill (`2 MiB` shard alignment avoids PTE lock contention). */
+template <::fast_io::parallel::scheduler S, ::fast_io::region_byte_output_device Dst>
+inline ::std::size_t region_fill(
+	S &sched, Dst &&dst, ::std::size_t offset, ::std::size_t count, ::std::byte byte_val = ::std::byte{},
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const rsize{region_size_define(dst)};
+	if (!::fast_io::details::region_range_valid(rsize, offset, count)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
 	if (count == 0u)
 	{
-		return;
+		return offset;
 	}
 	if (count < 262144u || scheduler_concurrency_define(sched) <= 1u)
 	{
-		if (opts.force_non_temporal)
-		{
-			::fast_io::operations::random_stream_fill_at(::std::forward<Dst>(dst), offset, byte_val, count);
-		}
-		else
-		{
-			::fast_io::operations::random_fill_at(::std::forward<Dst>(dst), offset, byte_val, count);
-		}
-		return;
+		return ::fast_io::operations::rfill(dst, offset, count, byte_val);
 	}
-	if constexpr (::fast_io::random_output_arena<Dst>)
+	if constexpr (::fast_io::contiguous_output_region<Dst>)
 	{
-		auto const sub{::fast_io::operations::random_subarena(dst, offset, count)};
-		auto const pol{::fast_io::random_arena_policy<Dst>()};
+		::std::byte *const base{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + offset};
+		auto const pol{::fast_io::region_policy<Dst>()};
 		bool const use_nt{opts.force_non_temporal || (!pol.shared_file_mapping && count >= pol.non_temporal_store_threshold)};
-		::std::byte *const base{sub.ptr};
 		::std::size_t const def_grain{count >= (16u * 1024u * 1024u) ? (2u * 1024u * 1024u) : (256u * 1024u)};
 		::std::size_t const grain{opts.grain != 0u ? opts.grain : def_grain};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, count, grain}, opts,
 			[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				if (use_nt)
 				{
@@ -1441,53 +928,174 @@ inline void random_fill(
 	}
 	else
 	{
-		decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		::std::size_t const grain{opts.grain != 0u ? opts.grain : 262144u};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, count, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				::fast_io::operations::random_fill_at(outref, offset + b, byte_val, e - b);
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					::fast_io::operations::rfill(dst, offset + b, e - b, byte_val);
+				});
 			});
+		err_latch.rethrow_if_failed();
 	}
+	return offset + count;
 }
 
-/** @brief Cache/L3/PMD-aware multi-threaded random-access copy between any `random_readable_source` and `random_writable_sink`. */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_writable_sink Dst, ::fast_io::random_readable_source Src>
-inline void random_copy(
-	S &sched, Dst &&dst, ::std::size_t dst_offset, Src &&src, ::std::size_t src_offset, ::std::size_t byte_count,
-	::fast_io::parallel_io_options const &opts = {})
+/** @brief Multi-threaded Positioned (`P`) fill supporting growth when backed by growable devices. */
+template <::fast_io::parallel::scheduler S, ::fast_io::positioned_byte_output_device Dst>
+inline ::fast_io::intfpos_t positioned_fill(
+	S &sched, Dst &&dst, ::fast_io::intfpos_t offset, ::std::size_t count, ::std::byte byte_val = ::std::byte{},
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::intfpos_t const final_off{::fast_io::details::positioned_offset_add(offset, count)};
+	if (count == 0u)
+	{
+		return final_off;
+	}
+	if (count < 262144u || scheduler_concurrency_define(sched) <= 1u)
+	{
+		return ::fast_io::operations::pfill(dst, offset, count, byte_val);
+	}
+	::fast_io::details::parallel_error_latch err_latch{};
+	::std::size_t const grain{opts.grain != 0u ? opts.grain : 262144u};
+	run_parallel_range(
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, count, grain}, opts,
+		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				::fast_io::operations::pfill(dst, ::fast_io::details::positioned_offset_add(offset, b), e - b, byte_val);
+			});
+		});
+	err_latch.rethrow_if_failed();
+	return final_off;
+}
+
+/**
+ * @brief Overlap-safe, bounds-verified cache/PMD-aware parallel byte copy across any `{P, R} -> {P, R}` pair!
+ */
+template <bool DstIsRegion, bool SrcIsRegion, ::fast_io::parallel::scheduler S, typename Dst, typename Src>
+inline void region_or_positioned_copy(
+	S &sched, Dst &&dst, ::std::uint_least64_t dst_offset,
+	Src &&src, ::std::uint_least64_t src_offset, ::std::size_t byte_count,
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (DstIsRegion)
+	{
+		::std::size_t const dsize{region_size_define(dst)};
+		if (!::fast_io::details::region_range_valid(dsize, static_cast<::std::size_t>(dst_offset), byte_count)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+	else if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(dst_offset))) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	else if (byte_count != 0u)
+	{
+		(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_offset), byte_count);
+	}
+
+	if constexpr (SrcIsRegion)
+	{
+		::std::size_t const ssize{region_size_define(src)};
+		if (!::fast_io::details::region_range_valid(ssize, static_cast<::std::size_t>(src_offset), byte_count)) [[unlikely]]
+		{
+			if (src_offset > ssize)
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::fast_io::details::raise_region_eof();
+		}
+	}
+	else if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(src_offset))) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	else if (byte_count != 0u)
+	{
+		(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(src_offset), byte_count);
+	}
+
 	if (byte_count == 0u)
 	{
 		return;
 	}
-	if (byte_count < 262144u || scheduler_concurrency_define(sched) <= 1u)
+
+	// Overlap check 1: contiguous memory buffers (`memmove`-safe!)
+	if constexpr (DstIsRegion && SrcIsRegion &&
+				  ::fast_io::contiguous_output_region<Dst> && ::fast_io::contiguous_input_region<Src>)
 	{
-		if (opts.force_non_temporal && ::fast_io::random_input_view<Src>)
+		::std::byte *const dptr{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + static_cast<::std::size_t>(dst_offset)};
+		::std::byte const *const sptr{::fast_io::details::region_as_byte_cptr(region_input_data_define(src)) + static_cast<::std::size_t>(src_offset)};
+		auto const da{reinterpret_cast<::std::uintptr_t>(dptr)};
+		auto const sa{reinterpret_cast<::std::uintptr_t>(sptr)};
+		if ((da < sa + byte_count) && (sa < da + byte_count)) [[unlikely]]
 		{
-			if constexpr (::fast_io::random_input_view<Src>)
+			::fast_io::details::region_copy_bytes_checked(sptr, byte_count, dptr);
+			return;
+		}
+	}
+
+	// Overlap check 2: same underlying file/device descriptor (`identities_refer_same_file`)
+	{
+		constexpr auto in_m{SrcIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										: ::fast_io::details::transmit_endpoint_model::positioned};
+		constexpr auto out_m{DstIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										 : ::fast_io::details::transmit_endpoint_model::positioned};
+		auto const id_in{::fast_io::details::probe_endpoint_identity<in_m, false>(src, src_offset)};
+		auto const id_out{::fast_io::details::probe_endpoint_identity<out_m, true>(dst, dst_offset)};
+		if (::fast_io::details::identities_refer_same_file(id_in, id_out) &&
+			id_in.has_abs_offset && id_out.has_abs_offset)
+		{
+			bool const overlap{
+				(id_out.abs_offset > id_in.abs_offset && (id_out.abs_offset - id_in.abs_offset) < byte_count) ||
+				(id_in.abs_offset > id_out.abs_offset && (id_in.abs_offset - id_out.abs_offset) < byte_count)};
+			if (overlap) [[unlikely]]
 			{
-				auto const ssub{::fast_io::operations::random_subview(src, src_offset, byte_count)};
-				::fast_io::operations::random_stream_write_at(::std::forward<Dst>(dst), dst_offset, ssub.ptr, byte_count);
+				(void)::fast_io::details::transmit_unified_engine<
+					::fast_io::details::transmit_completion_mode::all, in_m, out_m>(
+					src, src_offset, dst, dst_offset, byte_count);
 				return;
 			}
 		}
-		::fast_io::operations::random_transmit_at(
-			::std::forward<Dst>(dst), dst_offset, ::std::forward<Src>(src), src_offset, byte_count);
+	}
+
+	if (byte_count < 262144u || scheduler_concurrency_define(sched) <= 1u)
+	{
+		if (opts.force_non_temporal)
+		{
+			if constexpr (DstIsRegion && SrcIsRegion &&
+						  ::fast_io::contiguous_output_region<Dst> && ::fast_io::contiguous_input_region<Src>)
+			{
+				::fast_io::details::non_temporal_copy_bytes_leaf(
+					::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + static_cast<::std::size_t>(dst_offset),
+					::fast_io::details::region_as_byte_cptr(region_input_data_define(src)) + static_cast<::std::size_t>(src_offset),
+					byte_count);
+				return;
+			}
+		}
+		constexpr auto in_m{SrcIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										: ::fast_io::details::transmit_endpoint_model::positioned};
+		constexpr auto out_m{DstIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										 : ::fast_io::details::transmit_endpoint_model::positioned};
+		(void)::fast_io::details::transmit_unified_engine<
+			::fast_io::details::transmit_completion_mode::all, in_m, out_m>(
+			src, src_offset, dst, dst_offset, byte_count);
 		return;
 	}
+
 	::std::size_t const def_grain{byte_count >= (16u * 1024u * 1024u) ? (2u * 1024u * 1024u) : (256u * 1024u)};
 	::std::size_t const grain{opts.grain != 0u ? opts.grain : def_grain};
-	if constexpr (::fast_io::random_output_arena<Dst> && ::fast_io::random_input_view<Src>)
+	if constexpr (DstIsRegion && SrcIsRegion &&
+				  ::fast_io::contiguous_output_region<Dst> && ::fast_io::contiguous_input_region<Src>)
 	{
-		auto const dsub{::fast_io::operations::random_subarena(dst, dst_offset, byte_count)};
-		auto const ssub{::fast_io::operations::random_subview(src, src_offset, byte_count)};
-		auto const pol{::fast_io::random_arena_policy<Dst>()};
+		::std::byte *const dptr{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + static_cast<::std::size_t>(dst_offset)};
+		::std::byte const *const sptr{::fast_io::details::region_as_byte_cptr(region_input_data_define(src)) + static_cast<::std::size_t>(src_offset)};
+		auto const pol{::fast_io::region_policy(dst)};
 		bool const use_nt{opts.force_non_temporal || (!pol.shared_file_mapping && byte_count >= pol.non_temporal_store_threshold)};
-		::std::byte *const dptr{dsub.ptr};
-		::std::byte const *const sptr{ssub.ptr};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
 			[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				if (use_nt)
 				{
@@ -1499,127 +1107,499 @@ inline void random_copy(
 				}
 			});
 	}
-	else if constexpr (::fast_io::random_output_arena<Dst>)
+	else if constexpr (DstIsRegion && ::fast_io::contiguous_output_region<Dst>)
 	{
-		auto const dsub{::fast_io::operations::random_subarena(dst, dst_offset, byte_count)};
-		decltype(auto) inref{::fast_io::operations::input_stream_ref(src)};
+		::std::byte *const dptr{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + static_cast<::std::size_t>(dst_offset)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				::fast_io::operations::random_read_at(inref, src_offset + b, dsub.ptr + b, e - b);
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					if constexpr (SrcIsRegion)
+					{
+						::fast_io::details::r_read_all_bytes_impl(
+							src, static_cast<::std::size_t>(src_offset) + b, dptr + b, dptr + e);
+					}
+					else
+					{
+						::fast_io::details::p_read_all_bytes_norm(
+							src, dptr + b, dptr + e, ::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(src_offset), b));
+					}
+				});
 			});
+		err_latch.rethrow_if_failed();
 	}
-	else if constexpr (::fast_io::random_input_view<Src>)
+	else if constexpr (SrcIsRegion && ::fast_io::contiguous_input_region<Src>)
 	{
-		auto const ssub{::fast_io::operations::random_subview(src, src_offset, byte_count)};
-		decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
+		::std::byte const *const sptr{::fast_io::details::region_as_byte_cptr(region_input_data_define(src)) + static_cast<::std::size_t>(src_offset)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, byte_count, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				::fast_io::operations::random_write_at(outref, dst_offset + b, ssub.ptr + b, e - b);
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					if constexpr (DstIsRegion)
+					{
+						::fast_io::details::r_write_all_bytes_impl(
+							dst, static_cast<::std::size_t>(dst_offset) + b, sptr + b, sptr + e);
+					}
+					else
+					{
+						::fast_io::details::p_write_all_bytes_norm(
+							dst, sptr + b, sptr + e, ::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_offset), b));
+					}
+				});
 			});
+		err_latch.rethrow_if_failed();
 	}
 	else
 	{
-		decltype(auto) inref{::fast_io::operations::input_stream_ref(src)};
-		decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
+		constexpr auto in_m{SrcIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										: ::fast_io::details::transmit_endpoint_model::positioned};
+		constexpr auto out_m{DstIsRegion ? ::fast_io::details::transmit_endpoint_model::region
+										 : ::fast_io::details::transmit_endpoint_model::positioned};
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, byte_count, 262144u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, byte_count, 262144u}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				::fast_io::operations::random_transmit_at(outref, dst_offset + b, inref, src_offset + b, e - b);
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					(void)::fast_io::details::transmit_unified_engine<
+						::fast_io::details::transmit_completion_mode::all, in_m, out_m>(
+						src, src_offset + b, dst, dst_offset + b, e - b);
+				});
 			});
+		err_latch.rethrow_if_failed();
 	}
 }
 
-/** @brief Multi-section work-stealing random scatter-gather engine (linker `copy_chunks` model). */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_writable_sink Dst>
-inline void random_scatter_gather(
-	S &sched, Dst &&dst, ::fast_io::random_copy_spec const *specs, ::std::size_t spec_count,
-	::fast_io::parallel_io_options const &opts = {})
+/** @brief Multi-section work-stealing bounded Region scatter-gather engine (linker `copy_chunks` model). */
+template <::fast_io::parallel::scheduler S, ::fast_io::region_byte_output_device Dst>
+inline void region_scatter_gather(
+	S &sched, Dst &&dst, ::fast_io::manipulators::region_copy_spec const *specs, ::std::size_t spec_count,
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (spec_count == 0u)
 	{
 		return;
 	}
-	::std::size_t const grain{opts.grain != 0u ? opts.grain : 1u};
-	if constexpr (::fast_io::random_output_arena<Dst>)
+	if (specs == nullptr) [[unlikely]]
 	{
-		::std::byte *const dst_base{::fast_io::random_output_data(dst)};
-		::std::size_t const dst_total{::fast_io::random_output_size(dst)};
-		auto const pol{::fast_io::random_arena_policy<Dst>()};
+		::fast_io::details::raise_region_invalid();
+	}
+	::std::size_t const dst_total{region_size_define(dst)};
+	::std::size_t const P{scheduler_concurrency_define(sched)};
+	::std::size_t const auto_grain{
+		(P > 1u && spec_count > P * 16u)
+			? ((spec_count / (P * 16u)) < 256u ? (spec_count / (P * 16u)) : 256u)
+			: 1u};
+	::std::size_t const grain{opts.grain != 0u ? opts.grain : auto_grain};
+
+	if constexpr (::fast_io::contiguous_output_region<Dst>)
+	{
+		::std::byte *const dst_base{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst))};
+		auto const pol{::fast_io::region_policy(dst)};
 		bool const allow_nt{opts.force_non_temporal || !pol.shared_file_mapping};
+
+		if (::fast_io::operations::scheduler_is_single_threaded(sched) || spec_count <= 4u)
+		{
+			bool used_nt{false};
+			for (::std::size_t i{}; i != spec_count; ++i)
+			{
+				auto const &sp{specs[i]};
+				if (!::fast_io::details::region_range_valid(dst_total, sp.dst_offset, sp.len)) [[unlikely]]
+				{
+					::fast_io::details::raise_region_overflow();
+				}
+				if (sp.len == 0u)
+				{
+					continue;
+				}
+				if (sp.src == nullptr) [[unlikely]]
+				{
+					::fast_io::details::raise_region_invalid();
+				}
+				if (allow_nt && (opts.force_non_temporal || sp.len >= (1u * 1024u * 1024u)))
+				{
+					::fast_io::details::non_temporal_copy_bytes_leaf(dst_base + sp.dst_offset, sp.src, sp.len);
+					used_nt = true;
+				}
+				else
+				{
+					::fast_io::details::non_overlapped_copy_n(sp.src, sp.len, dst_base + sp.dst_offset);
+				}
+			}
+			if (used_nt)
+			{
+				::fast_io::operations::isa_non_temporal_fence();
+			}
+			return;
+		}
+
+		// Fused parallel per-shard bounds check + L1/NT copy (eliminates single-thread O(spec_count) bottleneck on 100K+ sections!)
+		::std::atomic<unsigned char> err_code{0u};
+		::std::atomic<bool> used_nt{false};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
-			[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
+			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+				if (err_code.load(::std::memory_order_relaxed) != 0u) [[unlikely]]
+				{
+					return;
+				}
+				bool shard_nt{false};
 				for (::std::size_t i{b}; i != e; ++i)
 				{
 					auto const &sp{specs[i]};
+					if (!::fast_io::details::region_range_valid(dst_total, sp.dst_offset, sp.len)) [[unlikely]]
+					{
+						unsigned char exp{0u};
+						(void)err_code.compare_exchange_strong(exp, 1u, ::std::memory_order_relaxed);
+						return;
+					}
 					if (sp.len == 0u)
 					{
 						continue;
 					}
-					::fast_io::details::random_bounds_verify(dst_total, sp.dst_offset, sp.len);
+					if (sp.src == nullptr) [[unlikely]]
+					{
+						unsigned char exp{0u};
+						(void)err_code.compare_exchange_strong(exp, 2u, ::std::memory_order_relaxed);
+						return;
+					}
 					if (allow_nt && (opts.force_non_temporal || sp.len >= (1u * 1024u * 1024u)))
 					{
 						::fast_io::details::non_temporal_copy_bytes_leaf(dst_base + sp.dst_offset, sp.src, sp.len);
+						shard_nt = true;
 					}
 					else
 					{
 						::fast_io::details::non_overlapped_copy_n(sp.src, sp.len, dst_base + sp.dst_offset);
 					}
 				}
+				if (shard_nt)
+				{
+					used_nt.store(true, ::std::memory_order_relaxed);
+				}
 			});
+		if (used_nt.load(::std::memory_order_relaxed))
+		{
+			::fast_io::operations::isa_non_temporal_fence();
+		}
+		unsigned char const ec{err_code.load(::std::memory_order_acquire)};
+		if (ec != 0u) [[unlikely]]
+		{
+			if (ec == 1u)
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::fast_io::details::raise_region_invalid();
+		}
 	}
 	else
 	{
-		decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
+		for (::std::size_t i{}; i != spec_count; ++i)
+		{
+			if (!::fast_io::details::region_range_valid(dst_total, specs[i].dst_offset, specs[i].len)) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			if (specs[i].len != 0u && specs[i].src == nullptr) [[unlikely]]
+			{
+				::fast_io::details::raise_region_invalid();
+			}
+		}
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				for (::std::size_t i{b}; i != e; ++i)
-				{
-					if (specs[i].len != 0u)
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					for (::std::size_t i{b}; i != e; ++i)
 					{
-						::fast_io::operations::random_write_at(outref, specs[i].dst_offset, specs[i].src, specs[i].len);
+						if (specs[i].len != 0u)
+						{
+							::fast_io::details::r_write_all_bytes_impl(
+								dst, specs[i].dst_offset, specs[i].src, specs[i].src + specs[i].len);
+						}
 					}
-				}
+				});
 			});
+		err_latch.rethrow_if_failed();
 	}
 }
 
-/** @brief Theorem 16 Two-Pass Variable-Length Parallel Formatter into any `random_writable_sink`. */
-template <::std::integral Char = char, ::fast_io::parallel_scheduler S, ::fast_io::random_writable_sink Dst, typename FormatItemFn>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_print_records(
+[[nodiscard]] inline unsigned char apply_relocated_section_to_slice(
+	::std::byte *sec_dst, ::fast_io::manipulators::region_relocated_copy_spec const &sp) noexcept
+{
+	if (sp.reloc_count != 0u && sp.relocs == nullptr) [[unlikely]]
+	{
+		return 2u;
+	}
+	for (::std::size_t r{}; r != sp.reloc_count; ++r)
+	{
+		auto const &rel{sp.relocs[r]};
+		bool const is64{
+			rel.kind == ::fast_io::manipulators::region_relocation_kind::abs64_le ||
+			rel.kind == ::fast_io::manipulators::region_relocation_kind::add64_le};
+		::std::size_t const width{is64 ? 8u : 4u};
+		if (!::fast_io::details::region_range_valid(sp.len, rel.rel_offset, width)) [[unlikely]]
+		{
+			return 1u;
+		}
+	}
+	if (sp.len != 0u)
+	{
+		::fast_io::details::non_overlapped_copy_n(sp.src, sp.len, sec_dst);
+	}
+	for (::std::size_t r{}; r != sp.reloc_count; ++r)
+	{
+		auto const &rel{sp.relocs[r]};
+		::std::byte *const loc{sec_dst + rel.rel_offset};
+		using rk = ::fast_io::manipulators::region_relocation_kind;
+		switch (rel.kind)
+		{
+		case rk::abs32_le:
+			::fast_io::details::store_le<::std::uint_least32_t>(
+				loc, static_cast<::std::uint_least32_t>(rel.target_value + static_cast<::std::uint_least64_t>(rel.addend)));
+			break;
+		case rk::abs64_le:
+			::fast_io::details::store_le<::std::uint_least64_t>(
+				loc, rel.target_value + static_cast<::std::uint_least64_t>(rel.addend));
+			break;
+		case rk::pc32_le:
+		{
+			::std::uint_least64_t const P_addr{sp.section_vaddr + rel.rel_offset};
+			::fast_io::details::store_le<::std::uint_least32_t>(
+				loc, static_cast<::std::uint_least32_t>((rel.target_value + static_cast<::std::uint_least64_t>(rel.addend)) - P_addr));
+			break;
+		}
+		case rk::add32_le:
+		{
+			auto const cur{::fast_io::details::load_le<::std::uint_least32_t>(loc)};
+			::fast_io::details::store_le<::std::uint_least32_t>(
+				loc, cur + static_cast<::std::uint_least32_t>(rel.target_value + static_cast<::std::uint_least64_t>(rel.addend)));
+			break;
+		}
+		case rk::add64_le:
+		default:
+		{
+			auto const cur{::fast_io::details::load_le<::std::uint_least64_t>(loc)};
+			::fast_io::details::store_le<::std::uint_least64_t>(
+				loc, cur + rel.target_value + static_cast<::std::uint_least64_t>(rel.addend));
+			break;
+		}
+		}
+	}
+	return 0u;
+}
+
+/** @brief L1-cache-fused parallel section copy + relocation engine (`mold` `OutputSection::copy_buf`). */
+template <::fast_io::parallel::scheduler S, ::fast_io::region_byte_output_device Dst>
+inline void region_relocated_scatter_gather(
+	S &sched, Dst &&dst, ::fast_io::manipulators::region_relocated_copy_spec const *specs, ::std::size_t spec_count,
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (spec_count == 0u)
+	{
+		return;
+	}
+	if (specs == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	::std::size_t const dst_total{region_size_define(dst)};
+	::std::size_t const P{scheduler_concurrency_define(sched)};
+	::std::size_t const auto_grain{
+		(P > 1u && spec_count > P * 16u)
+			? ((spec_count / (P * 16u)) < 256u ? (spec_count / (P * 16u)) : 256u)
+			: 1u};
+	::std::size_t const grain{opts.grain != 0u ? opts.grain : auto_grain};
+
+	if constexpr (::fast_io::contiguous_output_region<Dst>)
+	{
+		::std::byte *const dst_base{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst))};
+		if (::fast_io::operations::scheduler_is_single_threaded(sched) || spec_count <= 4u)
+		{
+			for (::std::size_t i{}; i != spec_count; ++i)
+			{
+				auto const &sp{specs[i]};
+				if (!::fast_io::details::region_range_valid(dst_total, sp.dst_offset, sp.len)) [[unlikely]]
+				{
+					::fast_io::details::raise_region_overflow();
+				}
+				if (sp.len != 0u && sp.src == nullptr) [[unlikely]]
+				{
+					::fast_io::details::raise_region_invalid();
+				}
+				unsigned char const rc{apply_relocated_section_to_slice(dst_base + sp.dst_offset, sp)};
+				if (rc != 0u) [[unlikely]]
+				{
+					if (rc == 1u)
+					{
+						::fast_io::details::raise_region_overflow();
+					}
+					::fast_io::details::raise_region_invalid();
+				}
+			}
+			return;
+		}
+		::std::atomic<unsigned char> err_code{0u};
+		run_parallel_range(
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
+			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+				if (err_code.load(::std::memory_order_relaxed) != 0u) [[unlikely]]
+				{
+					return;
+				}
+				for (::std::size_t i{b}; i != e; ++i)
+				{
+					auto const &sp{specs[i]};
+					if (!::fast_io::details::region_range_valid(dst_total, sp.dst_offset, sp.len)) [[unlikely]]
+					{
+						unsigned char exp{0u};
+						(void)err_code.compare_exchange_strong(exp, 1u, ::std::memory_order_relaxed);
+						return;
+					}
+					if (sp.len != 0u && sp.src == nullptr) [[unlikely]]
+					{
+						unsigned char exp{0u};
+						(void)err_code.compare_exchange_strong(exp, 2u, ::std::memory_order_relaxed);
+						return;
+					}
+					unsigned char const rc{apply_relocated_section_to_slice(dst_base + sp.dst_offset, sp)};
+					if (rc != 0u) [[unlikely]]
+					{
+						unsigned char exp{0u};
+						(void)err_code.compare_exchange_strong(exp, rc, ::std::memory_order_relaxed);
+						return;
+					}
+				}
+			});
+		unsigned char const ec{err_code.load(::std::memory_order_acquire)};
+		if (ec != 0u) [[unlikely]]
+		{
+			if (ec == 1u)
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::fast_io::details::raise_region_invalid();
+		}
+	}
+	else
+	{
+		::fast_io::details::parallel_error_latch err_latch{};
+		run_parallel_range(
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, spec_count, grain}, opts,
+			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					::fast_io::cache_aligned_numa_buffer stage{};
+					for (::std::size_t i{b}; i != e; ++i)
+					{
+						auto const &sp{specs[i]};
+						if (!::fast_io::details::region_range_valid(dst_total, sp.dst_offset, sp.len)) [[unlikely]]
+						{
+							::fast_io::details::raise_region_overflow();
+						}
+						if (sp.len != 0u && sp.src == nullptr) [[unlikely]]
+						{
+							::fast_io::details::raise_region_invalid();
+						}
+						stage.resize_uninitialized(sp.len == 0u ? 8u : sp.len, 0u);
+						unsigned char const rc{apply_relocated_section_to_slice(stage.data(), sp)};
+						if (rc != 0u) [[unlikely]]
+						{
+							if (rc == 1u)
+							{
+								::fast_io::details::raise_region_overflow();
+							}
+							::fast_io::details::raise_region_invalid();
+						}
+						if (sp.len != 0u)
+						{
+							::fast_io::details::r_write_all_bytes_impl(dst, sp.dst_offset, stage.data(), stage.data() + sp.len);
+						}
+					}
+				});
+			});
+		err_latch.rethrow_if_failed();
+	}
+}
+
+/** @brief Theorem 16 Two-Pass Bounded Variable-Length Parallel Formatter into any `region_byte_output_device`. */
+template <::std::integral Char = char, ::fast_io::parallel::scheduler S, ::fast_io::region_byte_output_device Dst, typename FormatItemFn>
+FAST_IO_PARALLEL_NOINLINE inline ::std::size_t region_print_records(
 	S &sched, Dst &&dst, ::std::size_t dst_offset, ::std::size_t item_count,
 	::std::size_t max_bytes_per_item, FormatItemFn &&format_item,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const rsize{region_size_define(dst)};
+	if (dst_offset > rsize) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
 	if (item_count == 0u)
 	{
-		if constexpr (::fast_io::random_commit_arena<Dst>)
+		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::random_commit(dst, dst_offset);
+			::fast_io::operations::commit(dst, dst_offset);
 		}
 		return dst_offset;
 	}
 	if (::fast_io::operations::scheduler_is_single_threaded(sched) || item_count <= 1u)
 	{
-		if constexpr (::fast_io::random_output_arena<Dst>)
+		if constexpr (::fast_io::contiguous_output_region<Dst> &&
+					  requires(::fast_io::details::bounded_region_output_sink<Char> &s, ::std::size_t i) {
+						  format_item(s, i);
+					  })
 		{
-			::std::size_t const avail{::fast_io::random_output_size(dst)};
-			if (dst_offset > avail) [[unlikely]]
+			::std::size_t const avail{rsize - dst_offset};
+			::std::byte *const dptr{::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_offset};
+			auto *const first_ch{reinterpret_cast<Char *>(dptr)};
+			::fast_io::details::bounded_region_output_sink<Char> sink{first_ch, first_ch + (avail / sizeof(Char))};
+			for (::std::size_t idx{}; idx != item_count; ++idx)
 			{
-				::fast_io::fast_terminate();
+				format_item(sink, idx);
 			}
-			auto view{::fast_io::operations::random_obuffer_slice<Char>(dst, dst_offset, (avail - dst_offset) / sizeof(Char))};
+			if (sink.overflowed) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::std::size_t const end_off{dst_offset + sink.bytes_written()};
+			if constexpr (::fast_io::commit_capable_region<Dst>)
+			{
+				::fast_io::operations::commit(dst, end_off);
+			}
+			return end_off;
+		}
+		else
+		{
+			auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
+			::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
+			::fast_io::cache_aligned_numa_buffer overflow_slab{};
+			::std::size_t cap_bytes{};
+			if (!::fast_io::details::region_checked_mul(item_count, max_bytes_per_item, cap_bytes) ||
+				!::fast_io::details::region_checked_add(cap_bytes, ::std::size_t{64u}, cap_bytes)) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
+				slab_lease.owned, 0u, cap_bytes, choose_slab_numa_node(0u, scheduler_numa_nodes(sched), opts), overflow_slab)};
+			auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
+			::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
 			for (::std::size_t idx{}; idx != item_count; ++idx)
 			{
 				format_item(view, idx);
 			}
-			::std::size_t const end_off{dst_offset + view.size() * sizeof(Char)};
-			if constexpr (::fast_io::random_commit_arena<Dst>)
+			::std::size_t const total_bytes{view.size() * sizeof(Char)};
+			if (!::fast_io::details::region_range_valid(rsize, dst_offset, total_bytes)) [[unlikely]]
 			{
-				::fast_io::operations::random_commit(dst, end_off);
+				::fast_io::details::raise_region_overflow();
+			}
+			::std::size_t const end_off{dst_offset + total_bytes};
+			if constexpr (::fast_io::commit_capable_region<Dst>)
+			{
+				::fast_io::operations::commit(dst, end_off);
+			}
+			if (total_bytes != 0u)
+			{
+				::fast_io::details::r_write_all_bytes_impl(dst, dst_offset, raw_slab, raw_slab + total_bytes);
 			}
 			return end_off;
 		}
@@ -1637,68 +1617,211 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_print_records(
 	::std::size_t lengths[max_tiles]{};
 	::std::size_t offsets[max_tiles]{};
 	::std::size_t const nodes{scheduler_numa_nodes(sched)};
+	::fast_io::details::parallel_error_latch err_latch{};
 
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t wid) noexcept {
-			for (::std::size_t t{tb}; t != te; ++t)
-			{
-				::std::size_t const ib{t * items_per};
-				if (ib >= item_count)
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				for (::std::size_t t{tb}; t != te; ++t)
 				{
-					lengths[t] = 0u;
-					continue;
+					::std::size_t const ib{t * items_per};
+					if (ib >= item_count)
+					{
+						lengths[t] = 0u;
+						continue;
+					}
+					::std::size_t const ie{(item_count - ib < items_per) ? item_count : (ib + items_per)};
+					::std::size_t const cap_bytes{(ie - ib) * max_bytes_per_item + 64u};
+					::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
+						slab_lease.owned, t, cap_bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[t])};
+					slab_ptrs[t] = raw_slab;
+					auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
+					::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
+					for (::std::size_t idx{ib}; idx != ie; ++idx)
+					{
+						format_item(view, idx);
+					}
+					lengths[t] = view.size() * sizeof(Char);
 				}
-				::std::size_t const ie{(item_count - ib < items_per) ? item_count : (ib + items_per)};
-				::std::size_t const cap_bytes{(ie - ib) * max_bytes_per_item + 64u};
-				::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
-					slab_lease.owned, t, cap_bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[t])};
-				slab_ptrs[t] = raw_slab;
-				auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
-				::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
-				for (::std::size_t idx{ib}; idx != ie; ++idx)
-				{
-					format_item(view, idx);
-				}
-				lengths[t] = view.size() * sizeof(Char);
-			}
+			});
 		});
+	err_latch.rethrow_if_failed();
 
-	::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, lengths, offsets, tiles)};
-	if constexpr (::fast_io::random_commit_arena<Dst>)
+	::std::size_t total_bytes{};
+	for (::std::size_t t{}; t != tiles; ++t)
 	{
-		::fast_io::operations::random_commit(dst, dst_offset + total_bytes);
+		offsets[t] = total_bytes;
+		if (!::fast_io::details::region_checked_add(total_bytes, lengths[t], total_bytes)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+	if (!::fast_io::details::region_range_valid(rsize, dst_offset, total_bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if constexpr (::fast_io::commit_capable_region<Dst>)
+	{
+		::fast_io::operations::commit(dst, dst_offset + total_bytes);
 	}
 
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
-			for (::std::size_t t{tb}; t != te; ++t)
-			{
-				if (lengths[t] != 0u)
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				for (::std::size_t t{tb}; t != te; ++t)
 				{
-					if (opts.force_non_temporal)
+					if (lengths[t] != 0u)
 					{
-						::fast_io::operations::random_stream_write_at(dst, dst_offset + offsets[t], slab_ptrs[t], lengths[t]);
-					}
-					else
-					{
-						::fast_io::operations::random_write_at(dst, dst_offset + offsets[t], slab_ptrs[t], lengths[t]);
+						if (opts.force_non_temporal && ::fast_io::contiguous_output_region<Dst>)
+						{
+							if constexpr (::fast_io::contiguous_output_region<Dst>)
+							{
+								::std::byte *const dptr{
+									::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_offset + offsets[t]};
+								::fast_io::details::non_temporal_copy_bytes_leaf(dptr, slab_ptrs[t], lengths[t]);
+							}
+						}
+						else
+						{
+							::fast_io::details::r_write_all_bytes_impl(
+								dst, dst_offset + offsets[t], slab_ptrs[t], slab_ptrs[t] + lengths[t]);
+						}
 					}
 				}
-			}
+			});
 		});
+	err_latch.rethrow_if_failed();
 
 	return dst_offset + total_bytes;
 }
 
+/** @brief Theorem 16 Two-Pass Variable-Length Parallel Formatter into any `positioned_byte_output_device`. */
+template <::std::integral Char = char, ::fast_io::parallel::scheduler S, ::fast_io::positioned_byte_output_device Dst, typename FormatItemFn>
+FAST_IO_PARALLEL_NOINLINE inline ::fast_io::intfpos_t positioned_print_records(
+	S &sched, Dst &&dst, ::fast_io::intfpos_t dst_offset, ::std::size_t item_count,
+	::std::size_t max_bytes_per_item, FormatItemFn &&format_item,
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (dst_offset < 0) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (item_count == 0u)
+	{
+		return dst_offset;
+	}
+	if (::fast_io::operations::scheduler_is_single_threaded(sched) || item_count <= 1u)
+	{
+		::fast_io::cache_aligned_numa_buffer single_slab(::fast_io::operations::scheduler_optimal_slab_bytes(sched));
+		::std::size_t const step{
+			max_bytes_per_item >= single_slab.size()
+				? 1u
+				: (single_slab.size() - 64u) / (max_bytes_per_item == 0u ? 1u : max_bytes_per_item)};
+		::std::size_t const safe_step{step == 0u ? 1u : step};
+		::fast_io::intfpos_t cur_off{dst_offset};
+		for (::std::size_t base_i{}; base_i < item_count; base_i += safe_step)
+		{
+			::std::size_t const end_i{(item_count - base_i < safe_step) ? item_count : (base_i + safe_step)};
+			::std::size_t const cap{(end_i - base_i) * max_bytes_per_item + 64u};
+			single_slab.resize_uninitialized(cap, 0u);
+			auto *first_ch{reinterpret_cast<Char *>(single_slab.data())};
+			::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap / sizeof(Char))};
+			for (::std::size_t idx{base_i}; idx != end_i; ++idx)
+			{
+				format_item(view, idx);
+			}
+			::std::size_t const bytes{view.size() * sizeof(Char)};
+			if (bytes != 0u)
+			{
+				::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_add(cur_off, bytes)};
+				::fast_io::details::p_write_all_bytes_norm(dst, single_slab.data(), single_slab.data() + bytes, cur_off);
+				cur_off = next_off;
+			}
+		}
+		return cur_off;
+	}
+	::std::size_t const P{scheduler_concurrency_define(sched)};
+	static constexpr ::std::size_t max_tiles{128u};
+	::std::size_t const target_tiles{(P * 4u) < max_tiles ? (P * 4u == 0u ? 1u : P * 4u) : max_tiles};
+	::std::size_t const tiles{item_count < target_tiles ? item_count : target_tiles};
+	::std::size_t const items_per{(item_count + tiles - 1u) / tiles};
+
+	auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
+	::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
+	::fast_io::cache_aligned_numa_buffer overflow_slabs[max_tiles];
+	::std::byte *slab_ptrs[max_tiles]{};
+	::std::size_t lengths[max_tiles]{};
+	::std::size_t offsets[max_tiles]{};
+	::std::size_t const nodes{scheduler_numa_nodes(sched)};
+	::fast_io::details::parallel_error_latch err_latch{};
+
+	run_parallel_range(
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
+		[&](::std::size_t tb, ::std::size_t te, ::std::size_t wid) noexcept {
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				for (::std::size_t t{tb}; t != te; ++t)
+				{
+					::std::size_t const ib{t * items_per};
+					if (ib >= item_count)
+					{
+						lengths[t] = 0u;
+						continue;
+					}
+					::std::size_t const ie{(item_count - ib < items_per) ? item_count : (ib + items_per)};
+					::std::size_t const cap_bytes{(ie - ib) * max_bytes_per_item + 64u};
+					::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
+						slab_lease.owned, t, cap_bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[t])};
+					slab_ptrs[t] = raw_slab;
+					auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
+					::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
+					for (::std::size_t idx{ib}; idx != ie; ++idx)
+					{
+						format_item(view, idx);
+					}
+					lengths[t] = view.size() * sizeof(Char);
+				}
+			});
+		});
+	err_latch.rethrow_if_failed();
+
+	::std::size_t checked_sum{};
+	for (::std::size_t t{}; t != tiles; ++t)
+	{
+		if (!::fast_io::details::region_checked_add(checked_sum, lengths[t], checked_sum)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+	::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, lengths, offsets, tiles)};
+	::fast_io::intfpos_t const end_off{::fast_io::details::positioned_offset_add(dst_offset, total_bytes)};
+	run_parallel_range(
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u}, opts,
+		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				for (::std::size_t t{tb}; t != te; ++t)
+				{
+					if (lengths[t] != 0u)
+					{
+						::fast_io::details::p_write_all_bytes_norm(
+							dst, slab_ptrs[t], slab_ptrs[t] + lengths[t],
+							::fast_io::details::positioned_offset_add(dst_offset, offsets[t]));
+					}
+				}
+			});
+		});
+	err_latch.rethrow_if_failed();
+	return end_off;
+}
+
 /** @brief Theorem 17 Bounded-Window Ordered Slab Pipeline for Sequential `output_stream`s! */
-template <::std::integral Char = char, ::fast_io::parallel_scheduler S, typename OutStm, typename FormatItemFn>
+template <::std::integral Char = char, ::fast_io::parallel::scheduler S, typename OutStm, typename FormatItemFn>
 	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<OutStm>)
 FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 	S &sched, OutStm &&out_stm, ::std::size_t item_count,
 	::std::size_t max_bytes_per_item, FormatItemFn &&format_item,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {})
 {
 	if (item_count == 0u)
 	{
@@ -1758,7 +1881,7 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 		return;
 	}
 	// Fast path for contiguous immediate `obuffer` (`obuffer_view` / large pre-reserved buffer):
-	// delegate straight into `random_print_records` over `random_arena_view` so scatter-copy runs across ALL cores!
+	// delegate straight into `region_print_records` over `byte_oregion_view` so scatter-copy runs across ALL cores!
 	if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outref_t>)
 	{
 		using out_ch = typename outref_t::output_char_type;
@@ -1767,9 +1890,9 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 		::std::size_t const avail_bytes{static_cast<::std::size_t>(ob_end - ob_cur) * sizeof(out_ch)};
 		if (max_bytes_per_item != 0u && item_count <= (avail_bytes / max_bytes_per_item))
 		{
-			::fast_io::random_arena_view arena{reinterpret_cast<::std::byte *>(ob_cur), avail_bytes};
+			::fast_io::byte_oregion_view reg{reinterpret_cast<::std::byte *>(ob_cur), avail_bytes};
 			::std::size_t const written_bytes{
-				random_print_records<Char>(sched, arena, 0u, item_count, max_bytes_per_item, ::std::forward<FormatItemFn>(format_item), opts)};
+				region_print_records<Char>(sched, reg, 0u, item_count, max_bytes_per_item, ::std::forward<FormatItemFn>(format_item), opts)};
 			obuffer_set_curr(outref, ob_cur + (written_bytes / sizeof(out_ch)));
 			return;
 		}
@@ -1798,7 +1921,7 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 		::std::size_t const active_tiles{(active_items + items_per_slab - 1u) / items_per_slab};
 
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, active_tiles, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u}, opts,
 			[&](::std::size_t tb, ::std::size_t te, ::std::size_t wid) noexcept {
 				for (::std::size_t t{tb}; t != te; ++t)
 				{
@@ -1849,7 +1972,7 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 				{
 					auto *const dst_b{reinterpret_cast<::std::byte *>(ob_cur)};
 					run_parallel_range(
-						sched, ::fast_io::blocked_range<::std::size_t>{0u, active_tiles, 1u}, opts,
+						sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u}, opts,
 						[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 							for (::std::size_t t{tb}; t != te; ++t)
 							{
@@ -1871,13 +1994,13 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 	}
 }
 
-/** @brief Theorem 28: Zero-serial-scan parallel monotone delimiter-snap scanner over any `random_input_view`. */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_input_view Src, typename ShardScanFn>
-inline void random_scan_lines(
+/** @brief Theorem 28: Zero-serial-scan parallel monotone delimiter-snap scanner over any `contiguous_input_region`. */
+template <::fast_io::parallel::scheduler S, ::fast_io::contiguous_input_region Src, typename ShardScanFn>
+inline void region_scan_lines(
 	S &sched, Src const &src, ShardScanFn &&scan_shard, ::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::std::size_t const total{::fast_io::random_input_size(src)};
+	::std::size_t const total{::fast_io::region_byte_size(src)};
 	if (total == 0u)
 	{
 		return;
@@ -1885,55 +2008,59 @@ inline void random_scan_lines(
 	::std::size_t const P{scheduler_concurrency_define(sched)};
 	if (P <= 1u || total < 65536u)
 	{
-		scan_shard(::fast_io::operations::random_subview(src, 0u, total), 0u);
+		scan_shard(::fast_io::operations::subregion(src, 0u, total), 0u);
 		return;
 	}
 	static constexpr ::std::size_t max_shards{256u};
-	::std::size_t const target_shards{(P * 8u) < max_shards ? (P * 8u) : max_shards};
-	::std::size_t const min_chunk{opts.grain != 0u ? opts.grain : 32768u};
+	::std::size_t const target_shards{(P * 4u) < max_shards ? (P * 4u) : max_shards};
+	::std::size_t const min_chunk{opts.grain != 0u ? opts.grain : 65536u};
 	::std::size_t const shards{
 		(total / min_chunk) < target_shards ? ((total / min_chunk) == 0u ? 1u : (total / min_chunk)) : target_shards};
-	::std::byte const *const base{::fast_io::random_input_data(src)};
+	::std::byte const *const base{::fast_io::details::region_as_byte_cptr(region_input_data_define(src))};
+	::fast_io::details::parallel_error_latch err_latch{};
 
 	// Zero serial pre-scan on main thread: each worker snaps its own monotone boundaries `[c_s, c_{s+1})` in parallel!
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 		[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
-			::std::size_t cur_b{
-				sb == 0u ? 0u : ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, (sb * total) / shards, delim)};
-			for (::std::size_t s{sb}; s != se; ++s)
-			{
-				::std::size_t const next_e{
-					(s + 1u == shards)
-						? total
-						: ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, ((s + 1u) * total) / shards, delim)};
-				if (cur_b < next_e)
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				::std::size_t cur_b{
+					sb == 0u ? 0u : ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, (sb * total) / shards, delim)};
+				for (::std::size_t s{sb}; s != se; ++s)
 				{
-					scan_shard(::fast_io::operations::random_subview_unchecked(src, cur_b, next_e - cur_b), s);
+					::std::size_t const next_e{
+						(s + 1u == shards)
+							? total
+							: ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, ((s + 1u) * total) / shards, delim)};
+					if (cur_b < next_e)
+					{
+						scan_shard(::fast_io::operations::subregion(src, cur_b, next_e - cur_b), s);
+					}
+					cur_b = next_e;
 				}
-				cur_b = next_e;
-			}
+			});
 		});
+	err_latch.rethrow_if_failed();
 }
 
 /** @brief Delimiter-aligned ordered map-commit line scanner with zero-serial boundary snap & cacheline-isolated slots! */
-template <::fast_io::parallel_scheduler S, ::fast_io::random_input_view Src, typename ParseShardFn, typename CommitFn>
-inline void random_scan_lines_ordered(
+template <::fast_io::parallel::scheduler S, ::fast_io::contiguous_input_region Src, typename ParseShardFn, typename CommitFn>
+inline void region_scan_lines_ordered(
 	S &sched, Src const &src, ParseShardFn &&parse_shard, CommitFn &&commit_fn,
 	::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::std::size_t const total{::fast_io::random_input_size(src)};
+	::std::size_t const total{::fast_io::region_byte_size(src)};
 	if (total == 0u)
 	{
 		return;
 	}
-	using subview_t = decltype(::fast_io::operations::random_subview(src, 0u, total));
+	using subview_t = decltype(::fast_io::operations::subregion(src, 0u, total));
 	using result_t = decltype(parse_shard(::std::declval<subview_t>(), ::std::size_t{0u}));
 	::std::size_t const P{scheduler_concurrency_define(sched)};
 	if (P <= 1u || total < 65536u)
 	{
-		commit_fn(0u, parse_shard(::fast_io::operations::random_subview(src, 0u, total), 0u));
+		commit_fn(0u, parse_shard(::fast_io::operations::subregion(src, 0u, total), 0u));
 		return;
 	}
 	static constexpr ::std::size_t max_shards{128u};
@@ -1941,7 +2068,7 @@ inline void random_scan_lines_ordered(
 	::std::size_t const min_chunk{opts.grain != 0u ? opts.grain : 32768u};
 	::std::size_t const shards{
 		(total / min_chunk) < target_shards ? ((total / min_chunk) == 0u ? 1u : (total / min_chunk)) : target_shards};
-	::std::byte const *const base{::fast_io::random_input_data(src)};
+	::std::byte const *const base{::fast_io::details::region_as_byte_cptr(region_input_data_define(src))};
 	struct alignas(64) slot_t
 	{
 		union
@@ -1961,26 +2088,30 @@ inline void random_scan_lines_ordered(
 		}
 	};
 	slot_t results[max_shards]{};
+	::fast_io::details::parallel_error_latch err_latch{};
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 		[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
-			::std::size_t cur_b{
-				sb == 0u ? 0u : ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, (sb * total) / shards, delim)};
-			for (::std::size_t s{sb}; s != se; ++s)
-			{
-				::std::size_t const next_e{
-					(s + 1u == shards)
-						? total
-						: ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, ((s + 1u) * total) / shards, delim)};
-				if (cur_b < next_e)
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				::std::size_t cur_b{
+					sb == 0u ? 0u : ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, (sb * total) / shards, delim)};
+				for (::std::size_t s{sb}; s != se; ++s)
 				{
-					::new (static_cast<void *>(__builtin_addressof(results[s].value)))
-						result_t(parse_shard(::fast_io::operations::random_subview_unchecked(src, cur_b, next_e - cur_b), s));
-					results[s].engaged = true;
+					::std::size_t const next_e{
+						(s + 1u == shards)
+							? total
+							: ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, ((s + 1u) * total) / shards, delim)};
+					if (cur_b < next_e)
+					{
+						::new (static_cast<void *>(__builtin_addressof(results[s].value)))
+							result_t(parse_shard(::fast_io::operations::subregion(src, cur_b, next_e - cur_b), s));
+						results[s].engaged = true;
+					}
+					cur_b = next_e;
 				}
-				cur_b = next_e;
-			}
+			});
 		});
+	err_latch.rethrow_if_failed();
 	::std::size_t out_idx{};
 	for (::std::size_t s{}; s != shards; ++s)
 	{
@@ -1994,11 +2125,11 @@ inline void random_scan_lines_ordered(
 }
 
 /** @brief Chunked delimiter-aligned parallel line scanner for sequential `input_stream`s! */
-template <::fast_io::parallel_scheduler S, typename InStm, typename ShardScanFn>
+template <::fast_io::parallel::scheduler S, typename InStm, typename ShardScanFn>
 	requires(::fast_io::operations::defines::has_input_or_io_stream_ref_define<InStm>)
 inline void stream_scan_lines(
 	S &sched, InStm &&in_stm, ShardScanFn &&scan_shard, ::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {})
 {
 	decltype(auto) inref{::fast_io::operations::input_stream_ref(in_stm)};
 	if constexpr (requires {
@@ -2010,8 +2141,8 @@ inline void stream_scan_lines(
 		auto const *const ce{ibuffer_end(inref)};
 		::std::size_t const bytes{static_cast<::std::size_t>(ce - cb) * sizeof(*cb)};
 		ibuffer_set_curr(inref, ce);
-		random_scan_lines(
-			sched, ::fast_io::random_const_view{reinterpret_cast<::std::byte const *>(cb), bytes, 0u},
+		region_scan_lines(
+			sched, ::fast_io::byte_iregion_view{reinterpret_cast<::std::byte const *>(cb), bytes},
 			::std::forward<ShardScanFn>(scan_shard), delim, opts);
 		return;
 	}
@@ -2034,7 +2165,7 @@ inline void stream_scan_lines(
 		}
 		if (got == 0u)
 		{
-			scan_shard(::fast_io::random_const_view{win_buf.data(), avail, 0u}, 0u);
+			scan_shard(::fast_io::byte_iregion_view{win_buf.data(), avail}, 0u);
 			break;
 		}
 		::std::size_t cut{avail};
@@ -2051,7 +2182,7 @@ inline void stream_scan_lines(
 			carry = avail;
 			continue;
 		}
-		random_scan_lines(sched, ::fast_io::random_const_view{win_buf.data(), cut, 0u}, scan_shard, delim, opts);
+		region_scan_lines(sched, ::fast_io::byte_iregion_view{win_buf.data(), cut}, scan_shard, delim, opts);
 		carry = avail - cut;
 		if (carry != 0u)
 		{
@@ -2061,12 +2192,12 @@ inline void stream_scan_lines(
 }
 
 /** @brief Chunked delimiter-aligned ORDERED parallel line scanner for sequential `input_stream`s! */
-template <::fast_io::parallel_scheduler S, typename InStm, typename ParseShardFn, typename CommitFn>
+template <::fast_io::parallel::scheduler S, typename InStm, typename ParseShardFn, typename CommitFn>
 	requires(::fast_io::operations::defines::has_input_or_io_stream_ref_define<InStm>)
 inline void stream_scan_lines_ordered(
 	S &sched, InStm &&in_stm, ParseShardFn &&parse_shard, CommitFn &&commit_fn,
 	::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {})
 {
 	decltype(auto) inref{::fast_io::operations::input_stream_ref(in_stm)};
 	if constexpr (requires {
@@ -2078,8 +2209,8 @@ inline void stream_scan_lines_ordered(
 		auto const *const ce{ibuffer_end(inref)};
 		::std::size_t const bytes{static_cast<::std::size_t>(ce - cb) * sizeof(*cb)};
 		ibuffer_set_curr(inref, ce);
-		random_scan_lines_ordered(
-			sched, ::fast_io::random_const_view{reinterpret_cast<::std::byte const *>(cb), bytes, 0u},
+		region_scan_lines_ordered(
+			sched, ::fast_io::byte_iregion_view{reinterpret_cast<::std::byte const *>(cb), bytes},
 			::std::forward<ParseShardFn>(parse_shard), ::std::forward<CommitFn>(commit_fn), delim, opts);
 		return;
 	}
@@ -2106,7 +2237,7 @@ inline void stream_scan_lines_ordered(
 		}
 		if (got == 0u)
 		{
-			wrapped_commit(0u, parse_shard(::fast_io::random_const_view{win_buf.data(), avail, 0u}, global_seq));
+			wrapped_commit(0u, parse_shard(::fast_io::byte_iregion_view{win_buf.data(), avail}, global_seq));
 			break;
 		}
 		::std::size_t cut{avail};
@@ -2123,8 +2254,8 @@ inline void stream_scan_lines_ordered(
 			carry = avail;
 			continue;
 		}
-		random_scan_lines_ordered(
-			sched, ::fast_io::random_const_view{win_buf.data(), cut, 0u}, parse_shard, wrapped_commit, delim, opts);
+		region_scan_lines_ordered(
+			sched, ::fast_io::byte_iregion_view{win_buf.data(), cut}, parse_shard, wrapped_commit, delim, opts);
 		carry = avail - cut;
 		if (carry != 0u)
 		{
@@ -2133,35 +2264,79 @@ inline void stream_scan_lines_ordered(
 	}
 }
 
-/** @brief Fixed-size binary chunk parallel scanner (`mnp::parallel_chunks`) over random views or streams! */
-template <::fast_io::parallel_scheduler S, typename Src, typename ChunkFn>
+/** @brief Fixed-size binary chunk parallel scanner (`mnp::parallel_chunks`) over regions, positioned devices, or streams! */
+template <::fast_io::parallel::scheduler S, typename Src, typename ChunkFn>
 inline void scan_chunks_parallel(
 	S &sched, Src &&src, ::std::size_t chunk_bytes, ChunkFn &&chunk_fn,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const step{chunk_bytes == 0u ? 65536u : chunk_bytes};
-	if constexpr (::fast_io::random_input_view<Src>)
+	::fast_io::details::parallel_error_latch err_latch{};
+	if constexpr (::fast_io::contiguous_input_region<Src>)
 	{
-		::std::size_t const total{::fast_io::random_input_size(src)};
+		::std::size_t const total{::fast_io::region_byte_size(src)};
 		if (total == 0u)
 		{
 			return;
 		}
 		::std::size_t const n_chunks{(total + step - 1u) / step};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, n_chunks, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_chunks, 1u}, opts,
 			[&](::std::size_t cb, ::std::size_t ce, ::std::size_t) noexcept {
-				for (::std::size_t c{cb}; c != ce; ++c)
-				{
-					::std::size_t const off{c * step};
-					::std::size_t const len{(total - off < step) ? (total - off) : step};
-					chunk_fn(::fast_io::operations::random_subview_unchecked(src, off, len), c, off);
-				}
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					for (::std::size_t c{cb}; c != ce; ++c)
+					{
+						::std::size_t const off{c * step};
+						::std::size_t const len{(total - off < step) ? (total - off) : step};
+						chunk_fn(::fast_io::operations::subregion(src, off, len), c, off);
+					}
+				});
 			});
+		err_latch.rethrow_if_failed();
+	}
+	else if constexpr (::fast_io::region_byte_input_device<Src>)
+	{
+		::std::size_t const total{region_size_define(src)};
+		if (total == 0u)
+		{
+			return;
+		}
+		static constexpr ::std::size_t max_win{32u};
+		::std::size_t const P{scheduler_concurrency_define(sched)};
+		::std::size_t const win{P == 0u ? 1u : (P < max_win ? P : max_win)};
+		::std::size_t const n_chunks{(total + step - 1u) / step};
+		auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
+		::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
+		::fast_io::cache_aligned_numa_buffer overflow_slabs[max_win];
+		::std::size_t const nodes{scheduler_numa_nodes(sched)};
+		for (::std::size_t base_chunk{}; base_chunk < n_chunks; base_chunk += win)
+		{
+			::std::size_t const active{(n_chunks - base_chunk < win) ? (n_chunks - base_chunk) : win};
+			run_parallel_range(
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+				[&](::std::size_t wb, ::std::size_t we, ::std::size_t wid) noexcept {
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t w{wb}; w != we; ++w)
+						{
+							::std::size_t const c{base_chunk + w};
+							::std::size_t const off{c * step};
+							::std::size_t const want{(total - off < step) ? (total - off) : step};
+							::std::byte *const buf{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, w, want, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[w])};
+							auto *const end_p{::fast_io::details::r_read_some_bytes_impl(src, off, buf, buf + want)};
+							::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
+							if (got != 0u)
+							{
+								chunk_fn(::fast_io::byte_iregion_view{buf, got}, c, off);
+							}
+						}
+					});
+				});
+			err_latch.rethrow_if_failed();
+		}
 	}
 	else if constexpr (::fast_io::positioned_byte_input_device<Src>)
 	{
-		decltype(auto) inref{::fast_io::operations::input_stream_ref(src)};
 		static constexpr ::std::size_t max_win{32u};
 		::std::size_t const P{scheduler_concurrency_define(sched)};
 		::std::size_t const win{P == 0u ? 1u : (P < max_win ? P : max_win)};
@@ -2174,27 +2349,30 @@ inline void scan_chunks_parallel(
 		{
 			::std::atomic<bool> any_short{false};
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, win, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, win, 1u}, opts,
 				[&](::std::size_t wb, ::std::size_t we, ::std::size_t wid) noexcept {
-					for (::std::size_t w{wb}; w != we; ++w)
-					{
-						::std::size_t const c{base_chunk + w};
-						::std::size_t const off{c * step};
-						::std::byte *const buf{slab_pool.acquire_slot_buffer(
-							slab_lease.owned, w, step, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[w])};
-						auto *const end_p{::fast_io::operations::decay::pread_some_bytes_decay(
-							inref, buf, buf + step, static_cast<::fast_io::intfpos_t>(off))};
-						::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
-						if (got != 0u)
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t w{wb}; w != we; ++w)
 						{
-							chunk_fn(::fast_io::random_const_view{buf, got, off}, c, off);
+							::std::size_t const c{base_chunk + w};
+							::std::size_t const off{c * step};
+							::std::byte *const buf{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, w, step, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[w])};
+							auto *const end_p{::fast_io::details::p_read_some_bytes_norm(
+								src, buf, buf + step, static_cast<::fast_io::intfpos_t>(off))};
+							::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
+							if (got != 0u)
+							{
+								chunk_fn(::fast_io::byte_iregion_view{buf, got}, c, off);
+							}
+							if (got < step)
+							{
+								any_short.store(true, ::std::memory_order_relaxed);
+							}
 						}
-						if (got < step)
-						{
-							any_short.store(true, ::std::memory_order_relaxed);
-						}
-					}
+					});
 				});
+			err_latch.rethrow_if_failed();
 			if (any_short.load(::std::memory_order_relaxed))
 			{
 				break;
@@ -2254,16 +2432,19 @@ inline void scan_chunks_parallel(
 				break;
 			}
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 				[&](::std::size_t wb, ::std::size_t we, ::std::size_t) noexcept {
-					for (::std::size_t w{wb}; w != we; ++w)
-					{
-						if (lens[w] != 0u)
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t w{wb}; w != we; ++w)
 						{
-							chunk_fn(::fast_io::random_const_view{ptrs[w], lens[w], offsets[w]}, base_chunk + w, offsets[w]);
+							if (lens[w] != 0u)
+							{
+								chunk_fn(::fast_io::byte_iregion_view{ptrs[w], lens[w]}, base_chunk + w, offsets[w]);
+							}
 						}
-					}
+					});
 				});
+			err_latch.rethrow_if_failed();
 			base_chunk += active;
 		}
 	}
@@ -2274,32 +2455,65 @@ template <
 	::fast_io::encoding_scheme SrcScheme = ::fast_io::encoding_scheme::execution_charset,
 	::fast_io::encoding_scheme DstScheme = ::fast_io::encoding_scheme::execution_charset,
 	::std::integral DstChar = char,
-	::fast_io::parallel_scheduler S,
-	::fast_io::random_writable_sink Dst,
+	bool DstIsRegion = true,
+	::fast_io::parallel::scheduler S,
+	typename Dst,
 	::std::integral SrcChar>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
+FAST_IO_PARALLEL_NOINLINE inline ::std::size_t region_or_positioned_codecvt(
 	S &sched, Dst &&dst, ::std::size_t dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const src_len{static_cast<::std::size_t>(src_last - src_first)};
+	if constexpr (DstIsRegion)
+	{
+		::std::size_t const rsize{region_size_define(dst)};
+		if (dst_byte_offset > rsize) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
 	if (src_len == 0u)
 	{
-		if constexpr (::fast_io::random_commit_arena<Dst>)
+		if constexpr (DstIsRegion && ::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::random_commit(dst, dst_byte_offset);
+			::fast_io::operations::commit(dst, dst_byte_offset);
 		}
 		return dst_byte_offset;
 	}
 	::std::size_t const P{scheduler_concurrency_define(sched)};
 	if (P <= 1u || src_len * sizeof(SrcChar) < 131072u)
 	{
-		::std::size_t const end_off{
-			::fast_io::operations::random_transcode_at<SrcScheme, DstScheme, DstChar>(dst, dst_byte_offset, src_first, src_last)};
-		if constexpr (::fast_io::random_commit_arena<Dst>)
+		::fast_io::cache_aligned_numa_buffer tmp(
+			::fast_io::details::parallel_io_impl::max_transcode_dst_chars<SrcChar, DstChar>(src_len) * sizeof(DstChar) + 64u);
+		auto *out_b{reinterpret_cast<DstChar *>(tmp.data())};
+		auto *out_e{::fast_io::details::codecvt::general_code_cvt_full<SrcScheme, DstScheme>(src_first, src_last, out_b)};
+		::std::size_t const out_b_len{static_cast<::std::size_t>(out_e - out_b) * sizeof(DstChar)};
+		if constexpr (DstIsRegion)
 		{
-			::fast_io::operations::random_commit(dst, end_off);
+			if (!::fast_io::details::region_range_valid(region_size_define(dst), dst_byte_offset, out_b_len)) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			if (out_b_len != 0u)
+			{
+				::fast_io::details::r_write_all_bytes_impl(
+					dst, dst_byte_offset, tmp.data(), tmp.data() + out_b_len);
+			}
+			if constexpr (::fast_io::commit_capable_region<Dst>)
+			{
+				::fast_io::operations::commit(dst, dst_byte_offset + out_b_len);
+			}
+			return dst_byte_offset + out_b_len;
 		}
-		return end_off;
+		else
+		{
+			if (out_b_len != 0u)
+			{
+				::fast_io::details::p_write_all_bytes_norm(
+					dst, tmp.data(), tmp.data() + out_b_len, static_cast<::fast_io::intfpos_t>(dst_byte_offset));
+			}
+			return dst_byte_offset + out_b_len;
+		}
 	}
 
 	static constexpr ::std::size_t max_shards{128u};
@@ -2318,9 +2532,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 		cuts[s] = ::fast_io::details::parallel_io_impl::align_to_codepoint_boundary<SrcScheme>(src_first, src_len, cand);
 	}
 
-	// Zero-scratch 2-pass exact-length direct-write fast path for valid UTF-8 -> UTF-16 into `random_output_arena`!
-	// Eliminates 100% of temporary slab writes and Pass-2 memcpy (50% less DRAM traffic!).
-	if constexpr (::fast_io::random_output_arena<Dst> && sizeof(SrcChar) == 1u && sizeof(DstChar) == 2u &&
+	// Zero-scratch 2-pass exact-length direct-write fast path for valid UTF-8 -> UTF-16 into `contiguous_output_region`!
+	if constexpr (DstIsRegion && ::fast_io::contiguous_output_region<Dst> && sizeof(SrcChar) == 1u && sizeof(DstChar) == 2u &&
 				  (SrcScheme == ::fast_io::encoding_scheme::utf ||
 				   SrcScheme == ::fast_io::encoding_scheme::execution_charset) &&
 				  (DstScheme == ::fast_io::encoding_scheme::utf ||
@@ -2332,7 +2545,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 		::std::atomic<bool> all_valid{true};
 		auto const *const raw_u8{reinterpret_cast<unsigned char const *>(src_first)};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 			[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 				for (::std::size_t s{sb}; s != se; ++s)
 				{
@@ -2344,7 +2557,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 						continue;
 					}
 					::std::size_t cnt{};
-					if (!::fast_io::details::parallel_io_impl::validate_utf8_and_count_u16(raw_u8 + b, raw_u8 + e, cnt)) [[unlikely]]
+					if (!::fast_io::details::codecvt::validate_utf8_and_count_u16(raw_u8 + b, raw_u8 + e, cnt)) [[unlikely]]
 					{
 						all_valid.store(false, ::std::memory_order_relaxed);
 						u16_counts[s] = 0u;
@@ -2356,15 +2569,20 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 		if (all_valid.load(::std::memory_order_relaxed)) [[likely]]
 		{
 			::std::size_t const total_u16{::fast_io::operations::parallel_prefix_sum(sched, u16_counts, u16_offs, shards)};
-			::std::size_t const total_bytes{total_u16 * 2u};
-			if constexpr (::fast_io::random_commit_arena<Dst>)
+			::std::size_t total_bytes{};
+			if (!::fast_io::details::region_checked_mul(total_u16, 2u, total_bytes) ||
+				!::fast_io::details::region_range_valid(region_size_define(dst), dst_byte_offset, total_bytes)) [[unlikely]]
 			{
-				::fast_io::operations::random_commit(dst, dst_byte_offset + total_bytes);
+				::fast_io::details::raise_region_overflow();
 			}
-			auto const sub{::fast_io::operations::random_subarena(dst, dst_byte_offset, total_bytes)};
-			::std::byte *const dst_base{sub.ptr};
+			if constexpr (::fast_io::commit_capable_region<Dst>)
+			{
+				::fast_io::operations::commit(dst, dst_byte_offset + total_bytes);
+			}
+			::std::byte *const dst_base{
+				::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_byte_offset};
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 				[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 					for (::std::size_t s{sb}; s != se; ++s)
 					{
@@ -2372,8 +2590,11 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 						::std::size_t const e{cuts[s + 1u]};
 						if (b < e)
 						{
-							::fast_io::details::parallel_io_impl::convert_validated_utf8_to_u16_direct<DstScheme>(
-								raw_u8 + b, raw_u8 + e, dst_base + u16_offs[s] * 2u);
+							namespace cv = ::fast_io::details::codecvt;
+							auto in_c{cv::unicode_byte_cursor<char8_t>(reinterpret_cast<::std::byte const *>(raw_u8 + b))};
+							auto out_c{cv::unicode_byte_cursor<DstChar>(dst_base + u16_offs[s] * 2u)};
+							(void)cv::unicode_convert_range<::fast_io::encoding_scheme::utf, DstScheme, false>(
+								in_c, in_c + static_cast<::std::ptrdiff_t>(e - b), out_c, (~::std::size_t{}) >> 1u);
 						}
 					}
 				});
@@ -2390,7 +2611,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 	::std::size_t const nodes{scheduler_numa_nodes(sched)};
 
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 		[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
 			for (::std::size_t s{sb}; s != se; ++s)
 			{
@@ -2413,23 +2634,52 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t random_codecvt(
 			}
 		});
 
-	::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, byte_lengths, byte_offsets, shards)};
-	if constexpr (::fast_io::random_commit_arena<Dst>)
+	::std::size_t total_bytes{};
+	for (::std::size_t s{}; s != shards; ++s)
 	{
-		::fast_io::operations::random_commit(dst, dst_byte_offset + total_bytes);
+		byte_offsets[s] = total_bytes;
+		if (!::fast_io::details::region_checked_add(total_bytes, byte_lengths[s], total_bytes)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+	if constexpr (DstIsRegion)
+	{
+		if (!::fast_io::details::region_range_valid(region_size_define(dst), dst_byte_offset, total_bytes)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		if constexpr (::fast_io::commit_capable_region<Dst>)
+		{
+			::fast_io::operations::commit(dst, dst_byte_offset + total_bytes);
+		}
 	}
 
+	::fast_io::details::parallel_error_latch err_latch{};
 	run_parallel_range(
-		sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 		[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
-			for (::std::size_t s{sb}; s != se; ++s)
-			{
-				if (byte_lengths[s] != 0u)
+			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				for (::std::size_t s{sb}; s != se; ++s)
 				{
-					::fast_io::operations::random_write_at(dst, dst_byte_offset + byte_offsets[s], slab_ptrs[s], byte_lengths[s]);
+					if (byte_lengths[s] != 0u)
+					{
+						if constexpr (DstIsRegion)
+						{
+							::fast_io::details::r_write_all_bytes_impl(
+								dst, dst_byte_offset + byte_offsets[s], slab_ptrs[s], slab_ptrs[s] + byte_lengths[s]);
+						}
+						else
+						{
+							::fast_io::details::p_write_all_bytes_norm(
+								dst, slab_ptrs[s], slab_ptrs[s] + byte_lengths[s],
+								::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offsets[s]));
+						}
+					}
 				}
-			}
+			});
 		});
+	err_latch.rethrow_if_failed();
 
 	return dst_byte_offset + total_bytes;
 }
@@ -2438,13 +2688,13 @@ template <
 	::fast_io::encoding_scheme SrcScheme = ::fast_io::encoding_scheme::execution_charset,
 	::fast_io::encoding_scheme DstScheme = ::fast_io::encoding_scheme::execution_charset,
 	::std::integral DstChar = char,
-	::fast_io::parallel_scheduler S,
+	::fast_io::parallel::scheduler S,
 	typename OutStm,
 	::std::integral SrcChar>
 	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<OutStm>)
 FAST_IO_PARALLEL_NOINLINE inline void stream_codecvt(
 	S &sched, OutStm &&out_stm, SrcChar const *src_first, SrcChar const *src_last,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {})
 {
 	::std::size_t const src_len{static_cast<::std::size_t>(src_last - src_first)};
 	if (src_len == 0u)
@@ -2520,7 +2770,7 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_codecvt(
 		cursor = cuts[active_shards];
 
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, active_shards, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_shards, 1u}, opts,
 			[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
 				for (::std::size_t s{sb}; s != se; ++s)
 				{
@@ -2560,64 +2810,75 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_codecvt(
 #endif
 
 /**
- * @brief Emits a seekable `random_sequence_source` (`mnp::blake3_xof`, `mnp::aes_ctr_stream`) across workers into any sink!
+ * @brief Emits a seekable `region_sequence_source` (`mnp::blake3_xof`, `mnp::aes_ctr_stream`) across workers into any S/P/R sink!
  */
-template <::fast_io::parallel_scheduler S, typename Dst, ::fast_io::random_sequence_source Gen>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_random_sequence(
+template <::fast_io::parallel::scheduler S, typename Dst, ::fast_io::region_sequence_source Gen>
+FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
 	S &sched, Dst &&dst, ::std::size_t dst_offset, Gen const &gen,
-	::fast_io::parallel_io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::std::size_t const total{random_sequence_size_define(gen)};
+	::std::size_t const total{region_sequence_size_define(gen)};
+	if constexpr (::fast_io::region_byte_output_device<Dst>)
+	{
+		if (!::fast_io::details::region_range_valid(region_size_define(dst), dst_offset, total)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
 	if (total == 0u)
 	{
-		if constexpr (::fast_io::random_commit_arena<Dst>)
+		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::random_commit(dst, dst_offset);
+			::fast_io::operations::commit(dst, dst_offset);
 		}
 		return 0u;
 	}
-	if constexpr (::fast_io::random_output_arena<Dst>)
+	if constexpr (::fast_io::contiguous_output_region<Dst>)
 	{
-		if constexpr (::fast_io::random_commit_arena<Dst>)
+		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::random_commit(dst, dst_offset + total);
+			::fast_io::operations::commit(dst, dst_offset + total);
 		}
-		auto const sub{::fast_io::operations::random_subarena(dst, dst_offset, total)};
-		::std::byte *const dptr{sub.ptr};
+		auto const sub{::fast_io::operations::subregion(dst, dst_offset, total)};
+		::std::byte *const dptr{
+			::fast_io::details::region_as_byte_ptr(region_output_data_define(sub))};
 		if (::fast_io::operations::scheduler_is_single_threaded(sched) || total < 32768u)
 		{
-			random_sequence_read_at_define(gen, 0u, dptr, dptr + total);
+			region_sequence_read_at_define(gen, 0u, dptr, dptr + total);
 			return total;
 		}
 		::std::size_t const grain{opts.grain != 0u ? opts.grain : (total >= (4u * 1024u * 1024u) ? 262144u : 65536u)};
-		auto const pol{::fast_io::random_arena_policy<Dst>()};
+		auto const pol{::fast_io::region_policy<Dst>()};
 		bool const use_nt{opts.force_non_temporal || (!pol.shared_file_mapping && total >= pol.non_temporal_store_threshold)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, total, grain}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, total, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				if (use_nt && (e - b) >= 4096u)
-				{
-					alignas(64)::std::byte l1_stage[4096];
-					::std::size_t pos{b};
-					while (pos < e)
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					if (use_nt && (e - b) >= 4096u)
 					{
-						::std::size_t const chunk{(e - pos) < sizeof(l1_stage) ? (e - pos) : sizeof(l1_stage)};
-						random_sequence_read_at_define(gen, pos, l1_stage, l1_stage + chunk);
-						::fast_io::operations::isa_tile_stream_store(dptr + pos, l1_stage, chunk);
-						pos += chunk;
+						alignas(64)::std::byte l1_stage[4096];
+						::std::size_t pos{b};
+						while (pos < e)
+						{
+							::std::size_t const chunk{(e - pos) < sizeof(l1_stage) ? (e - pos) : sizeof(l1_stage)};
+							region_sequence_read_at_define(gen, pos, l1_stage, l1_stage + chunk);
+							::fast_io::operations::isa_tile_stream_store(dptr + pos, l1_stage, chunk);
+							pos += chunk;
+						}
+						::fast_io::operations::isa_non_temporal_fence();
 					}
-					::fast_io::operations::isa_non_temporal_fence();
-				}
-				else
-				{
-					random_sequence_read_at_define(gen, b, dptr + b, dptr + e);
-				}
+					else
+					{
+						region_sequence_read_at_define(gen, b, dptr + b, dptr + e);
+					}
+				});
 			});
+		err_latch.rethrow_if_failed();
 		return total;
 	}
-	else if constexpr (::fast_io::random_writable_sink<Dst>)
+	else if constexpr (::fast_io::region_byte_output_device<Dst>)
 	{
-		decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
 		::std::size_t const grain{opts.grain != 0u ? opts.grain : 65536u};
 		static constexpr ::std::size_t max_win{32u};
 		::std::size_t const P{scheduler_concurrency_define(sched)};
@@ -2626,23 +2887,68 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_random_sequence(
 		::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
 		::fast_io::cache_aligned_numa_buffer overflow_slabs[max_win];
 		::std::size_t const nodes{scheduler_numa_nodes(sched)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		for (::std::size_t base{}; base < total; base += win * grain)
 		{
 			::std::size_t const rem{total - base};
 			::std::size_t const active{(rem + grain - 1u) / grain < win ? (rem + grain - 1u) / grain : win};
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 				[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
-					for (::std::size_t s{sb}; s != se; ++s)
-					{
-						::std::size_t const off{base + s * grain};
-						::std::size_t const len{(total - off < grain) ? (total - off) : grain};
-						::std::byte *const buf{slab_pool.acquire_slot_buffer(
-							slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
-						random_sequence_read_at_define(gen, off, buf, buf + len);
-						::fast_io::operations::random_write_at(outref, dst_offset + off, buf, len);
-					}
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t s{sb}; s != se; ++s)
+						{
+							::std::size_t const off{base + s * grain};
+							::std::size_t const len{(total - off < grain) ? (total - off) : grain};
+							::std::byte *const buf{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+							region_sequence_read_at_define(gen, off, buf, buf + len);
+							::fast_io::details::r_write_all_bytes_impl(dst, dst_offset + off, buf, buf + len);
+						}
+					});
 				});
+			err_latch.rethrow_if_failed();
+		}
+		if constexpr (::fast_io::commit_capable_region<Dst>)
+		{
+			::fast_io::operations::commit(dst, dst_offset + total);
+		}
+		return total;
+	}
+	else if constexpr (::fast_io::positioned_byte_output_device<Dst>)
+	{
+		::fast_io::intfpos_t const base_pos{static_cast<::fast_io::intfpos_t>(dst_offset)};
+		(void)::fast_io::details::positioned_offset_add(base_pos, total);
+		::std::size_t const grain{opts.grain != 0u ? opts.grain : 65536u};
+		static constexpr ::std::size_t max_win{32u};
+		::std::size_t const P{scheduler_concurrency_define(sched)};
+		::std::size_t const win{P == 0u ? 1u : (P < max_win ? P : max_win)};
+		auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
+		::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
+		::fast_io::cache_aligned_numa_buffer overflow_slabs[max_win];
+		::std::size_t const nodes{scheduler_numa_nodes(sched)};
+		::fast_io::details::parallel_error_latch err_latch{};
+		for (::std::size_t base{}; base < total; base += win * grain)
+		{
+			::std::size_t const rem{total - base};
+			::std::size_t const active{(rem + grain - 1u) / grain < win ? (rem + grain - 1u) / grain : win};
+			run_parallel_range(
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+				[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t s{sb}; s != se; ++s)
+						{
+							::std::size_t const off{base + s * grain};
+							::std::size_t const len{(total - off < grain) ? (total - off) : grain};
+							::std::byte *const buf{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+							region_sequence_read_at_define(gen, off, buf, buf + len);
+							::fast_io::details::p_write_all_bytes_norm(
+								dst, buf, buf + len, ::fast_io::details::positioned_offset_add(base_pos, off));
+						}
+					});
+				});
+			err_latch.rethrow_if_failed();
 		}
 		return total;
 	}
@@ -2661,16 +2967,20 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_random_sequence(
 				auto *const dptr{reinterpret_cast<::std::byte *>(cur)};
 				if (::fast_io::operations::scheduler_is_single_threaded(sched) || total < 32768u)
 				{
-					random_sequence_read_at_define(gen, 0u, dptr, dptr + total);
+					region_sequence_read_at_define(gen, 0u, dptr, dptr + total);
 				}
 				else
 				{
 					::std::size_t const grain{opts.grain != 0u ? opts.grain : 65536u};
+					::fast_io::details::parallel_error_latch err_latch{};
 					run_parallel_range(
-						sched, ::fast_io::blocked_range<::std::size_t>{0u, total, grain}, opts,
+						sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, total, grain}, opts,
 						[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-							random_sequence_read_at_define(gen, b, dptr + b, dptr + e);
+							err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+								region_sequence_read_at_define(gen, b, dptr + b, dptr + e);
+							});
 						});
+					err_latch.rethrow_if_failed();
 				}
 				obuffer_set_curr(outref, cur + (total / sizeof(out_ch)));
 				return total;
@@ -2688,24 +2998,28 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_random_sequence(
 		::std::size_t lens[max_win]{};
 		::fast_io::io_scatter_t scatters[max_win]{};
 		::std::size_t const nodes{scheduler_numa_nodes(sched)};
+		::fast_io::details::parallel_error_latch err_latch{};
 		for (::std::size_t base{}; base < total; base += win * slab_bytes)
 		{
 			::std::size_t const rem{total - base};
 			::std::size_t const active{(rem + slab_bytes - 1u) / slab_bytes < win ? (rem + slab_bytes - 1u) / slab_bytes : win};
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 				[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
-					for (::std::size_t s{sb}; s != se; ++s)
-					{
-						::std::size_t const off{base + s * slab_bytes};
-						::std::size_t const len{(total - off < slab_bytes) ? (total - off) : slab_bytes};
-						::std::byte *const buf{slab_pool.acquire_slot_buffer(
-							slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
-						ptrs[s] = buf;
-						lens[s] = len;
-						random_sequence_read_at_define(gen, off, buf, buf + len);
-					}
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t s{sb}; s != se; ++s)
+						{
+							::std::size_t const off{base + s * slab_bytes};
+							::std::size_t const len{(total - off < slab_bytes) ? (total - off) : slab_bytes};
+							::std::byte *const buf{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+							ptrs[s] = buf;
+							lens[s] = len;
+							region_sequence_read_at_define(gen, off, buf, buf + len);
+						}
+					});
 				});
+			err_latch.rethrow_if_failed();
 			for (::std::size_t s{}; s != active; ++s)
 			{
 				scatters[s] = {ptrs[s], lens[s]};
@@ -2807,11 +3121,11 @@ struct persistent_wave_arena_lease
 };
 
 /**
- * @brief Parallelizes any `random_access_transcoder` or `boundary_synchronizable_transcoder` engine directly into `ChildSink`!
+ * @brief Parallelizes any `region_block_transcoder` or `boundary_synchronizable_transcoder` engine directly into `ChildSink`!
  * @return Number of `from_value_type` source units consumed by parallel workers (any trailing partial block is returned to caller).
  */
-template <::fast_io::parallel_scheduler S, typename Engine, typename ChildSink>
-	requires(::fast_io::random_access_transcoder<Engine> || ::fast_io::boundary_synchronizable_transcoder<Engine>)
+template <bool AllowPositionedSink = false, ::fast_io::parallel::scheduler S, typename Engine, typename ChildSink>
+	requires(::fast_io::region_block_transcoder<Engine> || ::fast_io::boundary_synchronizable_transcoder<Engine>)
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
 #elif __has_cpp_attribute(msvc::noinline)
@@ -2825,8 +3139,8 @@ inline ::std::size_t transcode_engine_parallel_units(
 	ChildSink &child_sink,
 	::std::size_t dst_byte_offset,
 	::std::size_t *produced_bytes_out,
-	::fast_io::parallel_io_options const &opts = {},
-	bool exact_clean_end = false)
+	::fast_io::parallel::io_options const &opts = {},
+	bool exact_clean_end = false) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using engine_t = ::std::remove_cvref_t<Engine>;
 	using from_t = typename engine_t::from_value_type;
@@ -2841,7 +3155,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 		return 0u;
 	}
 
-	if constexpr (::fast_io::random_access_transcoder<engine_t>)
+	if constexpr (::fast_io::region_block_transcoder<engine_t>)
 	{
 		if constexpr (requires { { transcode_block_aligned_define(eng) } noexcept -> ::std::same_as<bool>; })
 		{
@@ -2850,7 +3164,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 				return 0u;
 			}
 		}
-		constexpr auto ratio{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, engine_t>)};
+		constexpr auto ratio{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, engine_t>)};
 		static_assert(ratio.from_units != 0u && ratio.to_units != 0u);
 		::std::size_t n_blocks{in_units / ratio.from_units};
 		if constexpr (requires { transcode_keep_final_block_serial_define(::fast_io::io_reserve_type<char, engine_t>); })
@@ -2885,55 +3199,118 @@ inline ::std::size_t transcode_engine_parallel_units(
 			}
 		};
 
-		// Zero-scratch direct path 1: `ChildSink` is a `random_output_arena`!
-		if constexpr (::fast_io::random_output_arena<ChildSink>)
+		// Zero-scratch direct path 1: `ChildSink` is a `contiguous_output_region`!
+		if constexpr (::fast_io::contiguous_output_region<ChildSink>)
 		{
-			if constexpr (::fast_io::random_commit_arena<ChildSink>)
+			if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, out_bytes)) [[unlikely]]
 			{
-				::fast_io::operations::random_commit(child_sink, dst_byte_offset + out_bytes);
+				::fast_io::details::raise_region_overflow();
 			}
-			auto const sub{::fast_io::operations::random_subarena(child_sink, dst_byte_offset, out_bytes)};
-			auto *const out_base{reinterpret_cast<to_t *>(sub.ptr)};
-			::std::atomic<bool> failed{false};
-			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
-				[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
-					if constexpr (block_noexcept)
-					{
+			if constexpr (::fast_io::commit_capable_region<ChildSink>)
+			{
+				::fast_io::operations::commit(child_sink, dst_byte_offset + out_bytes);
+			}
+			auto const sub{::fast_io::operations::subregion(child_sink, dst_byte_offset, out_bytes)};
+			auto *const out_base{reinterpret_cast<to_t *>(
+				::fast_io::details::region_as_byte_ptr(region_output_data_define(sub)))};
+			if constexpr (block_noexcept)
+			{
+				run_parallel_range(
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
+					[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
 						transcode_at_block_define(
 							eng, static_cast<::std::uint_least64_t>(bb),
 							in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
 							out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-					}
-					else
-					{
-#if defined(__cpp_exceptions)
-						if (failed.load(::std::memory_order_relaxed))
+					});
+			}
+			else
+			{
+				::fast_io::details::parallel_error_latch err_latch{};
+				run_parallel_range(
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
+					[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
+						if (err_latch.has_failed())
 						{
 							return;
 						}
-						try
-						{
+						err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
 							transcode_at_block_define(
 								eng, static_cast<::std::uint_least64_t>(bb),
 								in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
 								out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-						}
-						catch (...)
-						{
-							failed.store(true, ::std::memory_order_relaxed);
-						}
-#else
-						transcode_at_block_define(
-							eng, static_cast<::std::uint_least64_t>(bb),
-							in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
-							out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-#endif
-					}
-				});
-			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
+						});
+					});
+				err_latch.rethrow_if_failed();
+			}
+			finish_advance();
+			return consumed_units;
+		}
+		else if constexpr (::fast_io::region_byte_output_device<ChildSink> ||
+						   (AllowPositionedSink && ::fast_io::positioned_byte_output_device<ChildSink>))
+		{
+			constexpr bool sink_is_region{::fast_io::region_byte_output_device<ChildSink>};
+			if constexpr (sink_is_region)
 			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
+				if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, out_bytes)) [[unlikely]]
+				{
+					::fast_io::details::raise_region_overflow();
+				}
+			}
+			else
+			{
+				(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), out_bytes);
+			}
+			static constexpr ::std::size_t max_win{32u};
+			::std::size_t const P{scheduler_concurrency_define(sched)};
+			::std::size_t const win{P == 0u ? 1u : (P < max_win ? P : max_win)};
+			auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
+			::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
+			::fast_io::cache_aligned_numa_buffer overflow_slabs[max_win];
+			::std::size_t const nodes{scheduler_numa_nodes(sched)};
+			::fast_io::details::parallel_error_latch err_latch{};
+			for (::std::size_t base_blk{}; base_blk < n_blocks; base_blk += win * blocks_per_grain)
+			{
+				::std::size_t const rem_blk{n_blocks - base_blk};
+				::std::size_t const active{
+					(rem_blk + blocks_per_grain - 1u) / blocks_per_grain < win
+						? (rem_blk + blocks_per_grain - 1u) / blocks_per_grain
+						: win};
+				run_parallel_range(
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+					[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
+						err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+							for (::std::size_t s{sb}; s != se; ++s)
+							{
+								::std::size_t const bb{base_blk + s * blocks_per_grain};
+								::std::size_t const cnt{(n_blocks - bb < blocks_per_grain) ? (n_blocks - bb) : blocks_per_grain};
+								::std::size_t const bytes{cnt * ratio.to_units * sizeof(to_t)};
+								::std::byte *const raw{slab_pool.acquire_slot_buffer(
+									slab_lease.owned, s, bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+								auto *const ob{reinterpret_cast<to_t *>(raw)};
+								transcode_at_block_define(
+									eng, static_cast<::std::uint_least64_t>(bb),
+									in_first + bb * ratio.from_units, in_first + (bb + cnt) * ratio.from_units,
+									ob, ob + cnt * ratio.to_units);
+								::std::size_t const out_rel{bb * ratio.to_units * sizeof(to_t)};
+								if constexpr (sink_is_region)
+								{
+									::fast_io::details::r_write_all_bytes_impl(child_sink, dst_byte_offset + out_rel, raw, raw + bytes);
+								}
+								else
+								{
+									::fast_io::details::p_write_all_bytes_norm(
+										child_sink, raw, raw + bytes,
+										::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), out_rel));
+								}
+							}
+						});
+					});
+				err_latch.rethrow_if_failed();
+			}
+			if constexpr (sink_is_region && ::fast_io::commit_capable_region<ChildSink>)
+			{
+				::fast_io::operations::commit(child_sink, dst_byte_offset + out_bytes);
 			}
 			finish_advance();
 			return consumed_units;
@@ -2952,46 +3329,35 @@ inline ::std::size_t transcode_engine_parallel_units(
 				if (out_bytes % sizeof(out_ch) == 0u && avail_bytes >= out_bytes && alignof(out_ch) >= alignof(to_t))
 				{
 					auto *const out_base{reinterpret_cast<to_t *>(cur)};
-					::std::atomic<bool> failed{false};
-					run_parallel_range(
-						sched, ::fast_io::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
-						[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
-							if constexpr (block_noexcept)
-							{
+					if constexpr (block_noexcept)
+					{
+						run_parallel_range(
+							sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
+							[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
 								transcode_at_block_define(
 									eng, static_cast<::std::uint_least64_t>(bb),
 									in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
 									out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-							}
-							else
-							{
-#if defined(__cpp_exceptions)
-								if (failed.load(::std::memory_order_relaxed))
+							});
+					}
+					else
+					{
+						::fast_io::details::parallel_error_latch err_latch{};
+						run_parallel_range(
+							sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_blocks, blocks_per_grain}, opts,
+							[&](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
+								if (err_latch.has_failed())
 								{
 									return;
 								}
-								try
-								{
+								err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
 									transcode_at_block_define(
 										eng, static_cast<::std::uint_least64_t>(bb),
 										in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
 										out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-								}
-								catch (...)
-								{
-									failed.store(true, ::std::memory_order_relaxed);
-								}
-#else
-								transcode_at_block_define(
-									eng, static_cast<::std::uint_least64_t>(bb),
-									in_first + bb * ratio.from_units, in_first + be * ratio.from_units,
-									out_base + bb * ratio.to_units, out_base + be * ratio.to_units);
-#endif
-							}
-						});
-					if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
-					{
-						::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
+								});
+							});
+						err_latch.rethrow_if_failed();
 					}
 					obuffer_set_curr(outref, cur + (out_bytes / sizeof(out_ch)));
 					finish_advance();
@@ -3010,7 +3376,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 			::std::size_t lens[max_win]{};
 			::fast_io::io_scatter_t scatters[max_win]{};
 			::std::size_t const nodes{scheduler_numa_nodes(sched)};
-			::std::atomic<bool> failed{false};
+			::fast_io::details::parallel_error_latch err_latch{};
 
 			for (::std::size_t base_blk{}; base_blk < n_blocks; base_blk += win * blocks_per_grain)
 			{
@@ -3020,7 +3386,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 						? (rem_blk + blocks_per_grain - 1u) / blocks_per_grain
 						: win};
 				run_parallel_range(
-					sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 					[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
 						for (::std::size_t s{sb}; s != se; ++s)
 						{
@@ -3041,34 +3407,19 @@ inline ::std::size_t transcode_engine_parallel_units(
 							}
 							else
 							{
-#if defined(__cpp_exceptions)
-								if (!failed.load(::std::memory_order_relaxed))
+								if (!err_latch.has_failed())
 								{
-									try
-									{
+									err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
 										transcode_at_block_define(
 											eng, static_cast<::std::uint_least64_t>(bb),
 											in_first + bb * ratio.from_units, in_first + (bb + cnt) * ratio.from_units,
 											ob, ob + cnt * ratio.to_units);
-									}
-									catch (...)
-									{
-										failed.store(true, ::std::memory_order_relaxed);
-									}
+									});
 								}
-#else
-								transcode_at_block_define(
-									eng, static_cast<::std::uint_least64_t>(bb),
-									in_first + bb * ratio.from_units, in_first + (bb + cnt) * ratio.from_units,
-									ob, ob + cnt * ratio.to_units);
-#endif
 							}
 						}
 					});
-				if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
-				{
-					::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
-				}
+				err_latch.rethrow_if_failed();
 				for (::std::size_t s{}; s != active; ++s)
 				{
 					scatters[s] = {ptrs[s], lens[s]};
@@ -3086,12 +3437,8 @@ inline ::std::size_t transcode_engine_parallel_units(
 	else
 	{
 		// `boundary_synchronizable_transcoder`: UTF-8/16/32, UTF8<->GBK, GB18030/Latin1/EBCDIC, LF<->CRLF!
-		// Keep final scalar/CRLF boundary clean by syncing up to `in_units`; if last unit could be a trailing CR
-		// before future LF on an open stream, caller passes complete chunk or reserves 1 trailing unit when open!
 		::std::size_t const safe_end{transcode_sync_boundary_define(eng, in_first, in_last, in_units)};
 		(void)safe_end;
-		// Reserve last 4 units for serial tail so stateful cross-call trailing lead bytes / CR (`\r` before next `\n`)
-		// behave 100% identically to single-threaded streaming!
 		if (in_units <= 32u)
 		{
 			return 0u;
@@ -3108,21 +3455,21 @@ inline ::std::size_t transcode_engine_parallel_units(
 		::std::size_t const P{scheduler_concurrency_define(sched)};
 		::std::size_t const nodes{scheduler_numa_nodes(sched)};
 
-		// Fast path 0: Concept-driven `exact_two_pass_transcoder<engine_t>` (`UTF-8 -> UTF-16`, `UTF-16 -> UTF-8`, etc.)
-		// into EITHER `random_output_arena` OR immediate `obuffer` (`obuffer_view`) with ZERO scratch slabs and ZERO `memcpy`!
+		// Fast path 0: Concept-driven `exact_two_pass_transcoder<engine_t>` into `contiguous_output_region` or `obuffer`!
 		if constexpr (::fast_io::exact_two_pass_transcoder<engine_t>)
 		{
 			::std::byte *direct_dst{};
 			::std::size_t direct_cap{};
 			bool is_obuf_direct{false};
-			if constexpr (::fast_io::random_output_arena<ChildSink>)
+			if constexpr (::fast_io::contiguous_output_region<ChildSink>)
 			{
-				::std::size_t const tot_cap{::fast_io::random_output_size(child_sink)};
-				if (dst_byte_offset <= tot_cap)
+				::std::size_t const tot_cap{region_size_define(child_sink)};
+				if (dst_byte_offset > tot_cap) [[unlikely]]
 				{
-					direct_dst = ::fast_io::random_output_data(child_sink) + dst_byte_offset;
-					direct_cap = tot_cap - dst_byte_offset;
+					::fast_io::details::raise_region_overflow();
 				}
+				direct_dst = ::fast_io::details::region_as_byte_ptr(region_output_data_define(child_sink)) + dst_byte_offset;
+				direct_cap = tot_cap - dst_byte_offset;
 			}
 			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<ChildSink>)
 			{
@@ -3160,7 +3507,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 				::std::size_t out_offs[max_shards]{};
 				::std::atomic<bool> all_valid{true};
 				run_parallel_range(
-					sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 					[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 						for (::std::size_t s{sb}; s != se; ++s)
 						{
@@ -3184,14 +3531,21 @@ inline ::std::size_t transcode_engine_parallel_units(
 				if (all_valid.load(::std::memory_order_relaxed)) [[likely]]
 				{
 					::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, out_counts, out_offs, shards)};
+					if constexpr (::fast_io::contiguous_output_region<ChildSink>)
+					{
+						if (total_bytes > direct_cap) [[unlikely]]
+						{
+							::fast_io::details::raise_region_overflow();
+						}
+					}
 					if (total_bytes <= direct_cap)
 					{
-						if constexpr (::fast_io::random_commit_arena<ChildSink>)
+						if constexpr (::fast_io::commit_capable_region<ChildSink>)
 						{
-							::fast_io::operations::random_commit(child_sink, dst_byte_offset + total_bytes);
+							::fast_io::operations::commit(child_sink, dst_byte_offset + total_bytes);
 						}
 						run_parallel_range(
-							sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+							sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 							[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 								for (::std::size_t s{sb}; s != se; ++s)
 								{
@@ -3206,7 +3560,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 							});
 						if (is_obuf_direct)
 						{
-							if constexpr (!::fast_io::random_output_arena<ChildSink> &&
+							if constexpr (!::fast_io::contiguous_output_region<ChildSink> &&
 										  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<ChildSink>)
 							{
 								decltype(auto) outref_adv{::fast_io::operations::output_stream_ref(child_sink)};
@@ -3228,8 +3582,10 @@ inline ::std::size_t transcode_engine_parallel_units(
 			}
 		}
 
-		if constexpr (::fast_io::random_writable_sink<ChildSink>)
+		if constexpr (::fast_io::region_byte_output_device<ChildSink> ||
+					  (AllowPositionedSink && ::fast_io::positioned_byte_output_device<ChildSink>))
 		{
+			constexpr bool sink_is_region{::fast_io::region_byte_output_device<ChildSink>};
 			static constexpr ::std::size_t max_shards{128u};
 			::std::size_t const shards{(P * 4u) < max_shards ? (P * 4u == 0u ? 1u : P * 4u) : max_shards};
 			::std::size_t cuts[max_shards + 1u]{};
@@ -3252,63 +3608,78 @@ inline ::std::size_t transcode_engine_parallel_units(
 			::std::byte *ptrs[max_shards]{};
 			::std::size_t byte_lens[max_shards]{};
 			::std::size_t byte_offs[max_shards]{};
+			::fast_io::details::parallel_error_latch err_latch{};
 
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 				[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
-					for (::std::size_t s{sb}; s != se; ++s)
-					{
-						::std::size_t const b{cuts[s]};
-						::std::size_t const e{cuts[s + 1u]};
-						if (b >= e)
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t s{sb}; s != se; ++s)
 						{
-							byte_lens[s] = 0u;
-							continue;
-						}
-						::std::size_t const max_out{
-							transcode_max_expansion_define(::fast_io::io_reserve_type<char, engine_t>, e - b)};
-						::std::byte *const raw{slab_pool.acquire_slot_buffer(
-							slab_lease.owned, s, max_out * sizeof(to_t), choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
-						ptrs[s] = raw;
-						auto *const ob{reinterpret_cast<to_t *>(raw)};
-						auto *const oe{ob + max_out};
-						auto local_eng{transcode_fresh_engine_define(eng)};
-#if defined(__cpp_exceptions)
-						try
-						{
+							::std::size_t const b{cuts[s]};
+							::std::size_t const e{cuts[s + 1u]};
+							if (b >= e)
+							{
+								byte_lens[s] = 0u;
+								continue;
+							}
+							::std::size_t const max_out{
+								transcode_max_expansion_define(::fast_io::io_reserve_type<char, engine_t>, e - b)};
+							::std::byte *const raw{slab_pool.acquire_slot_buffer(
+								slab_lease.owned, s, max_out * sizeof(to_t), choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+							ptrs[s] = raw;
+							auto *const ob{reinterpret_cast<to_t *>(raw)};
+							auto *const oe{ob + max_out};
+							auto local_eng{transcode_fresh_engine_define(eng)};
 							auto const r1{transcode_process_define(local_eng, in_first + b, in_first + e, ob, oe)};
 							auto const r2{transcode_finish_define(local_eng, r1.to_next, oe)};
 							byte_lens[s] = static_cast<::std::size_t>(r2.to_next - ob) * sizeof(to_t);
 						}
-						catch (...)
-						{
-							byte_lens[s] = 0u;
-						}
-#else
-						auto const r1{transcode_process_define(local_eng, in_first + b, in_first + e, ob, oe)};
-						auto const r2{transcode_finish_define(local_eng, r1.to_next, oe)};
-						byte_lens[s] = static_cast<::std::size_t>(r2.to_next - ob) * sizeof(to_t);
-#endif
-					}
+					});
 				});
+			err_latch.rethrow_if_failed();
 
 			::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, byte_lens, byte_offs, shards)};
-			if constexpr (::fast_io::random_commit_arena<ChildSink>)
+			if constexpr (sink_is_region)
 			{
-				::fast_io::operations::random_commit(child_sink, dst_byte_offset + total_bytes);
+				if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, total_bytes)) [[unlikely]]
+				{
+					::fast_io::details::raise_region_overflow();
+				}
+				if constexpr (::fast_io::commit_capable_region<ChildSink>)
+				{
+					::fast_io::operations::commit(child_sink, dst_byte_offset + total_bytes);
+				}
+			}
+			else
+			{
+				(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), total_bytes);
 			}
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 				[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
-					for (::std::size_t s{sb}; s != se; ++s)
-					{
-						if (byte_lens[s] != 0u)
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+						for (::std::size_t s{sb}; s != se; ++s)
 						{
-							::fast_io::operations::random_write_at(
-								child_sink, dst_byte_offset + byte_offs[s], ptrs[s], byte_lens[s]);
+							if (byte_lens[s] != 0u)
+							{
+								if constexpr (sink_is_region)
+								{
+									::fast_io::details::r_write_all_bytes_impl(
+										child_sink, dst_byte_offset + byte_offs[s], ptrs[s], ptrs[s] + byte_lens[s]);
+								}
+								else
+								{
+									::fast_io::details::p_write_all_bytes_norm(
+										child_sink, ptrs[s], ptrs[s] + byte_lens[s],
+										::fast_io::details::positioned_offset_add(
+											static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offs[s]));
+								}
+							}
 						}
-					}
+					});
 				});
+			err_latch.rethrow_if_failed();
 			if (produced_bytes_out != nullptr)
 			{
 				*produced_bytes_out = total_bytes;
@@ -3355,44 +3726,35 @@ inline ::std::size_t transcode_engine_parallel_units(
 				}
 				cursor = cuts[active];
 
+				::fast_io::details::parallel_error_latch err_latch{};
 				run_parallel_range(
-					sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 					[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
-						for (::std::size_t s{sb}; s != se; ++s)
-						{
-							::std::size_t const b{cuts[s]};
-							::std::size_t const e{cuts[s + 1u]};
-							if (b >= e)
+						err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+							for (::std::size_t s{sb}; s != se; ++s)
 							{
-								byte_lens[s] = 0u;
-								continue;
-							}
-							::std::size_t const max_out{
-								transcode_max_expansion_define(::fast_io::io_reserve_type<char, engine_t>, e - b)};
-							::std::byte *const raw{slab_pool.acquire_slot_buffer(
-								slab_lease.owned, s, max_out * sizeof(to_t), choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
-							ptrs[s] = raw;
-							auto *const ob{reinterpret_cast<to_t *>(raw)};
-							auto *const oe{ob + max_out};
-							auto local_eng{transcode_fresh_engine_define(eng)};
-#if defined(__cpp_exceptions)
-							try
-							{
+								::std::size_t const b{cuts[s]};
+								::std::size_t const e{cuts[s + 1u]};
+								if (b >= e)
+								{
+									byte_lens[s] = 0u;
+									continue;
+								}
+								::std::size_t const max_out{
+									transcode_max_expansion_define(::fast_io::io_reserve_type<char, engine_t>, e - b)};
+								::std::byte *const raw{slab_pool.acquire_slot_buffer(
+									slab_lease.owned, s, max_out * sizeof(to_t), choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
+								ptrs[s] = raw;
+								auto *const ob{reinterpret_cast<to_t *>(raw)};
+								auto *const oe{ob + max_out};
+								auto local_eng{transcode_fresh_engine_define(eng)};
 								auto const r1{transcode_process_define(local_eng, in_first + b, in_first + e, ob, oe)};
 								auto const r2{transcode_finish_define(local_eng, r1.to_next, oe)};
 								byte_lens[s] = static_cast<::std::size_t>(r2.to_next - ob) * sizeof(to_t);
 							}
-							catch (...)
-							{
-								byte_lens[s] = 0u;
-							}
-#else
-							auto const r1{transcode_process_define(local_eng, in_first + b, in_first + e, ob, oe)};
-							auto const r2{transcode_finish_define(local_eng, r1.to_next, oe)};
-							byte_lens[s] = static_cast<::std::size_t>(r2.to_next - ob) * sizeof(to_t);
-#endif
-						}
+						});
 					});
+				err_latch.rethrow_if_failed();
 
 				::std::size_t n_sc{};
 				::std::size_t win_total{};
@@ -3421,7 +3783,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 						{
 							auto *const dst_b{reinterpret_cast<::std::byte *>(cur)};
 							run_parallel_range(
-								sched, ::fast_io::blocked_range<::std::size_t>{0u, active, 1u}, opts,
+								sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active, 1u}, opts,
 								[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 									for (::std::size_t s{sb}; s != se; ++s)
 									{
@@ -3593,26 +3955,26 @@ inline constexpr decltype(auto) unwrap_to_stock_itranscoder(Adapter &adapter) no
 }
 
 /**
- * @brief Fast Path S1: L1D-cache-fused single-pass 2-stage stacked `random_access_transcoder` -> `random_access_transcoder` -> LeafSink!
+ * @brief Fast Path S1: L1D-cache-fused single-pass 2-stage stacked `region_block_transcoder` -> `region_block_transcoder` -> LeafSink!
  * @details Transforms `Outer` -> stack-resident 16 KiB L1D tile -> `Inner` -> direct offset in `LeafSink`
  *          (with optional dual-tile AVX2 non-temporal streaming for large final output buffers >= 8 MiB)
  *          with ZERO intermediate heap allocation and ZERO cross-core DRAM traffic!
  */
-template <::fast_io::parallel_scheduler S, typename OuterEng, typename InnerEng, typename LeafSink>
-	requires(::fast_io::random_access_transcoder<OuterEng> && ::fast_io::random_access_transcoder<InnerEng>)
+template <::fast_io::parallel::scheduler S, typename OuterEng, typename InnerEng, typename LeafSink>
+	requires(::fast_io::region_block_transcoder<OuterEng> && ::fast_io::region_block_transcoder<InnerEng>)
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
 #elif __has_cpp_attribute(msvc::noinline)
 [[msvc::noinline]]
 #endif
-inline ::std::size_t try_fused_two_stage_random_transcode(
+inline ::std::size_t try_fused_two_stage_region_transcode(
 	S &sched, OuterEng &eng1, InnerEng &eng2,
 	typename ::std::remove_cvref_t<OuterEng>::from_value_type const *in_first,
-	::std::size_t in_units, LeafSink &leaf_sink, ::fast_io::parallel_io_options const &opts,
+	::std::size_t in_units, LeafSink &leaf_sink, ::fast_io::parallel::io_options const &opts,
 	::std::size_t dst_byte_offset = 0u,
 	::std::size_t *produced_bytes_out = nullptr,
 	bool keep_final_superblock = true,
-	bool allow_nt_leaf = true)
+	bool allow_nt_leaf = true) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using e1_t = ::std::remove_cvref_t<OuterEng>;
 	using e2_t = ::std::remove_cvref_t<InnerEng>;
@@ -3640,8 +4002,8 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 		}
 	}
 
-	constexpr auto r1{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, e1_t>)};
-	constexpr auto r2{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, e2_t>)};
+	constexpr auto r1{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, e1_t>)};
+	constexpr auto r2{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, e2_t>)};
 	if constexpr (r1.from_units == 0u || r1.to_units == 0u || r2.from_units == 0u || r2.to_units == 0u)
 	{
 		return 0u;
@@ -3680,12 +4042,12 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 			::std::size_t const out_bytes{n_super * out_step_b};
 			::std::byte *direct_dst{};
 			bool is_obuf_direct{false};
-			if constexpr (::fast_io::random_output_arena<LeafSink>)
+			if constexpr (::fast_io::contiguous_output_region<LeafSink>)
 			{
-				::std::size_t const cap{::fast_io::random_output_size(leaf_sink)};
-				if (dst_byte_offset <= cap && out_bytes <= cap - dst_byte_offset)
+				::std::size_t const cap{region_size_define(leaf_sink)};
+				if (::fast_io::details::region_range_valid(cap, dst_byte_offset, out_bytes))
 				{
-					direct_dst = ::fast_io::random_output_data(leaf_sink) + dst_byte_offset;
+					direct_dst = ::fast_io::details::region_as_byte_ptr(region_output_data_define(leaf_sink)) + dst_byte_offset;
 				}
 			}
 			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<LeafSink>)
@@ -3731,16 +4093,23 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 			bool const use_nt{
 				allow_nt_leaf && (opts.force_non_temporal || out_bytes >= (8u * 1024u * 1024u)) &&
 				((reinterpret_cast<::std::uintptr_t>(direct_dst) & 31u) == 0u) && ((out_buf_b & 31u) == 0u)};
-			::std::atomic<bool> failed{false};
+			::fast_io::details::parallel_error_latch err_latch{};
 
 			run_parallel_range(
-				sched, ::fast_io::blocked_range<::std::size_t>{0u, n_tiles, tile_grain}, opts,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n_tiles, tile_grain}, opts,
 				[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 					alignas(64)::std::byte mid_tile[mid_buf_b];
 					alignas(64)::std::byte out_tile[out_buf_b];
 					bool did_nt{false};
 					for (::std::size_t t{tb}; t != te; ++t)
 					{
+						if constexpr (!both_noexcept)
+						{
+							if (err_latch.has_failed())
+							{
+								break;
+							}
+						}
 						::std::size_t const sb{t * super_per_tile};
 						::std::size_t const cnt{(n_super - sb < super_per_tile) ? (n_super - sb) : super_per_tile};
 						auto const *const src_b{in_first + sb * in_step_u};
@@ -3754,6 +4123,7 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 						bool const tile_nt{use_nt && ((tile_out_b & 31u) == 0u)};
 						auto *const dst_b{reinterpret_cast<to2_t *>(tile_nt ? out_tile : dst_raw)};
 						auto *const dst_e{dst_b + cnt * out_step_u};
+						bool tile_ok{true};
 						if constexpr (both_noexcept)
 						{
 							transcode_at_block_define(eng1, static_cast<::std::uint_least64_t>(sb * k1), src_b, src_e, mid1_b, mid1_e);
@@ -3761,26 +4131,14 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 						}
 						else
 						{
-#if defined(__cpp_exceptions)
-							if (!failed.load(::std::memory_order_relaxed))
-							{
-								try
-								{
-									transcode_at_block_define(eng1, static_cast<::std::uint_least64_t>(sb * k1), src_b, src_e, mid1_b, mid1_e);
-									transcode_at_block_define(eng2, static_cast<::std::uint_least64_t>(sb * k2), mid2_b, mid2_e, dst_b, dst_e);
-								}
-								catch (...)
-								{
-									failed.store(true, ::std::memory_order_relaxed);
-									continue;
-								}
-							}
-#else
-							transcode_at_block_define(eng1, static_cast<::std::uint_least64_t>(sb * k1), src_b, src_e, mid1_b, mid1_e);
-							transcode_at_block_define(eng2, static_cast<::std::uint_least64_t>(sb * k2), mid2_b, mid2_e, dst_b, dst_e);
-#endif
+							tile_ok = false;
+							err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+								transcode_at_block_define(eng1, static_cast<::std::uint_least64_t>(sb * k1), src_b, src_e, mid1_b, mid1_e);
+								transcode_at_block_define(eng2, static_cast<::std::uint_least64_t>(sb * k2), mid2_b, mid2_e, dst_b, dst_e);
+								tile_ok = true;
+							});
 						}
-						if (tile_nt)
+						if (tile_ok && tile_nt)
 						{
 							::fast_io::operations::isa_tile_stream_store(dst_raw, out_tile, tile_out_b);
 							did_nt = true;
@@ -3792,10 +4150,7 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 					}
 				});
 
-			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
-			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
-			}
+			err_latch.rethrow_if_failed();
 			if constexpr (requires { transcode_advance_blocks_define(eng1, ::std::uint_least64_t{0u}); })
 			{
 				transcode_advance_blocks_define(eng1, static_cast<::std::uint_least64_t>(n_super * k1));
@@ -3804,13 +4159,13 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 			{
 				transcode_advance_blocks_define(eng2, static_cast<::std::uint_least64_t>(n_super * k2));
 			}
-			if constexpr (::fast_io::random_commit_arena<LeafSink>)
+			if constexpr (::fast_io::commit_capable_region<LeafSink>)
 			{
-				::fast_io::operations::random_commit(leaf_sink, dst_byte_offset + out_bytes);
+				::fast_io::operations::commit(leaf_sink, dst_byte_offset + out_bytes);
 			}
 			else if (is_obuf_direct)
 			{
-				if constexpr (!::fast_io::random_output_arena<LeafSink> &&
+				if constexpr (!::fast_io::contiguous_output_region<LeafSink> &&
 							  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<LeafSink>)
 				{
 					decltype(auto) outref{::fast_io::operations::output_stream_ref(leaf_sink)};
@@ -3833,10 +4188,8 @@ inline ::std::size_t try_fused_two_stage_random_transcode(
 
 /**
  * @brief Fast Path S1b: L1D-Fused 2-stage `boundary_synchronizable` -> `boundary_synchronizable` -> `LeafSink`!
- * @details Splits input into `<= 128` boundary-synchronized shards; within each shard, runs `eng1 -> 32 KiB L1D tile -> eng2 -> slab[s]`
- *          in a SINGLE parallel pass, then parallel-scatters into `LeafSink` (collapsing 64 barriers down to 2 barriers!).
  */
-template <::fast_io::parallel_scheduler S, typename OuterEng, typename InnerEng, typename LeafSink>
+template <::fast_io::parallel::scheduler S, typename OuterEng, typename InnerEng, typename LeafSink>
 	requires(::fast_io::boundary_synchronizable_transcoder<OuterEng> && ::fast_io::boundary_synchronizable_transcoder<InnerEng>)
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -3846,8 +4199,8 @@ template <::fast_io::parallel_scheduler S, typename OuterEng, typename InnerEng,
 inline ::std::size_t try_fused_two_stage_boundary_transcode(
 	S &sched, OuterEng &eng1, InnerEng &eng2,
 	typename ::std::remove_cvref_t<OuterEng>::from_value_type const *in_first,
-	::std::size_t in_units, LeafSink &leaf_sink, ::fast_io::parallel_io_options const &opts,
-	bool exact_clean_end = false)
+	::std::size_t in_units, LeafSink &leaf_sink, ::fast_io::parallel::io_options const &opts,
+	bool exact_clean_end = false) noexcept
 {
 	using e1_t = ::std::remove_cvref_t<OuterEng>;
 	using e2_t = ::std::remove_cvref_t<InnerEng>;
@@ -3869,10 +4222,10 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 		::std::byte *direct_dst{};
 		::std::size_t direct_cap{};
 		bool is_obuf_direct{false};
-		if constexpr (::fast_io::random_output_arena<LeafSink>)
+		if constexpr (::fast_io::contiguous_output_region<LeafSink>)
 		{
-			direct_dst = ::fast_io::random_output_data(leaf_sink);
-			direct_cap = ::fast_io::random_output_size(leaf_sink);
+			direct_dst = ::fast_io::details::region_as_byte_ptr(region_output_data_define(leaf_sink));
+			direct_cap = region_size_define(leaf_sink);
 		}
 		else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<LeafSink>)
 		{
@@ -3920,7 +4273,6 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 			::std::size_t synced{transcode_sync_boundary_define(eng1, in_first, in_first + usable_limit, cand)};
 			if constexpr (sizeof(from1_t) == 1u)
 			{
-				// Never split a multi-byte UTF-8 sequence or `\r\n` across shards!
 				while (synced < usable_limit && (static_cast<unsigned char>(in_first[synced]) & 0xC0u) == 0x80u)
 				{
 					++synced;
@@ -3942,9 +4294,10 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 		::std::size_t byte_lens[max_shards]{};
 		::std::size_t byte_offs[max_shards]{};
 		::std::atomic<bool> failed{false};
+		::fast_io::details::parallel_error_latch err_latch{};
 
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 			[&](::std::size_t sb, ::std::size_t se, ::std::size_t wid) noexcept {
 				static constexpr ::std::size_t tile_in_u{8192u / sizeof(from1_t) == 0u ? 1024u : (8192u / sizeof(from1_t))};
 				alignas(64)::std::byte l1_mid[32768];
@@ -3970,10 +4323,8 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 					auto *const oe{ob + max_out_u};
 					auto loc1{transcode_fresh_engine_define(eng1)};
 					auto loc2{transcode_fresh_engine_define(eng2)};
-#if defined(__cpp_exceptions)
-					try
-#endif
-					{
+					bool shard_ok{false};
+					err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
 						auto const *p1{in_first + b};
 						auto const *const end1{in_first + e};
 						while (p1 < end1)
@@ -4014,18 +4365,16 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 						auto const f2{transcode_finish_define(loc2, ob, oe)};
 						ob = f2.to_next;
 						byte_lens[s] = static_cast<::std::size_t>(ob - reinterpret_cast<to2_t *>(raw)) * sizeof(to2_t);
-					}
-#if defined(__cpp_exceptions)
-					catch (...)
+						shard_ok = true;
+					});
+					if (!shard_ok)
 					{
-						failed.store(true, ::std::memory_order_relaxed);
 						byte_lens[s] = 0u;
 					}
-#endif
 				}
 			});
 
-		if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
+		if (failed.load(::std::memory_order_relaxed) || err_latch.has_failed()) [[unlikely]]
 		{
 			return 0u;
 		}
@@ -4034,12 +4383,12 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 		{
 			return 0u;
 		}
-		if constexpr (::fast_io::random_commit_arena<LeafSink>)
+		if constexpr (::fast_io::commit_capable_region<LeafSink>)
 		{
-			::fast_io::operations::random_commit(leaf_sink, total_bytes);
+			::fast_io::operations::commit(leaf_sink, total_bytes);
 		}
 		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
 			[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
 				for (::std::size_t s{sb}; s != se; ++s)
 				{
@@ -4051,7 +4400,7 @@ inline ::std::size_t try_fused_two_stage_boundary_transcode(
 			});
 		if (is_obuf_direct)
 		{
-			if constexpr (!::fast_io::random_output_arena<LeafSink> &&
+			if constexpr (!::fast_io::contiguous_output_region<LeafSink> &&
 						  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<LeafSink>)
 			{
 				decltype(auto) outref{::fast_io::operations::output_stream_ref(leaf_sink)};
@@ -4086,18 +4435,18 @@ inline ::std::size_t align_otranscoder_wave_prefix(ChildAdapter &raw_child, ::st
 	auto &grandchild{unwrap_transcoder_child(inner_ad.handle.get())};
 	using grandchild_t = ::std::remove_cvref_t<decltype(grandchild)>;
 
-	if constexpr (::fast_io::random_access_transcoder<inner_eng_t>)
+	if constexpr (::fast_io::region_block_transcoder<inner_eng_t>)
 	{
-		constexpr auto r1{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, inner_eng_t>)};
+		constexpr auto r1{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, inner_eng_t>)};
 		::std::size_t align_b{r1.from_units * sizeof(inner_from_t)};
 		if constexpr (is_otranscoder_like_fn<grandchild_t>())
 		{
 			auto &gc_ad{unwrap_to_stock_otranscoder(grandchild)};
 			using gc_ad_t = ::std::remove_cvref_t<decltype(gc_ad)>;
 			using gc_eng_t = ::std::remove_cvref_t<decltype(*::fast_io::transcode_ref(::std::declval<gc_ad_t &>().transcode_engine).ptr)>;
-			if constexpr (::fast_io::random_access_transcoder<gc_eng_t>)
+			if constexpr (::fast_io::region_block_transcoder<gc_eng_t>)
 			{
-				constexpr auto r2{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, gc_eng_t>)};
+				constexpr auto r2{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, gc_eng_t>)};
 				using gc_from_t = typename gc_eng_t::from_value_type;
 				using gc_to_t = typename gc_eng_t::to_value_type;
 				constexpr ::std::size_t t1_b{r1.to_units * sizeof(inner_to_t)};
@@ -4140,7 +4489,7 @@ inline ::std::size_t align_otranscoder_wave_prefix(ChildAdapter &raw_child, ::st
 	}
 }
 
-template <::fast_io::parallel_scheduler S, typename Adapter, typename RawPayload>
+template <::fast_io::parallel::scheduler S, typename Adapter, typename RawPayload>
 	requires contiguous_byte_or_char_payload<RawPayload>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -4148,8 +4497,8 @@ template <::fast_io::parallel_scheduler S, typename Adapter, typename RawPayload
 [[msvc::noinline]]
 #endif
 inline bool try_parallel_otranscoder_payload(
-	S &sched, Adapter &adapter, RawPayload const &payload, ::fast_io::parallel_io_options const &opts,
-	bool exact_clean_end = false)
+	S &sched, Adapter &adapter, RawPayload const &payload, ::fast_io::parallel::io_options const &opts,
+	bool exact_clean_end = false) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_ad = ::std::remove_cvref_t<Adapter>;
 	if constexpr (::fast_io::details::is_private_transcode_endpoint<clean_ad>)
@@ -4166,7 +4515,7 @@ inline bool try_parallel_otranscoder_payload(
 		using eng_t = ::std::remove_cvref_t<decltype(*::fast_io::transcode_ref(::std::declval<clean_ad &>().transcode_engine).ptr)>;
 		using from_t = typename eng_t::from_value_type;
 		using to_t = typename eng_t::to_value_type;
-		if constexpr ((::fast_io::random_access_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
+		if constexpr ((::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
 					  (sizeof(from_t) == 1u || alignof(::std::byte) <= alignof(from_t)))
 		{
 			auto span{as_raw_bytes_span(payload)};
@@ -4192,14 +4541,13 @@ inline bool try_parallel_otranscoder_payload(
 			auto &raw_child{unwrap_transcoder_child(adapter.handle.get())};
 			using child_t = ::std::remove_cvref_t<decltype(raw_child)>;
 
-			// If a random-access transcoder has unaligned carry bytes from an earlier call, align it with <= 16 bytes!
 			::std::size_t head_bytes{};
-			if constexpr (::fast_io::random_access_transcoder<eng_t> &&
+			if constexpr (::fast_io::region_block_transcoder<eng_t> &&
 						  requires { { transcode_block_aligned_define(eng) } noexcept -> ::std::same_as<bool>; })
 			{
 				if (!transcode_block_aligned_define(eng))
 				{
-					constexpr auto ratio{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
+					constexpr auto ratio{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
 					::std::size_t const step_b{sizeof(from_t)};
 					while (!transcode_block_aligned_define(eng) && head_bytes + step_b <= span.len &&
 						   head_bytes < ratio.from_units * sizeof(from_t))
@@ -4218,7 +4566,7 @@ inline bool try_parallel_otranscoder_payload(
 			auto const *const from_first{reinterpret_cast<from_t const *>(span.ptr + head_bytes)};
 			::std::size_t const rem_units{(span.len - head_bytes) / sizeof(from_t)};
 
-			// Stacked Transcoder Path: child is ITSELF another output transcoder (`make_otranscoder(sink, E_in, E_out, ...)` / `to_crlf(cond<...>(sink))`)!
+			// Stacked Transcoder Path: child is ITSELF another output transcoder!
 			if constexpr (is_otranscoder_like_fn<child_t>())
 			{
 				if (otranscoder_adapter_is_clean_open(raw_child))
@@ -4226,18 +4574,18 @@ inline bool try_parallel_otranscoder_payload(
 					auto &inner_ad{unwrap_to_stock_otranscoder(raw_child)};
 					using inner_ad_t = ::std::remove_cvref_t<decltype(inner_ad)>;
 					using inner_eng_t = ::std::remove_cvref_t<decltype(*::fast_io::transcode_ref(::std::declval<inner_ad_t &>().transcode_engine).ptr)>;
-					if constexpr (::fast_io::random_access_transcoder<inner_eng_t> || ::fast_io::boundary_synchronizable_transcoder<inner_eng_t>)
+					if constexpr (::fast_io::region_block_transcoder<inner_eng_t> || ::fast_io::boundary_synchronizable_transcoder<inner_eng_t>)
 					{
 						auto &inner_eng{*::fast_io::transcode_ref(inner_ad.transcode_engine).ptr};
 						auto &grandchild{unwrap_transcoder_child(inner_ad.handle.get())};
 						using grandchild_t = ::std::remove_cvref_t<decltype(grandchild)>;
 
-						// Fast Path S1: L1D-cache-fused 2-stage `random_access` -> `random_access` -> leaf sink!
-						if constexpr (::fast_io::random_access_transcoder<eng_t> &&
-									  ::fast_io::random_access_transcoder<inner_eng_t> &&
+						// Fast Path S1: L1D-cache-fused 2-stage `region_block` -> `region_block` -> leaf sink!
+						if constexpr (::fast_io::region_block_transcoder<eng_t> &&
+									  ::fast_io::region_block_transcoder<inner_eng_t> &&
 									  !is_otranscoder_like_fn<grandchild_t>())
 						{
-							::std::size_t const fused_u{try_fused_two_stage_random_transcode(
+							::std::size_t const fused_u{try_fused_two_stage_region_transcode(
 								sched, eng, inner_eng, from_first, rem_units, grandchild, opts, 0u, nullptr, !exact_clean_end, true)};
 							if (fused_u != 0u)
 							{
@@ -4251,7 +4599,7 @@ inline bool try_parallel_otranscoder_payload(
 							}
 						}
 
-						// Fast Path S1b: L1D-fused 2-stage `boundary_synchronizable` -> `boundary_synchronizable` -> leaf sink (`M6: to_crlf -> gbk`)!
+						// Fast Path S1b: L1D-fused 2-stage `boundary_synchronizable` -> `boundary_synchronizable` -> leaf sink!
 						if constexpr (::fast_io::boundary_synchronizable_transcoder<eng_t> &&
 									  ::fast_io::boundary_synchronizable_transcoder<inner_eng_t> &&
 									  !is_otranscoder_like_fn<grandchild_t>())
@@ -4270,12 +4618,12 @@ inline bool try_parallel_otranscoder_payload(
 							}
 						}
 
-						// Fast Path S2: General N-layer parallel stacked pipeline (L3-resident persistent wave arena + aligned carry)!
+						// Fast Path S2: General N-layer parallel stacked pipeline!
 						::std::size_t const wave_units{2u * 1024u * 1024u / sizeof(from_t)};
 						::std::size_t max_mid_bytes{};
-						if constexpr (::fast_io::random_access_transcoder<eng_t>)
+						if constexpr (::fast_io::region_block_transcoder<eng_t>)
 						{
-							constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
+							constexpr auto r{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
 							::std::size_t const chunk_u{rem_units < wave_units ? rem_units : wave_units};
 							max_mid_bytes = ((chunk_u / r.from_units) + 4u) * r.to_units * sizeof(to_t) + 128u;
 						}
@@ -4285,7 +4633,7 @@ inline bool try_parallel_otranscoder_payload(
 							max_mid_bytes = transcode_max_expansion_define(::fast_io::io_reserve_type<char, eng_t>, chunk_u) * sizeof(to_t) + 128u;
 						}
 						persistent_wave_arena_lease mid_lease{max_mid_bytes + 256u};
-						::fast_io::parallel_io_options child_opts{opts};
+						::fast_io::parallel::io_options child_opts{opts};
 						if ((rem_units * sizeof(from_t)) >= (8u * 1024u * 1024u))
 						{
 							child_opts.force_non_temporal = true;
@@ -4300,7 +4648,7 @@ inline bool try_parallel_otranscoder_payload(
 								break;
 							}
 							::std::size_t const slice_u{rem_left < wave_units ? rem_left : wave_units};
-							::fast_io::random_arena_view mid_dst{mid_lease.data() + carry_b, max_mid_bytes};
+							::fast_io::byte_oregion_view mid_dst{mid_lease.data() + carry_b, max_mid_bytes};
 							::std::size_t produced_b{};
 							::std::size_t const used_u{transcode_engine_parallel_units(
 								sched, eng, from_first + pos_u, from_first + pos_u + slice_u, mid_dst, 0u, &produced_b, opts, false)};
@@ -4313,7 +4661,7 @@ inline bool try_parallel_otranscoder_payload(
 							::std::size_t const aligned_b{align_otranscoder_wave_prefix(raw_child, mid_lease.data(), total_mid)};
 							if (aligned_b != 0u)
 							{
-								::fast_io::random_const_view mid_view{mid_lease.data(), aligned_b, 0u};
+								::fast_io::byte_iregion_view mid_view{mid_lease.data(), aligned_b};
 								if (!try_parallel_otranscoder_payload(sched, raw_child, mid_view, child_opts, true))
 								{
 									decltype(auto) cr{::fast_io::operations::output_stream_ref(raw_child)};
@@ -4424,10 +4772,10 @@ inline bool extract_contiguous_itranscoder_leaf(
 {
 	using leaf_t = ::std::remove_cvref_t<Leaf>;
 	consume_ibuf = false;
-	if constexpr (::fast_io::random_input_view<leaf_t>)
+	if constexpr (::fast_io::contiguous_input_region<leaf_t>)
 	{
-		src_ptr = ::fast_io::random_input_data(raw_leaf);
-		src_bytes = ::fast_io::random_input_size(raw_leaf);
+		src_ptr = ::fast_io::details::region_as_byte_cptr(region_input_data_define(raw_leaf));
+		src_bytes = region_size_define(raw_leaf);
 		return true;
 	}
 	else if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<leaf_t>)
@@ -4465,7 +4813,7 @@ inline void consume_contiguous_itranscoder_leaf(Leaf &raw_leaf, bool consume_ibu
 		return;
 	}
 	using leaf_t = ::std::remove_cvref_t<Leaf>;
-	if constexpr (!is_itranscoder_like_fn<leaf_t>() && !::fast_io::random_input_view<leaf_t> &&
+	if constexpr (!is_itranscoder_like_fn<leaf_t>() && !::fast_io::contiguous_input_region<leaf_t> &&
 				  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<leaf_t>)
 	{
 		decltype(auto) inref{::fast_io::operations::input_stream_ref(raw_leaf)};
@@ -4473,17 +4821,59 @@ inline void consume_contiguous_itranscoder_leaf(Leaf &raw_leaf, bool consume_ibu
 	}
 }
 
-template <typename Dst>
-inline void emit_tail_bytes_to_sink(Dst &dst, ::std::size_t &dst_off, ::std::byte const *data, ::std::size_t len)
+template <bool AllowPositionedSink = false, typename Dst>
+inline void emit_tail_bytes_to_sink(Dst &dst, ::std::size_t &dst_off, ::std::byte const *data, ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (len == 0u)
 	{
 		return;
 	}
 	using clean_dst = ::std::remove_cvref_t<Dst>;
-	if constexpr (::fast_io::random_output_arena<clean_dst>)
+	if constexpr (::fast_io::contiguous_output_region<clean_dst>)
 	{
-		::fast_io::details::non_overlapped_copy_n(data, len, ::fast_io::random_output_data(dst) + dst_off);
+		::std::size_t const rsize{region_size_define(dst)};
+		if (dst_off > rsize) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::std::size_t const rem{rsize - dst_off};
+		if (len > rem) [[unlikely]]
+		{
+			if (rem != 0u)
+			{
+				::fast_io::details::non_overlapped_copy_n(
+					data, rem, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_off);
+			}
+			::fast_io::details::raise_region_overflow();
+		}
+		::fast_io::details::non_overlapped_copy_n(
+			data, len, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_off);
+		dst_off += len;
+	}
+	else if constexpr (::fast_io::region_byte_output_device<clean_dst>)
+	{
+		::std::size_t const rsize{region_size_define(dst)};
+		if (dst_off > rsize) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::std::size_t const rem{rsize - dst_off};
+		if (len > rem) [[unlikely]]
+		{
+			if (rem != 0u)
+			{
+				::fast_io::details::r_write_all_bytes_impl(dst, dst_off, data, data + rem);
+			}
+			::fast_io::details::raise_region_overflow();
+		}
+		::fast_io::details::r_write_all_bytes_impl(dst, dst_off, data, data + len);
+		dst_off += len;
+	}
+	else if constexpr (AllowPositionedSink && ::fast_io::positioned_byte_output_device<clean_dst>)
+	{
+		::fast_io::intfpos_t const cur_pos{::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_off), 0u)};
+		(void)::fast_io::details::positioned_offset_add(cur_pos, len);
+		::fast_io::details::p_write_all_bytes_norm(dst, data, data + len, cur_pos);
 		dst_off += len;
 	}
 	else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_dst>)
@@ -4494,24 +4884,24 @@ inline void emit_tail_bytes_to_sink(Dst &dst, ::std::size_t &dst_off, ::std::byt
 	}
 }
 
-template <::fast_io::parallel_scheduler S, typename Dst>
+template <bool AllowPositionedSink = false, ::fast_io::parallel::scheduler S, typename Dst>
 inline void emit_wave_bytes_to_sink(
 	S &sched, Dst &dst, ::std::size_t &dst_off, ::std::byte const *data, ::std::size_t len,
-	::fast_io::parallel_io_options const &opts)
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (len == 0u)
 	{
 		return;
 	}
 	using clean_dst = ::std::remove_cvref_t<Dst>;
-	if constexpr (::fast_io::parallel_absorbable_sink<S, clean_dst>)
+	if constexpr (::fast_io::parallel::absorbable_sink<S, clean_dst>)
 	{
 		parallel_write_all_bytes_define(sched, dst, data, data + len);
 		dst_off += len;
 	}
 	else if constexpr (is_otranscoder_like_fn<clean_dst>())
 	{
-		::fast_io::random_const_view vw{data, len, 0u};
+		::fast_io::byte_iregion_view vw{data, len};
 		if (!try_parallel_otranscoder_payload(sched, dst, vw, opts, true))
 		{
 			decltype(auto) outref{::fast_io::operations::output_stream_ref(dst)};
@@ -4519,9 +4909,16 @@ inline void emit_wave_bytes_to_sink(
 		}
 		dst_off += len;
 	}
-	else if constexpr (::fast_io::random_output_arena<clean_dst>)
+	else if constexpr (::fast_io::region_byte_output_device<clean_dst>)
 	{
-		random_copy(sched, dst, dst_off, ::fast_io::random_const_view{data, len, 0u}, 0u, len, opts);
+		region_or_positioned_copy<true, true>(
+			sched, dst, dst_off, ::fast_io::byte_iregion_view{data, len}, 0u, len, opts);
+		dst_off += len;
+	}
+	else if constexpr (AllowPositionedSink && ::fast_io::positioned_byte_output_device<clean_dst>)
+	{
+		region_or_positioned_copy<false, true>(
+			sched, dst, dst_off, ::fast_io::byte_iregion_view{data, len}, 0u, len, opts);
 		dst_off += len;
 	}
 	else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_dst>)
@@ -4537,8 +4934,9 @@ inline void emit_wave_bytes_to_sink(
 			::std::size_t const avail_b{static_cast<::std::size_t>(end - cur) * sizeof(out_ch)};
 			if (len >= 131072u && len <= avail_b && (len % sizeof(out_ch)) == 0u)
 			{
-				::fast_io::random_arena_view av{reinterpret_cast<::std::byte *>(cur), len};
-				random_copy(sched, av, 0u, ::fast_io::random_const_view{data, len, 0u}, 0u, len, opts);
+				::fast_io::byte_oregion_view av{reinterpret_cast<::std::byte *>(cur), len};
+				region_or_positioned_copy<true, true>(
+					sched, av, 0u, ::fast_io::byte_iregion_view{data, len}, 0u, len, opts);
 				obuffer_set_curr(outref, cur + (len / sizeof(out_ch)));
 				wrote_par = true;
 			}
@@ -4555,7 +4953,7 @@ template <typename Dst>
 inline consteval bool sink_accepts_direct_parallel_transcode() noexcept
 {
 	using clean_dst = ::std::remove_cvref_t<Dst>;
-	if constexpr (::fast_io::random_output_arena<clean_dst>)
+	if constexpr (::fast_io::contiguous_output_region<clean_dst>)
 	{
 		return true;
 	}
@@ -4571,12 +4969,12 @@ inline consteval bool sink_accepts_direct_parallel_transcode() noexcept
 	}
 }
 
-template <typename Eng, typename Dst>
+template <bool AllowPositionedSink = false, typename Eng, typename Dst>
 inline void drain_single_engine_tail_to_sink(
 	Eng &eng,
 	typename ::std::remove_cvref_t<Eng>::from_value_type const *tail_p,
 	typename ::std::remove_cvref_t<Eng>::from_value_type const *tail_end,
-	Dst &dst, ::std::size_t &dst_off, bool call_finish = true)
+	Dst &dst, ::std::size_t &dst_off, bool call_finish = true) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using eng_t = ::std::remove_cvref_t<Eng>;
 	using to_t = typename eng_t::to_value_type;
@@ -4589,7 +4987,7 @@ inline void drain_single_engine_tail_to_sink(
 		::std::size_t const n_b{static_cast<::std::size_t>(r.to_next - sb) * sizeof(to_t)};
 		if (n_b != 0u)
 		{
-			emit_tail_bytes_to_sink(dst, dst_off, stage, n_b);
+			emit_tail_bytes_to_sink<AllowPositionedSink>(dst, dst_off, stage, n_b);
 		}
 		if (r.from_next == tail_p && n_b == 0u)
 		{
@@ -4605,7 +5003,7 @@ inline void drain_single_engine_tail_to_sink(
 			::std::size_t const n_b{static_cast<::std::size_t>(f.to_next - sb) * sizeof(to_t)};
 			if (n_b != 0u)
 			{
-				emit_tail_bytes_to_sink(dst, dst_off, stage, n_b);
+				emit_tail_bytes_to_sink<AllowPositionedSink>(dst, dst_off, stage, n_b);
 			}
 			if (f.status == ::fast_io::transcode_drain_status::complete)
 			{
@@ -4618,11 +5016,11 @@ inline void drain_single_engine_tail_to_sink(
 /**
  * @brief Zero-copy L1D-Fused + L3-Wave parallel `itranscoder` -> `Dst` pipeline!
  * @details Eliminates full-buffer `mmap` page faults, TLB shootdowns, and intermediate DRAM copies for:
- *   - Path I1: 1-layer `itrans<E1>` -> direct `obuffer_view`/`arena` or L3-hot 4 MiB wave -> `as_file(blake3)`/`otranscoder`
- *   - Path I2: 2-layer `random_access -> random_access` (`aes -> b64_dec`) -> L1D-fused direct OR L3-hot wave -> `otranscoder`/`blake3`
- *   - Path I3: 3-layer `random_access -> random_access -> E3` (`aes -> b64_dec -> u16_to_u8`) -> L1D-fused into L3-hot 3 MiB wave -> parallel `E3` direct into `Dst`!
+ *   - Path I1: 1-layer `itrans<E1>` -> direct `obuffer_view`/`region` or L3-hot 4 MiB wave -> `as_file(blake3)`/`otranscoder`
+ *   - Path I2: 2-layer `region_block -> region_block` (`aes -> b64_dec`) -> L1D-fused direct OR L3-hot wave -> `otranscoder`/`blake3`
+ *   - Path I3: 3-layer `region_block -> region_block -> E3` (`aes -> b64_dec -> u16_to_u8`) -> L1D-fused into L3-hot 3 MiB wave -> parallel `E3` direct into `Dst`!
  */
-template <::fast_io::parallel_scheduler S, typename Adapter, typename Dst>
+template <::fast_io::parallel::scheduler S, typename Adapter, typename Dst>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
 #elif __has_cpp_attribute(msvc::noinline)
@@ -4630,7 +5028,7 @@ template <::fast_io::parallel_scheduler S, typename Adapter, typename Dst>
 #endif
 inline bool try_parallel_itranscoder_to_sink(
 	S &sched, Adapter &adapter, Dst &dst, ::std::size_t &total_out_bytes,
-	::fast_io::parallel_io_options const &opts)
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_ad = ::std::remove_cvref_t<Adapter>;
 	if constexpr (::fast_io::details::is_private_transcode_endpoint<clean_ad>)
@@ -4658,7 +5056,7 @@ inline bool try_parallel_itranscoder_to_sink(
 		{
 			using from1_t = typename eng_out_t::from_value_type;
 			using to1_t = typename eng_out_t::to_value_type;
-			if constexpr ((::fast_io::random_access_transcoder<eng_out_t> || ::fast_io::boundary_synchronizable_transcoder<eng_out_t>) &&
+			if constexpr ((::fast_io::region_block_transcoder<eng_out_t> || ::fast_io::boundary_synchronizable_transcoder<eng_out_t>) &&
 						  (sizeof(from1_t) == 1u || alignof(::std::byte) <= alignof(from1_t)))
 			{
 				::std::byte const *src_ptr{};
@@ -4670,7 +5068,7 @@ inline bool try_parallel_itranscoder_to_sink(
 				{
 					return false;
 				}
-				if constexpr (::fast_io::random_access_transcoder<eng_out_t> &&
+				if constexpr (::fast_io::region_block_transcoder<eng_out_t> &&
 							  requires { { transcode_block_aligned_define(eng_out) } noexcept -> ::std::same_as<bool>; })
 				{
 					if (!transcode_block_aligned_define(eng_out))
@@ -4682,20 +5080,20 @@ inline bool try_parallel_itranscoder_to_sink(
 				::std::size_t const in_units{src_bytes / sizeof(from1_t)};
 				::std::size_t dst_off{};
 
-				if constexpr (::fast_io::parallel_transcode_absorbable_sink<S, eng_out_t, ::std::remove_cvref_t<Dst>>)
+				if constexpr (::fast_io::parallel::transcode_absorbable_sink<S, eng_out_t, ::std::remove_cvref_t<Dst>>)
 				{
-					// Zero-Memory-Traffic L1D-Fused `random_access_transcoder -> Merkle sink` (`M5: aes_ctr -> blake3`)!
-					::std::size_t const used_u{parallel_absorb_random_transcode_define(
+					// Zero-Memory-Traffic L1D-Fused `region_block_transcoder -> Merkle sink` (`M5: aes_ctr -> blake3`)!
+					::std::size_t const used_u{parallel_absorb_region_transcode_define(
 						sched, eng_out, in_first, in_units, dst, opts)};
 					if (used_u == 0u)
 					{
 						return false;
 					}
-					constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
+					constexpr auto r{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
 					dst_off = (used_u / r.from_units) * r.to_units * sizeof(to1_t);
 					drain_single_engine_tail_to_sink(eng_out, in_first + used_u, in_first + in_units, dst, dst_off);
 				}
-				else if constexpr (sink_accepts_direct_parallel_transcode<Dst>() && !::fast_io::parallel_absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
+				else if constexpr (sink_accepts_direct_parallel_transcode<Dst>() && !::fast_io::parallel::absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
 				{
 					::std::size_t par_b{};
 					::std::size_t const used_u{transcode_engine_parallel_units(
@@ -4712,9 +5110,9 @@ inline bool try_parallel_itranscoder_to_sink(
 					// L3-Hot 4 MiB Persistent Wave Streaming (`M5: aes -> blake3`, or `itrans -> otrans`)!
 					::std::size_t wave_u{4u * 1024u * 1024u / sizeof(from1_t)};
 					::std::size_t max_wave_out{};
-					if constexpr (::fast_io::random_access_transcoder<eng_out_t>)
+					if constexpr (::fast_io::region_block_transcoder<eng_out_t>)
 					{
-						constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
+						constexpr auto r{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
 						wave_u = (wave_u / r.from_units) * r.from_units;
 						if (wave_u == 0u)
 						{
@@ -4727,7 +5125,7 @@ inline bool try_parallel_itranscoder_to_sink(
 						max_wave_out = transcode_max_expansion_define(::fast_io::io_reserve_type<char, eng_out_t>, wave_u) * sizeof(to1_t) + 128u;
 					}
 					persistent_wave_arena_lease wave_lease{max_wave_out};
-					::fast_io::parallel_io_options sink_opts{opts};
+					::fast_io::parallel::io_options sink_opts{opts};
 					if (src_bytes >= (8u * 1024u * 1024u))
 					{
 						sink_opts.force_non_temporal = true;
@@ -4742,11 +5140,11 @@ inline bool try_parallel_itranscoder_to_sink(
 						}
 						::std::size_t const slice_u{rem_u < wave_u ? rem_u : wave_u};
 						bool const is_last{pos_u + slice_u == in_units};
-						::fast_io::random_arena_view wv{wave_lease.data(), max_wave_out};
+						::fast_io::byte_oregion_view wv{wave_lease.data(), max_wave_out};
 						::std::size_t prod_b{};
 						::std::size_t const used_u{transcode_engine_parallel_units(
 							sched, eng_out, in_first + pos_u, in_first + pos_u + slice_u, wv, 0u, &prod_b, opts,
-							::fast_io::random_access_transcoder<eng_out_t> ? !is_last : false)};
+							::fast_io::region_block_transcoder<eng_out_t> ? !is_last : false)};
 						if (used_u == 0u)
 						{
 							break;
@@ -4761,9 +5159,9 @@ inline bool try_parallel_itranscoder_to_sink(
 					drain_single_engine_tail_to_sink(eng_out, in_first + pos_u, in_first + in_units, dst, dst_off);
 				}
 
-				if constexpr (::fast_io::random_commit_arena<::std::remove_cvref_t<Dst>>)
+				if constexpr (::fast_io::commit_capable_region<::std::remove_cvref_t<Dst>>)
 				{
-					::fast_io::operations::random_commit(dst, dst_off);
+					::fast_io::operations::commit(dst, dst_off);
 				}
 				consume_contiguous_itranscoder_leaf(child1, consume_ibuf);
 				adapter.source_eof = true;
@@ -4785,10 +5183,10 @@ inline bool try_parallel_itranscoder_to_sink(
 			auto &child2{unwrap_transcoder_child(ad_mid.handle.get())};
 			using child2_t = ::std::remove_cvref_t<decltype(child2)>;
 
-			// === Path I2: 2-layer `random_access -> random_access` (`E1 = eng_mid`, `E2 = eng_out`, e.g. `M4: aes -> b64_dec`) ===
+			// === Path I2: 2-layer `region_block -> region_block` (`E1 = eng_mid`, `E2 = eng_out`, e.g. `M4: aes -> b64_dec`) ===
 			if constexpr (!is_itranscoder_like_fn<child2_t>() &&
-						  ::fast_io::random_access_transcoder<eng_mid_t> &&
-						  ::fast_io::random_access_transcoder<eng_out_t>)
+						  ::fast_io::region_block_transcoder<eng_mid_t> &&
+						  ::fast_io::region_block_transcoder<eng_out_t>)
 			{
 				using from1_t = typename eng_mid_t::from_value_type;
 				using to1_t = typename eng_mid_t::to_value_type;
@@ -4805,8 +5203,8 @@ inline bool try_parallel_itranscoder_to_sink(
 					{
 						return false;
 					}
-					constexpr auto r1{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_mid_t>)};
-					constexpr auto r2{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
+					constexpr auto r1{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_mid_t>)};
+					constexpr auto r2{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
 					constexpr ::std::size_t t1_b{r1.to_units * sizeof(to1_t)};
 					constexpr ::std::size_t f2_b{r2.from_units * sizeof(from2_t)};
 					constexpr ::std::size_t g{gcd_size(t1_b, f2_b)};
@@ -4819,10 +5217,10 @@ inline bool try_parallel_itranscoder_to_sink(
 					::std::size_t dst_off{};
 					::std::size_t consumed_u{};
 
-					if constexpr (sink_accepts_direct_parallel_transcode<Dst>() && !::fast_io::parallel_absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
+					if constexpr (sink_accepts_direct_parallel_transcode<Dst>() && !::fast_io::parallel::absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
 					{
 						::std::size_t par_b{};
-						consumed_u = try_fused_two_stage_random_transcode(
+						consumed_u = try_fused_two_stage_region_transcode(
 							sched, eng_mid, eng_out, in_first, in_units, dst, opts, 0u, &par_b, true, true);
 						if (consumed_u == 0u)
 						{
@@ -4832,7 +5230,6 @@ inline bool try_parallel_itranscoder_to_sink(
 					}
 					else
 					{
-						// L3-Hot 4 MiB Wave -> L1D-Fused `E1 -> E2` -> persistent 3 MiB arena -> `Dst` (`M4` / `blake3`)!
 						::std::size_t n_super{in_units / in_step_u};
 						if constexpr (requires { transcode_keep_final_block_serial_define(::fast_io::io_reserve_type<char, eng_mid_t>); } || requires { transcode_keep_final_block_serial_define(::fast_io::io_reserve_type<char, eng_out_t>); })
 						{
@@ -4859,7 +5256,7 @@ inline bool try_parallel_itranscoder_to_sink(
 						}
 						::std::size_t const wave_out_cap{wave_super * out_step_b + 256u};
 						persistent_wave_arena_lease wave_lease{wave_out_cap};
-						::fast_io::parallel_io_options sink_opts{opts};
+						::fast_io::parallel::io_options sink_opts{opts};
 						if (src_bytes >= (8u * 1024u * 1024u))
 						{
 							sink_opts.force_non_temporal = true;
@@ -4868,9 +5265,9 @@ inline bool try_parallel_itranscoder_to_sink(
 						while (sb < n_super)
 						{
 							::std::size_t const cnt{(n_super - sb < wave_super) ? (n_super - sb) : wave_super};
-							::fast_io::random_arena_view wv{wave_lease.data(), cnt * out_step_b};
+							::fast_io::byte_oregion_view wv{wave_lease.data(), cnt * out_step_b};
 							::std::size_t prod_b{};
-							::std::size_t const fu{try_fused_two_stage_random_transcode(
+							::std::size_t const fu{try_fused_two_stage_region_transcode(
 								sched, eng_mid, eng_out, in_first + sb * in_step_u, cnt * in_step_u, wv, opts,
 								0u, &prod_b, false, false)};
 							if (fu == 0u)
@@ -4887,7 +5284,6 @@ inline bool try_parallel_itranscoder_to_sink(
 						consumed_u = sb * in_step_u;
 					}
 
-					// Serially drain the tiny final <= 16B tail through `eng_mid -> eng_out -> dst`!
 					alignas(64)::std::byte tail_mid[512];
 					auto *const mb{reinterpret_cast<to1_t *>(tail_mid)};
 					auto *const me{mb + (sizeof(tail_mid) / sizeof(to1_t))};
@@ -4910,9 +5306,9 @@ inline bool try_parallel_itranscoder_to_sink(
 					auto const *const f2_b_ptr{reinterpret_cast<from2_t const *>(tail_mid)};
 					drain_single_engine_tail_to_sink(eng_out, f2_b_ptr, f2_b_ptr + (tail_mid_b / sizeof(from2_t)), dst, dst_off);
 
-					if constexpr (::fast_io::random_commit_arena<::std::remove_cvref_t<Dst>>)
+					if constexpr (::fast_io::commit_capable_region<::std::remove_cvref_t<Dst>>)
 					{
-						::fast_io::operations::random_commit(dst, dst_off);
+						::fast_io::operations::commit(dst, dst_off);
 					}
 					consume_contiguous_itranscoder_leaf(child2, consume_ibuf);
 					ad_mid.source_eof = true;
@@ -4923,10 +5319,10 @@ inline bool try_parallel_itranscoder_to_sink(
 					return true;
 				}
 			}
-			// === Path I3: 3-layer `random_access -> random_access -> E3` (`M3: aes -> b64_dec -> u16_to_u8`) ===
+			// === Path I3: 3-layer `region_block -> region_block -> E3` (`M3: aes -> b64_dec -> u16_to_u8`) ===
 			else if constexpr (is_itranscoder_like_fn<child2_t>() &&
-							   ::fast_io::random_access_transcoder<eng_mid_t> &&
-							   (::fast_io::boundary_synchronizable_transcoder<eng_out_t> || ::fast_io::random_access_transcoder<eng_out_t>))
+							   ::fast_io::region_block_transcoder<eng_mid_t> &&
+							   (::fast_io::boundary_synchronizable_transcoder<eng_out_t> || ::fast_io::region_block_transcoder<eng_out_t>))
 			{
 				if (!itranscoder_adapter_is_clean_open(child2))
 				{
@@ -4937,7 +5333,7 @@ inline bool try_parallel_itranscoder_to_sink(
 				using eng_in_t = ::std::remove_cvref_t<decltype(eng_in)>;
 				auto &child3{unwrap_transcoder_child(ad_in.handle.get())};
 				using child3_t = ::std::remove_cvref_t<decltype(child3)>;
-				if constexpr (!is_itranscoder_like_fn<child3_t>() && ::fast_io::random_access_transcoder<eng_in_t>)
+				if constexpr (!is_itranscoder_like_fn<child3_t>() && ::fast_io::region_block_transcoder<eng_in_t>)
 				{
 					using from1_t = typename eng_in_t::from_value_type;
 					using to1_t = typename eng_in_t::to_value_type;
@@ -4957,8 +5353,8 @@ inline bool try_parallel_itranscoder_to_sink(
 						{
 							return false;
 						}
-						constexpr auto r1{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_in_t>)};
-						constexpr auto r2{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_mid_t>)};
+						constexpr auto r1{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_in_t>)};
+						constexpr auto r2{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_mid_t>)};
 						constexpr ::std::size_t t1_b{r1.to_units * sizeof(to1_t)};
 						constexpr ::std::size_t f2_b{r2.from_units * sizeof(from2_t)};
 						constexpr ::std::size_t g{gcd_size(t1_b, f2_b)};
@@ -4995,9 +5391,9 @@ inline bool try_parallel_itranscoder_to_sink(
 						while (sb < n_super)
 						{
 							::std::size_t const cnt{(n_super - sb < wave_super) ? (n_super - sb) : wave_super};
-							::fast_io::random_arena_view mv{mid_lease.data() + carry_b, cnt * mid_out_b};
+							::fast_io::byte_oregion_view mv{mid_lease.data() + carry_b, cnt * mid_out_b};
 							::std::size_t prod_mid_b{};
-							::std::size_t const fu{try_fused_two_stage_random_transcode(
+							::std::size_t const fu{try_fused_two_stage_region_transcode(
 								sched, eng_in, eng_mid, in_first + sb * in_step_u, cnt * in_step_u, mv, opts,
 								0u, &prod_mid_b, false, false)};
 							if (fu == 0u)
@@ -5008,9 +5404,9 @@ inline bool try_parallel_itranscoder_to_sink(
 							::std::size_t const total_mid{carry_b + prod_mid_b};
 							::std::size_t const total_mid_u{total_mid / sizeof(from3_t)};
 							::std::size_t aligned_u{};
-							if constexpr (::fast_io::random_access_transcoder<eng_out_t>)
+							if constexpr (::fast_io::region_block_transcoder<eng_out_t>)
 							{
-								constexpr auto r3{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
+								constexpr auto r3{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
 								aligned_u = (total_mid_u / r3.from_units) * r3.from_units;
 							}
 							else if (total_mid_u > 32u)
@@ -5023,12 +5419,12 @@ inline bool try_parallel_itranscoder_to_sink(
 							{
 								auto const *const f3{reinterpret_cast<from3_t const *>(mid_lease.data())};
 								if constexpr (sink_accepts_direct_parallel_transcode<Dst>() &&
-											  !::fast_io::parallel_absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
+											  !::fast_io::parallel::absorbable_sink<S, ::std::remove_cvref_t<Dst>>)
 								{
 									::std::size_t prod_out_b{};
 									::std::size_t const u3{transcode_engine_parallel_units(
 										sched, eng_out, f3, f3 + aligned_u, dst,
-										::fast_io::random_output_arena<::std::remove_cvref_t<Dst>> ? dst_off : 0u,
+										::fast_io::contiguous_output_region<::std::remove_cvref_t<Dst>> ? dst_off : 0u,
 										&prod_out_b, opts, true)};
 									if (u3 == aligned_u)
 									{
@@ -5043,9 +5439,9 @@ inline bool try_parallel_itranscoder_to_sink(
 								else
 								{
 									::std::size_t out_cap{};
-									if constexpr (::fast_io::random_access_transcoder<eng_out_t>)
+									if constexpr (::fast_io::region_block_transcoder<eng_out_t>)
 									{
-										constexpr auto r3{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
+										constexpr auto r3{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_out_t>)};
 										out_cap = ((aligned_u / r3.from_units) + 4u) * r3.to_units * sizeof(to3_t) + 128u;
 									}
 									else
@@ -5053,7 +5449,7 @@ inline bool try_parallel_itranscoder_to_sink(
 										out_cap = transcode_max_expansion_define(::fast_io::io_reserve_type<char, eng_out_t>, aligned_u) * sizeof(to3_t) + 128u;
 									}
 									persistent_wave_arena_lease out_lease{out_cap};
-									::fast_io::random_arena_view ov{out_lease.data(), out_cap};
+									::fast_io::byte_oregion_view ov{out_lease.data(), out_cap};
 									::std::size_t prod_out_b{};
 									::std::size_t const u3{transcode_engine_parallel_units(
 										sched, eng_out, f3, f3 + aligned_u, ov, 0u, &prod_out_b, opts, true)};
@@ -5081,7 +5477,6 @@ inline bool try_parallel_itranscoder_to_sink(
 						{
 							return false;
 						}
-						// Serially drain remaining <= 16B through `eng_in -> eng_mid` appended at `mid_lease[carry_b..]`, then `eng_out -> dst`!
 						alignas(64)::std::byte tail_s1[512];
 						auto *const s1b{reinterpret_cast<to1_t *>(tail_s1)};
 						auto *const s1e{s1b + (sizeof(tail_s1) / sizeof(to1_t))};
@@ -5120,9 +5515,9 @@ inline bool try_parallel_itranscoder_to_sink(
 						auto const *const f3_tail{reinterpret_cast<from3_t const *>(mid_lease.data())};
 						drain_single_engine_tail_to_sink(eng_out, f3_tail, f3_tail + (final_mid_b / sizeof(from3_t)), dst, dst_off);
 
-						if constexpr (::fast_io::random_commit_arena<::std::remove_cvref_t<Dst>>)
+						if constexpr (::fast_io::commit_capable_region<::std::remove_cvref_t<Dst>>)
 						{
-							::fast_io::operations::random_commit(dst, dst_off);
+							::fast_io::operations::commit(dst, dst_off);
 						}
 						consume_contiguous_itranscoder_leaf(child3, consume_ibuf);
 						ad_in.source_eof = true;
@@ -5146,7 +5541,7 @@ inline bool try_parallel_itranscoder_to_sink(
 }
 
 /** @brief Recursively decodes a single or stacked `basic_itranscoder` over a contiguous source in parallel! */
-template <::fast_io::parallel_scheduler S, typename Adapter>
+template <::fast_io::parallel::scheduler S, typename Adapter>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
 #elif __has_cpp_attribute(msvc::noinline)
@@ -5154,7 +5549,7 @@ template <::fast_io::parallel_scheduler S, typename Adapter>
 #endif
 inline bool try_parallel_itranscoder_decode_to_arena(
 	S &sched, Adapter &adapter, ::fast_io::cache_aligned_numa_buffer &out_arena, ::std::size_t &out_bytes,
-	::fast_io::parallel_io_options const &opts)
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_ad = ::std::remove_cvref_t<Adapter>;
 	if constexpr (::fast_io::details::is_private_transcode_endpoint<clean_ad>)
@@ -5171,7 +5566,7 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 		using eng_t = ::std::remove_cvref_t<decltype(*::fast_io::transcode_ref(::std::declval<clean_ad &>().transcode_engine).ptr)>;
 		using from_t = typename eng_t::from_value_type;
 		using to_t = typename eng_t::to_value_type;
-		if constexpr (!((::fast_io::random_access_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
+		if constexpr (!((::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
 						(sizeof(from_t) == 1u || alignof(::std::byte) <= alignof(from_t))))
 		{
 			return false;
@@ -5203,10 +5598,10 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 				}
 				src_ptr = inner_buf.data();
 			}
-			else if constexpr (::fast_io::random_input_view<child_t>)
+			else if constexpr (::fast_io::contiguous_input_region<child_t>)
 			{
-				src_ptr = ::fast_io::random_input_data(raw_child);
-				src_bytes = ::fast_io::random_input_size(raw_child);
+				src_ptr = ::fast_io::details::region_as_byte_cptr(region_input_data_define(raw_child));
+				src_bytes = region_size_define(raw_child);
 			}
 			else if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<child_t>)
 			{
@@ -5240,7 +5635,7 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 			}
 
 			auto &eng{*::fast_io::transcode_ref(adapter.transcode_engine).ptr};
-			if constexpr (::fast_io::random_access_transcoder<eng_t> &&
+			if constexpr (::fast_io::region_block_transcoder<eng_t> &&
 						  requires { { transcode_block_aligned_define(eng) } noexcept -> ::std::same_as<bool>; })
 			{
 				if (!transcode_block_aligned_define(eng))
@@ -5251,9 +5646,9 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 
 			::std::size_t const in_units{src_bytes / sizeof(from_t)};
 			::std::size_t cap_bytes{};
-			if constexpr (::fast_io::random_access_transcoder<eng_t>)
+			if constexpr (::fast_io::region_block_transcoder<eng_t>)
 			{
-				constexpr auto r{transcode_random_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
+				constexpr auto r{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
 				cap_bytes = ((in_units / r.from_units) + 4u) * r.to_units * sizeof(to_t) + 64u;
 			}
 			else
@@ -5270,7 +5665,6 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 				return false;
 			}
 
-			// Serially drain the tiny trailing units (< 32 units) + terminal `transcode_finish_define`!
 			auto const *tail_p{from_first + consumed_u};
 			auto const *const tail_end{from_first + in_units};
 			auto *out_p{reinterpret_cast<to_t *>(out_arena.data() + par_produced_b)};
@@ -5298,7 +5692,7 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 
 			if (consume_ibuf)
 			{
-				if constexpr (!is_itranscoder_like_fn<child_t>() && !::fast_io::random_input_view<child_t> &&
+				if constexpr (!is_itranscoder_like_fn<child_t>() && !::fast_io::contiguous_input_region<child_t> &&
 							  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<child_t>)
 				{
 					decltype(auto) inref{::fast_io::operations::input_stream_ref(raw_child)};
@@ -5317,86 +5711,65 @@ inline bool try_parallel_itranscoder_decode_to_arena(
 	}
 }
 
-/** @brief Theorem 22 Cross-Domain Parallel Transmit (`in` FIRST, `out` SECOND — matching `io::transmit(in, out)`!). */
-template <::fast_io::parallel_scheduler S, typename In, typename Out>
+/** @brief Stream-to-Stream & Sequence-Generator Parallel Transmit (`in` FIRST, `out` SECOND — matching `io::transmit(in, out)`!). */
+template <::fast_io::parallel::scheduler S, typename In, typename Out>
 FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
-	S &sched, In &&in, Out &&out, ::fast_io::parallel_io_options const &opts = {})
+	S &sched, In &&in, Out &&out, ::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_in = ::std::remove_cvref_t<In>;
 	using clean_out = ::std::remove_cvref_t<Out>;
 
-	// 1. Seekable random sequence generator (`mnp::blake3_xof`, `mnp::aes_ctr_stream`) -> any sink!
-	if constexpr (::fast_io::random_sequence_source<clean_in>)
+	// 1. Seekable region sequence generator (`mnp::blake3_xof`, `mnp::aes_ctr_stream`) -> any sink!
+	if constexpr (::fast_io::region_sequence_source<clean_in>)
 	{
-		if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out>)
+		if constexpr (::fast_io::parallel::absorbable_sink<S, clean_out>)
 		{
-			::std::size_t const total{random_sequence_size_define(in)};
+			::std::size_t const total{region_sequence_size_define(in)};
 			static constexpr ::std::size_t max_win{32u};
 			::std::size_t const slab_sz{65536u};
 			::std::size_t const P{scheduler_concurrency_define(sched)};
 			::std::size_t const win{P == 0u ? 1u : (P < max_win ? P : max_win)};
-			auto &slab_pool{::fast_io::details::scheduler_os::global_persistent_slab_pool()};
-			::fast_io::details::scheduler_os::persistent_slab_lease slab_lease{slab_pool};
-			::fast_io::cache_aligned_numa_buffer overflow_slabs[max_win];
 			::std::size_t const chunk_win{win * slab_sz};
 			::fast_io::cache_aligned_numa_buffer contig(chunk_win);
+			::fast_io::details::parallel_error_latch err_latch{};
 			for (::std::size_t base{}; base < total; base += chunk_win)
 			{
 				::std::size_t const len{(total - base < chunk_win) ? (total - base) : chunk_win};
-				(void)slab_lease;
-				(void)overflow_slabs;
 				run_parallel_range(
-					sched, ::fast_io::blocked_range<::std::size_t>{0u, len, slab_sz}, opts,
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, len, slab_sz}, opts,
 					[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-						random_sequence_read_at_define(in, base + b, contig.data() + b, contig.data() + e);
+						err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+							region_sequence_read_at_define(in, base + b, contig.data() + b, contig.data() + e);
+						});
 					});
+				err_latch.rethrow_if_failed();
 				parallel_write_all_bytes_define(sched, out, contig.data(), contig.data() + len);
 			}
 			return total;
 		}
-		else if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_out>)
-		{
-			return emit_random_sequence(sched, out.target, out.offset, in, opts);
-		}
 		else
 		{
-			return emit_random_sequence(sched, ::std::forward<Out>(out), 0u, in, opts);
+			return emit_region_sequence(sched, ::std::forward<Out>(out), 0u, in, opts);
 		}
 	}
-	// 2. Positioned `mnp::at(src, s_off, len)` -> `mnp::at(dst, d_off)` or `dst`!
-	else if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_in> &&
-					   ::fast_io::details::is_positioned_endpoint_v<clean_out>)
+	// 2. Contiguous / `contiguous_input_region` -> `parallel::absorbable_sink` (`as_file(blake3_context)`)!
+	else if constexpr (::fast_io::parallel::absorbable_sink<S, clean_out> && ::fast_io::contiguous_input_region<clean_in>)
 	{
-		::std::size_t len{in.length};
-		if (len == 0u && ::fast_io::random_input_view<decltype(in.target)>)
-		{
-			if constexpr (::fast_io::random_input_view<decltype(in.target)>)
-			{
-				::std::size_t const tot{::fast_io::random_input_size(in.target)};
-				len = in.offset < tot ? (tot - in.offset) : 0u;
-			}
-		}
-		random_copy(sched, out.target, out.offset, in.target, in.offset, len, opts);
-		return len;
-	}
-	// 3. Contiguous / `random_input_view` / `ibuffer_view` -> `parallel_absorbable_sink` (`as_file(blake3_context)`)!
-	else if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out> && ::fast_io::random_input_view<clean_in>)
-	{
-		::std::byte const *const p{::fast_io::random_input_data(in)};
-		::std::size_t const n{::fast_io::random_input_size(in)};
+		::std::byte const *const p{::fast_io::details::region_as_byte_cptr(region_input_data_define(in))};
+		::std::size_t const n{region_size_define(in)};
 		parallel_write_all_bytes_define(sched, out, p, p + n);
 		return n;
 	}
-	// 4. `random_input_view` -> parallelizable `basic_otranscoder` / `basic_transcode_endpoint`!
-	else if constexpr (::fast_io::random_input_view<clean_in> &&
+	// 3. `contiguous_input_region` -> parallelizable `basic_otranscoder` / `basic_transcode_endpoint`!
+	else if constexpr (::fast_io::contiguous_input_region<clean_in> &&
 					   (is_stock_otranscoder_v<clean_out> || is_stock_iotranscoder_v<clean_out> ||
 						::fast_io::details::is_private_transcode_endpoint<clean_out>))
 	{
-		::std::size_t const n{::fast_io::random_input_size(in)};
+		::std::size_t const n{region_size_define(in)};
 		if (!try_parallel_otranscoder_payload(sched, out, in, opts))
 		{
 			decltype(auto) ar{::fast_io::operations::output_stream_ref(out)};
-			::std::byte const *const p{::fast_io::random_input_data(in)};
+			::std::byte const *const p{::fast_io::details::region_as_byte_cptr(region_input_data_define(in))};
 			::fast_io::operations::decay::write_all_bytes_decay(ar, p, p + n);
 		}
 		if constexpr (!::std::is_lvalue_reference_v<Out> && ::fast_io::temporary_output_finish_enabled<clean_out>)
@@ -5405,34 +5778,13 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 		}
 		return n;
 	}
-	// 5. `random_input_view` -> `random_output_arena`!
-	else if constexpr (::fast_io::random_input_view<clean_in> && ::fast_io::random_output_arena<clean_out>)
-	{
-		::std::size_t const n_in{::fast_io::random_input_size(in)};
-		::std::size_t const n_out{::fast_io::random_output_size(out)};
-		::std::size_t const n{n_in < n_out ? n_in : n_out};
-		random_copy(sched, out, 0u, in, 0u, n, opts);
-		if constexpr (::fast_io::random_commit_arena<clean_out>)
-		{
-			::fast_io::operations::random_commit(out, n);
-		}
-		return n;
-	}
-	// 6. `random_input_view` -> `positioned_byte_output_device`!
-	else if constexpr (::fast_io::random_input_view<clean_in> && ::fast_io::positioned_byte_output_device<clean_out> &&
-					   !::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-	{
-		::std::size_t const n{::fast_io::random_input_size(in)};
-		random_copy(sched, out, 0u, in, 0u, n, opts);
-		return n;
-	}
-	// 7. `random_input_view` -> sequential `output_stream` (with parallel `obuffer_view` fast path)!
-	else if constexpr (::fast_io::random_input_view<clean_in> &&
+	// 4. `contiguous_input_region` -> `stream_output_device`!
+	else if constexpr (::fast_io::contiguous_input_region<clean_in> &&
 					   ::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 	{
 		decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
-		::std::byte const *const base{::fast_io::random_input_data(in)};
-		::std::size_t const total{::fast_io::random_input_size(in)};
+		::std::byte const *const base{::fast_io::details::region_as_byte_cptr(region_input_data_define(in))};
+		::std::size_t const total{region_size_define(in)};
 		bool wrote_parallel{false};
 		using outref_t = ::std::remove_cvref_t<decltype(outref)>;
 		if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outref_t>)
@@ -5443,8 +5795,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 			::std::size_t const avail_b{static_cast<::std::size_t>(end - cur) * sizeof(out_ch)};
 			if (total >= 131072u && total <= avail_b && (total % sizeof(out_ch)) == 0u)
 			{
-				::fast_io::random_arena_view av{reinterpret_cast<::std::byte *>(cur), total};
-				random_copy(sched, av, 0u, in, 0u, total, opts);
+				::fast_io::byte_oregion_view av{reinterpret_cast<::std::byte *>(cur), total};
+				region_or_positioned_copy<true, true>(sched, av, 0u, in, 0u, total, opts);
 				obuffer_set_curr(outref, cur + (total / sizeof(out_ch)));
 				wrote_parallel = true;
 			}
@@ -5459,49 +5811,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 		}
 		return total;
 	}
-	// 8. `positioned_byte_input_device` -> `random_output_arena`!
-	else if constexpr (::fast_io::positioned_byte_input_device<clean_in> && ::fast_io::random_output_arena<clean_out>)
-	{
-		::std::size_t const cap{::fast_io::random_output_size(out)};
-		if (cap == 0u)
-		{
-			return 0u;
-		}
-		decltype(auto) inref{::fast_io::operations::input_stream_ref(in)};
-		if (::fast_io::operations::scheduler_is_single_threaded(sched) || cap < 262144u)
-		{
-			auto *const end_p{::fast_io::operations::decay::pread_some_bytes_decay(
-				inref, ::fast_io::random_output_data(out), ::fast_io::random_output_data(out) + cap, 0)};
-			::std::size_t const got{static_cast<::std::size_t>(end_p - ::fast_io::random_output_data(out))};
-			if constexpr (::fast_io::random_commit_arena<clean_out>)
-			{
-				::fast_io::operations::random_commit(out, got);
-			}
-			return got;
-		}
-		::std::byte *const dptr{::fast_io::random_output_data(out)};
-		::std::atomic<::std::size_t> max_end{0u};
-		::std::size_t const grain{opts.grain != 0u ? opts.grain : 262144u};
-		run_parallel_range(
-			sched, ::fast_io::blocked_range<::std::size_t>{0u, cap, grain}, opts,
-			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				auto *const p{::fast_io::operations::decay::pread_some_bytes_decay(
-					inref, dptr + b, dptr + e, static_cast<::fast_io::intfpos_t>(b))};
-				::std::size_t const local_end{b + static_cast<::std::size_t>(p - (dptr + b))};
-				::std::size_t cur{max_end.load(::std::memory_order_relaxed)};
-				while (local_end > cur &&
-					   !max_end.compare_exchange_weak(cur, local_end, ::std::memory_order_relaxed, ::std::memory_order_relaxed))
-				{
-				}
-			});
-		::std::size_t const total{max_end.load(::std::memory_order_relaxed)};
-		if constexpr (::fast_io::random_commit_arena<clean_out>)
-		{
-			::fast_io::operations::random_commit(out, total);
-		}
-		return total;
-	}
-	// 8b. Parallel single or stacked `basic_itranscoder` / `basic_transcode_endpoint` -> ANY output (zero-copy L1D-fused / L3-wave fast path + general fallback)!
+	// 5. Parallel single or stacked `basic_itranscoder` -> ANY stream output!
 	else if constexpr (is_itranscoder_like_fn<clean_in>())
 	{
 		using in_ch = typename clean_in::input_char_type;
@@ -5519,14 +5829,14 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 		if (try_parallel_itranscoder_decode_to_arena(sched, in, decoded_buf, decoded_bytes, opts))
 		{
 			auto const tx_bytes{transmit_parallel(
-				sched, ::fast_io::random_const_view{decoded_buf.data(), decoded_bytes, 0u},
+				sched, ::fast_io::byte_iregion_view{decoded_buf.data(), decoded_bytes},
 				::std::forward<Out>(out), opts)};
 			return tx_bytes / sizeof(in_ch);
 		}
 		auto const res{::fast_io::operations::transmit_until_eof(::std::forward<Out>(out), ::std::forward<In>(in))};
 		return res.transmitted;
 	}
-	// 9. Immediate `ibuffer_view` -> parallelizable `basic_otranscoder` or `parallel_absorbable_sink` or `random_output_arena` or `obuffer_view`!
+	// 6. Immediate `ibuffer_view` -> parallelizable `basic_otranscoder` or `parallel::absorbable_sink` or `obuffer_view`!
 	else if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_in>)
 	{
 		decltype(auto) inref{::fast_io::operations::input_stream_ref(in)};
@@ -5539,16 +5849,15 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 			auto const *const ce{ibuffer_end(inref)};
 			::std::size_t const bytes{static_cast<::std::size_t>(ce - cb) * sizeof(*cb)};
 			using in_ch = ::std::remove_cvref_t<decltype(*cb)>;
-			if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out> ||
+			if constexpr (::fast_io::parallel::absorbable_sink<S, clean_out> ||
 						  is_otranscoder_like_fn<clean_out>() ||
-						  ::fast_io::random_output_arena<clean_out> ||
 						  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 			{
 				if (bytes >= 32768u)
 				{
 					ibuffer_set_curr(inref, ce);
 					auto const tx_bytes{transmit_parallel(
-						sched, ::fast_io::random_const_view{reinterpret_cast<::std::byte const *>(cb), bytes, 0u},
+						sched, ::fast_io::byte_iregion_view{reinterpret_cast<::std::byte const *>(cb), bytes},
 						::std::forward<Out>(out), opts)};
 					return tx_bytes / sizeof(in_ch);
 				}
@@ -5562,6 +5871,175 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::uintmax_t transmit_parallel(
 		auto const res{::fast_io::operations::transmit_until_eof(::std::forward<Out>(out), ::std::forward<In>(in))};
 		return res.transmitted;
 	}
+}
+
+/**
+ * @brief Unified 9-Way `{S, P, R} x {S, P, R}` Parallel Transmit Engine across `until_eof`, `some`, `all`.
+ * @details Preserves all Stream/Positioned/Region invariants (bounds checks, non-truncation `until_eof`,
+ *          `memmove`/same-file overlap safety, and explicit `::fast_io::operations::commit`) while unlocking parallel copy,
+ *          NUMA slab, `region_sequence_source`, and cache-bypass fast paths whenever beneficial.
+ */
+template <
+	::fast_io::details::transmit_completion_mode Mode,
+	::fast_io::details::transmit_endpoint_model InM,
+	::fast_io::details::transmit_endpoint_model OutM,
+	::fast_io::parallel::scheduler S,
+	typename In,
+	typename Out>
+FAST_IO_PARALLEL_NOINLINE inline ::fast_io::transmit_result transmit_parallel_9way(
+	S &sched, In &&in, ::std::uint_least64_t in_off,
+	Out &&out, ::std::uint_least64_t out_off,
+	::std::uint_least64_t requested,
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using clean_in = ::std::remove_cvref_t<In>;
+	using clean_out = ::std::remove_cvref_t<Out>;
+	using mode_t = ::fast_io::details::transmit_completion_mode;
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+
+	// Fast path 1: Seekable `region_sequence_source` input (`S -> {S, P, R}`) when `until_eof` (or full fit)!
+	if constexpr (InM == model_t::stream && ::fast_io::region_sequence_source<clean_in>)
+	{
+		::std::size_t const total{region_sequence_size_define(in)};
+		if constexpr (OutM != model_t::stream)
+		{
+			bool can_direct_emit{Mode == mode_t::until_eof};
+			if constexpr (Mode == mode_t::all)
+			{
+				can_direct_emit = (requested == total);
+			}
+			if (can_direct_emit)
+			{
+				::std::size_t const written{emit_region_sequence(
+					sched, ::std::forward<Out>(out), static_cast<::std::size_t>(out_off), in, opts)};
+				return {static_cast<::fast_io::uintfpos_t>(written)};
+			}
+		}
+		else if constexpr (Mode == mode_t::until_eof)
+		{
+			return {static_cast<::fast_io::uintfpos_t>(
+				transmit_parallel(sched, ::std::forward<In>(in), ::std::forward<Out>(out), opts))};
+		}
+	}
+
+	// Fast path 2: Known-length `{R -> R}`, `{R -> P}`, or `{P -> {P, R}}` (`all`) via parallel `region_or_positioned_copy`!
+	if constexpr (InM == model_t::region && (OutM == model_t::region || OutM == model_t::positioned))
+	{
+		::std::size_t const in_size{region_size_define(in)};
+		if (in_off > in_size) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::std::size_t const in_avail{in_size - static_cast<::std::size_t>(in_off)};
+		::std::size_t want{};
+		if constexpr (Mode == mode_t::until_eof)
+		{
+			want = in_avail;
+		}
+		else if constexpr (Mode == mode_t::some)
+		{
+			want = requested < in_avail ? static_cast<::std::size_t>(requested) : in_avail;
+		}
+		else
+		{
+			if (requested > in_avail) [[unlikely]]
+			{
+				if (in_avail != 0u)
+				{
+					(void)::fast_io::details::transmit_unified_engine<Mode, InM, OutM>(
+						in, in_off, out, out_off, requested);
+				}
+				::fast_io::details::raise_region_eof();
+			}
+			want = static_cast<::std::size_t>(requested);
+		}
+		if constexpr (OutM == model_t::region)
+		{
+			::std::size_t const out_size{region_size_define(out)};
+			if (out_off > out_size) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			::std::size_t const out_avail{out_size - static_cast<::std::size_t>(out_off)};
+			if (want > out_avail)
+			{
+				if constexpr (Mode == mode_t::some)
+				{
+					want = out_avail;
+				}
+				else
+				{
+					if (out_avail != 0u)
+					{
+						region_or_positioned_copy<true, true>(sched, out, out_off, in, in_off, out_avail, opts);
+					}
+					::fast_io::details::raise_region_overflow();
+				}
+			}
+		}
+		else
+		{
+			if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(out_off))) [[unlikely]]
+			{
+				::fast_io::details::raise_region_invalid();
+			}
+			(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(out_off), want);
+		}
+		if (want >= 262144u)
+		{
+			region_or_positioned_copy<OutM == model_t::region, true>(sched, out, out_off, in, in_off, want, opts);
+			if constexpr (OutM == model_t::region && ::fast_io::commit_capable_region<clean_out>)
+			{
+				::fast_io::operations::commit(out, static_cast<::std::size_t>(out_off) + want);
+			}
+			return {static_cast<::fast_io::uintfpos_t>(want)};
+		}
+	}
+	else if constexpr (InM == model_t::positioned &&
+					   (OutM == model_t::positioned || OutM == model_t::region) &&
+					   Mode == mode_t::all)
+	{
+		if (requested >= 262144u)
+		{
+			::std::size_t const want{static_cast<::std::size_t>(requested)};
+			if constexpr (OutM == model_t::region)
+			{
+				::std::size_t const out_size{region_size_define(out)};
+				if (!::fast_io::details::region_range_valid(out_size, static_cast<::std::size_t>(out_off), want)) [[unlikely]]
+				{
+					::fast_io::details::raise_region_overflow();
+				}
+			}
+			region_or_positioned_copy<OutM == model_t::region, false>(sched, out, out_off, in, in_off, want, opts);
+			if constexpr (OutM == model_t::region && ::fast_io::commit_capable_region<clean_out>)
+			{
+				::fast_io::operations::commit(out, static_cast<::std::size_t>(out_off) + want);
+			}
+			return {static_cast<::fast_io::uintfpos_t>(want)};
+		}
+	}
+
+	// Fast path 3: `S -> S` `until_eof` over parallelizable immediate/transcoder/contiguous streams
+	if constexpr (InM == model_t::stream && OutM == model_t::stream && Mode == mode_t::until_eof)
+	{
+		return {static_cast<::fast_io::uintfpos_t>(
+			transmit_parallel(sched, ::std::forward<In>(in), ::std::forward<Out>(out), opts))};
+	}
+	else if constexpr (InM == model_t::region && OutM == model_t::stream &&
+					   Mode == mode_t::until_eof &&
+					   ::fast_io::contiguous_input_region<clean_in>)
+	{
+		auto const sub{::fast_io::operations::subregion(in, static_cast<::std::size_t>(in_off), region_size_define(in) - static_cast<::std::size_t>(in_off))};
+		if (sub.size_bytes() >= 131072u)
+		{
+			return {static_cast<::fast_io::uintfpos_t>(
+				transmit_parallel(sched, sub, ::std::forward<Out>(out), opts))};
+		}
+	}
+
+	// Canonical correctness fallback (preserves non-truncation `until_eof` probe, overlap safety, and short reads/writes)
+	return ::fast_io::details::transmit_unified_engine<Mode, InM, OutM>(
+		in, in_off, out, out_off, requested);
 }
 
 } // namespace details::parallel_io_kernels
@@ -5692,7 +6170,7 @@ inline constexpr void pdq_serial_loop(
 		RandomIt j{first};
 		bool did_block_partition{false};
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-		if !consteval
+		FAST_IO_IF_NOT_CONSTEVAL
 #else
 		if (!::std::is_constant_evaluated())
 #endif
@@ -5834,7 +6312,7 @@ inline void scheduler_fork_join_dispatch(S &sched, LeftFn &&left_fn, RightFn &&r
 	else
 	{
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, 2u, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 2u, 1u},
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				for (::std::size_t idx{b}; idx != e; ++idx)
 				{
@@ -5848,7 +6326,7 @@ inline void scheduler_fork_join_dispatch(S &sched, LeftFn &&left_fn, RightFn &&r
 					}
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 	}
 }
 
@@ -5984,7 +6462,7 @@ struct sort_scratch_lease
 	}
 };
 
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Compare>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Compare>
 inline bool try_parallel_superscalar_sample_sort(
 	S &sched, RandomIt first, RandomIt last, Compare &comp) noexcept;
 
@@ -6077,7 +6555,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 			constexpr U exp_mask{sizeof(U) == 4u ? static_cast<U>(0x7F800000u) : static_cast<U>(0x7FF0000000000000ULL)};
 			constexpr U mant_mask{sizeof(U) == 4u ? static_cast<U>(0x007FFFFFu) : static_cast<U>(0x000FFFFFFFFFFFFFULL)};
 			bool const has_nan{parallel_reduce(
-				sched, blocked_range<::std::size_t>{0u, n, 16384u}, false,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u}, false,
 				[=](::std::size_t b, ::std::size_t e, bool acc) noexcept -> bool {
 					if (acc)
 					{
@@ -6099,7 +6577,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 				return false;
 			}
 			parallel_for(
-				sched, blocked_range<::std::size_t>{0u, n, 16384u},
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u},
 				[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					for (::std::size_t i{b}; i != e; ++i)
 					{
@@ -6113,7 +6591,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 						u_first[i] = k;
 					}
 				},
-				parallel_schedule_kind::static_balanced);
+				::fast_io::parallel::schedule_kind::static_balanced);
 		}
 		else
 		{
@@ -6121,14 +6599,14 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 			if constexpr (xor_mask != U{0u})
 			{
 				parallel_for(
-					sched, blocked_range<::std::size_t>{0u, n, 16384u},
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u},
 					[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 						for (::std::size_t i{b}; i != e; ++i)
 						{
 							u_first[i] ^= xor_mask;
 						}
 					},
-					parallel_schedule_kind::static_balanced);
+					::fast_io::parallel::schedule_kind::static_balanced);
 			}
 		}
 
@@ -6136,7 +6614,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 			if constexpr (::std::floating_point<T>)
 			{
 				parallel_for(
-					sched, blocked_range<::std::size_t>{0u, n, 16384u},
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u},
 					[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 						for (::std::size_t i{b}; i != e; ++i)
 						{
@@ -6149,7 +6627,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 							u_first[i] = static_cast<U>(x ^ inv_m);
 						}
 					},
-					parallel_schedule_kind::static_balanced);
+					::fast_io::parallel::schedule_kind::static_balanced);
 			}
 			else
 			{
@@ -6157,14 +6635,14 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 				if constexpr (xor_mask != U{0u})
 				{
 					parallel_for(
-						sched, blocked_range<::std::size_t>{0u, n, 16384u},
+						sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u},
 						[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 							for (::std::size_t i{b}; i != e; ++i)
 							{
 								u_first[i] ^= xor_mask;
 							}
 						},
-						parallel_schedule_kind::static_balanced);
+						::fast_io::parallel::schedule_kind::static_balanced);
 				}
 			}
 		};
@@ -6173,7 +6651,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 		if (u_first[1u] < u_first[0u] && u_first[n - 1u] < u_first[n - 2u])
 		{
 			bool const all_desc{parallel_reduce(
-				sched, blocked_range<::std::size_t>{0u, n - 1u, 16384u}, true,
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n - 1u, 16384u}, true,
 				[=](::std::size_t b, ::std::size_t e, bool acc) noexcept -> bool {
 					if (!acc)
 					{
@@ -6193,7 +6671,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 			{
 				::std::size_t const half_n{n >> 1u};
 				parallel_for(
-					sched, blocked_range<::std::size_t>{0u, half_n, 8192u},
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, half_n, 8192u},
 					[=](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 						for (::std::size_t i{b}; i != e; ++i)
 						{
@@ -6202,7 +6680,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 							u_first[n - 1u - i] = tmp;
 						}
 					},
-					parallel_schedule_kind::static_balanced);
+					::fast_io::parallel::schedule_kind::static_balanced);
 				restore_keys();
 				return true;
 			}
@@ -6224,7 +6702,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 
 		// Phase 1: Per-tile Multi-ISA `simd_timsort` (already-sorted tiles finish in 1 SIMD scan = 0 writes!)
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 			[=](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 				for (::std::size_t t{tb}; t != te; ++t)
 				{
@@ -6254,7 +6732,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 					}
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 
 		// Phase 2: O(T) boundary check — if all tile boundaries are ordered, 0 global merge passes needed!
 		bool all_boundaries_ordered{true};
@@ -6295,7 +6773,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 			U *const d_ptr{dst_buf};
 
 			parallel_for(
-				sched, blocked_range<::std::size_t>{0u, total_tasks, 1u},
+				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, total_tasks, 1u},
 				[=](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 					for (::std::size_t tid{tb}; tid != te; ++tid)
 					{
@@ -6335,7 +6813,7 @@ FAST_IO_PARALLEL_NOINLINE inline bool parallel_simd_timsort_contiguous(S &sched,
 							d_ptr + lo + d0);
 					}
 				},
-				parallel_schedule_kind::work_stealing);
+				::fast_io::parallel::schedule_kind::work_stealing);
 
 			U *const swap_tmp{src_buf};
 			src_buf = dst_buf;
@@ -6366,7 +6844,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 		constexpr unsigned mask{(::std::is_signed_v<T> ? 0x80u : 0x00u) ^ (Ascending ? 0x00u : 0xFFu)};
 		auto *hp = hists;
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 			[=](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 				for (::std::size_t t{tb}; t != te; ++t)
 				{
@@ -6382,7 +6860,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 					}
 				}
 			},
-			parallel_schedule_kind::static_balanced);
+			::fast_io::parallel::schedule_kind::static_balanced);
 		::std::size_t bkt_off[257]{};
 		::std::size_t acc{};
 		for (unsigned k{}; k != 256u; ++k)
@@ -6396,7 +6874,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 		bkt_off[256] = acc;
 		auto const *bo = bkt_off;
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, 256u, 4u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 256u, 4u},
 			[=](::std::size_t kb, ::std::size_t ke, ::std::size_t) noexcept {
 				for (::std::size_t k{kb}; k != ke; ++k)
 				{
@@ -6407,7 +6885,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 					}
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 		return;
 	}
 
@@ -6439,7 +6917,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 	if ((sample_diff >> top_shift) == U{0u})
 	{
 		U const diff_bits{parallel_reduce(
-			sched, blocked_range<::std::size_t>{0u, n, 16384u}, U{0u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 16384u}, U{0u},
 			[=](::std::size_t b, ::std::size_t e, U acc) noexcept -> U {
 				for (::std::size_t i{b}; i != e; ++i)
 				{
@@ -6475,7 +6953,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 
 	// Phase 1: 4x-unrolled parallel histogram pass (breaks load-to-store forwarding dependency chains!)
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 		[=](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -6504,7 +6982,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 				}
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 
 	::std::size_t bucket_bounds[257]{};
 	::std::size_t running{};
@@ -6522,7 +7000,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 
 	// Phase 2: Parallel 64-byte L1D Software Write-Combining Scatter into `tmp_ptr`
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 		[=](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -6564,7 +7042,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 				}
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 
 	// Phase 3: Parallel L1-DTLB-resident 64-bucket sub-scatter + Multi-ISA `simd_vqsort` leaf networks!
 	auto const *const bounds_ptr{bucket_bounds};
@@ -6572,7 +7050,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 	using fallback_cmp_t = ::std::conditional_t<Ascending, ::std::less<T>, ::std::greater<T>>;
 
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, 256u, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 256u, 1u},
 		[=](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
 			fallback_cmp_t fb_cmp{};
 			for (::std::size_t bkt{bb}; bkt != be; ++bkt)
@@ -6648,7 +7126,7 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 				}
 			}
 		},
-		parallel_schedule_kind::work_stealing);
+		::fast_io::parallel::schedule_kind::work_stealing);
 
 	// Finish any skewed mega-bucket (`b_len > heavy_thresh`) cooperatively!
 	for (::std::size_t bkt{}; bkt != 256u; ++bkt)
@@ -6692,7 +7170,7 @@ inline constexpr void build_eytzinger_splitter_tree(
  * @details Fits 100% inside the 64-entry L1 DTLB (`0` DTLB thrashing!), eliminates pointer indirection in the
  *          splitter tree (`value_t tree_vals[64]` = 1 KiB in L1D), and reuses `shared_sort_scratch_pool()`.
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Compare>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Compare>
 inline bool try_parallel_superscalar_sample_sort(
 	S &sched, RandomIt first, RandomIt last, Compare &comp) noexcept
 {
@@ -6772,7 +7250,7 @@ inline bool try_parallel_superscalar_sample_sort(
 		// Phase 1: 100% Parallel 6-level L1-contiguous branchless Eytzinger classification!
 		auto const *const tree_ptr{tree};
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 			[&comp, first, n, per, tree_ptr, bkt_ids, hists_ptr](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 				for (::std::size_t t{tb}; t != te; ++t)
 				{
@@ -6814,7 +7292,7 @@ inline bool try_parallel_superscalar_sample_sort(
 					__builtin_memcpy(hists_ptr + t * num_buckets, local_cnt, sizeof(local_cnt));
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 
 		// Phase 2: Exact prefix sum of 64 * tiles matrix in L1 cache
 		::std::size_t bucket_bounds[num_buckets + 1u]{};
@@ -6833,7 +7311,7 @@ inline bool try_parallel_superscalar_sample_sort(
 
 		// Phase 3: 100% Parallel L1 Software Write-Combining Scatter into `tmp_ptr` (0 comparator calls, 0 DTLB thrashing!)
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 			[first, n, per, bkt_ids, hists_ptr, tmp_ptr](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 				for (::std::size_t t{tb}; t != te; ++t)
 				{
@@ -6890,13 +7368,13 @@ inline bool try_parallel_superscalar_sample_sort(
 					}
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 
 		// Phase 4: Parallel L2-local PDQSort of disjoint buckets + recursive parallel fallback on heavy duplicate buckets!
 		auto const *const bounds_ptr{bucket_bounds};
 		::std::size_t const heavy_thresh{(n / 4u) > 16384u ? (n / 4u) : 16384u};
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, num_buckets, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, num_buckets, 1u},
 			[&comp, first, tmp_ptr, bounds_ptr, heavy_thresh](::std::size_t bb, ::std::size_t be, ::std::size_t) noexcept {
 				for (::std::size_t bkt{bb}; bkt != be; ++bkt)
 				{
@@ -6949,7 +7427,7 @@ inline bool try_parallel_superscalar_sample_sort(
 					}
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 
 		// Any skewed/duplicate-heavy bucket (> max(16384, n/4)) finishes via equal-pivot-skipping parallel sort
 		for (::std::size_t bkt{}; bkt != num_buckets; ++bkt)
@@ -7014,37 +7492,39 @@ inline global_task_node_slab &shared_task_node_slab() noexcept
 
 } // namespace details::parallel_sort_impl
 
+namespace parallel
+{
 /**
  * @brief Zero-Heap-Contention Structured Task Group (`basic_parallel_task_group` / `parallel_task_group`).
  * @details Allocates task closures <= 160B from a lock-free cacheline-isolated 2048-slot slab (`0` `malloc`/`delete`!)
  *          and joins via `parallel_wait_define` work-helping across BOTH task deques and active `parallel_for` rings!
  */
-template <work_stealing_scheduler S = native_parallel_scheduler>
-class basic_parallel_task_group
+template <work_stealing_scheduler S = work_stealing_pool>
+class basic_task_group
 {
 	S *sched_ptr{};
-	parallel_wait_token token{};
+	wait_token token{};
 
 	struct task_envelope_base
 	{
-		parallel_wait_token *tok{};
+		wait_token *tok{};
 		details::parallel_sort_impl::pooled_task_node_slot *slab_slot{};
 		void (*invoke_and_free)(task_envelope_base *) noexcept {};
 	};
 
 public:
-	inline explicit basic_parallel_task_group(S &s) noexcept : sched_ptr(__builtin_addressof(s))
+	inline explicit basic_task_group(S &s) noexcept : sched_ptr(__builtin_addressof(s))
 	{
 	}
 
-	inline basic_parallel_task_group() noexcept
-		requires(::std::same_as<S, native_parallel_scheduler>)
-		: sched_ptr(__builtin_addressof(::fast_io::global_parallel_scheduler()))
+	inline basic_task_group() noexcept
+		requires(::std::same_as<S, work_stealing_pool>)
+		: sched_ptr(__builtin_addressof(::fast_io::parallel::global_scheduler()))
 	{
 	}
 
-	basic_parallel_task_group(basic_parallel_task_group const &) = delete;
-	basic_parallel_task_group &operator=(basic_parallel_task_group const &) = delete;
+	basic_task_group(basic_task_group const &) = delete;
+	basic_task_group &operator=(basic_task_group const &) = delete;
 
 	template <typename Fn>
 		requires(::std::invocable<::std::decay_t<Fn> &>)
@@ -7127,13 +7607,13 @@ public:
 		}
 	}
 
-	inline ~basic_parallel_task_group()
+	inline ~basic_task_group()
 	{
 		wait();
 	}
 };
 
-using parallel_task_group = basic_parallel_task_group<native_parallel_scheduler>;
+using task_group = basic_task_group<work_stealing_pool>;
 
 /**
  * @brief Pointer-converged zero-vtable worklist feeder for dynamic graph/BFS `parallel_for_each`!
@@ -7141,13 +7621,13 @@ using parallel_task_group = basic_parallel_task_group<native_parallel_scheduler>
  *          by a 64-element per-worker C++ stack buffer and batched zero-malloc slab task stealing.
  */
 template <typename Item>
-class parallel_feeder
+class feeder
 {
 	void *ctx_ptr{};
 	void (*add_fn)(void *, Item &&) noexcept {};
 
 public:
-	inline constexpr parallel_feeder(void *c, void (*f)(void *, Item &&) noexcept) noexcept
+	inline constexpr feeder(void *c, void (*f)(void *, Item &&) noexcept) noexcept
 		: ctx_ptr(c), add_fn(f)
 	{
 	}
@@ -7160,6 +7640,7 @@ public:
 		add_fn(ctx_ptr, ::std::move(tmp));
 	}
 };
+} // namespace parallel
 
 namespace operations
 {
@@ -7167,7 +7648,7 @@ namespace operations
 /**
  * @brief Fork-join `parallel_invoke(sched, f0, f1, ...)` using C++26 Pack Indexing (`fns...[I]`) & Chase-Lev deques!
  */
-template <parallel_scheduler S, typename... Fns>
+template <::fast_io::parallel::scheduler S, typename... Fns>
 	requires((::std::invocable<Fns &> && ...))
 inline constexpr void parallel_invoke(S &sched, Fns &&...fns) noexcept
 {
@@ -7176,7 +7657,7 @@ inline constexpr void parallel_invoke(S &sched, Fns &&...fns) noexcept
 		return;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -7199,7 +7680,7 @@ inline constexpr void parallel_invoke(S &sched, Fns &&...fns) noexcept
 /**
  * @brief Explicit Parallel Multi-ISA Vectorized TimSort (`parallel_timsort`: optimal for mostly-sorted / multi-run data).
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline constexpr void parallel_timsort(S &sched, RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
 	::std::ptrdiff_t const total{last - first};
@@ -7208,7 +7689,7 @@ inline constexpr void parallel_timsort(S &sched, RandomIt first, RandomIt last, 
 		return;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -7257,10 +7738,10 @@ inline constexpr void parallel_timsort(S &sched, RandomIt first, RandomIt last, 
 template <::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline void parallel_timsort(RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
-	parallel_timsort(::fast_io::global_parallel_scheduler(), first, last, ::std::move(comp));
+	parallel_timsort(::fast_io::parallel::global_scheduler(), first, last, ::std::move(comp));
 }
 
-template <parallel_scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
 	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>>)
 inline constexpr void parallel_timsort(S &sched, Rng &&rng, Compare comp = {}) noexcept
 {
@@ -7268,16 +7749,16 @@ inline constexpr void parallel_timsort(S &sched, Rng &&rng, Compare comp = {}) n
 }
 
 template <::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
-	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !parallel_scheduler<::std::remove_cvref_t<Rng>>)
+	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !::fast_io::parallel::scheduler<::std::remove_cvref_t<Rng>>)
 inline void parallel_timsort(Rng &&rng, Compare comp = {}) noexcept
 {
-	parallel_timsort(::fast_io::global_parallel_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
+	parallel_timsort(::fast_io::parallel::global_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
 }
 
 /**
  * @brief Explicit Parallel Multi-ISA Vectorized Quicksort / Radix-vQSort (`parallel_qsort`: optimal for random / unsorted data).
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline constexpr void parallel_qsort(S &sched, RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
 	::std::ptrdiff_t const total{last - first};
@@ -7292,7 +7773,7 @@ inline constexpr void parallel_qsort(S &sched, RandomIt first, RandomIt last, Co
 	}
 	max_bad *= 2;
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -7335,14 +7816,14 @@ inline constexpr void parallel_qsort(S &sched, RandomIt first, RandomIt last, Co
 				  (::fast_io::details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t> ||
 				   ::fast_io::details::simd_sort_bijection::is_descending_cmp_v<Compare, value_t>))
 	{
-		static constexpr bool asc{::fast_io::details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>};
+		constexpr bool asc{::fast_io::details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>};
 		if (total >= 32768)
 		{
 			if constexpr (::std::floating_point<value_t>)
 			{
 				auto *const raw_p{::std::to_address(first)};
 				bool const has_nan{parallel_reduce(
-					sched, blocked_range<::std::size_t>{0u, static_cast<::std::size_t>(total), 16384u}, false,
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, static_cast<::std::size_t>(total), 16384u}, false,
 					[=](::std::size_t b, ::std::size_t e, bool acc) noexcept -> bool {
 						if (acc)
 						{
@@ -7504,10 +7985,10 @@ inline constexpr void parallel_qsort(S &sched, RandomIt first, RandomIt last, Co
 template <::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline void parallel_qsort(RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
-	parallel_qsort(::fast_io::global_parallel_scheduler(), first, last, ::std::move(comp));
+	parallel_qsort(::fast_io::parallel::global_scheduler(), first, last, ::std::move(comp));
 }
 
-template <parallel_scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
 	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>>)
 inline constexpr void parallel_qsort(S &sched, Rng &&rng, Compare comp = {}) noexcept
 {
@@ -7515,10 +7996,10 @@ inline constexpr void parallel_qsort(S &sched, Rng &&rng, Compare comp = {}) noe
 }
 
 template <::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
-	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !parallel_scheduler<::std::remove_cvref_t<Rng>>)
+	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !::fast_io::parallel::scheduler<::std::remove_cvref_t<Rng>>)
 inline void parallel_qsort(Rng &&rng, Compare comp = {}) noexcept
 {
-	parallel_qsort(::fast_io::global_parallel_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
+	parallel_qsort(::fast_io::parallel::global_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
 }
 
 /**
@@ -7526,7 +8007,7 @@ inline void parallel_qsort(Rng &&rng, Compare comp = {}) noexcept
  *        Uses O(1) 64-pair strided presortedness probing to dispatch structured / mostly-sorted / reversed data
  *        to `parallel_timsort` (`simd_timsort`) and random / unsorted data to `parallel_qsort` (`radix` + `simd_vqsort`)!
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline constexpr void parallel_sort(S &sched, RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
 	::std::ptrdiff_t const total{last - first};
@@ -7535,7 +8016,7 @@ inline constexpr void parallel_sort(S &sched, RandomIt first, RandomIt last, Com
 		return;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -7576,10 +8057,10 @@ inline constexpr void parallel_sort(S &sched, RandomIt first, RandomIt last, Com
 template <::std::random_access_iterator RandomIt, typename Compare = ::std::less<>>
 inline void parallel_sort(RandomIt first, RandomIt last, Compare comp = {}) noexcept
 {
-	parallel_sort(::fast_io::global_parallel_scheduler(), first, last, ::std::move(comp));
+	parallel_sort(::fast_io::parallel::global_scheduler(), first, last, ::std::move(comp));
 }
 
-template <parallel_scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
+template <::fast_io::parallel::scheduler S, ::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
 	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>>)
 inline constexpr void parallel_sort(S &sched, Rng &&rng, Compare comp = {}) noexcept
 {
@@ -7587,44 +8068,44 @@ inline constexpr void parallel_sort(S &sched, Rng &&rng, Compare comp = {}) noex
 }
 
 template <::std::ranges::random_access_range Rng, typename Compare = ::std::less<>>
-	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !parallel_scheduler<::std::remove_cvref_t<Rng>>)
+	requires(!::std::random_access_iterator<::std::remove_cvref_t<Rng>> && !::fast_io::parallel::scheduler<::std::remove_cvref_t<Rng>>)
 inline void parallel_sort(Rng &&rng, Compare comp = {}) noexcept
 {
-	parallel_sort(::fast_io::global_parallel_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
+	parallel_sort(::fast_io::parallel::global_scheduler(), ::std::ranges::begin(rng), ::std::ranges::end(rng), ::std::move(comp));
 }
 
 template <typename Body>
 inline void parallel_for(
-	blocked_range<::std::size_t> range, Body &&body,
-	parallel_schedule_kind kind = parallel_schedule_kind::work_stealing) noexcept
+	::fast_io::parallel::blocked_range<::std::size_t> range, Body &&body,
+	::fast_io::parallel::schedule_kind kind = ::fast_io::parallel::schedule_kind::work_stealing) noexcept
 {
-	parallel_for(::fast_io::global_parallel_scheduler(), range, ::std::forward<Body>(body), kind);
+	parallel_for(::fast_io::parallel::global_scheduler(), range, ::std::forward<Body>(body), kind);
 }
 
 template <typename Body>
 inline void parallel_for(
-	blocked_range<::std::size_t> range, Body &&body, parallel_affinity_partitioner &aff) noexcept
+	::fast_io::parallel::blocked_range<::std::size_t> range, Body &&body, ::fast_io::parallel::affinity_partitioner &aff) noexcept
 {
-	parallel_for(::fast_io::global_parallel_scheduler(), range, ::std::forward<Body>(body), aff);
+	parallel_for(::fast_io::parallel::global_scheduler(), range, ::std::forward<Body>(body), aff);
 }
 
 template <::std::integral Index, typename Body>
 	requires(::std::invocable<Body &, Index>)
 inline void parallel_for(Index first, Index last, Body &&body) noexcept
 {
-	parallel_for(::fast_io::global_parallel_scheduler(), first, last, ::std::forward<Body>(body));
+	parallel_for(::fast_io::parallel::global_scheduler(), first, last, ::std::forward<Body>(body));
 }
 
 template <::std::integral Index, typename Body>
 	requires(::std::invocable<Body &, Index>)
-inline void parallel_for(Index first, Index last, Body &&body, parallel_affinity_partitioner &aff) noexcept
+inline void parallel_for(Index first, Index last, Body &&body, ::fast_io::parallel::affinity_partitioner &aff) noexcept
 {
-	parallel_for(::fast_io::global_parallel_scheduler(), first, last, ::std::forward<Body>(body), aff);
+	parallel_for(::fast_io::parallel::global_scheduler(), first, last, ::std::forward<Body>(body), aff);
 }
 
-/** @brief Recursive work-stealing `parallel_for` for arbitrary `splittable_parallel_range` domains. */
-template <parallel_scheduler S, splittable_parallel_range Rng, typename Body>
-	requires(!::std::same_as<::std::remove_cvref_t<Rng>, blocked_range<::std::size_t>> &&
+/** @brief Recursive work-stealing `parallel_for` for arbitrary `parallel::splittable_range` domains. */
+template <::fast_io::parallel::scheduler S, ::fast_io::parallel::splittable_range Rng, typename Body>
+	requires(!::std::same_as<::std::remove_cvref_t<Rng>, ::fast_io::parallel::blocked_range<::std::size_t>> &&
 			 ::std::invocable<Body &, ::std::remove_cvref_t<Rng> const &>)
 inline void parallel_for(S &sched, Rng range, Body &&body) noexcept
 {
@@ -7655,7 +8136,7 @@ inline void parallel_for(S &sched, Rng range, Body &&body) noexcept
 /**
  * @brief High-speed `parallel_for_each` over random-access or general forward/input ranges!
  */
-template <parallel_scheduler S, ::std::ranges::input_range Rng, typename Body>
+template <::fast_io::parallel::scheduler S, ::std::ranges::input_range Rng, typename Body>
 	requires(::std::invocable<Body &, ::std::ranges::range_reference_t<Rng>>)
 inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 {
@@ -7678,14 +8159,14 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 		::std::size_t const P{scheduler_concurrency_define(sched)};
 		::std::size_t const grain{(n / (P * 4u)) > 1u ? (n / (P * 4u)) : 1u};
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, n, grain},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, grain},
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				for (::std::size_t k{b}; k != e; ++k)
 				{
 					body(*(it + static_cast<::std::ptrdiff_t>(k)));
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 	}
 	else
 	{
@@ -7697,9 +8178,9 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 			}
 			return;
 		}
-		if constexpr (work_stealing_scheduler<S>)
+		if constexpr (::fast_io::parallel::work_stealing_scheduler<S>)
 		{
-			basic_parallel_task_group<S> tg{sched};
+			::fast_io::parallel::basic_task_group<S> tg{sched};
 			for (auto it{::std::ranges::begin(rng)}, last_it{::std::ranges::end(rng)}; it != last_it; ++it)
 			{
 				auto *elem_ptr{__builtin_addressof(*it)};
@@ -7718,11 +8199,11 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 }
 
 template <::std::ranges::input_range Rng, typename Body>
-	requires(!parallel_scheduler<::std::remove_cvref_t<Rng>> &&
+	requires(!::fast_io::parallel::scheduler<::std::remove_cvref_t<Rng>> &&
 			 ::std::invocable<Body &, ::std::ranges::range_reference_t<Rng>>)
 inline void parallel_for_each(Rng &&rng, Body &&body)
 {
-	parallel_for_each(::fast_io::global_parallel_scheduler(), ::std::forward<Rng>(rng), ::std::forward<Body>(body));
+	parallel_for_each(::fast_io::parallel::global_scheduler(), ::std::forward<Rng>(rng), ::std::forward<Body>(body));
 }
 
 /**
@@ -7730,11 +8211,11 @@ inline void parallel_for_each(Rng &&rng, Body &&body)
  * @details Uses a 64-item stack LIFO buffer per worker frame (`0` vtable calls, `0` atomics on local push/pop)
  *          and exports 4-item batches into the zero-malloc task-group slab whenever `local_count >= 8`.
  */
-template <work_stealing_scheduler S, ::std::ranges::input_range Rng, typename Body>
+template <::fast_io::parallel::work_stealing_scheduler S, ::std::ranges::input_range Rng, typename Body>
 	requires(::std::invocable<
 				 Body &,
 				 ::std::ranges::range_value_t<Rng> &,
-				 ::fast_io::parallel_feeder<::std::ranges::range_value_t<Rng>> &> &&
+				 ::fast_io::parallel::feeder<::std::ranges::range_value_t<Rng>> &> &&
 			 ::std::is_nothrow_move_constructible_v<::std::ranges::range_value_t<Rng>>)
 inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 {
@@ -7754,14 +8235,14 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 				}
 				else
 				{
-					::fast_io::parallel_feeder<item_t> fd{this, +[](void *raw, item_t &&x) noexcept {
-															  static_cast<serial_queue *>(raw)->push_one(::std::move(x));
-														  }};
+					::fast_io::parallel::feeder<item_t> fd{this, +[](void *raw, item_t &&x) noexcept {
+															   static_cast<serial_queue *>(raw)->push_one(::std::move(x));
+														   }};
 					(*b_ptr)(v, fd);
 				}
 			}
 		} sq{{}, 0u, __builtin_addressof(body)};
-		::fast_io::parallel_feeder<item_t> fd{
+		::fast_io::parallel::feeder<item_t> fd{
 			__builtin_addressof(sq),
 			+[](void *raw, item_t &&x) noexcept {
 				static_cast<serial_queue *>(raw)->push_one(::std::move(x));
@@ -7779,10 +8260,10 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 		return;
 	}
 
-	basic_parallel_task_group<S> tg{sched};
+	::fast_io::parallel::basic_task_group<S> tg{sched};
 	struct worklist_driver
 	{
-		basic_parallel_task_group<S> *tg_ptr{};
+		::fast_io::parallel::basic_task_group<S> *tg_ptr{};
 		Body *body_ptr{};
 
 		struct local_frame
@@ -7825,7 +8306,7 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 			{
 				frame.buf[frame.n++] = ::std::move(initial[i]);
 			}
-			::fast_io::parallel_feeder<item_t> fd{
+			::fast_io::parallel::feeder<item_t> fd{
 				__builtin_addressof(frame),
 				+[](void *raw, item_t &&x) noexcept {
 					static_cast<local_frame *>(raw)->add_item(::std::move(x));
@@ -7870,41 +8351,41 @@ inline void parallel_for_each(S &sched, Rng &&rng, Body &&body)
 }
 
 template <::std::ranges::input_range Rng, typename Body>
-	requires(!parallel_scheduler<::std::remove_cvref_t<Rng>> &&
+	requires(!::fast_io::parallel::scheduler<::std::remove_cvref_t<Rng>> &&
 			 ::std::invocable<
 				 Body &,
 				 ::std::ranges::range_value_t<Rng> &,
-				 ::fast_io::parallel_feeder<::std::ranges::range_value_t<Rng>> &>)
+				 ::fast_io::parallel::feeder<::std::ranges::range_value_t<Rng>> &>)
 inline void parallel_for_each(Rng &&rng, Body &&body)
 {
-	parallel_for_each(::fast_io::global_parallel_scheduler(), ::std::forward<Rng>(rng), ::std::forward<Body>(body));
+	parallel_for_each(::fast_io::parallel::global_scheduler(), ::std::forward<Rng>(rng), ::std::forward<Body>(body));
 }
 
 template <typename FirstFn, typename... RestFns>
-	requires(!parallel_scheduler<::std::remove_cvref_t<FirstFn>> &&
+	requires(!::fast_io::parallel::scheduler<::std::remove_cvref_t<FirstFn>> &&
 			 ::std::invocable<FirstFn &> && (::std::invocable<RestFns &> && ...))
 inline void parallel_invoke(FirstFn &&first_fn, RestFns &&...rest_fns) noexcept
 {
 	parallel_invoke(
-		::fast_io::global_parallel_scheduler(),
+		::fast_io::parallel::global_scheduler(),
 		::std::forward<FirstFn>(first_fn),
 		::std::forward<RestFns>(rest_fns)...);
 }
 
 template <typename Value, typename MapRangeFn, typename CombineFn>
 [[nodiscard]] inline Value parallel_reduce(
-	blocked_range<::std::size_t> range, Value identity, MapRangeFn &&map_fn, CombineFn &&combine_fn,
-	parallel_schedule_kind kind = parallel_schedule_kind::work_stealing) noexcept
+	::fast_io::parallel::blocked_range<::std::size_t> range, Value identity, MapRangeFn &&map_fn, CombineFn &&combine_fn,
+	::fast_io::parallel::schedule_kind kind = ::fast_io::parallel::schedule_kind::work_stealing) noexcept
 {
 	return parallel_reduce(
-		::fast_io::global_parallel_scheduler(), range, ::std::move(identity),
+		::fast_io::parallel::global_scheduler(), range, ::std::move(identity),
 		::std::forward<MapRangeFn>(map_fn), ::std::forward<CombineFn>(combine_fn), kind);
 }
 
 /**
  * @brief Parallel transform-reduce (`reduce(first, last, init, reduce_op, transform_op)`), with 1-pass single-thread bypass.
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename T, typename ReduceOp, typename TransformOp>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename T, typename ReduceOp, typename TransformOp>
 [[nodiscard]] inline constexpr T parallel_transform_reduce(
 	S &sched, RandomIt first, RandomIt last, T init, ReduceOp reduce_op, TransformOp transform_op) noexcept
 {
@@ -7914,7 +8395,7 @@ template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename
 		return init;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -7934,7 +8415,7 @@ template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename
 		return init;
 	}
 	T const par_res{parallel_reduce(
-		sched, blocked_range<::std::size_t>{0u, n, 4096u}, T{},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 4096u}, T{},
 		[&](::std::size_t b, ::std::size_t e, T acc) noexcept -> T {
 			if (b == e)
 			{
@@ -7956,7 +8437,7 @@ template <::std::random_access_iterator RandomIt, typename T, typename ReduceOp,
 	RandomIt first, RandomIt last, T init, ReduceOp reduce_op, TransformOp transform_op) noexcept
 {
 	return parallel_transform_reduce(
-		::fast_io::global_parallel_scheduler(), first, last, ::std::move(init),
+		::fast_io::parallel::global_scheduler(), first, last, ::std::move(init),
 		::std::move(reduce_op), ::std::move(transform_op));
 }
 
@@ -7964,7 +8445,7 @@ template <::std::random_access_iterator RandomIt, typename T, typename ReduceOp,
  * @brief Cache-line-isolated 2-pass generalized parallel exclusive scan (`in-place` & `out-of-place` safe).
  */
 template <
-	parallel_scheduler S, ::std::random_access_iterator InIt,
+	::fast_io::parallel::scheduler S, ::std::random_access_iterator InIt,
 	::std::random_access_iterator OutIt, typename T, typename BinaryOp = ::std::plus<>>
 inline constexpr OutIt parallel_exclusive_scan(
 	S &sched, InIt first, InIt last, OutIt d_first, T init, BinaryOp binary_op = {}) noexcept
@@ -7985,7 +8466,7 @@ inline constexpr OutIt parallel_exclusive_scan(
 		return d_first + static_cast<::std::ptrdiff_t>(n);
 	};
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -8008,7 +8489,7 @@ inline constexpr OutIt parallel_exclusive_scan(
 	aligned_slot sums[max_tiles]{};
 	aligned_slot prefixes[max_tiles]{};
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, active_tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -8022,7 +8503,7 @@ inline constexpr OutIt parallel_exclusive_scan(
 				sums[t].val = ::std::move(local);
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	T running{::std::move(init)};
 	for (::std::size_t t{}; t != active_tiles; ++t)
 	{
@@ -8030,7 +8511,7 @@ inline constexpr OutIt parallel_exclusive_scan(
 		running = binary_op(::std::move(running), sums[t].val);
 	}
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, active_tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -8045,7 +8526,7 @@ inline constexpr OutIt parallel_exclusive_scan(
 				}
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	return d_first + static_cast<::std::ptrdiff_t>(n);
 }
 
@@ -8053,14 +8534,14 @@ template <::std::random_access_iterator InIt, ::std::random_access_iterator OutI
 inline OutIt parallel_exclusive_scan(InIt first, InIt last, OutIt d_first, T init, BinaryOp binary_op = {}) noexcept
 {
 	return parallel_exclusive_scan(
-		::fast_io::global_parallel_scheduler(), first, last, d_first, ::std::move(init), ::std::move(binary_op));
+		::fast_io::parallel::global_scheduler(), first, last, d_first, ::std::move(init), ::std::move(binary_op));
 }
 
 /**
  * @brief Cache-line-isolated 2-pass generalized parallel inclusive scan (`in-place` & `out-of-place` safe).
  */
 template <
-	parallel_scheduler S, ::std::random_access_iterator InIt,
+	::fast_io::parallel::scheduler S, ::std::random_access_iterator InIt,
 	::std::random_access_iterator OutIt, typename BinaryOp = ::std::plus<>>
 inline constexpr OutIt parallel_inclusive_scan(
 	S &sched, InIt first, InIt last, OutIt d_first, BinaryOp binary_op = {}) noexcept
@@ -8082,7 +8563,7 @@ inline constexpr OutIt parallel_inclusive_scan(
 		return d_first + static_cast<::std::ptrdiff_t>(n);
 	};
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -8105,7 +8586,7 @@ inline constexpr OutIt parallel_inclusive_scan(
 	aligned_slot sums[max_tiles]{};
 	aligned_slot prefixes[max_tiles]{};
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, active_tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -8119,7 +8600,7 @@ inline constexpr OutIt parallel_inclusive_scan(
 				sums[t].val = ::std::move(local);
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	T running{sums[0].val};
 	for (::std::size_t t{1u}; t != active_tiles; ++t)
 	{
@@ -8127,7 +8608,7 @@ inline constexpr OutIt parallel_inclusive_scan(
 		running = binary_op(::std::move(running), sums[t].val);
 	}
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, active_tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -8154,7 +8635,7 @@ inline constexpr OutIt parallel_inclusive_scan(
 				}
 			}
 		},
-		parallel_schedule_kind::static_balanced);
+		::fast_io::parallel::schedule_kind::static_balanced);
 	return d_first + static_cast<::std::ptrdiff_t>(n);
 }
 
@@ -8162,13 +8643,13 @@ template <::std::random_access_iterator InIt, ::std::random_access_iterator OutI
 inline OutIt parallel_inclusive_scan(InIt first, InIt last, OutIt d_first, BinaryOp binary_op = {}) noexcept
 {
 	return parallel_inclusive_scan(
-		::fast_io::global_parallel_scheduler(), first, last, d_first, ::std::move(binary_op));
+		::fast_io::parallel::global_scheduler(), first, last, d_first, ::std::move(binary_op));
 }
 
 /**
  * @brief Speculative work-stealing `parallel_find_first`: deterministically returns the EXACT lowest matching iterator!
  */
-template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename Pred>
+template <::fast_io::parallel::scheduler S, ::std::random_access_iterator RandomIt, typename Pred>
 [[nodiscard]] inline constexpr RandomIt parallel_find_first(S &sched, RandomIt first, RandomIt last, Pred pred) noexcept
 {
 	::std::size_t const n{static_cast<::std::size_t>(last - first)};
@@ -8177,7 +8658,7 @@ template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename
 		return last;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -8204,7 +8685,7 @@ template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename
 	}
 	::std::atomic<::std::size_t> best_idx{n};
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, n, 1024u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, n, 1024u},
 		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 			::std::size_t cur_best{best_idx.load(::std::memory_order_relaxed)};
 			if (b >= cur_best)
@@ -8230,21 +8711,21 @@ template <parallel_scheduler S, ::std::random_access_iterator RandomIt, typename
 				}
 			}
 		},
-		parallel_schedule_kind::work_stealing);
+		::fast_io::parallel::schedule_kind::work_stealing);
 	return first + static_cast<::std::ptrdiff_t>(best_idx.load(::std::memory_order_relaxed));
 }
 
 template <::std::random_access_iterator RandomIt, typename Pred>
 [[nodiscard]] inline RandomIt parallel_find_first(RandomIt first, RandomIt last, Pred pred) noexcept
 {
-	return parallel_find_first(::fast_io::global_parallel_scheduler(), first, last, ::std::move(pred));
+	return parallel_find_first(::fast_io::parallel::global_scheduler(), first, last, ::std::move(pred));
 }
 
 /**
  * @brief Exact Diagonal Co-Rank Parallel Merge (`O((N + M)/P + log(N + M))` span, stable, zero lock contention).
  */
 template <
-	parallel_scheduler S,
+	::fast_io::parallel::scheduler S,
 	::std::random_access_iterator It1, ::std::random_access_iterator It2,
 	::std::random_access_iterator OutIt, typename Compare = ::std::less<>>
 inline constexpr OutIt parallel_merge(
@@ -8282,7 +8763,7 @@ inline constexpr OutIt parallel_merge(
 		return d_first;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
-	if consteval
+	FAST_IO_IF_CONSTEVAL
 #else
 	if (::std::is_constant_evaluated())
 #endif
@@ -8317,7 +8798,7 @@ inline constexpr OutIt parallel_merge(
 	constexpr ::std::size_t max_tiles{64u};
 	::std::size_t const tiles{(P * 4u) < max_tiles ? (P * 4u) : max_tiles};
 	parallel_for(
-		sched, blocked_range<::std::size_t>{0u, tiles, 1u},
+		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, tiles, 1u},
 		[&](::std::size_t tb, ::std::size_t te, ::std::size_t) noexcept {
 			for (::std::size_t t{tb}; t != te; ++t)
 			{
@@ -8332,7 +8813,7 @@ inline constexpr OutIt parallel_merge(
 				serial_merge_seg(i0, i1, k0 - i0, k1 - i1, k0);
 			}
 		},
-		parallel_schedule_kind::work_stealing);
+		::fast_io::parallel::schedule_kind::work_stealing);
 	return d_first + static_cast<::std::ptrdiff_t>(total);
 }
 
@@ -8342,7 +8823,7 @@ template <
 inline OutIt parallel_merge(It1 first1, It1 last1, It2 first2, It2 last2, OutIt d_first, Compare comp = {}) noexcept
 {
 	return parallel_merge(
-		::fast_io::global_parallel_scheduler(), first1, last1, first2, last2, d_first, ::std::move(comp));
+		::fast_io::parallel::global_scheduler(), first1, last1, first2, last2, d_first, ::std::move(comp));
 }
 
 /**
@@ -8350,7 +8831,7 @@ inline OutIt parallel_merge(It1 first1, It1 last1, It2 first2, It2 last2, OutIt 
  * @details Preserves strict FIFO sequence ordering at `output_stage` while saturating workers on `transform_stage`,
  *          and bypasses intermediate token arrays completely in single-thread mode!
  */
-template <parallel_scheduler S, typename InputStage, typename TransformStage, typename OutputStage>
+template <::fast_io::parallel::scheduler S, typename InputStage, typename TransformStage, typename OutputStage>
 FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 	S &sched, ::std::size_t max_in_flight, InputStage &&input_stage,
 	TransformStage &&transform_stage, OutputStage &&output_stage)
@@ -8374,7 +8855,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 		return seq;
 	}
 
-	if constexpr (requires(S &sc, ::fast_io::parallel_range_leaf_fn lf, void *c) {
+	if constexpr (requires(S &sc, ::fast_io::parallel::range_leaf_fn lf, void *c) {
 					  sc.finish_async_range(sc.start_async_range(::std::size_t{0u}, ::std::size_t{1u}, ::std::size_t{1u}, lf, c));
 				  })
 	{
@@ -8577,7 +9058,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 			break;
 		}
 		parallel_for(
-			sched, blocked_range<::std::size_t>{0u, batch_n, 1u},
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch_n, 1u},
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				for (::std::size_t k{b}; k != e; ++k)
 				{
@@ -8585,7 +9066,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 					in_slots[k] = opt_in_t{};
 				}
 			},
-			parallel_schedule_kind::work_stealing);
+			::fast_io::parallel::schedule_kind::work_stealing);
 		for (::std::size_t k{}; k != batch_n; ++k)
 		{
 			output_stage(base_seq + k, ::std::move(out_slots[k].value));
@@ -8601,7 +9082,7 @@ inline ::std::size_t parallel_pipeline(
 	TransformStage &&transform_stage, OutputStage &&output_stage)
 {
 	return parallel_pipeline(
-		::fast_io::global_parallel_scheduler(), max_in_flight,
+		::fast_io::parallel::global_scheduler(), max_in_flight,
 		::std::forward<InputStage>(input_stage),
 		::std::forward<TransformStage>(transform_stage),
 		::std::forward<OutputStage>(output_stage));
@@ -8670,6 +9151,8 @@ inline constexpr parallel_transform_reduce_fn parallel_transform_reduce_cpo{};
  * ============================================================================
  */
 
+namespace manipulators
+{
 enum class parallel_filter_mode : ::std::uint_least8_t
 {
 	serial_in_order = 0u,
@@ -8705,7 +9188,13 @@ struct basic_parallel_range_descriptor
 
 struct basic_parallel_scatter_descriptor
 {
-	::fast_io::random_copy_spec const *specs{};
+	::fast_io::manipulators::region_copy_spec const *specs{};
+	::std::size_t count{};
+};
+
+struct basic_parallel_relocated_scatter_descriptor
+{
+	::fast_io::manipulators::region_relocated_copy_spec const *specs{};
 	::std::size_t count{};
 };
 
@@ -8780,44 +9269,48 @@ struct basic_parallel_scan_pipeline_descriptor
 	CommitStageFn commit_fn;
 	::std::byte delim{static_cast<::std::byte>('\n')};
 };
+} // namespace manipulators
 
 namespace details
 {
 template <::std::integral Char, typename FormatFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_records_descriptor<Char, FormatFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_records_descriptor<Char, FormatFn>> = true;
 
 template <::std::integral Char, typename RandomIt, typename FormatElemFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_range_descriptor<Char, RandomIt, FormatElemFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_range_descriptor<Char, RandomIt, FormatElemFn>> = true;
 
 template <>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_scatter_descriptor> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_scatter_descriptor> = true;
 
 template <>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_fill_descriptor> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_relocated_scatter_descriptor> = true;
+
+template <>
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_fill_descriptor> = true;
 
 template <typename ShardScanFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_lines_descriptor<ShardScanFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_lines_descriptor<ShardScanFn>> = true;
 
 template <typename ParseShardFn, typename CommitOrderedFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_lines_ordered_descriptor<ParseShardFn, CommitOrderedFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_lines_ordered_descriptor<ParseShardFn, CommitOrderedFn>> = true;
 
 template <typename ChunkFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_chunks_descriptor<ChunkFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_chunks_descriptor<ChunkFn>> = true;
 
 template <typename Item, ::std::integral Char, typename SeedRng, typename BodyFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_feeder_print_descriptor<Item, Char, SeedRng, BodyFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_feeder_print_descriptor<Item, Char, SeedRng, BodyFn>> = true;
 
 template <typename Engine, typename Payload>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_transcode_descriptor<Engine, Payload>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_transcode_descriptor<Engine, Payload>> = true;
 
 template <typename InputStage, typename TransformStage, typename OutputStage>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_pipeline_3stage_descriptor<InputStage, TransformStage, OutputStage>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_pipeline_3stage_descriptor<InputStage, TransformStage, OutputStage>> = true;
 
 template <typename InputStage, typename TransformStage>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_pipeline_emit_descriptor<InputStage, TransformStage>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_pipeline_emit_descriptor<InputStage, TransformStage>> = true;
 
 template <typename ParseShardFn, typename CommitStageFn>
-inline constexpr bool is_parallel_descriptor_v<basic_parallel_scan_pipeline_descriptor<ParseShardFn, CommitStageFn>> = true;
+inline constexpr bool is_parallel_descriptor_v<::fast_io::manipulators::basic_parallel_scan_pipeline_descriptor<ParseShardFn, CommitStageFn>> = true;
 } // namespace details
 
 namespace manipulators
@@ -8836,15 +9329,29 @@ parallel_fill(::std::byte byte_val, ::std::size_t count) noexcept
 }
 
 [[nodiscard]] inline constexpr basic_parallel_scatter_descriptor
-parallel_scatter(::fast_io::random_copy_spec const *specs, ::std::size_t count) noexcept
+parallel_scatter(::fast_io::manipulators::region_copy_spec const *specs, ::std::size_t count) noexcept
 {
 	return {specs, count};
 }
 
 template <::std::ranges::contiguous_range Rng>
-	requires(::std::same_as<::std::remove_cvref_t<::std::ranges::range_value_t<Rng>>, ::fast_io::random_copy_spec>)
+	requires(::std::same_as<::std::remove_cvref_t<::std::ranges::range_value_t<Rng>>, ::fast_io::manipulators::region_copy_spec>)
 [[nodiscard]] inline constexpr basic_parallel_scatter_descriptor
 parallel_scatter(Rng const &rng) noexcept
+{
+	return {::std::ranges::data(rng), ::std::ranges::size(rng)};
+}
+
+[[nodiscard]] inline constexpr basic_parallel_relocated_scatter_descriptor
+parallel_relocated_scatter(::fast_io::manipulators::region_relocated_copy_spec const *specs, ::std::size_t count) noexcept
+{
+	return {specs, count};
+}
+
+template <::std::ranges::contiguous_range Rng>
+	requires(::std::same_as<::std::remove_cvref_t<::std::ranges::range_value_t<Rng>>, ::fast_io::manipulators::region_relocated_copy_spec>)
+[[nodiscard]] inline constexpr basic_parallel_relocated_scatter_descriptor
+parallel_relocated_scatter(Rng const &rng) noexcept
 {
 	return {::std::ranges::data(rng), ::std::ranges::size(rng)};
 }
@@ -9041,9 +9548,9 @@ consteval bool arg_needs_parallel_dispatch() noexcept
 		return arg_needs_parallel_dispatch<S, CleanOut, decltype(strip_hints(::std::declval<RawArg>()))>();
 	}
 	else if constexpr (::fast_io::details::is_parallel_descriptor_v<clean_arg> ||
-					   ::fast_io::random_sequence_source<clean_arg> ||
+					   ::fast_io::region_sequence_source<clean_arg> ||
 					   is_raw_bytes_span_v<clean_arg> ||
-					   ::fast_io::random_input_view<clean_arg>)
+					   ::fast_io::contiguous_input_region<clean_arg>)
 	{
 		return true;
 	}
@@ -9053,9 +9560,11 @@ consteval bool arg_needs_parallel_dispatch() noexcept
 		return true;
 	}
 #endif
-	else if constexpr ((::fast_io::parallel_absorbable_sink<S, CleanOut> ||
+	else if constexpr (!::fast_io::details::any_otranscoder_wrapper<CleanOut> &&
+					   (::fast_io::parallel::absorbable_sink<S, CleanOut> ||
 						is_otranscoder_like_fn<CleanOut>() ||
-						::fast_io::random_writable_sink<CleanOut>) &&
+						::fast_io::region_byte_output_device<CleanOut> ||
+						::fast_io::positioned_byte_output_device<CleanOut>) &&
 					   contiguous_byte_or_char_payload<clean_arg>)
 	{
 		return true;
@@ -9077,23 +9586,89 @@ consteval bool arg_needs_parallel_dispatch() noexcept
 	}
 }
 
-template <bool Line, ::std::integral DefaultChar = char, ::fast_io::parallel_scheduler S, typename RawOut, typename RawArg>
+template <typename Out>
+inline constexpr void commit_region_if_capable(Out &&out, ::std::size_t final_bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using clean_out = ::std::remove_cvref_t<Out>;
+	if constexpr (!::std::is_lvalue_reference_v<Out> && ::fast_io::commit_capable_region<clean_out>)
+	{
+		::fast_io::operations::commit(out, final_bytes);
+	}
+}
+
+template <typename R>
+[[nodiscard]] inline constexpr ::std::size_t region_any_byte_size(R const &r) noexcept
+{
+	if constexpr (::fast_io::region_size_measurable<R>)
+	{
+		return region_size_define(r);
+	}
+	else if constexpr (::fast_io::details::is_tx_endpoint_v<R>)
+	{
+		return region_any_byte_size(r.get());
+	}
+	else
+	{
+		return region_size_define(::fast_io::details::region_otranscoder_root(r));
+	}
+}
+
+template <bool Line, ::std::integral DefaultChar = char, ::fast_io::details::transmit_endpoint_model EndpointM,
+		  ::fast_io::parallel::scheduler S, typename RawOut, typename RawArg>
 FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_item(
-	S &sched, RawOut &&out, ::std::size_t dst_offset, bool is_positioned, RawArg &&arg,
-	::fast_io::parallel_io_options const &opts)
+	S &sched, RawOut &&out, ::std::size_t dst_offset, RawArg &&arg,
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_out = ::std::remove_cvref_t<RawOut>;
 	using clean_arg = ::std::remove_cvref_t<RawArg>;
-	constexpr bool pure_random_out{
-		::fast_io::random_writable_sink<clean_out> &&
-		!::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>};
-	bool const use_random_out{
-		pure_random_out || (::fast_io::random_writable_sink<clean_out> && is_positioned)};
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+	constexpr bool out_is_region{EndpointM == model_t::region};
+	constexpr bool out_is_positioned{EndpointM == model_t::positioned};
+	constexpr bool out_is_stream{EndpointM == model_t::stream};
+
+	if constexpr (out_is_region)
+	{
+		if (dst_offset > region_any_byte_size(out)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+
+	auto emit_newline_for_model = [&](::std::size_t cur) FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+		if constexpr (!Line)
+		{
+			return cur;
+		}
+		else if constexpr (out_is_region)
+		{
+			return ::fast_io::io::rprintln<DefaultChar>(out, cur);
+		}
+		else if constexpr (out_is_positioned)
+		{
+			return static_cast<::std::size_t>(
+				::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(cur)));
+		}
+		else if constexpr (::fast_io::parallel::absorbable_sink<S, clean_out>)
+		{
+			::std::byte const nl{static_cast<::std::byte>('\n')};
+			parallel_write_all_bytes_define(sched, out, __builtin_addressof(nl), __builtin_addressof(nl) + 1u);
+			return cur + 1u;
+		}
+		else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
+		{
+			::fast_io::operations::print_freestanding<true>(out);
+			return cur;
+		}
+		else
+		{
+			return cur;
+		}
+	};
 
 	// 0.enter: Argument-stream / global backend switcher `mnp::parallel_enter(backend)` / `mnp::parallel_global_enter(backend)`!
 	if constexpr (::fast_io::details::is_parallel_enter_marker_v<clean_arg>)
 	{
-		auto const next_ref{::fast_io::make_parallel_executor_ref(*arg.backend_ptr)};
+		auto const next_ref{::fast_io::parallel::make_executor_ref(*arg.backend_ptr)};
 		if constexpr (clean_arg::persist_global)
 		{
 			if constexpr (clean_arg::resets_native_default)
@@ -9105,50 +9680,30 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 				::fast_io::details::set_global_parallel_backend_ref(next_ref);
 			}
 		}
-		if constexpr (::std::same_as<::std::remove_cvref_t<S>, ::fast_io::parallel_executor_ref>)
+		if constexpr (::std::same_as<::std::remove_cvref_t<S>, ::fast_io::parallel::executor_ref>)
 		{
 			sched = next_ref;
 		}
-		if constexpr (Line)
-		{
-			if constexpr (::fast_io::random_writable_sink<clean_out>)
-			{
-				if (use_random_out)
-				{
-					return ::fast_io::operations::random_println_at<DefaultChar>(out, dst_offset);
-				}
-			}
-			if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out>)
-			{
-				::std::byte const nl{static_cast<::std::byte>('\n')};
-				parallel_write_all_bytes_define(sched, out, __builtin_addressof(nl), __builtin_addressof(nl) + 1u);
-				return dst_offset + 1u;
-			}
-			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-			{
-				::fast_io::operations::print_freestanding<true>(out);
-			}
-		}
-		return dst_offset;
+		return emit_newline_for_model(dst_offset);
 	}
 	// 0.hint: Scoped per-argument scheduler/options override `mnp::parallel_on(backend, x)` / `mnp::parallel_streaming(x)`!
 	else if constexpr (::fast_io::details::is_parallel_hint_v<clean_arg> || ::fast_io::async::annotated_operand<clean_arg>)
 	{
-		::fast_io::parallel_io_options item_opts{opts};
+		::fast_io::parallel::io_options item_opts{opts};
 		merge_one_parallel_option(item_opts, arg);
 		auto *const bound_p{try_get_bound_scheduler_ptr(arg)};
 		using bound_sched_t = ::std::remove_pointer_t<decltype(bound_p)>;
 		if constexpr (!::std::is_void_v<bound_sched_t>)
 		{
-			auto item_exec{::fast_io::make_parallel_executor_ref(*bound_p)};
-			return dispatch_single_parallel_print_item<Line, DefaultChar>(
-				item_exec, ::std::forward<RawOut>(out), dst_offset, is_positioned,
+			auto item_exec{::fast_io::parallel::make_executor_ref(*bound_p)};
+			return dispatch_single_parallel_print_item<Line, DefaultChar, EndpointM>(
+				item_exec, ::std::forward<RawOut>(out), dst_offset,
 				strip_hints(::std::forward<RawArg>(arg)), item_opts);
 		}
 		else
 		{
-			return dispatch_single_parallel_print_item<Line, DefaultChar>(
-				sched, ::std::forward<RawOut>(out), dst_offset, is_positioned,
+			return dispatch_single_parallel_print_item<Line, DefaultChar, EndpointM>(
+				sched, ::std::forward<RawOut>(out), dst_offset,
 				strip_hints(::std::forward<RawArg>(arg)), item_opts);
 		}
 	}
@@ -9157,78 +9712,114 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 	{
 		::std::size_t cur{dst_offset};
 		[&]<::std::size_t... I>(::std::index_sequence<I...>) {
-			((cur = dispatch_single_parallel_print_item<false, DefaultChar>(
-				  sched, out, cur, is_positioned, ::fast_io::containers::get<I>(static_cast<RawArg &&>(arg).storage), opts)),
+			((cur = dispatch_single_parallel_print_item<false, DefaultChar, EndpointM>(
+				  sched, out, cur, ::fast_io::containers::get<I>(static_cast<RawArg &&>(arg).storage), opts)),
 			 ...);
 		}(::std::make_index_sequence<clean_arg::size>{});
-		if constexpr (Line)
-		{
-			if constexpr (::fast_io::random_writable_sink<clean_out>)
-			{
-				if (use_random_out)
-				{
-					return ::fast_io::operations::random_println_at<DefaultChar>(out, cur);
-				}
-			}
-			if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out>)
-			{
-				::std::byte const nl{static_cast<::std::byte>('\n')};
-				parallel_write_all_bytes_define(sched, out, __builtin_addressof(nl), __builtin_addressof(nl) + 1u);
-				++cur;
-			}
-			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-			{
-				::fast_io::operations::print_freestanding<true>(out);
-			}
-		}
-		return cur;
+		return emit_newline_for_model(cur);
 	}
 	// 0b. Semantic `mnp::cond(pred, t1, t2)` containing any parallelizable branch!
 	else if constexpr (is_condition_t_v<clean_arg> && arg_needs_parallel_dispatch<S, clean_out, clean_arg>())
 	{
 		if (arg.pred)
 		{
-			return dispatch_single_parallel_print_item<Line, DefaultChar>(
-				sched, ::std::forward<RawOut>(out), dst_offset, is_positioned, static_cast<RawArg &&>(arg).t1, opts);
+			return dispatch_single_parallel_print_item<Line, DefaultChar, EndpointM>(
+				sched, ::std::forward<RawOut>(out), dst_offset, static_cast<RawArg &&>(arg).t1, opts);
 		}
-		return dispatch_single_parallel_print_item<Line, DefaultChar>(
-			sched, ::std::forward<RawOut>(out), dst_offset, is_positioned, static_cast<RawArg &&>(arg).t2, opts);
+		return dispatch_single_parallel_print_item<Line, DefaultChar, EndpointM>(
+			sched, ::std::forward<RawOut>(out), dst_offset, static_cast<RawArg &&>(arg).t2, opts);
 	}
 	// 1. `mnp::parallel_fill(byte_val, count)`
-	else if constexpr (::std::same_as<clean_arg, ::fast_io::basic_parallel_fill_descriptor>)
+	else if constexpr (::std::same_as<clean_arg, ::fast_io::manipulators::basic_parallel_fill_descriptor>)
 	{
-		if constexpr (::fast_io::random_writable_sink<clean_out>)
+		if constexpr (out_is_region)
 		{
-			if (use_random_out)
+			::std::size_t const end_off{region_fill(sched, out, dst_offset, arg.count, arg.byte_val, opts)};
+			commit_region_if_capable(out, end_off);
+			return emit_newline_for_model(end_off);
+		}
+		else if constexpr (out_is_positioned)
+		{
+			::std::size_t const end_off{static_cast<::std::size_t>(
+				positioned_fill(sched, out, static_cast<::fast_io::intfpos_t>(dst_offset), arg.count, arg.byte_val, opts))};
+			return emit_newline_for_model(end_off);
+		}
+		else
+		{
+			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 			{
-				random_fill(sched, out, dst_offset, arg.byte_val, arg.count, opts);
-				if constexpr (::fast_io::random_commit_arena<clean_out>)
+				decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
+				::fast_io::cache_aligned_numa_buffer slab(65536u);
+				__builtin_memset(slab.data(), static_cast<int>(static_cast<unsigned char>(arg.byte_val)), 65536u);
+				::std::size_t rem{arg.count};
+				while (rem != 0u)
 				{
-					::fast_io::operations::random_commit(out, dst_offset + arg.count);
+					::std::size_t const chunk{rem < 65536u ? rem : 65536u};
+					::fast_io::operations::decay::write_all_bytes_decay(outref, slab.data(), slab.data() + chunk);
+					rem -= chunk;
 				}
-				return dst_offset + arg.count;
 			}
+			return emit_newline_for_model(dst_offset + arg.count);
 		}
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-		{
-			decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
-			::fast_io::cache_aligned_numa_buffer slab(65536u);
-			__builtin_memset(slab.data(), static_cast<int>(static_cast<unsigned char>(arg.byte_val)), 65536u);
-			::std::size_t rem{arg.count};
-			while (rem != 0u)
-			{
-				::std::size_t const chunk{rem < 65536u ? rem : 65536u};
-				::fast_io::operations::decay::write_all_bytes_decay(outref, slab.data(), slab.data() + chunk);
-				rem -= chunk;
-			}
-		}
-		return dst_offset + arg.count;
 	}
 	// 2. `mnp::parallel_scatter(specs, count)`
-	else if constexpr (::std::same_as<clean_arg, ::fast_io::basic_parallel_scatter_descriptor>)
+	else if constexpr (::std::same_as<clean_arg, ::fast_io::manipulators::basic_parallel_scatter_descriptor>)
 	{
-		random_scatter_gather(sched, ::std::forward<RawOut>(out), arg.specs, arg.count, opts);
-		return dst_offset;
+		if constexpr (out_is_region && ::fast_io::region_byte_output_device<clean_out>)
+		{
+			region_scatter_gather(sched, ::std::forward<RawOut>(out), arg.specs, arg.count, opts);
+		}
+		else if constexpr (out_is_positioned && ::fast_io::positioned_byte_output_device<clean_out>)
+		{
+			if (arg.count != 0u)
+			{
+				if (arg.specs == nullptr) [[unlikely]]
+				{
+					::fast_io::details::raise_region_invalid();
+				}
+				::fast_io::details::parallel_error_latch err_latch{};
+				run_parallel_range(
+					sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, arg.count, 1u}, opts,
+					[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+						err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+							for (::std::size_t i{b}; i != e; ++i)
+							{
+								auto const &sp{arg.specs[i]};
+								if (sp.len != 0u)
+								{
+									if (sp.src == nullptr) [[unlikely]]
+									{
+										::fast_io::details::raise_region_invalid();
+									}
+									::fast_io::details::p_write_all_bytes_norm(
+										out, sp.src, sp.src + sp.len,
+										::fast_io::details::positioned_offset_add(
+											static_cast<::fast_io::intfpos_t>(sp.dst_offset), 0u));
+								}
+							}
+						});
+					});
+				err_latch.rethrow_if_failed();
+			}
+		}
+		else
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+		return emit_newline_for_model(dst_offset);
+	}
+	// 2b. `mnp::parallel_relocated_scatter(specs, count)` (`mold` `copy_buf` L1-fused section + relocation engine)
+	else if constexpr (::std::same_as<clean_arg, ::fast_io::manipulators::basic_parallel_relocated_scatter_descriptor>)
+	{
+		if constexpr (out_is_region && ::fast_io::region_byte_output_device<clean_out>)
+		{
+			region_relocated_scatter_gather(sched, ::std::forward<RawOut>(out), arg.specs, arg.count, opts);
+		}
+		else
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+		return emit_newline_for_model(dst_offset);
 	}
 	// 3. `mnp::parallel_records<Char>(count, max_bytes, fn)`
 	else if constexpr (requires {
@@ -9239,20 +9830,52 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 					   })
 	{
 		using rec_ch = typename clean_arg::char_type;
-		if constexpr (::fast_io::random_writable_sink<clean_out>)
+		if constexpr (out_is_region && !::fast_io::details::any_otranscoder_wrapper<clean_out>)
 		{
-			if (use_random_out)
+			::std::size_t const end_off{region_print_records<rec_ch>(
+				sched, ::std::forward<RawOut>(out), dst_offset, arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts)};
+			commit_region_if_capable(out, end_off);
+			return emit_newline_for_model(end_off);
+		}
+		else if constexpr (out_is_positioned && !::fast_io::details::any_otranscoder_wrapper<clean_out>)
+		{
+			::std::size_t const end_off{static_cast<::std::size_t>(positioned_print_records<rec_ch>(
+				sched, ::std::forward<RawOut>(out), static_cast<::fast_io::intfpos_t>(dst_offset),
+				arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts))};
+			return emit_newline_for_model(end_off);
+		}
+		else if constexpr (out_is_region || out_is_positioned)
+		{
+			::std::size_t const worst_b{arg.item_count * (arg.max_bytes_per_item == 0u ? 64u : arg.max_bytes_per_item)};
+			::fast_io::cache_aligned_numa_buffer staged(worst_b == 0u ? 1u : worst_b);
+			::fast_io::byte_oregion_view staged_view{staged.data(), worst_b};
+			::std::size_t const raw_written{region_print_records<rec_ch>(
+				sched, staged_view, 0u, arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts)};
+			auto const *const sp_c{reinterpret_cast<typename clean_out::output_char_type const *>(staged.data())};
+			::std::size_t const elem_n{raw_written / sizeof(typename clean_out::output_char_type)};
+			if constexpr (out_is_region)
 			{
-				return random_print_records<rec_ch>(
-					sched, ::std::forward<RawOut>(out), dst_offset, arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts);
+				::std::size_t const end_off{::fast_io::io::rprint<DefaultChar>(
+					out, dst_offset, ::fast_io::manipulators::strvw(sp_c, sp_c + elem_n))};
+				return emit_newline_for_model(end_off);
+			}
+			else
+			{
+				::std::size_t const end_off{static_cast<::std::size_t>(::fast_io::io::pprint<DefaultChar>(
+					out, static_cast<::fast_io::intfpos_t>(dst_offset),
+					::fast_io::manipulators::strvw(sp_c, sp_c + elem_n)))};
+				return emit_newline_for_model(end_off);
 			}
 		}
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
+		else
 		{
-			stream_print_records<rec_ch>(
-				sched, ::std::forward<RawOut>(out), arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts);
+			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
+			{
+				stream_print_records<rec_ch>(
+					sched, ::std::forward<RawOut>(out), arg.item_count, arg.max_bytes_per_item, arg.format_fn, opts);
+			}
+			return emit_newline_for_model(dst_offset);
 		}
-		return dst_offset;
 	}
 	// 4. `mnp::parallel_range<Char>(first, last, max_bytes, fn)`
 	else if constexpr (requires {
@@ -9273,37 +9896,55 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		};
 		if constexpr (requires(::fast_io::basic_obuffer_view<rec_ch> &v) { arg.format_fn(v, *arg.first, ::std::size_t{0u}); })
 		{
-			if constexpr (::fast_io::random_writable_sink<clean_out>)
+			if constexpr (out_is_region)
 			{
-				if (use_random_out)
+				::std::size_t const end_off{region_print_records<rec_ch>(
+					sched, ::std::forward<RawOut>(out), dst_offset, n, arg.max_bytes_per_item, idx_fn, opts)};
+				commit_region_if_capable(out, end_off);
+				return emit_newline_for_model(end_off);
+			}
+			else if constexpr (out_is_positioned)
+			{
+				::std::size_t const end_off{static_cast<::std::size_t>(positioned_print_records<rec_ch>(
+					sched, ::std::forward<RawOut>(out), static_cast<::fast_io::intfpos_t>(dst_offset),
+					n, arg.max_bytes_per_item, idx_fn, opts))};
+				return emit_newline_for_model(end_off);
+			}
+			else
+			{
+				if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 				{
-					return random_print_records<rec_ch>(
-						sched, ::std::forward<RawOut>(out), dst_offset, n, arg.max_bytes_per_item, idx_fn, opts);
+					stream_print_records<rec_ch>(
+						sched, ::std::forward<RawOut>(out), n, arg.max_bytes_per_item, idx_fn, opts);
 				}
+				return emit_newline_for_model(dst_offset);
 			}
-			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-			{
-				stream_print_records<rec_ch>(
-					sched, ::std::forward<RawOut>(out), n, arg.max_bytes_per_item, idx_fn, opts);
-			}
-			return dst_offset;
 		}
 		else
 		{
-			if constexpr (::fast_io::random_writable_sink<clean_out>)
+			if constexpr (out_is_region)
 			{
-				if (use_random_out)
+				::std::size_t const end_off{region_print_records<rec_ch>(
+					sched, ::std::forward<RawOut>(out), dst_offset, n, arg.max_bytes_per_item, idx_fn_2arg, opts)};
+				commit_region_if_capable(out, end_off);
+				return emit_newline_for_model(end_off);
+			}
+			else if constexpr (out_is_positioned)
+			{
+				::std::size_t const end_off{static_cast<::std::size_t>(positioned_print_records<rec_ch>(
+					sched, ::std::forward<RawOut>(out), static_cast<::fast_io::intfpos_t>(dst_offset),
+					n, arg.max_bytes_per_item, idx_fn_2arg, opts))};
+				return emit_newline_for_model(end_off);
+			}
+			else
+			{
+				if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 				{
-					return random_print_records<rec_ch>(
-						sched, ::std::forward<RawOut>(out), dst_offset, n, arg.max_bytes_per_item, idx_fn_2arg, opts);
+					stream_print_records<rec_ch>(
+						sched, ::std::forward<RawOut>(out), n, arg.max_bytes_per_item, idx_fn_2arg, opts);
 				}
+				return emit_newline_for_model(dst_offset);
 			}
-			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-			{
-				stream_print_records<rec_ch>(
-					sched, ::std::forward<RawOut>(out), n, arg.max_bytes_per_item, idx_fn_2arg, opts);
-			}
-			return dst_offset;
 		}
 	}
 	// 5. `mnp::parallel_pipeline(max_in_flight, in_fn, xform_fn [, out_fn])`
@@ -9339,31 +9980,26 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		::std::size_t cur_off{dst_offset};
 		::fast_io::operations::parallel_pipeline(
 			sched, arg.max_in_flight, arg.input_stage, arg.transform_stage,
-			[&](::std::size_t, auto &&tok) {
-				if constexpr (::fast_io::random_writable_sink<clean_out>)
+			[&](::std::size_t, auto &&tok) FAST_IO_HERBCEPTIONS_THROWS {
+				if constexpr (out_is_region)
 				{
-					cur_off = ::fast_io::operations::random_print_at<DefaultChar>(
+					cur_off = ::fast_io::io::rprint<DefaultChar>(
 						out, cur_off, ::std::forward<decltype(tok)>(tok));
+				}
+				else if constexpr (out_is_positioned)
+				{
+					cur_off = static_cast<::std::size_t>(::fast_io::io::pprint<DefaultChar>(
+						out, static_cast<::fast_io::intfpos_t>(cur_off), ::std::forward<decltype(tok)>(tok)));
 				}
 				else
 				{
 					::fast_io::operations::print_freestanding<false>(out, ::std::forward<decltype(tok)>(tok));
 				}
 			});
-		if constexpr (Line)
+		cur_off = emit_newline_for_model(cur_off);
+		if constexpr (out_is_region)
 		{
-			if constexpr (::fast_io::random_writable_sink<clean_out>)
-			{
-				cur_off = ::fast_io::operations::random_println_at<DefaultChar>(out, cur_off);
-			}
-			else
-			{
-				::fast_io::operations::print_freestanding<true>(out);
-			}
-		}
-		if constexpr (::fast_io::random_commit_arena<clean_out>)
-		{
-			::fast_io::operations::random_commit(out, cur_off);
+			commit_region_if_capable(out, cur_off);
 		}
 		return cur_off;
 	}
@@ -9378,70 +10014,87 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		using item_t = typename clean_arg::item_type;
 		using rec_ch = typename clean_arg::char_type;
 		::std::size_t const cap_per{(arg.max_bytes_per_item == 0u ? 128u : arg.max_bytes_per_item) + 16u};
-		// Thread-safe atomic append slab collector for dynamic feeder discoveries:
 		::std::size_t const arena_cap{16u * 1024u * 1024u};
 		::fast_io::cache_aligned_numa_buffer collect_buf(arena_cap);
 		::std::atomic<::std::size_t> cursor{0u};
+		::fast_io::details::parallel_error_latch err_latch{};
 		::fast_io::operations::parallel_for_each(
 			sched, arg.seeds,
-			[&](item_t item, ::fast_io::parallel_feeder<item_t> &feeder) noexcept {
-				char local_tmp[1024];
-				if (cap_per <= sizeof(local_tmp))
-				{
-					auto *fb{reinterpret_cast<rec_ch *>(local_tmp)};
-					::fast_io::basic_obuffer_view<rec_ch> v{fb, fb + (sizeof(local_tmp) / sizeof(rec_ch))};
-					arg.body_fn(v, item, feeder);
-					::std::size_t const bytes{v.size() * sizeof(rec_ch)};
-					if (bytes != 0u)
+			[&](item_t item, ::fast_io::parallel::feeder<item_t> &feeder) noexcept {
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					char local_tmp[1024];
+					if (cap_per <= sizeof(local_tmp))
 					{
-						::std::size_t const pos{cursor.fetch_add(bytes, ::std::memory_order_relaxed)};
-						if (pos + bytes <= arena_cap)
+						auto *fb{reinterpret_cast<rec_ch *>(local_tmp)};
+						::fast_io::basic_obuffer_view<rec_ch> v{fb, fb + (sizeof(local_tmp) / sizeof(rec_ch))};
+						arg.body_fn(v, item, feeder);
+						::std::size_t const bytes{v.size() * sizeof(rec_ch)};
+						if (bytes != 0u)
 						{
-							__builtin_memcpy(collect_buf.data() + pos, local_tmp, bytes);
+							::std::size_t const pos{cursor.fetch_add(bytes, ::std::memory_order_relaxed)};
+							if (bytes <= arena_cap && pos <= arena_cap - bytes)
+							{
+								__builtin_memcpy(collect_buf.data() + pos, local_tmp, bytes);
+							}
 						}
 					}
-				}
-				else
-				{
-					::fast_io::cache_aligned_numa_buffer dyn_tmp(cap_per);
-					auto *fb{reinterpret_cast<rec_ch *>(dyn_tmp.data())};
-					::fast_io::basic_obuffer_view<rec_ch> v{fb, fb + (cap_per / sizeof(rec_ch))};
-					arg.body_fn(v, item, feeder);
-					::std::size_t const bytes{v.size() * sizeof(rec_ch)};
-					if (bytes != 0u)
+					else
 					{
-						::std::size_t const pos{cursor.fetch_add(bytes, ::std::memory_order_relaxed)};
-						if (pos + bytes <= arena_cap)
+						::fast_io::cache_aligned_numa_buffer dyn_tmp(cap_per);
+						auto *fb{reinterpret_cast<rec_ch *>(dyn_tmp.data())};
+						::fast_io::basic_obuffer_view<rec_ch> v{fb, fb + (cap_per / sizeof(rec_ch))};
+						arg.body_fn(v, item, feeder);
+						::std::size_t const bytes{v.size() * sizeof(rec_ch)};
+						if (bytes != 0u)
 						{
-							__builtin_memcpy(collect_buf.data() + pos, dyn_tmp.data(), bytes);
+							::std::size_t const pos{cursor.fetch_add(bytes, ::std::memory_order_relaxed)};
+							if (bytes <= arena_cap && pos <= arena_cap - bytes)
+							{
+								__builtin_memcpy(collect_buf.data() + pos, dyn_tmp.data(), bytes);
+							}
 						}
 					}
-				}
+				});
 			});
-		::std::size_t const written{cursor.load(::std::memory_order_relaxed) <= arena_cap ? cursor.load(::std::memory_order_relaxed) : arena_cap};
-		if constexpr (::fast_io::random_writable_sink<clean_out>)
+		err_latch.rethrow_if_failed();
+		::std::size_t const produced{cursor.load(::std::memory_order_relaxed)};
+		if (produced > arena_cap) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::std::size_t const written{produced};
+		if constexpr (out_is_region)
+		{
+			if (!::fast_io::details::region_range_valid(region_size_define(out), dst_offset, written)) [[unlikely]]
+			{
+				::fast_io::details::raise_region_overflow();
+			}
+			if (written != 0u)
+			{
+				region_or_positioned_copy<true, true>(
+					sched, out, dst_offset, ::fast_io::byte_iregion_view{collect_buf.data(), written}, 0u, written, opts);
+			}
+			commit_region_if_capable(out, dst_offset + written);
+			return emit_newline_for_model(dst_offset + written);
+		}
+		else if constexpr (out_is_positioned)
 		{
 			if (written != 0u)
 			{
-				random_copy(
-					sched, out, dst_offset,
-					::fast_io::random_const_view{collect_buf.data(), written, 0u}, 0u, written, opts);
+				region_or_positioned_copy<false, true>(
+					sched, out, dst_offset, ::fast_io::byte_iregion_view{collect_buf.data(), written}, 0u, written, opts);
 			}
-			if constexpr (::fast_io::random_commit_arena<clean_out>)
-			{
-				::fast_io::operations::random_commit(out, dst_offset + written);
-			}
-			return dst_offset + written;
+			return emit_newline_for_model(dst_offset + written);
 		}
 		else
 		{
-			if (written != 0u)
+			if (written != 0u && ::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 			{
 				decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
 				::fast_io::operations::decay::write_all_bytes_decay(
 					outref, collect_buf.data(), collect_buf.data() + written);
 			}
-			return dst_offset + written;
+			return emit_newline_for_model(dst_offset + written);
 		}
 	}
 	// 7. `mnp::parallel_transcode(engine, payload)` inline transcoder descriptor!
@@ -9450,32 +10103,89 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 						   arg.payload;
 					   })
 	{
-		auto otrans{::fast_io::make_otranscoder(::fast_io::operations::output_stream_ref(out), ::std::move(arg.engine))};
-		if (!try_parallel_otranscoder_payload(sched, otrans, arg.payload, opts))
+		if constexpr (out_is_stream)
 		{
-			auto span{as_raw_bytes_span(arg.payload)};
-			decltype(auto) ar{::fast_io::operations::output_stream_ref(otrans)};
-			::fast_io::operations::decay::write_all_bytes_decay(ar, span.ptr, span.ptr + span.len);
-		}
-		otrans.finish();
-		if constexpr (Line && ::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-		{
-			::fast_io::operations::print_freestanding<true>(out);
-		}
-		return dst_offset;
-	}
-	// 8. `random_sequence_source` (`mnp::blake3_xof`, `mnp::aes_ctr_stream`)
-	else if constexpr (::fast_io::random_sequence_source<clean_arg>)
-	{
-		if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out>)
-		{
-			auto const total{static_cast<::std::size_t>(transmit_parallel(sched, arg, out, opts))};
-			return dst_offset + total;
+			auto otrans{::fast_io::make_otranscoder(::fast_io::operations::output_stream_ref(out), ::std::move(arg.engine))};
+			if (!try_parallel_otranscoder_payload(sched, otrans, arg.payload, opts))
+			{
+				auto span{as_raw_bytes_span(arg.payload)};
+				decltype(auto) ar{::fast_io::operations::output_stream_ref(otrans)};
+				::fast_io::operations::decay::write_all_bytes_decay(ar, span.ptr, span.ptr + span.len);
+			}
+			otrans.finish();
+			return emit_newline_for_model(dst_offset);
 		}
 		else
 		{
-			::std::size_t const written{emit_random_sequence(sched, out, dst_offset, arg, opts)};
-			return dst_offset + written;
+			auto span{as_raw_bytes_span(arg.payload)};
+			using eng_t = ::std::remove_cvref_t<decltype(arg.engine)>;
+			using from_u = typename eng_t::from_value_type;
+			if ((span.len % sizeof(from_u)) != 0u) [[unlikely]]
+			{
+				::fast_io::details::raise_region_invalid();
+			}
+			::std::size_t const total_u{span.len / sizeof(from_u)};
+			auto eng{::std::move(arg.engine)};
+			auto const *in_p{reinterpret_cast<from_u const *>(span.ptr)};
+			::std::size_t end_off{dst_offset};
+			if constexpr ((::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
+						  (sizeof(from_u) == 1u || alignof(::std::byte) <= alignof(from_u)))
+			{
+				if (span.len >= 32768u && (reinterpret_cast<::std::uintptr_t>(span.ptr) % alignof(from_u)) == 0u)
+				{
+					::std::size_t prod_b{};
+					::std::size_t const used_u{transcode_engine_parallel_units<out_is_positioned>(
+						sched, eng, in_p, in_p + total_u, out, dst_offset, &prod_b, opts, false)};
+					if (used_u != 0u)
+					{
+						end_off = dst_offset + prod_b;
+						drain_single_engine_tail_to_sink<out_is_positioned>(eng, in_p + used_u, in_p + total_u, out, end_off, true);
+						if constexpr (out_is_region)
+						{
+							commit_region_if_capable(out, end_off);
+						}
+						return emit_newline_for_model(end_off);
+					}
+				}
+			}
+			if constexpr (out_is_region)
+			{
+				auto const res{::fast_io::operations::rtranscode(
+					::fast_io::byte_iregion_view{span.ptr, span.len}, 0u, span.len,
+					out, dst_offset, ::std::move(eng))};
+				commit_region_if_capable(out, res.new_out_offset);
+				return emit_newline_for_model(res.new_out_offset);
+			}
+			else
+			{
+				drain_single_engine_tail_to_sink<out_is_positioned>(eng, in_p, in_p + total_u, out, end_off, true);
+				return emit_newline_for_model(end_off);
+			}
+		}
+	}
+	// 8. `region_sequence_source` (`mnp::blake3_xof`, `mnp::aes_ctr_stream`)
+	else if constexpr (::fast_io::region_sequence_source<clean_arg>)
+	{
+		if constexpr (out_is_stream && ::fast_io::parallel::absorbable_sink<S, clean_out>)
+		{
+			auto const total{static_cast<::std::size_t>(transmit_parallel(sched, arg, out, opts))};
+			return emit_newline_for_model(dst_offset + total);
+		}
+		else
+		{
+			::std::size_t const written{emit_region_sequence(sched, out, dst_offset, arg, opts)};
+			if constexpr (out_is_region)
+			{
+				return emit_newline_for_model(dst_offset + written);
+			}
+			else if constexpr (out_is_positioned)
+			{
+				return emit_newline_for_model(dst_offset + written);
+			}
+			else
+			{
+				return emit_newline_for_model(dst_offset + written);
+			}
 		}
 	}
 #ifndef FAST_IO_DISABLE_CODECVT
@@ -9484,47 +10194,35 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 	{
 		auto const *first{arg.reference.ptr};
 		auto const *last{first + arg.reference.n};
-		if constexpr (::fast_io::random_writable_sink<clean_out>)
+		if constexpr (out_is_region || out_is_positioned)
 		{
-			if (use_random_out)
-			{
-				::std::size_t end_off{random_codecvt<clean_arg::src_encoding, clean_arg::dst_encoding, DefaultChar>(
-					sched, out, dst_offset, first, last, opts)};
-				if constexpr (Line)
-				{
-					end_off = ::fast_io::operations::random_println_at<DefaultChar>(out, end_off);
-				}
-				return end_off;
-			}
+			::std::size_t end_off{region_or_positioned_codecvt<out_is_region, clean_arg::src_encoding, clean_arg::dst_encoding, DefaultChar>(
+				sched, out, dst_offset, first, last, opts)};
+			return emit_newline_for_model(end_off);
 		}
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
+		else
 		{
-			using outref_t = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(out))>;
-			using dst_ch = typename outref_t::output_char_type;
-			stream_codecvt<clean_arg::src_encoding, clean_arg::dst_encoding, dst_ch>(sched, out, first, last, opts);
-			if constexpr (Line)
+			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 			{
-				::fast_io::operations::print_freestanding<true>(out);
+				using outref_t = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(out))>;
+				using dst_ch = typename outref_t::output_char_type;
+				stream_codecvt<clean_arg::src_encoding, clean_arg::dst_encoding, dst_ch>(sched, out, first, last, opts);
 			}
+			return emit_newline_for_model(dst_offset);
 		}
-		return dst_offset;
 	}
 #endif
-	// 10. `parallel_absorbable_sink` (`as_file(blake3_context)`) with contiguous byte/char payload!
-	else if constexpr (::fast_io::parallel_absorbable_sink<S, clean_out> && contiguous_byte_or_char_payload<clean_arg>)
+	// 10. `parallel::absorbable_sink` (`as_file(blake3_context)`) with contiguous byte/char payload!
+	else if constexpr (out_is_stream && ::fast_io::parallel::absorbable_sink<S, clean_out> &&
+					   contiguous_byte_or_char_payload<clean_arg>)
 	{
 		auto const span{as_raw_bytes_span(arg)};
 		parallel_write_all_bytes_define(sched, out, span.ptr, span.ptr + span.len);
-		if constexpr (Line)
-		{
-			::std::byte const nl{static_cast<::std::byte>('\n')};
-			parallel_write_all_bytes_define(sched, out, __builtin_addressof(nl), __builtin_addressof(nl) + 1u);
-			return dst_offset + span.len + 1u;
-		}
-		return dst_offset + span.len;
+		return emit_newline_for_model(dst_offset + span.len);
 	}
 	// 11. Parallelizable `basic_otranscoder` / `basic_iotranscoder` / `basic_transcode_endpoint`!
-	else if constexpr ((is_stock_otranscoder_v<clean_out> || is_stock_iotranscoder_v<clean_out> ||
+	else if constexpr (out_is_stream &&
+					   (is_stock_otranscoder_v<clean_out> || is_stock_iotranscoder_v<clean_out> ||
 						::fast_io::details::is_private_transcode_endpoint<clean_out>) &&
 					   contiguous_byte_or_char_payload<clean_arg>)
 	{
@@ -9540,57 +10238,39 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 				::fast_io::operations::print_freestanding<false>(out, ::std::forward<RawArg>(arg));
 			}
 		}
-		if constexpr (Line)
-		{
-			::fast_io::operations::print_freestanding<true>(out);
-		}
-		return dst_offset;
+		return emit_newline_for_model(dst_offset);
 	}
-	// 12. Contiguous byte/char payload into `random_writable_sink`!
-	else if constexpr (::fast_io::random_writable_sink<clean_out> && contiguous_byte_or_char_payload<clean_arg>)
+	// 12. Contiguous byte/char payload into Region (`R`) or Positioned (`P`)!
+	else if constexpr ((out_is_region || out_is_positioned) &&
+					   !::fast_io::details::any_otranscoder_wrapper<clean_out> &&
+					   contiguous_byte_or_char_payload<clean_arg>)
 	{
-		if (use_random_out)
+		auto const span{as_raw_bytes_span(arg)};
+		if constexpr (out_is_region)
 		{
-			auto const span{as_raw_bytes_span(arg)};
-			random_copy(
-				sched, out, dst_offset,
-				::fast_io::random_const_view{span.ptr, span.len, 0u}, 0u, span.len, opts);
-			::std::size_t end_off{dst_offset + span.len};
-			if constexpr (Line)
+			if (!::fast_io::details::region_range_valid(region_size_define(out), dst_offset, span.len)) [[unlikely]]
 			{
-				::std::byte const nl{static_cast<::std::byte>('\n')};
-				::fast_io::operations::random_write_at(out, end_off, __builtin_addressof(nl), 1u);
-				++end_off;
+				::fast_io::details::raise_region_overflow();
 			}
-			if constexpr (::fast_io::random_commit_arena<clean_out>)
-			{
-				::fast_io::operations::random_commit(out, end_off);
-			}
-			return end_off;
-		}
-		else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-		{
-			auto const span{as_raw_bytes_span(arg)};
-			decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
-			if (span.len != 0u)
-			{
-				::fast_io::operations::decay::write_all_bytes_decay(outref, span.ptr, span.ptr + span.len);
-			}
-			if constexpr (Line)
-			{
-				::fast_io::operations::print_freestanding<true>(out);
-			}
-			return dst_offset + span.len;
 		}
 		else
 		{
-			return Line
-					   ? ::fast_io::operations::random_println_at<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)))
-					   : ::fast_io::operations::random_print_at<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)));
+			(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_offset), span.len);
 		}
+		if (span.len != 0u)
+		{
+			region_or_positioned_copy<out_is_region, true>(
+				sched, out, dst_offset, ::fast_io::byte_iregion_view{span.ptr, span.len}, 0u, span.len, opts);
+		}
+		::std::size_t end_off{dst_offset + span.len};
+		if constexpr (out_is_region)
+		{
+			commit_region_if_capable(out, end_off);
+		}
+		return emit_newline_for_model(end_off);
 	}
 	// 13. `raw_bytes_span` into sequential `output_stream`
-	else if constexpr (is_raw_bytes_span_v<clean_arg> &&
+	else if constexpr (out_is_stream && is_raw_bytes_span_v<clean_arg> &&
 					   ::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
 	{
 		decltype(auto) outref{::fast_io::operations::output_stream_ref(out)};
@@ -9598,26 +10278,21 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		{
 			::fast_io::operations::decay::write_all_bytes_decay(outref, arg.ptr, arg.ptr + arg.len);
 		}
-		if constexpr (Line)
-		{
-			::fast_io::operations::print_freestanding<true>(out);
-		}
-		return dst_offset + arg.len;
+		return emit_newline_for_model(dst_offset + arg.len);
 	}
-	// 14. General fallback to `random_print_at` or `print_freestanding`
-	else if constexpr (::fast_io::random_writable_sink<clean_out>)
+	// 14. General fallback strictly per access model (`R`, `P`, or `S`)
+	else if constexpr (out_is_region)
 	{
-		if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-		{
-			if (!use_random_out)
-			{
-				::fast_io::operations::print_freestanding<Line>(out, strip_hints(::std::forward<RawArg>(arg)));
-				return dst_offset;
-			}
-		}
 		return Line
-				   ? ::fast_io::operations::random_println_at<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)))
-				   : ::fast_io::operations::random_print_at<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)));
+				   ? ::fast_io::io::rprintln<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)))
+				   : ::fast_io::io::rprint<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)));
+	}
+	else if constexpr (out_is_positioned)
+	{
+		return static_cast<::std::size_t>(
+			Line
+				? ::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(dst_offset), strip_hints(::std::forward<RawArg>(arg)))
+				: ::fast_io::io::pprint<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(dst_offset), strip_hints(::std::forward<RawArg>(arg))));
 	}
 	else
 	{
@@ -9626,116 +10301,215 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 	}
 }
 
-template <bool Line, ::std::integral DefaultChar = char, ::fast_io::parallel_scheduler S, typename RawOut, typename... RawArgs>
+template <bool Line, ::std::integral DefaultChar = char, ::fast_io::details::transmit_endpoint_model EndpointM,
+		  ::fast_io::parallel::scheduler S, typename RawOut, typename... RawArgs>
 inline auto execute_parallel_print(
-	S &sched, RawOut &&out, ::fast_io::parallel_io_options const &opts, RawArgs &&...args)
+	S &sched, RawOut &&out, ::std::size_t start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_out = ::std::remove_cvref_t<RawOut>;
-	if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_out>)
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+	if constexpr (EndpointM == model_t::region)
 	{
-		::std::size_t cur{out.offset};
+		::std::size_t cur{start_offset};
+		if (cur > region_any_byte_size(out)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
 		if constexpr (sizeof...(RawArgs) == 0u)
 		{
 			if constexpr (Line)
 			{
-				cur = ::fast_io::operations::random_println_at<DefaultChar>(out.target, cur);
-			}
-			return cur;
-		}
-		else if constexpr (sizeof...(RawArgs) == 1u)
-		{
-			return dispatch_single_parallel_print_item<Line, DefaultChar>(
-				sched, out.target, cur, true, ::std::forward<RawArgs>(args)..., opts);
-		}
-		else
-		{
-			((cur = dispatch_single_parallel_print_item<false, DefaultChar>(
-				  sched, out.target, cur, true, ::std::forward<RawArgs>(args), opts)),
-			 ...);
-			if constexpr (Line)
-			{
-				cur = ::fast_io::operations::random_println_at<DefaultChar>(out.target, cur);
-			}
-			return cur;
-		}
-	}
-	else if constexpr (::fast_io::random_writable_sink<clean_out> &&
-					   !::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_out>)
-	{
-		::std::size_t cur{0u};
-		if constexpr (sizeof...(RawArgs) == 0u)
-		{
-			if constexpr (Line)
-			{
-				cur = ::fast_io::operations::random_println_at<DefaultChar>(out, cur);
-			}
-			return cur;
-		}
-		else if constexpr (sizeof...(RawArgs) == 1u)
-		{
-			return dispatch_single_parallel_print_item<Line, DefaultChar>(
-				sched, ::std::forward<RawOut>(out), 0u, true, ::std::forward<RawArgs>(args)..., opts);
-		}
-		else
-		{
-			((cur = dispatch_single_parallel_print_item<false, DefaultChar>(
-				  sched, out, cur, true, ::std::forward<RawArgs>(args), opts)),
-			 ...);
-			if constexpr (Line)
-			{
-				cur = ::fast_io::operations::random_println_at<DefaultChar>(out, cur);
-			}
-			return cur;
-		}
-	}
-	else
-	{
-		if constexpr (sizeof...(RawArgs) == 0u)
-		{
-			if constexpr (Line)
-			{
-				::fast_io::operations::print_freestanding<true>(out);
+				cur = ::fast_io::io::rprintln<DefaultChar>(out, cur);
 			}
 		}
 		else if constexpr (!(arg_needs_parallel_dispatch<S, clean_out, RawArgs>() || ...))
 		{
-			// Coalesced single-pass print: preserves 1 lock, 1 reserve, and full scatter fusion for `mnp::pack`/`mnp::left`/`mnp::cond`!
-			::fast_io::operations::print_freestanding<Line>(out, strip_hints(::std::forward<RawArgs>(args))...);
+			cur = Line
+					  ? ::fast_io::io::rprintln<DefaultChar>(out, cur, strip_hints(::std::forward<RawArgs>(args))...)
+					  : ::fast_io::io::rprint<DefaultChar>(out, cur, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out> ||
+						   ::fast_io::details::is_tx_endpoint_v<clean_out>)
+		{
+			using pub_c = decltype([]() consteval {
+				if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out>)
+				{
+					return ::std::type_identity<typename clean_out::output_char_type>{};
+				}
+				else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_out> &&
+								   ::fast_io::details::any_otranscoder_wrapper<typename clean_out::tx_inner_endpoint_type>)
+				{
+					return ::std::type_identity<typename clean_out::tx_inner_endpoint_type::output_char_type>{};
+				}
+				else
+				{
+					return ::std::type_identity<DefaultChar>{};
+				}
+			}())::type;
+			::fast_io::containers::basic_string<pub_c, ::fast_io::native_global_allocator> staged{};
+			::fast_io::containers::basic_ostring_ref_fast_io<pub_c, ::fast_io::native_global_allocator> sref{__builtin_addressof(staged)};
+			execute_parallel_print<Line, pub_c, model_t::stream>(
+				sched, sref, 0u, opts, ::std::forward<RawArgs>(args)...);
+			cur = ::fast_io::io::rprint<pub_c>(
+				out, cur, ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
 		}
 		else if constexpr (sizeof...(RawArgs) == 1u)
 		{
-			dispatch_single_parallel_print_item<Line, DefaultChar>(
-				sched, out, 0u, false, ::std::forward<RawArgs>(args)..., opts);
+			cur = dispatch_single_parallel_print_item<Line, DefaultChar, model_t::region>(
+				sched, out, cur, ::std::forward<RawArgs>(args)..., opts);
 		}
 		else
 		{
-			(dispatch_single_parallel_print_item<false, DefaultChar>(
-				 sched, out, 0u, false, ::std::forward<RawArgs>(args), opts),
+			((cur = dispatch_single_parallel_print_item<false, DefaultChar, model_t::region>(
+				  sched, out, cur, ::std::forward<RawArgs>(args), opts)),
+			 ...);
+			if constexpr (Line)
+			{
+				cur = ::fast_io::io::rprintln<DefaultChar>(out, cur);
+			}
+		}
+		commit_region_if_capable(::std::forward<RawOut>(out), cur);
+		return cur;
+	}
+	else if constexpr (EndpointM == model_t::positioned)
+	{
+		::fast_io::intfpos_t const raw_pos{static_cast<::fast_io::intfpos_t>(start_offset)};
+		if (!::fast_io::details::positioned_offset_valid(raw_pos)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+		::std::size_t cur{start_offset};
+		if constexpr (sizeof...(RawArgs) == 0u)
+		{
+			if constexpr (Line)
+			{
+				cur = static_cast<::std::size_t>(::fast_io::io::pprintln<DefaultChar>(out, raw_pos));
+			}
+			return static_cast<::fast_io::intfpos_t>(cur);
+		}
+		else if constexpr (!(arg_needs_parallel_dispatch<S, clean_out, RawArgs>() || ...))
+		{
+			return Line
+					   ? ::fast_io::io::pprintln<DefaultChar>(out, raw_pos, strip_hints(::std::forward<RawArgs>(args))...)
+					   : ::fast_io::io::pprint<DefaultChar>(out, raw_pos, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out> ||
+						   ::fast_io::details::is_tx_endpoint_v<clean_out>)
+		{
+			using pub_c = decltype([]() consteval {
+				if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out>)
+				{
+					return ::std::type_identity<typename clean_out::output_char_type>{};
+				}
+				else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_out> &&
+								   ::fast_io::details::any_otranscoder_wrapper<typename clean_out::tx_inner_endpoint_type>)
+				{
+					return ::std::type_identity<typename clean_out::tx_inner_endpoint_type::output_char_type>{};
+				}
+				else
+				{
+					return ::std::type_identity<DefaultChar>{};
+				}
+			}())::type;
+			::fast_io::containers::basic_string<pub_c, ::fast_io::native_global_allocator> staged{};
+			::fast_io::containers::basic_ostring_ref_fast_io<pub_c, ::fast_io::native_global_allocator> sref{__builtin_addressof(staged)};
+			execute_parallel_print<Line, pub_c, model_t::stream>(
+				sched, sref, 0u, opts, ::std::forward<RawArgs>(args)...);
+			return ::fast_io::io::pprint<pub_c>(
+				out, raw_pos, ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
+		}
+		else if constexpr (sizeof...(RawArgs) == 1u)
+		{
+			return static_cast<::fast_io::intfpos_t>(
+				dispatch_single_parallel_print_item<Line, DefaultChar, model_t::positioned>(
+					sched, ::std::forward<RawOut>(out), cur, ::std::forward<RawArgs>(args)..., opts));
+		}
+		else
+		{
+			((cur = dispatch_single_parallel_print_item<false, DefaultChar, model_t::positioned>(
+				  sched, out, cur, ::std::forward<RawArgs>(args), opts)),
+			 ...);
+			if constexpr (Line)
+			{
+				return ::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(cur));
+			}
+			return static_cast<::fast_io::intfpos_t>(cur);
+		}
+	}
+	else
+	{
+		(void)start_offset;
+		if constexpr (sizeof...(RawArgs) == 0u)
+		{
+			if constexpr (Line)
+			{
+				::fast_io::operations::print_freestanding<true>(out);
+			}
+			else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_out>)
+			{
+				::fast_io::operations::print_freestanding<false>(out);
+			}
+		}
+		else if constexpr (!(arg_needs_parallel_dispatch<S, clean_out, RawArgs>() || ...))
+		{
+			::fast_io::operations::print_freestanding<Line>(out, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else if constexpr (::fast_io::details::is_tx_endpoint_v<clean_out>)
+		{
+			using out_ref_t = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(out))>;
+			using pub_c = typename out_ref_t::output_char_type;
+			::fast_io::containers::basic_string<pub_c, ::fast_io::native_global_allocator> staged{};
+			::fast_io::containers::basic_ostring_ref_fast_io<pub_c, ::fast_io::native_global_allocator> sref{__builtin_addressof(staged)};
+			execute_parallel_print<Line, pub_c, model_t::stream>(
+				sched, sref, 0u, opts, ::std::forward<RawArgs>(args)...);
+			::fast_io::operations::print_freestanding<false>(
+				out, ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
+		}
+		else if constexpr (sizeof...(RawArgs) == 1u)
+		{
+			(void)dispatch_single_parallel_print_item<Line, DefaultChar, model_t::stream>(
+				sched, out, 0u, ::std::forward<RawArgs>(args)..., opts);
+		}
+		else
+		{
+			((void)dispatch_single_parallel_print_item<false, DefaultChar, model_t::stream>(
+				 sched, out, 0u, ::std::forward<RawArgs>(args), opts),
 			 ...);
 			if constexpr (Line)
 			{
 				::fast_io::operations::print_freestanding<true>(out);
 			}
 		}
-		if constexpr (!::std::is_lvalue_reference_v<RawOut> && ::fast_io::temporary_output_finish_enabled<clean_out>)
+		if constexpr (!::std::is_lvalue_reference_v<RawOut> && ::fast_io::temporary_output_finish_enabled<clean_out> &&
+					  requires { out.finish(); })
 		{
 			out.finish();
 		}
 	}
 }
 
-template <::fast_io::parallel_scheduler S, typename RawIn, typename RawArg>
+template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar = char,
+		  ::fast_io::parallel::scheduler S, typename RawIn, typename RawArg>
 FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_item(
 	S &sched, RawIn &&in, ::std::size_t src_offset, RawArg &&arg,
-	::fast_io::parallel_io_options const &opts)
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_in = ::std::remove_cvref_t<RawIn>;
 	using clean_arg = ::std::remove_cvref_t<RawArg>;
+	using model_t = ::fast_io::details::transmit_endpoint_model;
 
-	// 0.enter: Argument-stream / global backend switcher `mnp::parallel_enter` / `mnp::parallel_global_enter`!
+	if constexpr (EndpointM == model_t::region)
+	{
+		if (src_offset > region_any_byte_size(in)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+	}
+
+	// 0.enter: Argument-stream / global backend switcher!
 	if constexpr (::fast_io::details::is_parallel_enter_marker_v<clean_arg>)
 	{
-		auto const next_ref{::fast_io::make_parallel_executor_ref(*arg.backend_ptr)};
+		auto const next_ref{::fast_io::parallel::make_executor_ref(*arg.backend_ptr)};
 		if constexpr (clean_arg::persist_global)
 		{
 			if constexpr (clean_arg::resets_native_default)
@@ -9747,100 +10521,134 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 				::fast_io::details::set_global_parallel_backend_ref(next_ref);
 			}
 		}
-		if constexpr (::std::same_as<::std::remove_cvref_t<S>, ::fast_io::parallel_executor_ref>)
+		if constexpr (::std::same_as<::std::remove_cvref_t<S>, ::fast_io::parallel::executor_ref>)
 		{
 			sched = next_ref;
 		}
 		return src_offset;
 	}
-	// 0.hint: Scoped per-argument scheduler/options override `mnp::parallel_on(backend, x)`!
+	// 0.hint: Scoped per-argument scheduler/options override!
 	else if constexpr (::fast_io::details::is_parallel_hint_v<clean_arg> || ::fast_io::async::annotated_operand<clean_arg>)
 	{
-		::fast_io::parallel_io_options item_opts{opts};
+		::fast_io::parallel::io_options item_opts{opts};
 		merge_one_parallel_option(item_opts, arg);
 		auto *const bound_p{try_get_bound_scheduler_ptr(arg)};
 		using bound_sched_t = ::std::remove_pointer_t<decltype(bound_p)>;
 		if constexpr (!::std::is_void_v<bound_sched_t>)
 		{
-			auto item_exec{::fast_io::make_parallel_executor_ref(*bound_p)};
-			return dispatch_single_parallel_scan_item(
+			auto item_exec{::fast_io::parallel::make_executor_ref(*bound_p)};
+			return dispatch_single_parallel_scan_item<EndpointM, DefaultChar>(
 				item_exec, ::std::forward<RawIn>(in), src_offset, strip_hints(::std::forward<RawArg>(arg)), item_opts);
 		}
 		else
 		{
-			return dispatch_single_parallel_scan_item(
+			return dispatch_single_parallel_scan_item<EndpointM, DefaultChar>(
 				sched, ::std::forward<RawIn>(in), src_offset, strip_hints(::std::forward<RawArg>(arg)), item_opts);
 		}
 	}
 	// 1. `mnp::parallel_lines(scan_fn [, delim])`
 	else if constexpr (requires { arg.scan_fn; arg.delim; })
 	{
-		if constexpr (::fast_io::random_input_view<clean_in>)
+		if constexpr (EndpointM == model_t::region && ::fast_io::contiguous_input_region<clean_in>)
 		{
-			::std::size_t const tot{::fast_io::random_input_size(in)};
-			::std::size_t const rem{src_offset < tot ? (tot - src_offset) : 0u};
-			random_scan_lines(
-				sched, ::fast_io::operations::random_subview(in, src_offset, rem), arg.scan_fn, arg.delim, opts);
+			::std::size_t const tot{region_size_define(in)};
+			::std::size_t const rem{tot - src_offset};
+			region_scan_lines(
+				sched, ::fast_io::operations::subregion(in, src_offset, rem), arg.scan_fn, arg.delim, opts);
 			return tot;
 		}
-		else
+		else if constexpr (EndpointM == model_t::stream)
 		{
 			stream_scan_lines(sched, ::std::forward<RawIn>(in), arg.scan_fn, arg.delim, opts);
 			return src_offset;
+		}
+		else
+		{
+			::fast_io::details::raise_region_invalid();
 		}
 	}
 	// 2. `mnp::parallel_lines_ordered(parse_fn, commit_fn [, delim])`
 	else if constexpr (requires { arg.parse_fn; arg.commit_fn; arg.delim; } && !requires { arg.max_in_flight; })
 	{
-		if constexpr (::fast_io::random_input_view<clean_in>)
+		if constexpr (EndpointM == model_t::region && ::fast_io::contiguous_input_region<clean_in>)
 		{
-			::std::size_t const tot{::fast_io::random_input_size(in)};
-			::std::size_t const rem{src_offset < tot ? (tot - src_offset) : 0u};
-			random_scan_lines_ordered(
-				sched, ::fast_io::operations::random_subview(in, src_offset, rem),
+			::std::size_t const tot{region_size_define(in)};
+			::std::size_t const rem{tot - src_offset};
+			region_scan_lines_ordered(
+				sched, ::fast_io::operations::subregion(in, src_offset, rem),
 				arg.parse_fn, arg.commit_fn, arg.delim, opts);
 			return tot;
 		}
-		else
+		else if constexpr (EndpointM == model_t::stream)
 		{
 			stream_scan_lines_ordered(
 				sched, ::std::forward<RawIn>(in), arg.parse_fn, arg.commit_fn, arg.delim, opts);
 			return src_offset;
 		}
+		else
+		{
+			::fast_io::details::raise_region_invalid();
+		}
 	}
 	// 3. `mnp::parallel_pipeline(max_in_flight, chunk_bytes, parse_fn, commit_fn [, delim])`
 	else if constexpr (requires { arg.max_in_flight; arg.chunk_bytes; arg.parse_fn; arg.commit_fn; arg.delim; })
 	{
-		::fast_io::parallel_io_options pipe_opts{opts};
+		::fast_io::parallel::io_options pipe_opts{opts};
 		if (arg.chunk_bytes != 0u)
 		{
 			pipe_opts.grain = arg.chunk_bytes;
 		}
-		if constexpr (::fast_io::random_input_view<clean_in>)
+		if constexpr (EndpointM == model_t::region && ::fast_io::contiguous_input_region<clean_in>)
 		{
-			::std::size_t const tot{::fast_io::random_input_size(in)};
-			::std::size_t const rem{src_offset < tot ? (tot - src_offset) : 0u};
-			random_scan_lines_ordered(
-				sched, ::fast_io::operations::random_subview(in, src_offset, rem),
+			::std::size_t const tot{region_size_define(in)};
+			::std::size_t const rem{tot - src_offset};
+			region_scan_lines_ordered(
+				sched, ::fast_io::operations::subregion(in, src_offset, rem),
 				arg.parse_fn, arg.commit_fn, arg.delim, pipe_opts);
 			return tot;
 		}
-		else
+		else if constexpr (EndpointM == model_t::stream)
 		{
 			stream_scan_lines_ordered(
 				sched, ::std::forward<RawIn>(in), arg.parse_fn, arg.commit_fn, arg.delim, pipe_opts);
 			return src_offset;
 		}
+		else
+		{
+			::fast_io::details::raise_region_invalid();
+		}
 	}
 	// 4. `mnp::parallel_chunks(chunk_bytes, chunk_fn)`
 	else if constexpr (requires { arg.chunk_bytes; arg.chunk_fn; })
 	{
-		if constexpr (::fast_io::random_input_view<clean_in>)
+		if constexpr (EndpointM == model_t::region)
 		{
-			::std::size_t const tot{::fast_io::random_input_size(in)};
-			::std::size_t const rem{src_offset < tot ? (tot - src_offset) : 0u};
-			scan_chunks_parallel(
-				sched, ::fast_io::operations::random_subview(in, src_offset, rem), arg.chunk_bytes, arg.chunk_fn, opts);
+			::std::size_t const tot{region_size_define(in)};
+			::std::size_t const rem{tot - src_offset};
+			if constexpr (::fast_io::sliceable_input_region<clean_in>)
+			{
+				scan_chunks_parallel(
+					sched, ::fast_io::operations::subregion(in, src_offset, rem), arg.chunk_bytes, arg.chunk_fn, opts);
+			}
+			else
+			{
+				::std::size_t const step{arg.chunk_bytes != 0u ? arg.chunk_bytes : 262144u};
+				for (::std::size_t off{}; off < rem; off += step)
+				{
+					::std::size_t const want{(rem - off) < step ? (rem - off) : step};
+					::fast_io::cache_aligned_numa_buffer tmp(want);
+					auto *end_p{::fast_io::details::r_read_some_bytes_impl(in, src_offset + off, tmp.data(), tmp.data() + want)};
+					::std::size_t const got{static_cast<::std::size_t>(end_p - tmp.data())};
+					if (got != 0u)
+					{
+						arg.chunk_fn(::fast_io::byte_iregion_view{tmp.data(), got}, off / step, off);
+					}
+					if (got < want)
+					{
+						break;
+					}
+				}
+			}
 			return tot;
 		}
 		else
@@ -9849,9 +10657,14 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 			return src_offset;
 		}
 	}
-	else if constexpr (::fast_io::random_readable_source<clean_in>)
+	else if constexpr (EndpointM == model_t::region)
 	{
-		return ::fast_io::operations::random_scan_at<char>(in, src_offset, strip_hints(::std::forward<RawArg>(arg)));
+		return ::fast_io::io::rscan<DefaultChar>(in, src_offset, strip_hints(::std::forward<RawArg>(arg)));
+	}
+	else if constexpr (EndpointM == model_t::positioned)
+	{
+		return static_cast<::std::size_t>(
+			::fast_io::io::pscan<DefaultChar>(in, static_cast<::fast_io::intfpos_t>(src_offset), strip_hints(::std::forward<RawArg>(arg))));
 	}
 	else
 	{
@@ -9860,27 +10673,81 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 	}
 }
 
-template <::fast_io::parallel_scheduler S, typename RawIn, typename... RawArgs>
-inline auto execute_parallel_scan(
-	S &sched, RawIn &&in, ::fast_io::parallel_io_options const &opts, RawArgs &&...args)
+template <typename RawArg>
+consteval bool scan_arg_needs_parallel_dispatch() noexcept
 {
-	using clean_in = ::std::remove_cvref_t<RawIn>;
-	if constexpr (::fast_io::details::is_positioned_endpoint_v<clean_in>)
+	using clean_arg = ::std::remove_cvref_t<RawArg>;
+	if constexpr (::fast_io::details::is_parallel_enter_marker_v<clean_arg>)
 	{
-		::std::size_t cur{in.offset};
-		((cur = dispatch_single_parallel_scan_item(sched, in.target, cur, ::std::forward<RawArgs>(args), opts)), ...);
-		return cur;
+		return true;
 	}
-	else if constexpr (::fast_io::random_readable_source<clean_in> &&
-					   !::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_in>)
+	else if constexpr (::fast_io::details::is_parallel_hint_v<clean_arg> || ::fast_io::async::annotated_operand<clean_arg>)
 	{
-		::std::size_t cur{0u};
-		((cur = dispatch_single_parallel_scan_item(sched, in, cur, ::std::forward<RawArgs>(args), opts)), ...);
-		return cur;
+		return scan_arg_needs_parallel_dispatch<decltype(strip_hints(::std::declval<RawArg>()))>();
+	}
+	else if constexpr (requires(clean_arg &arg) { arg.scan_fn; arg.delim; } || requires(clean_arg &arg) { arg.parse_fn; arg.commit_fn; arg.delim; } || requires(clean_arg &arg) { arg.chunk_bytes; arg.chunk_fn; })
+	{
+		return true;
 	}
 	else
 	{
-		(dispatch_single_parallel_scan_item(sched, in, 0u, ::std::forward<RawArgs>(args), opts), ...);
+		return false;
+	}
+}
+
+template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar = char,
+		  ::fast_io::parallel::scheduler S, typename RawIn, typename... RawArgs>
+inline auto execute_parallel_scan(
+	S &sched, RawIn &&in, ::std::size_t start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+	constexpr bool any_par_scan{(scan_arg_needs_parallel_dispatch<RawArgs>() || ...)};
+	if constexpr (EndpointM == model_t::region)
+	{
+		::std::size_t cur{start_offset};
+		if (cur > region_any_byte_size(in)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		if constexpr (!any_par_scan)
+		{
+			return ::fast_io::io::rscan<DefaultChar>(in, cur, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else
+		{
+			((cur = dispatch_single_parallel_scan_item<model_t::region, DefaultChar>(sched, in, cur, ::std::forward<RawArgs>(args), opts)), ...);
+			return cur;
+		}
+	}
+	else if constexpr (EndpointM == model_t::positioned)
+	{
+		::fast_io::intfpos_t const raw_pos{static_cast<::fast_io::intfpos_t>(start_offset)};
+		if (!::fast_io::details::positioned_offset_valid(raw_pos)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+		if constexpr (!any_par_scan)
+		{
+			return ::fast_io::io::pscan<DefaultChar>(in, raw_pos, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else
+		{
+			::std::size_t cur{start_offset};
+			((cur = dispatch_single_parallel_scan_item<model_t::positioned, DefaultChar>(sched, in, cur, ::std::forward<RawArgs>(args), opts)), ...);
+			return static_cast<::fast_io::intfpos_t>(cur);
+		}
+	}
+	else
+	{
+		(void)start_offset;
+		if constexpr (!any_par_scan)
+		{
+			::fast_io::operations::scan_explicit(in, strip_hints(::std::forward<RawArgs>(args))...);
+		}
+		else
+		{
+			((void)dispatch_single_parallel_scan_item<model_t::stream, DefaultChar>(sched, in, 0u, ::std::forward<RawArgs>(args), opts), ...);
+		}
 	}
 }
 
@@ -9888,243 +10755,1338 @@ template <typename O>
 consteval bool is_parallel_output_endpoint() noexcept
 {
 	using stripped_t = ::std::remove_cvref_t<decltype(strip_hints(::std::declval<O>()))>;
-	return ::fast_io::details::is_positioned_endpoint_v<stripped_t> ||
-		   ::fast_io::random_writable_sink<stripped_t> ||
-		   ::fast_io::parallel_absorbable_sink<::fast_io::parallel_executor_ref, stripped_t> ||
+	return ::fast_io::stream_output_device<stripped_t> ||
+		   ::fast_io::parallel::absorbable_sink<::fast_io::parallel::executor_ref, stripped_t> ||
 		   is_stock_otranscoder_v<stripped_t> ||
 		   is_stock_iotranscoder_v<stripped_t> ||
-		   ::fast_io::details::is_private_transcode_endpoint<stripped_t> ||
-		   ::fast_io::operations::defines::has_output_or_io_stream_ref_define<stripped_t>;
+		   ::fast_io::details::is_private_transcode_endpoint<stripped_t>;
+}
+
+template <typename T>
+using stripped_parallel_t = ::std::remove_cvref_t<decltype(strip_hints(::std::declval<T>()))>;
+
+template <typename T>
+inline consteval bool is_parallel_positioned_output_target() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::details::is_tx_endpoint_v<stripped_t>)
+	{
+		return is_parallel_positioned_output_target<typename stripped_t::tx_inner_endpoint_type>();
+	}
+	else if constexpr (::fast_io::positioned_output_device<stripped_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_otranscoder_wrapper<stripped_t>)
+	{
+		return ::fast_io::positioned_output_device<
+			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename T>
+inline consteval bool is_parallel_positioned_input_target() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::positioned_input_device<stripped_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_itranscoder_wrapper<stripped_t>)
+	{
+		return ::fast_io::positioned_byte_input_device<
+			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename T>
+inline consteval bool is_parallel_region_output_target() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::details::is_tx_endpoint_v<stripped_t>)
+	{
+		return is_parallel_region_output_target<typename stripped_t::tx_inner_endpoint_type>();
+	}
+	else if constexpr (::fast_io::region_output_device<stripped_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_otranscoder_wrapper<stripped_t>)
+	{
+		return ::fast_io::region_output_device<
+			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename T>
+inline consteval bool is_parallel_region_input_target() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::region_input_device<stripped_t>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_itranscoder_wrapper<stripped_t>)
+	{
+		return ::fast_io::region_input_device<
+			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename T>
+inline consteval auto parallel_stream_output_char_tag() noexcept
+{
+	using s_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<s_t>)
+	{
+		using ref_t = ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(::std::declval<s_t &>()))>;
+		return ::fast_io::io_type<typename ref_t::output_char_type>;
+	}
+	else if constexpr (requires { typename s_t::output_char_type; })
+	{
+		return ::fast_io::io_type<typename s_t::output_char_type>;
+	}
+	else
+	{
+		return ::fast_io::io_type<char>;
+	}
+}
+
+template <typename T>
+using parallel_stream_output_char_t = typename decltype(parallel_stream_output_char_tag<T>())::type;
+
+template <typename T>
+inline consteval auto parallel_stream_input_char_tag() noexcept
+{
+	using s_t = stripped_parallel_t<T>;
+	if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<s_t>)
+	{
+		using ref_t = ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(::std::declval<s_t &>()))>;
+		return ::fast_io::io_type<typename ref_t::input_char_type>;
+	}
+	else if constexpr (requires { typename s_t::input_char_type; })
+	{
+		return ::fast_io::io_type<typename s_t::input_char_type>;
+	}
+	else
+	{
+		return ::fast_io::io_type<char>;
+	}
+}
+
+template <typename T>
+using parallel_stream_input_char_t = typename decltype(parallel_stream_input_char_tag<T>())::type;
+
+template <typename T>
+inline consteval bool is_parallel_stream_input_endpoint() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	return ::fast_io::stream_input_device<stripped_t> ||
+		   ::fast_io::region_sequence_source<stripped_t> ||
+		   is_itranscoder_like_fn<stripped_t>();
+}
+
+template <typename T>
+inline consteval bool is_parallel_stream_output_endpoint() noexcept
+{
+	using stripped_t = stripped_parallel_t<T>;
+	return ::fast_io::stream_output_device<stripped_t> ||
+		   ::fast_io::parallel::absorbable_sink<::fast_io::parallel::executor_ref, stripped_t> ||
+		   is_otranscoder_like_fn<stripped_t>();
 }
 
 } // namespace details::parallel_io_kernels
 
 /*
  * ============================================================================
- * UNIFIED `fast_io::io` QUADRANT (0, 1): SYNCHRONOUS PARALLEL I/O OVERLOADS
+ * UNIFIED `fast_io::operations` & `fast_io::io` QUADRANT (0, 1): SYNCHRONOUS PARALLEL I/O OVERLOADS
  * ============================================================================
  */
+namespace operations
+{
+
+// ---- Positioned (`P`) Primitives Quadrant (0, 1) ----
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::byte *
+pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
+				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
+				 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, dst, bytes);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
+							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
+	if (bytes >= 262144u)
+	{
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dev)};
+		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dev)};
+		::fast_io::byte_oregion_view dst_reg{first, bytes};
+		::fast_io::details::parallel_io_kernels::region_or_positioned_copy<true, false>(
+			sched, dst_reg, 0u, raw_dev, static_cast<::std::uint_least64_t>(offset), bytes, opts);
+		return;
+	}
+	::fast_io::operations::pread_all_bytes(raw_dev, offset, first, last);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
+							::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto *p{static_cast<::std::byte *>(dst)};
+	if (bytes != 0u && p == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(p, bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, p, p + bytes);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline Elem *
+pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pread_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pread_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, dst, count);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pread_some_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	using raw_t = ::std::remove_cvref_t<decltype(raw_dev)>;
+	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
+	::std::size_t req_bytes{};
+	if (!::fast_io::details::region_checked_mul(req_elems, sizeof(Elem), req_bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if constexpr (::fast_io::positioned_byte_input_device<raw_t> &&
+				  !(::fast_io::positioned_char_input_device<raw_t> &&
+					(::fast_io::details::has_adl_input_stream_ref<raw_t> ||
+					 ::fast_io::details::has_adl_io_stream_ref<raw_t>) &&
+					::std::same_as<Elem, typename raw_t::input_char_type>))
+	{
+		if (req_bytes >= 262144u)
+		{
+			auto *bfirst{reinterpret_cast<::std::byte *>(first)};
+			::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, bfirst, bfirst + req_bytes);
+			return;
+		}
+	}
+	::fast_io::operations::pread_all(raw_dev, offset, first, last);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (count != 0u && dst == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(dst, count)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::pread_all(::std::forward<Dev>(dev), offset, dst, dst + count);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::byte const *
+pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
+				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
+				  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, src, bytes);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
+							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
+	if (bytes >= 262144u)
+	{
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dev)};
+		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dev)};
+		::fast_io::byte_iregion_view src_reg{first, bytes};
+		::fast_io::details::parallel_io_kernels::region_or_positioned_copy<false, true>(
+			sched, raw_dev, static_cast<::std::uint_least64_t>(offset), src_reg, 0u, bytes, opts);
+		return;
+	}
+	::fast_io::operations::pwrite_all_bytes(raw_dev, offset, first, last);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
+							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const *p{static_cast<::std::byte const *>(src)};
+	if (bytes != 0u && p == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(p, bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, p, p + bytes);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline Elem const *
+pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pwrite_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pwrite_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, src, count);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::std::size_t
+pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::pwrite_some_bytes(::std::forward<Dev>(dev), offset, src, bytes);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	using raw_t = ::std::remove_cvref_t<decltype(raw_dev)>;
+	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
+	::std::size_t req_bytes{};
+	if (!::fast_io::details::region_checked_mul(req_elems, sizeof(Elem), req_bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if constexpr (::fast_io::positioned_byte_output_device<raw_t> &&
+				  !(::fast_io::positioned_char_output_device<raw_t> &&
+					(::fast_io::details::has_adl_output_stream_ref<raw_t> ||
+					 ::fast_io::details::has_adl_io_stream_ref<raw_t>) &&
+					::std::same_as<Elem, typename raw_t::output_char_type>))
+	{
+		if (req_bytes >= 262144u)
+		{
+			auto const *bfirst{reinterpret_cast<::std::byte const *>(first)};
+			::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, bfirst, bfirst + req_bytes);
+			return;
+		}
+	}
+	::fast_io::operations::pwrite_all(raw_dev, offset, first, last);
+}
+
+template <typename Dev, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (count != 0u && src == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(src, count)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::pwrite_all(::std::forward<Dev>(dev), offset, src, src + count);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, src, bytes);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::fast_io::io_scatter_status_t
+scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::scatter_pread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
+									::fast_io::io_scatter_t const *scatters,
+									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::scatter_pread_all_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+[[nodiscard]] inline ::fast_io::io_scatter_status_t
+scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::scatter_pwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+}
+
+template <typename Dev>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::details::has_parallel_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dev>>)
+inline void scatter_pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
+									 ::fast_io::io_scatter_t const *scatters,
+									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::scatter_pwrite_all_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+}
+
+} // namespace operations
+
 inline namespace io
 {
 
-template <typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline void fill_at(Dst &&dst, ::std::size_t offset, ::std::byte byte_val, ::std::size_t count)
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>())
+inline ::fast_io::intfpos_t pprint(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
-	::fast_io::details::parallel_io_kernels::random_fill(
-		sched, ::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		offset, byte_val, count, opts);
-}
-
-template <typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline void random_fill_at(Dst &&dst, ::std::size_t offset, ::std::byte byte_val, ::std::size_t count)
-{
-	::fast_io::io::fill_at(::std::forward<Dst>(dst), offset, byte_val, count);
-}
-
-template <typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline void write_at(Dst &&dst, ::std::size_t offset, void const *src, ::std::size_t count)
-{
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
-	::fast_io::details::parallel_io_kernels::random_copy(
-		sched, ::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		offset, ::fast_io::random_const_view{static_cast<::std::byte const *>(src), count, 0u}, 0u, count, opts);
-}
-
-template <typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline void random_write_at(Dst &&dst, ::std::size_t offset, void const *src, ::std::size_t count)
-{
-	::fast_io::io::write_at(::std::forward<Dst>(dst), offset, src, count);
-}
-
-template <typename Src>
-	requires(!::fast_io::async::details::has_async_intent<Src> && ::fast_io::has_parallel_intent<Src>)
-inline ::std::size_t read_at(Src &&src, ::std::size_t offset, void *dst, ::std::size_t count)
-{
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(src)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(src)};
-	::fast_io::details::parallel_io_kernels::random_copy(
-		sched, ::fast_io::random_arena_view{static_cast<::std::byte *>(dst), count}, 0u,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src)), offset, count, opts);
-	return count;
-}
-
-template <typename Src>
-	requires(!::fast_io::async::details::has_async_intent<Src> && ::fast_io::has_parallel_intent<Src>)
-inline ::std::size_t random_read_at(Src &&src, ::std::size_t offset, void *dst, ::std::size_t count)
-{
-	return ::fast_io::io::read_at(::std::forward<Src>(src), offset, dst, count);
-}
-
-template <typename Dst, typename Src>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Src> && ::fast_io::has_parallel_intent<Dst, Src>)
-inline void transmit_at(Dst &&dst, ::std::size_t dst_offset, Src &&src, ::std::size_t src_offset, ::std::size_t byte_count)
-{
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst, src)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, src)};
-	::fast_io::details::parallel_io_kernels::random_copy(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)), dst_offset,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src)), src_offset,
-		byte_count, opts);
-}
-
-template <typename Dst, typename Src>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Src> && ::fast_io::has_parallel_intent<Dst, Src>)
-inline void random_transmit_at(
-	Dst &&dst, ::std::size_t dst_offset, Src &&src, ::std::size_t src_offset, ::std::size_t byte_count)
-{
-	::fast_io::io::transmit_at(::std::forward<Dst>(dst), dst_offset, ::std::forward<Src>(src), src_offset, byte_count);
-}
-
-template <::std::integral Char = char, typename Dst, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> && ::fast_io::has_parallel_intent<Dst, Args...>)
-inline ::std::size_t print_at(Dst &&dst, ::std::size_t offset, Args &&...args)
-{
+	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(dst, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
-	decltype(auto) raw_dst{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst))};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<false, Char>(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		false, DefaultChar, ::fast_io::details::transmit_endpoint_model::positioned>(
 		sched,
-		::fast_io::manipulators::at(raw_dst, offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
+		static_cast<::std::size_t>(offset),
 		opts,
 		::std::forward<Args>(args)...);
 }
 
-template <::std::integral Char = char, typename Dst, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> && ::fast_io::has_parallel_intent<Dst, Args...>)
-inline ::std::size_t random_print_at(Dst &&dst, ::std::size_t offset, Args &&...args)
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>())
+inline ::fast_io::intfpos_t pprintln(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::io::print_at<Char>(::std::forward<Dst>(dst), offset, ::std::forward<Args>(args)...);
-}
-
-template <::std::integral Char = char, typename Dst, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> && ::fast_io::has_parallel_intent<Dst, Args...>)
-inline ::std::size_t println_at(Dst &&dst, ::std::size_t offset, Args &&...args)
-{
+	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(dst, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
-	decltype(auto) raw_dst{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst))};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<true, Char>(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		true, DefaultChar, ::fast_io::details::transmit_endpoint_model::positioned>(
 		sched,
-		::fast_io::manipulators::at(raw_dst, offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
+		static_cast<::std::size_t>(offset),
 		opts,
 		::std::forward<Args>(args)...);
 }
 
-template <::std::integral Char = char, typename Dst, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dst, Args...> && ::fast_io::has_parallel_intent<Dst, Args...>)
-inline ::std::size_t random_println_at(Dst &&dst, ::std::size_t offset, Args &&...args)
+template <::std::integral DefaultChar = char, typename Src, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Src, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Src, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_input_target<Src>())
+inline ::fast_io::intfpos_t pscan(Src &&src, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::io::println_at<Char>(::std::forward<Dst>(dst), offset, ::std::forward<Args>(args)...);
-}
-
-template <::std::integral Char = char, typename Src, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Src, Args...> && ::fast_io::has_parallel_intent<Src, Args...>)
-inline ::std::size_t scan_at(Src &&src, ::std::size_t offset, Args &&...args)
-{
+	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(src, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(src)};
-	decltype(auto) raw_src{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src))};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(src, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<
+		::fast_io::details::transmit_endpoint_model::positioned, DefaultChar>(
 		sched,
-		::fast_io::manipulators::at(raw_src, offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src)),
+		static_cast<::std::size_t>(offset),
 		opts,
 		::std::forward<Args>(args)...);
 }
 
-template <::std::integral Char = char, typename Src, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Src, Args...> && ::fast_io::has_parallel_intent<Src, Args...>)
-inline ::std::size_t random_scan_at(Src &&src, ::std::size_t offset, Args &&...args)
-{
-	return ::fast_io::io::scan_at<Char>(::std::forward<Src>(src), offset, ::std::forward<Args>(args)...);
-}
+} // namespace io
 
-#ifndef FAST_IO_DISABLE_CODECVT
-template <
-	::fast_io::encoding_scheme SrcScheme = ::fast_io::encoding_scheme::execution_charset,
-	::fast_io::encoding_scheme DstScheme = ::fast_io::encoding_scheme::execution_charset,
-	::std::integral DstChar = char,
-	::std::integral SrcChar,
-	typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline ::std::size_t transcode_at(
-	Dst &&dst, ::std::size_t dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last)
+namespace operations
+{
+
+template <typename Dst>
+	requires(!::fast_io::async::details::has_async_intent<Dst> &&
+			 ::fast_io::details::has_parallel_intent<Dst> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Dst>>)
+inline ::fast_io::intfpos_t pfill(Dst &&dst, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
+								  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
-	return ::fast_io::details::parallel_io_kernels::random_codecvt<SrcScheme, DstScheme, DstChar>(
+	return ::fast_io::details::parallel_io_kernels::positioned_fill(
 		sched, ::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		dst_byte_offset, src_first, src_last, opts);
+		offset, byte_count, value, opts);
 }
 
-template <
-	::fast_io::encoding_scheme SrcScheme = ::fast_io::encoding_scheme::execution_charset,
-	::fast_io::encoding_scheme DstScheme = ::fast_io::encoding_scheme::execution_charset,
-	::std::integral DstChar = char,
-	::std::integral SrcChar,
-	typename Dst>
-	requires(!::fast_io::async::details::has_async_intent<Dst> && ::fast_io::has_parallel_intent<Dst>)
-inline ::std::size_t random_transcode_at(
-	Dst &&dst, ::std::size_t dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last)
+template <typename InDev, typename OutDev, typename Engine>
+	requires(!::fast_io::async::details::has_async_intent<InDev, OutDev> &&
+			 ::fast_io::details::has_parallel_intent<InDev, OutDev> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InDev>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutDev>> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
+inline ::fast_io::positioned_transcode_result
+ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
+		   OutDev &&out, ::fast_io::intfpos_t out_offset, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::io::transcode_at<SrcScheme, DstScheme, DstChar>(
-		::std::forward<Dst>(dst), dst_byte_offset, src_first, src_last);
+	::fast_io::intfpos_t const end_in{::fast_io::details::positioned_offset_add(in_offset, in_bytes)};
+	if (!::fast_io::details::positioned_offset_valid(out_offset)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InDev>(in))};
+	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutDev>(out))};
+	using eng_t = ::std::remove_cvref_t<Engine>;
+	if constexpr (::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>)
+	{
+		using from_u = typename eng_t::from_value_type;
+		using to_u = typename eng_t::to_value_type;
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in, out)};
+		if (!::fast_io::operations::scheduler_is_single_threaded(sched) &&
+			in_bytes >= 65536u && (in_bytes % sizeof(from_u)) == 0u)
+		{
+			auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, out)};
+			if constexpr (::fast_io::region_block_transcoder<eng_t>)
+			{
+				auto eng{::fast_io::freestanding::forward<Engine>(engine)};
+				bool aligned_ok{true};
+				if constexpr (requires { { transcode_block_aligned_define(eng) } noexcept -> ::std::same_as<bool>; })
+				{
+					aligned_ok = transcode_block_aligned_define(eng);
+				}
+				if (aligned_ok) [[likely]]
+				{
+					constexpr auto ratio{transcode_region_block_sizes_define(::fast_io::io_reserve_type<char, eng_t>)};
+					::std::size_t const in_u{in_bytes / sizeof(from_u)};
+					::std::size_t n_blocks{in_u / ratio.from_units};
+					if constexpr (requires { transcode_keep_final_block_serial_define(::fast_io::io_reserve_type<char, eng_t>); })
+					{
+						if (n_blocks != 0u && (in_u % ratio.from_units) == 0u)
+						{
+							--n_blocks;
+						}
+					}
+					if (n_blocks >= 64u)
+					{
+						::std::size_t const in_blk_bytes{ratio.from_units * sizeof(from_u)};
+						::std::size_t const out_blk_bytes{ratio.to_units * sizeof(to_u)};
+						::std::size_t const par_out_bytes{n_blocks * out_blk_bytes};
+						(void)::fast_io::details::positioned_offset_add(out_offset, par_out_bytes);
+						::std::size_t const P_raw{scheduler_concurrency_define(sched)};
+						::std::size_t const P{P_raw == 0u ? 1u : (P_raw < 64u ? P_raw : 64u)};
+						::std::size_t const max_shards{n_blocks / 64u};
+						::std::size_t const shards{max_shards < P ? (max_shards == 0u ? 1u : max_shards) : P};
+						::std::size_t const tile_blocks{
+							(262144u / in_blk_bytes) == 0u ? 64u : (262144u / in_blk_bytes)};
+						::fast_io::details::parallel_error_latch err_latch{};
+						::fast_io::details::parallel_io_kernels::run_parallel_range(
+							sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
+							[&](::std::size_t sb, ::std::size_t se, ::std::size_t) noexcept {
+								err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+									for (::std::size_t s{sb}; s != se; ++s)
+									{
+										::std::size_t const b0{(n_blocks * s) / shards};
+										::std::size_t const b1{(n_blocks * (s + 1u)) / shards};
+										if (b0 == b1)
+										{
+											continue;
+										}
+										::std::size_t const my_tile{(b1 - b0) < tile_blocks ? (b1 - b0) : tile_blocks};
+										::std::size_t const in_cap{my_tile * in_blk_bytes};
+										::std::size_t const out_cap{my_tile * out_blk_bytes};
+										struct tile_guard
+										{
+											::std::byte *p{};
+											::std::size_t n{};
+											explicit tile_guard(::std::size_t bytes) noexcept
+												: p(static_cast<::std::byte *>(::fast_io::native_global_allocator::allocate(bytes))), n(bytes)
+											{}
+											~tile_guard() noexcept
+											{
+												if (p != nullptr)
+												{
+													::fast_io::native_global_allocator::deallocate_n(p, n);
+												}
+											}
+										} tg_in{in_cap}, tg_out{out_cap};
+										for (::std::size_t cur_b{b0}; cur_b < b1; cur_b += my_tile)
+										{
+											if (err_latch.has_failed())
+											{
+												return;
+											}
+											::std::size_t const cnt{(b1 - cur_b) < my_tile ? (b1 - cur_b) : my_tile};
+											::std::size_t const ib{cnt * in_blk_bytes};
+											::std::size_t const ob{cnt * out_blk_bytes};
+											::fast_io::details::p_read_all_bytes_norm(
+												raw_in, tg_in.p, tg_in.p + ib,
+												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + cur_b * in_blk_bytes));
+											transcode_at_block_define(
+												eng, static_cast<::std::uint_least64_t>(cur_b),
+												reinterpret_cast<from_u const *>(tg_in.p),
+												reinterpret_cast<from_u const *>(tg_in.p) + cnt * ratio.from_units,
+												reinterpret_cast<to_u *>(tg_out.p),
+												reinterpret_cast<to_u *>(tg_out.p) + cnt * ratio.to_units);
+											::fast_io::details::p_write_all_bytes_norm(
+												raw_out, tg_out.p, tg_out.p + ob,
+												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(out_offset) + cur_b * out_blk_bytes));
+										}
+									}
+								});
+							});
+						err_latch.rethrow_if_failed();
+						if constexpr (requires { transcode_advance_blocks_define(eng, ::std::uint_least64_t{0u}); })
+						{
+							transcode_advance_blocks_define(eng, static_cast<::std::uint_least64_t>(n_blocks));
+						}
+						::std::size_t const used_u{n_blocks * ratio.from_units};
+						::std::size_t const rem_u{in_u - used_u};
+						::std::size_t end_out{static_cast<::std::size_t>(out_offset) + par_out_bytes};
+						if (rem_u != 0u)
+						{
+							constexpr ::std::size_t tail_cap{(ratio.from_units * 2u) > 64u ? (ratio.from_units * 2u) : 64u};
+							from_u tail_in[tail_cap];
+							::std::size_t const tail_bytes{rem_u * sizeof(from_u)};
+							::fast_io::details::p_read_all_bytes_norm(
+								raw_in, reinterpret_cast<::std::byte *>(tail_in),
+								reinterpret_cast<::std::byte *>(tail_in) + tail_bytes,
+								static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + used_u * sizeof(from_u)));
+							::fast_io::details::parallel_io_kernels::drain_single_engine_tail_to_sink<true>(
+								eng, tail_in, tail_in + rem_u, raw_out, end_out, true);
+						}
+						else
+						{
+							::fast_io::details::parallel_io_kernels::drain_single_engine_tail_to_sink<true>(
+								eng, static_cast<from_u const *>(nullptr), static_cast<from_u const *>(nullptr), raw_out, end_out, true);
+						}
+						::std::size_t const total_out{end_out - static_cast<::std::size_t>(out_offset)};
+						return {in_bytes, total_out, end_in, ::fast_io::details::positioned_offset_add(out_offset, total_out)};
+					}
+				}
+			}
+			::fast_io::cache_aligned_numa_buffer stage_in(in_bytes);
+			::fast_io::byte_oregion_view stage_reg{stage_in.data(), in_bytes};
+			::fast_io::details::parallel_io_kernels::region_or_positioned_copy<true, false>(
+				sched, stage_reg, 0u, raw_in, static_cast<::std::uint_least64_t>(in_offset), in_bytes, opts);
+			auto eng{::fast_io::freestanding::forward<Engine>(engine)};
+			auto const *const in_p{reinterpret_cast<from_u const *>(stage_in.data())};
+			::std::size_t const in_u{in_bytes / sizeof(from_u)};
+			::std::size_t par_b{};
+			::std::size_t const used_u{::fast_io::details::parallel_io_kernels::transcode_engine_parallel_units<true>(
+				sched, eng, in_p, in_p + in_u, raw_out, static_cast<::std::size_t>(out_offset), &par_b, opts, false)};
+			::std::size_t end_out{static_cast<::std::size_t>(out_offset) + par_b};
+			::fast_io::details::parallel_io_kernels::drain_single_engine_tail_to_sink<true>(
+				eng, in_p + used_u, in_p + in_u, raw_out, end_out, true);
+			::std::size_t const total_out{end_out - static_cast<::std::size_t>(out_offset)};
+			return {in_bytes, total_out, end_in, ::fast_io::details::positioned_offset_add(out_offset, total_out)};
+		}
+	}
+	return ::fast_io::operations::ptranscode(raw_in, in_offset, in_bytes, raw_out, out_offset, ::std::forward<Engine>(engine));
 }
-#endif
+
+// ---- Bounded Region (`R`) Quadrant (0, 1) ----
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::byte *
+rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
+				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, dst, bytes);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
+							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
+	::std::size_t const rsize{region_size_define(raw_reg)};
+	if (!::fast_io::details::region_range_valid(rsize, offset, bytes)) [[unlikely]]
+	{
+		if (offset > rsize)
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::fast_io::details::raise_region_eof();
+	}
+	if (bytes >= 262144u)
+	{
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg)};
+		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
+		::fast_io::byte_oregion_view dst_reg{first, bytes};
+		::fast_io::details::parallel_io_kernels::region_or_positioned_copy<true, true>(
+			sched, dst_reg, 0u, raw_reg, offset, bytes, opts);
+		return;
+	}
+	::fast_io::operations::rread_all_bytes(raw_reg, offset, first, last);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto *p{static_cast<::std::byte *>(dst)};
+	if (bytes != 0u && p == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(p, bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, p, p + bytes);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline Elem *
+rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rread_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rread_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, dst, count);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rread_some_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
+	::std::size_t req_bytes{};
+	if (!::fast_io::details::region_checked_mul(req_elems, sizeof(Elem), req_bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if (req_bytes >= 262144u)
+	{
+		auto *bfirst{reinterpret_cast<::std::byte *>(first)};
+		::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, bfirst, bfirst + req_bytes);
+		return;
+	}
+	::fast_io::operations::rread_all(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (count != 0u && dst == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(dst, count)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::rread_all(::std::forward<Reg>(reg), offset, dst, dst + count);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::byte const *
+rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
+				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, src, bytes);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
+							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
+	if (!::fast_io::details::region_range_valid(region_size_define(raw_reg), offset, bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if (bytes >= 262144u)
+	{
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg)};
+		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
+		::fast_io::byte_iregion_view src_reg{first, bytes};
+		::fast_io::details::parallel_io_kernels::region_or_positioned_copy<true, true>(
+			sched, raw_reg, offset, src_reg, 0u, bytes, opts);
+		::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_reg, offset + bytes);
+		return;
+	}
+	::fast_io::operations::rwrite_all_bytes(raw_reg, offset, first, last);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src,
+							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const *p{static_cast<::std::byte const *>(src)};
+	if (bytes != 0u && p == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(p, bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, p, p + bytes);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline Elem const *
+rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rwrite_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rwrite_some(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, src, count);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::std::size_t
+rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::rwrite_some_bytes(::std::forward<Reg>(reg), offset, src, bytes);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
+	::std::size_t req_bytes{};
+	if (!::fast_io::details::region_checked_mul(req_elems, sizeof(Elem), req_bytes)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if (req_bytes >= 262144u)
+	{
+		auto const *bfirst{reinterpret_cast<::std::byte const *>(first)};
+		::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, bfirst, bfirst + req_bytes);
+		return;
+	}
+	::fast_io::operations::rwrite_all(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+}
+
+template <typename Reg, ::std::integral Elem>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (count != 0u && src == nullptr) [[unlikely]]
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (!::fast_io::details::region_pointer_add_valid(src, count)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::fast_io::operations::rwrite_all(::std::forward<Reg>(reg), offset, src, src + count);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, src, bytes);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::fast_io::io_scatter_status_t
+scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::scatter_rread_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::scatter_rread_all_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+[[nodiscard]] inline ::fast_io::io_scatter_status_t
+scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::operations::scatter_rwrite_some_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+}
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline void scatter_rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::scatter_rwrite_all_bytes(
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+}
+
+} // namespace operations
+
+inline namespace io
+{
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>())
+inline ::std::size_t rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		false, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
+		offset,
+		opts,
+		::std::forward<Args>(args)...);
+}
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>())
+inline ::std::size_t rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		true, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
+		offset,
+		opts,
+		::std::forward<Args>(args)...);
+}
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
+			 ::fast_io::details::has_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>())
+inline ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
+	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<
+		::fast_io::details::transmit_endpoint_model::region, DefaultChar>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
+		offset,
+		opts,
+		::std::forward<Args>(args)...);
+}
+
+} // namespace io
+
+namespace operations
+{
+
+template <typename Reg>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::details::has_parallel_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Reg>>)
+inline ::std::size_t rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
+						   ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
+	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	::std::size_t const end_off{::fast_io::details::parallel_io_kernels::region_fill(
+		sched, raw_reg, offset, byte_count, value, opts)};
+	::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_reg, end_off);
+	return end_off;
+}
+
+template <typename InReg, typename OutReg, typename Engine>
+	requires(!::fast_io::async::details::has_async_intent<InReg, OutReg> &&
+			 ::fast_io::details::has_parallel_intent<InReg, OutReg> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InReg>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutReg>> &&
+			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
+inline ::fast_io::region_transcode_result
+rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
+		   OutReg &&out_reg, ::std::size_t out_off, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InReg>(in_reg))};
+	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutReg>(out_reg))};
+	using raw_in_t = ::std::remove_cvref_t<decltype(raw_in)>;
+	using eng_t = ::std::remove_cvref_t<Engine>;
+	::std::size_t const in_size{region_size_define(raw_in)};
+	::std::size_t const out_size{region_size_define(raw_out)};
+	if (!::fast_io::details::region_range_valid(in_size, in_off, in_bytes)) [[unlikely]]
+	{
+		if (in_off > in_size)
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		::fast_io::details::raise_region_eof();
+	}
+	if (out_off > out_size) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	if constexpr (::fast_io::contiguous_input_region<raw_in_t> &&
+				  (::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>))
+	{
+		using from_u = typename eng_t::from_value_type;
+		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_reg, out_reg)};
+		::std::byte const *const in_b{
+			::fast_io::details::region_as_byte_cptr(region_input_data_define(raw_in)) + in_off};
+		if (!::fast_io::operations::scheduler_is_single_threaded(sched) &&
+			in_bytes >= 32768u && (in_bytes % sizeof(from_u)) == 0u &&
+			(reinterpret_cast<::std::uintptr_t>(in_b) % alignof(from_u)) == 0u)
+		{
+			auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_reg, out_reg)};
+			auto eng{::fast_io::freestanding::forward<Engine>(engine)};
+			auto const *const in_p{reinterpret_cast<from_u const *>(in_b)};
+			::std::size_t const in_u{in_bytes / sizeof(from_u)};
+			::std::size_t par_b{};
+			::std::size_t const used_u{::fast_io::details::parallel_io_kernels::transcode_engine_parallel_units(
+				sched, eng, in_p, in_p + in_u, raw_out, out_off, &par_b, opts, false)};
+			if (used_u != 0u)
+			{
+				::std::size_t cur_out{out_off + par_b};
+				::fast_io::details::parallel_io_kernels::drain_single_engine_tail_to_sink(
+					eng, in_p + used_u, in_p + in_u, raw_out, cur_out, true);
+				::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_out, cur_out);
+				return {in_bytes, cur_out - out_off, in_off + in_bytes, cur_out};
+			}
+		}
+	}
+	auto const res{::fast_io::operations::rtranscode(raw_in, in_off, in_bytes, raw_out, out_off, ::std::forward<Engine>(engine))};
+	::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_out, res.new_out_offset);
+	return res;
+}
+
+} // namespace operations
+
+inline namespace io
+{
+
+// ---- Stream (`S`) Quadrant (0, 1) ----
 
 template <typename O, typename... Args>
 	requires(!::fast_io::async::details::has_async_intent<O, Args...> &&
-			 ::fast_io::has_parallel_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_output_endpoint<O>())
-inline auto print(O &&out, Args &&...args)
+			 ::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
+inline void print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
+	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(out, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<false, char>(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out, args...)};
+	::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		false, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
 		sched,
 		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out)),
+		0u,
 		opts,
 		::std::forward<Args>(args)...);
 }
 
 template <typename O, typename... Args>
 	requires(!::fast_io::async::details::has_async_intent<O, Args...> &&
-			 ::fast_io::has_parallel_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_output_endpoint<O>())
-inline auto println(O &&out, Args &&...args)
+			 ::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
+inline void println(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
+	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(out, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<true, char>(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out, args...)};
+	::fast_io::details::parallel_io_kernels::execute_parallel_print<
+		true, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
 		sched,
 		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out)),
+		0u,
 		opts,
 		::std::forward<Args>(args)...);
 }
 
 template <typename I, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<I, Args...> && ::fast_io::has_parallel_intent<I, Args...>)
-inline auto scan(I &&in, Args &&...args)
+	requires(!::fast_io::async::details::has_async_intent<I, Args...> &&
+			 ::fast_io::details::has_parallel_intent<I, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>())
+inline void scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
+	using in_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_input_char_t<I>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(in, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan(
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, args...)};
+	::fast_io::details::parallel_io_kernels::execute_parallel_scan<
+		::fast_io::details::transmit_endpoint_model::stream, in_ch>(
 		sched,
 		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<I>(in)),
+		0u,
 		opts,
 		::std::forward<Args>(args)...);
 }
 
 template <typename I, typename O>
-	requires(!::fast_io::async::details::has_async_intent<I, O> && ::fast_io::has_parallel_intent<I, O>)
-inline ::std::uintmax_t transmit(I &&in, O &&out)
+	requires(!::fast_io::async::details::has_async_intent<I, O> &&
+			 ::fast_io::details::has_parallel_intent<I, O> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>() &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
+inline ::std::uintmax_t transmit(I &&in, O &&out) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in, out)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, out)};
@@ -10133,6 +12095,637 @@ inline ::std::uintmax_t transmit(I &&in, O &&out)
 		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<I>(in)),
 		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out)),
 		opts);
+}
+
+template <typename InS, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutS> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result transmit_some(InS &&in_s, OutS &&out_s,
+												::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u,
+		bytes, opts);
+}
+
+template <typename InS, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutS> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result transmit_all(InS &&in_s, OutS &&out_s,
+											   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u,
+		bytes, opts);
+}
+
+// ---- Cross-Model 9-Way Transmit Quadrant (0, 1) ----
+
+// 2. S -> P
+template <typename InS, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutP> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result sptransmit(InS &&in_s, OutP &&out_p,
+											 ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), 0u, opts);
+}
+
+template <typename InS, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutP> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												  ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+template <typename InS, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutP> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												 ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+// 3. S -> R
+template <typename InS, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutR> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result srtransmit(InS &&in_s, OutR &&out_r,
+											 ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, 0u, opts);
+}
+
+template <typename InS, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutR> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset,
+												  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+template <typename InS, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InS, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InS, OutR> &&
+			 ::fast_io::stream_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InS>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset,
+												 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_s, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_s, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::stream,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InS>(in_s)), 0u,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+// 4. P -> S
+template <typename InP, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutS> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset,
+											 OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, 0u, opts);
+}
+
+template <typename InP, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutS> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result pstransmit(InP &&in_p, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::pstransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutS>(out_s));
+}
+
+template <typename InP, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutS> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
+												  ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, bytes, opts);
+}
+
+template <typename InP, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutS> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
+												 ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, bytes, opts);
+}
+
+// 5. P -> P
+template <typename InP, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutP> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset,
+											 OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), 0u, opts);
+}
+
+template <typename InP, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutP> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result pptransmit(InP &&in_p, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::pptransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutP>(out_p), 0);
+}
+
+template <typename InP, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutP> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset,
+												  OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												  ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+template <typename InP, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutP> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset,
+												 OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												 ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+// 6. P -> R
+template <typename InP, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutR> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset,
+											 OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, 0u, opts);
+}
+
+template <typename InP, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutR> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result prtransmit(InP &&in_p, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::prtransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutR>(out_r), 0u);
+}
+
+template <typename InP, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutR> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset,
+												  OutR &&out_r, ::std::size_t out_offset,
+												  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+template <typename InP, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InP, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InP, OutR> &&
+			 ::fast_io::positioned_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InP>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset,
+												 OutR &&out_r, ::std::size_t out_offset,
+												 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_p, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_p, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::positioned,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InP>(in_p)),
+		static_cast<::std::uint_least64_t>(in_offset),
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+// 7. R -> S
+template <typename InR, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutS> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result rstransmit(InR &&in_r, ::std::size_t in_offset,
+											 OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, 0u, opts);
+}
+
+template <typename InR, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutS> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result rstransmit(InR &&in_r, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rstransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutS>(out_s));
+}
+
+template <typename InR, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutS> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s,
+												  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, bytes, opts);
+}
+
+template <typename InR, typename OutS>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutS> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutS> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::stream_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutS>>)
+inline ::fast_io::transmit_result rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s,
+												 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_s)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_s)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::stream>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutS>(out_s)), 0u, bytes, opts);
+}
+
+// 8. R -> P
+template <typename InR, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutP> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result rptransmit(InR &&in_r, ::std::size_t in_offset,
+											 OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), 0u, opts);
+}
+
+template <typename InR, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutP> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result rptransmit(InR &&in_r, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rptransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutP>(out_p), 0);
+}
+
+template <typename InR, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutP> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result rptransmit_some(InR &&in_r, ::std::size_t in_offset,
+												  OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+template <typename InR, typename OutP>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutP> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutP> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutP>>)
+inline ::fast_io::transmit_result rptransmit_all(InR &&in_r, ::std::size_t in_offset,
+												 OutP &&out_p, ::fast_io::intfpos_t out_offset,
+												 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_p)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_p)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::positioned>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutP>(out_p)),
+		static_cast<::std::uint_least64_t>(out_offset), bytes, opts);
+}
+
+// 9. R -> R
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit(InR &&in_r, ::std::size_t in_offset,
+											 OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::until_eof,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, 0u, opts);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit(InR &&in_r, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit(InR &&in_r, OutR &&out_r, ::std::size_t out_offset) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), out_offset);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit_some(InR &&in_r, ::std::size_t in_offset,
+												  OutR &&out_r, ::std::size_t out_offset,
+												  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::some,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit_some(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rrtransmit_some(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit_all(InR &&in_r, ::std::size_t in_offset,
+												 OutR &&out_r, ::std::size_t out_offset,
+												 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_r, out_r)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_r, out_r)};
+	return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<
+		::fast_io::details::transmit_completion_mode::all,
+		::fast_io::details::transmit_endpoint_model::region,
+		::fast_io::details::transmit_endpoint_model::region>(
+		sched,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InR>(in_r)), in_offset,
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutR>(out_r)),
+		out_offset, bytes, opts);
+}
+
+template <typename InR, typename OutR>
+	requires(!::fast_io::async::details::has_async_intent<InR, OutR> &&
+			 ::fast_io::details::has_parallel_intent<InR, OutR> &&
+			 ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<InR>> &&
+			 ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<OutR>>)
+inline ::fast_io::transmit_result rrtransmit_all(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::io::rrtransmit_all(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
 }
 
 } // namespace io
@@ -10144,21 +12737,6 @@ inline ::std::uintmax_t transmit(I &&in, O &&out)
  */
 namespace parallel
 {
-using affinity_partitioner = ::fast_io::parallel_affinity_partitioner;
-template <typename Item>
-using feeder = ::fast_io::parallel_feeder<Item>;
-using task_group = ::fast_io::parallel_task_group;
-using work_stealing_pool = ::fast_io::native_work_stealing_pool;
-
-[[nodiscard]] inline ::fast_io::native_work_stealing_pool &global_scheduler() noexcept
-{
-	return ::fast_io::global_parallel_scheduler();
-}
-
-using ::fast_io::basic_parallel_task_group;
-using ::fast_io::parallel_affinity_partitioner;
-using ::fast_io::parallel_feeder;
-using ::fast_io::parallel_task_group;
 using ::fast_io::operations::parallel_exclusive_scan;
 using ::fast_io::operations::parallel_find_first;
 using ::fast_io::operations::parallel_for;
@@ -10180,8 +12758,6 @@ using ::fast_io::operations::parallel_sort_cpo;
 using ::fast_io::operations::parallel_timsort;
 using ::fast_io::operations::parallel_transform_reduce;
 using ::fast_io::operations::parallel_transform_reduce_cpo;
-using ::fast_io::operations::simd_timsort;
-using ::fast_io::operations::simd_vqsort;
 } // namespace parallel
 
 } // namespace fast_io

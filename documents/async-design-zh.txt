@@ -13,7 +13,7 @@ fast_io_new 转码器与异步可观察点
 
 二　标记的归属
 
-    using fast_io::async::async;
+    using fast_io::mnp::async;
     fast_io::io::print(async(file), "id=", 2);
     fast_io::io::print(cond_utf8_gbk(async(file)), text);
     fast_io::io::print(async(cond_utf8_gbk(file)), text);

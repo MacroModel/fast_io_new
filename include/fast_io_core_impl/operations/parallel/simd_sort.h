@@ -4300,17 +4300,17 @@ inline void simd_vqsort(RandomIt first, RandomIt last, Compare comp = {}, Tag ta
 	using value_t = ::std::iter_value_t<RandomIt>;
 	if constexpr (::std::contiguous_iterator<RandomIt> && simd_sortable_value<value_t>)
 	{
-		if constexpr (details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>)
+		if constexpr (::fast_io::details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>)
 		{
-			if (details::simd_sort_bijection::dispatch_typed_simd_sort<false, true>(
+			if (::fast_io::details::simd_sort_bijection::dispatch_typed_simd_sort<false, true>(
 					tag, ::std::to_address(first), ::std::to_address(last)))
 			{
 				return;
 			}
 		}
-		else if constexpr (details::simd_sort_bijection::is_descending_cmp_v<Compare, value_t>)
+		else if constexpr (::fast_io::details::simd_sort_bijection::is_descending_cmp_v<Compare, value_t>)
 		{
-			if (details::simd_sort_bijection::dispatch_typed_simd_sort<false, false>(
+			if (::fast_io::details::simd_sort_bijection::dispatch_typed_simd_sort<false, false>(
 					tag, ::std::to_address(first), ::std::to_address(last)))
 			{
 				return;
@@ -4350,17 +4350,17 @@ inline void simd_timsort(RandomIt first, RandomIt last, Compare comp = {}, Tag t
 	using value_t = ::std::iter_value_t<RandomIt>;
 	if constexpr (::std::contiguous_iterator<RandomIt> && simd_sortable_value<value_t>)
 	{
-		if constexpr (details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>)
+		if constexpr (::fast_io::details::simd_sort_bijection::is_ascending_cmp_v<Compare, value_t>)
 		{
-			if (details::simd_sort_bijection::dispatch_typed_simd_sort<true, true>(
+			if (::fast_io::details::simd_sort_bijection::dispatch_typed_simd_sort<true, true>(
 					tag, ::std::to_address(first), ::std::to_address(last)))
 			{
 				return;
 			}
 		}
-		else if constexpr (details::simd_sort_bijection::is_descending_cmp_v<Compare, value_t>)
+		else if constexpr (::fast_io::details::simd_sort_bijection::is_descending_cmp_v<Compare, value_t>)
 		{
-			if (details::simd_sort_bijection::dispatch_typed_simd_sort<true, false>(
+			if (::fast_io::details::simd_sort_bijection::dispatch_typed_simd_sort<true, false>(
 					tag, ::std::to_address(first), ::std::to_address(last)))
 			{
 				return;

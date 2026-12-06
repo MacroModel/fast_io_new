@@ -8,7 +8,7 @@
     2. Stream Buffer, Borrowed Scatter vs Transient Reserve, & Dual Scan Models
     3. Exact Floating-Point Cohort Normalization & DA_BT Rounding Optimality
     4. Cross-Platform Syscall Coalescing (Theorem 11) & Ring Batching (Theorem 12)
-    5. Random-Access Disjoint Subarena Commutativity (Theorem 13)
+    5. Bounded Region Disjoint Subregion Commutativity (Theorem 13)
     6. Non-Temporal Cache-Bypass VMOVNTDQ DRAM Traffic Bound (Theorem 14)
     7. Chase-Lev Work-Stealing, Dekker Spin-Futex Wakeup Safety, & PMD Disjointness (Theorem 15)
     8. Two-Pass Parallel Prefix-Sum Variable-Length Output Exactness (Theorem 16)
@@ -52,7 +52,7 @@ theorem cdp_unique_minimal_dispatch {Ty : Type}
 
 /-- Pointer-Converging Canonicalization ("往指针靠拢的模板"):
     Maps arbitrary user/device wrapper types `Src` into a small canonical kernel
-    carrier `PtrLeaf` (e.g. `random_arena_view` `{byte*, size_t}` or `posix_io_observer` `{int fd}`),
+    carrier `PtrLeaf` (e.g. `byte_ioregion_view` `{byte*, size_t}` or `posix_io_observer` `{int fd}`),
     reducing template instantiations from `N_types * M_algos` to `N_types + M_algos`. -/
 structure PointerConvergence (Wrapper Leaf : Type) where
   decay : Wrapper → Leaf
@@ -86,7 +86,7 @@ theorem reserve_write_bounds_safe (curr maxReserve written endPtr : Nat)
   omega
 
 /-- Theorem 5-6 (SIMD Padded Contiguous Input Safety):
-    For any `padded_random_input_view` of logical size `len` with `pad ≥ simdWidth`,
+    For any `padded_iregion_view` of logical size `len` with `pad ≥ simdWidth`,
     every vector load of width `simdWidth` starting at `pos < len` stays within
     the allocated readable region `len + pad`. -/
 theorem padded_simd_load_safe (pos len pad simdWidth : Nat)
@@ -159,13 +159,13 @@ theorem ring_batch_strictly_reduces_syscalls (nOps qDepth : Nat)
   exact (Nat.div_lt_iff_lt_mul (by omega)).2 h1
 
 
-/-! ## Section 5: Random-Access I/O & Non-Temporal Cache Bypass (Theorems 13 & 14) -/
+/-! ## Section 5: Bounded Region I/O & Non-Temporal Cache Bypass (Theorems 13 & 14) -/
 
-/-- Random-access byte domain modeled as total address map `Nat → UInt8`. -/
-def ArenaMem := Nat → UInt8
+/-- Bounded region byte domain modeled as total address map `Nat → UInt8`. -/
+def RegionMem := Nat → UInt8
 
 /-- Writes payload `src` of length `len` into `mem` at `[off, off + len)`. -/
-def writeSubarena (mem : ArenaMem) (off len : Nat) (src : Nat → UInt8) : ArenaMem :=
+def writeSubregion (mem : RegionMem) (off len : Nat) (src : Nat → UInt8) : RegionMem :=
   fun addr =>
     if _h : off ≤ addr ∧ addr < off + len then
       src (addr - off)
@@ -176,17 +176,17 @@ def writeSubarena (mem : ArenaMem) (off len : Nat) (src : Nat → UInt8) : Arena
 def DisjointIntervals (o₁ l₁ o₂ l₂ : Nat) : Prop :=
   o₁ + l₁ ≤ o₂ ∨ o₂ + l₂ ≤ o₁
 
-/-- Theorem 13 (Random Subarena Disjoint Commutativity & Race Freedom):
-    Writes to disjoint subarenas `[o₁, o₁ + l₁)` and `[o₂, o₂ + l₂)` commute
+/-- Theorem 13 (Region Subregion Disjoint Commutativity & Race Freedom):
+    Writes to disjoint subregions `[o₁, o₁ + l₁)` and `[o₂, o₂ + l₂)` commute
     pointwise at every byte address `addr`, proving deterministic lock-free
-    parallelism for `random_output_arena` and `parallel_random_scatter_gather`. -/
-theorem random_subarena_disjoint_commutes
-    (mem : ArenaMem) (o₁ l₁ o₂ l₂ : Nat) (s₁ s₂ : Nat → UInt8)
+    parallelism for `region_output_device` and `mnp::parallel_scatter`. -/
+theorem region_subregion_disjoint_commutes
+    (mem : RegionMem) (o₁ l₁ o₂ l₂ : Nat) (s₁ s₂ : Nat → UInt8)
     (h_disj : DisjointIntervals o₁ l₁ o₂ l₂) :
-    writeSubarena (writeSubarena mem o₁ l₁ s₁) o₂ l₂ s₂ =
-    writeSubarena (writeSubarena mem o₂ l₂ s₂) o₁ l₁ s₁ := by
+    writeSubregion (writeSubregion mem o₁ l₁ s₁) o₂ l₂ s₂ =
+    writeSubregion (writeSubregion mem o₂ l₂ s₂) o₁ l₁ s₁ := by
   funext addr
-  unfold writeSubarena
+  unfold writeSubregion
   by_cases h1 : o₁ ≤ addr ∧ addr < o₁ + l₁
   · by_cases h2 : o₂ ≤ addr ∧ addr < o₂ + l₂
     · cases h_disj with
@@ -215,7 +215,7 @@ theorem non_temporal_halves_dram_traffic (bytes : Nat) (hb : 0 < bytes) :
 /-! ## Section 6: Multi-Threaded Work-Stealing, Prefix-Sum, & Coroutine Slab I/O (Theorems 15-17) -/
 
 /-- Theorem 15a (Dekker / SeqCst Spin-Aware Futex Wakeup Safety):
-    Models `native_work_stealing_pool`'s zero-syscall wakeup protocol.
+    Models `parallel::work_stealing_pool`'s zero-syscall wakeup protocol.
     If the producer sets `workPublished = true` BEFORE reading `parkedWorkers`,
     and a worker increments `parkedWorkers > 0` BEFORE re-checking `workPublished`,
     it is impossible under sequential consistency (`t_pub_write < t_pub_read` and
@@ -273,8 +273,8 @@ theorem ordered_window_memory_bounded (winTiles slabBytes _totalItems : Nat) :
   exact Nat.le_refl _
 
 /-- Theorem 17b (Coroutine `SINGLE_ISSUER` Ring Thread Safety):
-    In `async::parallel_compute(ringCtx, pool, computeFn)`:
-      1. `computeFn` runs on `workerTid` in `native_work_stealing_pool`.
+    When the issuer submits a computation to a worker:
+      1. `computeFn` runs on `workerTid` in `parallel::work_stealing_pool`.
       2. Completion posts onto `ringCtx`'s cross-thread MPSC queue and resumes
          the awaiting coroutine inside `ringCtx.poll()` on `issuerTid`.
       Therefore every subsequent `io_uring` / `IoRing` SQE submission executes on
@@ -408,7 +408,7 @@ theorem elastic_blocking_io_progress_no_deadlock
     1 ≤ (baseWorkers + spawnedStandby) - blockedCount := by
   omega
 
-/-- Theorem 22a (Cross-Domain `(Stream <-> Random)` Parallel Transmit Byte Conservation):
+/-- Theorem 22a (Cross-Domain `(Stream <-> Region)` Parallel Transmit Byte Conservation):
     Splitting a cross-domain transfer of `totalBytes` into `q` full chunks of `grainBytes`
     plus tail `remBytes = totalBytes % grainBytes` (`grainBytes > 0`) conserves exact byte
     count `q * grainBytes + remBytes = totalBytes` with zero lost or duplicated bytes. -/
@@ -453,24 +453,24 @@ inductive AnnotatedOperand where
   | raw : AnnotatedOperand
   | asyncWrap : AnnotatedOperand → AnnotatedOperand
   | parallelWrap : AnnotatedOperand → AnnotatedOperand
-  | positionedAt : AnnotatedOperand → AnnotatedOperand
+  | subregionWrap : AnnotatedOperand → AnnotatedOperand
 
 def containsAsync : AnnotatedOperand → Bool
   | .raw => false
   | .asyncWrap _ => true
   | .parallelWrap x => containsAsync x
-  | .positionedAt x => containsAsync x
+  | .subregionWrap x => containsAsync x
 
 def containsParallel : AnnotatedOperand → Bool
   | .raw => false
   | .asyncWrap x => containsAsync x && false || containsParallel x
   | .parallelWrap _ => true
-  | .positionedAt x => containsParallel x
+  | .subregionWrap x => containsParallel x
 
 /-- Theorem 23b (Commutative Nesting Equivalence of `mnp::async` and `mnp::parallel*`):
     `mnp::async(mnp::parallel(x))` and `mnp::parallel(mnp::async(x))` induce the exact
     same `(containsAsync, containsParallel) = (true, true)` Quadrant `(1, 1)` dispatch,
-    even across arbitrary `mnp::at(offset, ...)` positioning wrappers. -/
+    even across arbitrary `operations::subregion(...)` / `S`/`P`/`R` endpoint wrappers. -/
 theorem mnp_async_parallel_nesting_commutes (x : AnnotatedOperand) :
     (containsAsync (.asyncWrap (.parallelWrap x)), containsParallel (.asyncWrap (.parallelWrap x))) =
     (containsAsync (.parallelWrap (.asyncWrap x)), containsParallel (.parallelWrap (.asyncWrap x))) ∧
@@ -478,13 +478,13 @@ theorem mnp_async_parallel_nesting_commutes (x : AnnotatedOperand) :
     containsParallel (.asyncWrap (.parallelWrap x)) = true := by
   simp [containsAsync, containsParallel]
 
-/-- Theorem 24 (`random_access_transcoder` Disjoint Block Bijection & Zero-Scratch Safety):
-    For any fixed-ratio `random_access_transcoder` (`fromUnits > 0`, `toUnits > 0`, such as
+/-- Theorem 24 (`region_block_transcoder` Disjoint Block Bijection & Zero-Scratch Safety):
+    For any fixed-ratio `region_block_transcoder` (`fromUnits > 0`, `toUnits > 0`, such as
     `base64_encode` `(3, 4)`, `base64_decode` `(4, 3)`, or `aes_ctr` `(16, 16)`), ordered non-overlapping
     block ranges `[b₁, e₁)` and `[b₂, e₂)` with `e₁ ≤ b₂` read disjoint source ranges and write
     strictly non-overlapping destination intervals `[b₁ * toUnits, e₁ * toUnits)` and
-    `[b₂ * toUnits, e₂ * toUnits)` directly into `random_output_arena` or `obuffer_view`. -/
-theorem random_access_transcoder_disjoint_blocks
+    `[b₂ * toUnits, e₂ * toUnits)` directly into `region_output_device` or `obuffer_view`. -/
+theorem region_block_transcoder_disjoint_blocks
     (b₁ e₁ b₂ e₂ fromUnits toUnits : Nat)
     (_hb1 : b₁ ≤ e₁)
     (hdisj : e₁ ≤ b₂)
@@ -529,7 +529,7 @@ def monotoneShardLenSum (cut : Nat → Nat) : Nat → Nat
 /-- Theorem 27 (Zero-Serial-Scan Parallel Monotone Delimiter-Snap Exact Partition):
     For any monotone non-decreasing snapped cut function `cut` (`∀ i, cut i ≤ cut (i + 1)`)
     with `cut 0 = 0` and `cut p = n` (such as `snap_after_delim` on `0, ⌊n/P⌋, ..., n` in
-    `random_scan_lines` / `random_scan_lines_ordered`), the sum of all `p` shard byte lengths
+    `region_scan_lines` / `region_scan_lines_ordered`), the sum of all `p` shard byte lengths
     equals `n` with zero overlap and zero dropped bytes — even when a long line spans multiple
     shards and collapses intermediate shards to empty `[x, x)` intervals! -/
 theorem monotone_delimiter_snap_exact_partition

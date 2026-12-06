@@ -124,6 +124,17 @@ The certificate TLS client verifies the server's chain and DNS or IP identity du
 - Offers Filesystem capabilities
 - OpenSSL BIO, Qt QFile, MFC CFile support
 
+## I/O, asynchronous completion and parallel execution
+
+| Namespace | Use | Example |
+| --- | --- | --- |
+| `fast_io::io` | Read, write, format, scan or transfer data. | `io::write_at(file, offset, data, size)` |
+| `fast_io::mnp` | Mark the operand or field the operation should handle specially. Markers can be combined. | `mnp::async(mnp::parallel(pool, arena))` |
+| `fast_io::async` | Invoke a callable, observe an asynchronous operation or join tasks. | `async::task<T>`, `async::invoke(fn)`, `async::wait_all(read1, read2)` |
+| `fast_io::parallel` | Partition CPU work across threads and manage pools, schedulers and task groups. | `parallel::parallel_reduce(pool, range, initial, map, combine)` |
+
+The sum of `[0, 100000)` fits in a 64-bit integer. The example passes a `parallel::blocked_range<std::size_t>` to the pool and returns that integer directly. The file example issues two reads at independent offsets and joins their completion. The memory example uses the same `io::write_at` in four execution modes. [Thread-pool sum](examples/0045.parallel/reduce.cc) · [Batched file reads](examples/0044.async/positioned_file.cc) · [Await sorting and write its result](examples/0044.async/sort_and_write.cc) · [Four ways to write at an offset](examples/0045.parallel/positioned_io.cc)
+
 ## Asynchronous I/O and transcoders
 
 Mark an asynchronous provider where it appears in the call. A duplex device takes its direction from that position. A marked operation returns an awaitable. `to<T>(async(value))` converts a value with an asynchronous formatting provider. `inplace_to` can also mark its destination, and `concat_std` can mark individual fields. Ordinary calls retain their synchronous return types. Unsupported markers and invalid local indices are compile-time errors. [Operand selection and examples](documents/async.md)
@@ -135,7 +146,7 @@ void copy(char const *from, char const *to)
 {
     ::fast_io::posix_file source{::fast_io::mnp::os_c_str(from), ::fast_io::open_mode::in};
     ::fast_io::posix_file sink{::fast_io::mnp::os_c_str(to), ::fast_io::open_mode::out};
-    using ::fast_io::async::async;
+    using ::fast_io::mnp::async;
     ::fast_io::io::transmit(async(source), async(sink)).get();
 }
 ```

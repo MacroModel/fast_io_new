@@ -547,6 +547,49 @@ struct run_t
 			run_roots(roots, sizeof...(jobs), entries);
 		}
 	}
+
+	template <::std::contiguous_iterator Iter>
+		requires scheduler_root<::std::remove_cvref_t<decltype(*::std::declval<Iter>())>>
+	void operator()(Iter first, Iter last) const
+	{
+		::std::size_t const count{static_cast<::std::size_t>(last - first)};
+		if (count == 0u)
+		{
+			return;
+		}
+		constexpr ::std::size_t inline_cap{256u};
+		::std::coroutine_handle<> inline_roots[inline_cap];
+		::std::coroutine_handle<> inline_entries[inline_cap];
+		struct heap_handles_guard
+		{
+			::std::coroutine_handle<> *ptr{};
+			::std::size_t total{};
+			~heap_handles_guard() noexcept
+			{
+				if (ptr != nullptr)
+				{
+					::fast_io::native_global_allocator::deallocate_n(ptr, total * sizeof(::std::coroutine_handle<>));
+				}
+			}
+		} guard{};
+		::std::coroutine_handle<> *roots{inline_roots};
+		::std::coroutine_handle<> *entries{inline_entries};
+		if (count > inline_cap) [[unlikely]]
+		{
+			guard.total = count * 2u;
+			guard.ptr = static_cast<::std::coroutine_handle<> *>(
+				::fast_io::native_global_allocator::allocate(guard.total * sizeof(::std::coroutine_handle<>)));
+			roots = guard.ptr;
+			entries = guard.ptr + count;
+		}
+		for (::std::size_t i{}; i != count; ++i)
+		{
+			auto &rt{::fast_io::async::details::root_task(first[static_cast<::std::ptrdiff_t>(i)])};
+			roots[i] = rt.frame;
+			entries[i] = rt.frame.promise().history.next_entry(rt.frame);
+		}
+		run_roots(roots, count, entries);
+	}
 };
 
 inline constexpr run_t run{};

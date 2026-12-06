@@ -16,6 +16,12 @@
  *   - Freestanding : Word-wide 64-bit / builtin fallback
  */
 
+#if ((__STDC_HOSTED__ == 1 && (!defined(_GLIBCXX_HOSTED) || _GLIBCXX_HOSTED == 1) && !defined(_LIBCPP_FREESTANDING)) || \
+	 defined(FAST_IO_ENABLE_HOSTED_FEATURES))
+#define FAST_IO_ISA_KERNELS_HOSTED_INTRINSICS 1
+#endif
+
+#if defined(FAST_IO_ISA_KERNELS_HOSTED_INTRINSICS)
 #if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && __has_include(<immintrin.h>)
 #include <immintrin.h>
 #elif (defined(__aarch64__) || defined(_M_ARM64) || defined(__ARM_NEON)) && __has_include(<arm_neon.h>)
@@ -31,6 +37,7 @@
 #include <lsxintrin.h>
 #elif defined(__wasm_simd128__) && __has_include(<wasm_simd128.h>)
 #include <wasm_simd128.h>
+#endif
 #endif
 
 namespace fast_io
@@ -83,7 +90,9 @@ struct wasm_simd128_tag : portable_scalar_simd_tag
 };
 
 using active_isa_simd_tag =
-#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX512F__)
+#if !defined(FAST_IO_ISA_KERNELS_HOSTED_INTRINSICS)
+	portable_scalar_simd_tag
+#elif (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX512F__)
 	x86_avx512_simd_tag
 #elif (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && defined(__AVX2__)
 	x86_avx2_simd_tag
@@ -167,6 +176,7 @@ inline void isa_non_temporal_fence_define(portable_scalar_simd_tag) noexcept
 // ============================================================================
 // 2. x86 / x86_64 SSE2, AVX2, and AVX-512 Implementations
 // ============================================================================
+#if defined(FAST_IO_ISA_KERNELS_HOSTED_INTRINSICS)
 #if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && \
 	(defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
 
@@ -331,6 +341,32 @@ inline void isa_non_temporal_copy_define(
 		src += head;
 		count -= head;
 	}
+	while (count >= 768u)
+	{
+		_mm_prefetch(reinterpret_cast<char const *>(src + 512u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 576u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 640u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 704u), _MM_HINT_NTA);
+		__m256i const v0{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 0u))};
+		__m256i const v1{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 32u))};
+		__m256i const v2{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 64u))};
+		__m256i const v3{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 96u))};
+		__m256i const v4{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 128u))};
+		__m256i const v5{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 160u))};
+		__m256i const v6{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 192u))};
+		__m256i const v7{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 224u))};
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 0u), v0);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 32u), v1);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 64u), v2);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 96u), v3);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 128u), v4);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 160u), v5);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 192u), v6);
+		_mm256_stream_si256(reinterpret_cast<__m256i *>(dst + 224u), v7);
+		src += 256u;
+		dst += 256u;
+		count -= 256u;
+	}
 	while (count >= 256u)
 	{
 		__m256i const v0{_mm256_loadu_si256(reinterpret_cast<__m256i const *>(src + 0u))};
@@ -464,6 +500,24 @@ inline void isa_non_temporal_copy_define(
 		dst += head;
 		src += head;
 		count -= head;
+	}
+	while (count >= 768u)
+	{
+		_mm_prefetch(reinterpret_cast<char const *>(src + 512u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 576u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 640u), _MM_HINT_NTA);
+		_mm_prefetch(reinterpret_cast<char const *>(src + 704u), _MM_HINT_NTA);
+		__m512i const v0{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 0u))};
+		__m512i const v1{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 64u))};
+		__m512i const v2{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 128u))};
+		__m512i const v3{_mm512_loadu_si512(reinterpret_cast<void const *>(src + 192u))};
+		_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 0u), v0);
+		_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 64u), v1);
+		_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 128u), v2);
+		_mm512_stream_si512(reinterpret_cast<__m512i *>(dst + 192u), v3);
+		src += 256u;
+		dst += 256u;
+		count -= 256u;
 	}
 	while (count >= 256u)
 	{
@@ -939,6 +993,7 @@ inline void isa_non_temporal_copy_define(
 	}
 }
 #endif
+#endif // defined(FAST_IO_ISA_KERNELS_HOSTED_INTRINSICS)
 
 namespace operations
 {

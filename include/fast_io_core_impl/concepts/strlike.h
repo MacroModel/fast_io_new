@@ -111,13 +111,6 @@ concept single_character_constructible_strlike = strlike<char_type, T> && requir
 	{ strlike_construct_single_character_define(io_strlike_type<char_type, T>, ch) } -> ::std::same_as<T>;
 };
 
-/// @brief Recognition-only hook for a string-like alias customization.
-/// @details No active core concat consumer currently selects this concept. A future consumer must additionally prove
-///          the alias result's ownership/transport and its character-specific string protocol before retaining it;
-///          expression existence alone supplies neither property.
-template <typename char_type, typename T>
-concept alias_strlike = requires(T &t) { strlike_alias_define(io_alias, t); };
-
 /// @brief Refines `strlike` with the exact portable writable-cursor protocol.
 /// @details Providers inherit the cursor ordering, capacity, preservation, invalidation, and lifetime obligations of
 ///          `strlike`. This concept intentionally does not infer that deferred cursor publication or direct scatter

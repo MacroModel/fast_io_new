@@ -150,13 +150,6 @@ io_stream_ref_define(basic_pulseaudio_simple_io_observer<ch_type> other) noexcep
 	return other;
 }
 
-template <::std::integral ch_type>
-inline constexpr basic_pulseaudio_simple_io_observer<char>
-io_bytes_stream_ref_define(basic_pulseaudio_simple_io_observer<ch_type> other) noexcept
-{
-	return other;
-}
-
 #if 0
 template<::std::integral char_type>
 inline void flush(basic_pulseaudio_simple_io_observer<char_type> bpsiob)

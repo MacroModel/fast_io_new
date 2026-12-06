@@ -17,7 +17,7 @@
 namespace
 {
 namespace fio = ::fast_io;
-using fio::async::async;
+using fio::mnp::async;
 
 /** @brief Reports an unexpected result in optimized guest test executables. */
 void require(bool condition, ::std::source_location from = ::std::source_location::current()) noexcept
@@ -25,7 +25,7 @@ void require(bool condition, ::std::source_location from = ::std::source_locatio
 	if (!condition)
 	{
 		::std::fprintf(stderr, "Positioned NT test failed at %s:%u (Win32 %lu)\n",
-			from.file_name(), from.line(), ::GetLastError());
+					   from.file_name(), from.line(), ::GetLastError());
 		fio::fast_terminate();
 	}
 }
@@ -50,19 +50,24 @@ struct fixture
 		auto const written{::GetTempPathW(MAX_PATH, directory)};
 		require(written != 0u && written < MAX_PATH);
 		require(::std::swprintf(path, MAX_PATH, L"%lsfastio-positioned-%lu.blob",
-			directory, ::GetCurrentProcessId()) > 0);
+								directory, ::GetCurrentProcessId()) > 0);
 		owner = ::CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-			nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+							  nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
 		require(owner != INVALID_HANDLE_VALUE);
 		::std::array<::std::byte, payload_size> source;
 		for (::std::size_t i{}; i != source.size(); ++i)
+		{
 			source[i] = pattern(i);
+		}
 		::DWORD bytes{};
 		require(::WriteFile(owner, source.data(), static_cast<::DWORD>(source.size()), &bytes, nullptr) != 0 &&
-			bytes == source.size());
+				bytes == source.size());
 	}
 
-	~fixture() { ::CloseHandle(owner); }
+	~fixture()
+	{
+		::CloseHandle(owner);
+	}
 };
 
 /** @brief Confirms a short read only publishes returned bytes and leaves the remaining storage alone. */
@@ -72,7 +77,9 @@ void verify(fio::positioned_read_request const &request) noexcept
 	auto n{request.size < available ? request.size : available};
 	require(n == request.transferred);
 	for (::std::size_t i{}; i != n; ++i)
+	{
 		require(request.data[i] == pattern(static_cast<::std::size_t>(request.offset) + i));
+	}
 }
 
 /** @brief Exercises file reuse and switches between small deep batches and large shallow reads. */
@@ -89,19 +96,27 @@ void round_trip(char const *path_mode, fio::nt_positioned_file &file) FAST_IO_PO
 		require(file.last_backend() != fio::nt_positioned_backend::io_ring);
 
 		for (::std::size_t i{}; i != depth; ++i)
+		{
 			requests[i] = {data.data() + i * block, block, ((i * 7u + pass * 3u) % 20u) * block, 0u};
+		}
 		requests.back() = {};
 		fio::io::pread_batch(async<0>(file), requests).get();
 		for (auto const &request : requests)
+		{
 			verify(request);
+		}
 
 		if (path_mode != nullptr)
 		{
 			auto const backend{file.last_backend()};
 			if (path_mode[0] == 'r')
+			{
 				require(backend == fio::nt_positioned_backend::io_ring);
+			}
 			else
+			{
 				require(backend == fio::nt_positioned_backend::completion_port);
+			}
 		}
 	}
 
@@ -126,7 +141,7 @@ void reject_invalid(fio::nt_positioned_file &file)
 		fio::io::pread_batch(async(file), requests).get();
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error error)
+	catch throws(::std::error error)
 	{
 		rejected = error == static_cast<::std::nt_errc>(0xc000000du);
 	}
@@ -152,7 +167,9 @@ void join_with_locked_range(fixture const &input, fio::nt_positioned_file &file,
 	bytes.fill(::std::byte{0xae});
 	::std::array<fio::positioned_read_request, depth> requests;
 	for (::std::size_t i{}; i != depth; ++i)
+	{
 		requests[i] = {bytes.data() + i, 1u, i, 0u};
+	}
 	auto batch{::std::span{requests}.first(deep ? depth : 2u)};
 	bool caught{};
 	try
@@ -160,22 +177,24 @@ void join_with_locked_range(fixture const &input, fio::nt_positioned_file &file,
 		fio::io::pread_batch(async(file), batch).get();
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error error)
+	catch throws(::std::error error)
 	{
 		caught = error == static_cast<::std::nt_errc>(0xc0000054u) ||
-			error == static_cast<::std::nt_errc>(0xc0000055u);
+				 error == static_cast<::std::nt_errc>(0xc0000055u);
 	}
 #else
 	catch (fio::error error)
 	{
 		caught = error == fio::error{fio::nt_domain_value, 0xc0000054u} ||
-			error == fio::error{fio::nt_domain_value, 0xc0000055u};
+				 error == fio::error{fio::nt_domain_value, 0xc0000055u};
 	}
 #endif
 	require(::UnlockFileEx(input.owner, 0, 1, 0, &region) != 0);
 	require(caught && requests[0].transferred == 0u && bytes[0] == ::std::byte{0xae});
 	for (::std::size_t i{1}; i != batch.size(); ++i)
+	{
 		verify(requests[i]);
+	}
 #else
 	(void)input;
 	(void)file;
@@ -225,7 +244,7 @@ int main(int argc, char **argv)
 		::std::puts("NT_POSITIONED_BATCH_PASS");
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws (::std::error)
+	catch throws(::std::error)
 	{
 		return 1;
 	}
@@ -233,5 +252,6 @@ int main(int argc, char **argv)
 }
 #undef FAST_IO_POSITIONED_TEST_THROWS
 #else
-int main() {}
+int main()
+{}
 #endif

@@ -573,7 +573,8 @@ public:
 
 inline constexpr basic_io_scatter_t<char> print_alias_define(io_alias_t, posix_file_loader const &load) noexcept
 {
-	return {load.data(), load.size()};
+	char const *const p{load.data() == details::posix_file_loader_empty_address() ? nullptr : load.data()};
+	return {p, load.size()};
 }
 
 /// @brief Reports the explicitly requested readable suffix of a POSIX file mapping.
@@ -595,6 +596,24 @@ inline constexpr ::std::true_type
 print_borrowed_scatter_source(io_reserve_type_t<char, posix_file_loader>) noexcept
 {
 	return {};
+}
+
+inline constexpr ::std::size_t region_size_define(posix_file_loader const &load) noexcept
+{
+	return load.size();
+}
+
+inline constexpr char const *region_input_data_define(posix_file_loader const &load) noexcept
+{
+	return load.data() == details::posix_file_loader_empty_address() ? nullptr : load.data();
+}
+
+inline constexpr padded_iregion_view
+region_subregion_define(posix_file_loader const &load, ::std::size_t byte_offset,
+						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
+{
+	char const *const p{load.data() == details::posix_file_loader_empty_address() ? nullptr : load.data()};
+	return padded_iregion_view{p, load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
 }
 
 namespace freestanding

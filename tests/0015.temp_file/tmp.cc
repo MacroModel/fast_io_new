@@ -9,6 +9,6 @@ int main()
 	{
 		print(file, "Hello World\n");
 	}
-	rewind(file);
-	println("transmitted:", transmit(fast_io::c_stdout(), file));
+	::fast_io::operations::io_stream_rewind_bytes(file);
+	println("transmitted:", transmit(file, fast_io::c_stdout()).transmitted);
 }

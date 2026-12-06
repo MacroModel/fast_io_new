@@ -38,9 +38,16 @@ inline scheduler *current_loop{};
 /** @brief Checks batch membership only when a caller explicitly observes an intermediate phase. */
 inline bool submitted_root(::std::coroutine_handle<> handle) noexcept
 {
-	if (current_loop)
+	if (current_loop != nullptr && current_loop->roots != nullptr)
+	{
 		for (::std::size_t i{}; i != current_loop->root_count; ++i)
-			if (current_loop->roots[i] == handle) return true;
+		{
+			if (current_loop->roots[i] == handle)
+			{
+				return true;
+			}
+		}
+	}
 	return false;
 }
 

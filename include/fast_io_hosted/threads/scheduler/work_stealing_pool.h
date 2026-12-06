@@ -88,15 +88,61 @@ inline void cpu_relax_pause() noexcept
 
 struct task_slot
 {
-	parallel_task_leaf_fn fn{};
+	::fast_io::parallel::task_leaf_fn fn{};
 	void *ctx{};
-	parallel_task_kind kind{parallel_task_kind::compute};
+	::fast_io::parallel::task_kind kind{::fast_io::parallel::task_kind::compute};
+};
+
+struct atomic_task_slot
+{
+	using kind_uint_type = ::std::underlying_type_t<::fast_io::parallel::task_kind>;
+	::std::uintptr_t fn_raw;
+	void *ctx;
+	kind_uint_type kind_raw;
+
+	inline void store_relaxed(task_slot const &item) noexcept
+	{
+		auto const fn_v{reinterpret_cast<::std::uintptr_t>(item.fn)};
+		auto const kind_v{static_cast<kind_uint_type>(item.kind)};
+#if defined(__GNUC__) || defined(__clang__)
+		__atomic_store_n(__builtin_addressof(fn_raw), fn_v, __ATOMIC_RELAXED);
+		__atomic_store_n(__builtin_addressof(ctx), item.ctx, __ATOMIC_RELAXED);
+		__atomic_store_n(__builtin_addressof(kind_raw), kind_v, __ATOMIC_RELAXED);
+#else
+		::std::atomic_ref<::std::uintptr_t>{fn_raw}.store(fn_v, ::std::memory_order_relaxed);
+		::std::atomic_ref<void *>{ctx}.store(item.ctx, ::std::memory_order_relaxed);
+		::std::atomic_ref<kind_uint_type>{kind_raw}.store(kind_v, ::std::memory_order_relaxed);
+#endif
+	}
+
+	[[nodiscard]] inline task_slot load_relaxed() const noexcept
+	{
+#if defined(__GNUC__) || defined(__clang__)
+		return {
+			reinterpret_cast<::fast_io::parallel::task_leaf_fn>(
+				__atomic_load_n(__builtin_addressof(fn_raw), __ATOMIC_RELAXED)),
+			__atomic_load_n(__builtin_addressof(ctx), __ATOMIC_RELAXED),
+			static_cast<::fast_io::parallel::task_kind>(
+				__atomic_load_n(__builtin_addressof(kind_raw), __ATOMIC_RELAXED))};
+#else
+		auto &self{*const_cast<atomic_task_slot *>(this)};
+		return {
+			reinterpret_cast<::fast_io::parallel::task_leaf_fn>(
+				::std::atomic_ref<::std::uintptr_t>{self.fn_raw}.load(::std::memory_order_relaxed)),
+			::std::atomic_ref<void *>{self.ctx}.load(::std::memory_order_relaxed),
+			static_cast<::fast_io::parallel::task_kind>(
+				::std::atomic_ref<kind_uint_type>{self.kind_raw}.load(::std::memory_order_relaxed))};
+#endif
+	}
 };
 
 /**
- * @brief Single-Owner LIFO / Multi-Thief FIFO Chase-Lev Deque with uninitialized ring storage.
- * @details Uses a trivial active-member union so construction touches ONLY `top` and `bottom` (2 cachelines),
- *          eliminating thousands of minor 4 KiB page faults on pool startup!
+ * @brief Single-Owner LIFO / Multi-Thief FIFO C++20 Chase-Lev Deque (Lê et al., PPoPP 2013) with uninitialized ring storage.
+ * @details Uses trivial `atomic_task_slot` words inside a trivial active-member union so:
+ *          1. Pool startup touches ONLY `top` and `bottom` (2 cachelines, zero minor 4 KiB page faults).
+ *          2. Speculative thief reads in `steal()` before `top.compare_exchange_strong` are C++20/TSan data-race-free
+ *             against concurrent owner `push()` wraparound writes (`[intro.races]`), while `bottom.store(..., release)`
+ *             synchronizes with `bottom.load(..., seq_cst)` with zero extra x86-64 fences on empty steals.
  */
 template <::std::size_t CapacityPow2 = 1024u>
 class alignas(hardware_destructive_interference_align) chase_lev_deque
@@ -107,7 +153,7 @@ class alignas(hardware_destructive_interference_align) chase_lev_deque
 	union ring_storage_u
 	{
 		unsigned char uninit_tag{};
-		task_slot slots[CapacityPow2];
+		atomic_task_slot slots[CapacityPow2];
 		inline constexpr ring_storage_u() noexcept : uninit_tag{}
 		{
 		}
@@ -124,21 +170,19 @@ public:
 		{
 			return false;
 		}
-		ring.slots[static_cast<::std::size_t>(b) & (CapacityPow2 - 1u)] = item;
-		::std::atomic_thread_fence(::std::memory_order_release);
-		bottom.store(b + 1, ::std::memory_order_relaxed);
+		ring.slots[static_cast<::std::size_t>(b) & (CapacityPow2 - 1u)].store_relaxed(item);
+		bottom.store(b + 1, ::std::memory_order_release);
 		return true;
 	}
 
 	[[nodiscard]] inline bool pop(task_slot &out) noexcept
 	{
 		::std::ptrdiff_t const b{bottom.load(::std::memory_order_relaxed) - 1};
-		bottom.store(b, ::std::memory_order_relaxed);
-		::std::atomic_thread_fence(::std::memory_order_seq_cst);
-		::std::ptrdiff_t t{top.load(::std::memory_order_relaxed)};
+		bottom.store(b, ::std::memory_order_seq_cst);
+		::std::ptrdiff_t t{top.load(::std::memory_order_seq_cst)};
 		if (t <= b)
 		{
-			out = ring.slots[static_cast<::std::size_t>(b) & (CapacityPow2 - 1u)];
+			task_slot const tmp{ring.slots[static_cast<::std::size_t>(b) & (CapacityPow2 - 1u)].load_relaxed()};
 			if (t == b)
 			{
 				if (!top.compare_exchange_strong(t, t + 1, ::std::memory_order_seq_cst, ::std::memory_order_relaxed))
@@ -148,6 +192,7 @@ public:
 				}
 				bottom.store(b + 1, ::std::memory_order_relaxed);
 			}
+			out = tmp;
 			return true;
 		}
 		bottom.store(b + 1, ::std::memory_order_relaxed);
@@ -156,13 +201,17 @@ public:
 
 	[[nodiscard]] inline bool steal(task_slot &out) noexcept
 	{
-		::std::ptrdiff_t t{top.load(::std::memory_order_acquire)};
-		::std::atomic_thread_fence(::std::memory_order_seq_cst);
-		::std::ptrdiff_t const b{bottom.load(::std::memory_order_acquire)};
+		::std::ptrdiff_t t{top.load(::std::memory_order_seq_cst)};
+		::std::ptrdiff_t const b{bottom.load(::std::memory_order_seq_cst)};
 		if (t < b)
 		{
-			out = ring.slots[static_cast<::std::size_t>(t) & (CapacityPow2 - 1u)];
-			return top.compare_exchange_strong(t, t + 1, ::std::memory_order_seq_cst, ::std::memory_order_relaxed);
+			task_slot const tmp{ring.slots[static_cast<::std::size_t>(t) & (CapacityPow2 - 1u)].load_relaxed()};
+			if (!top.compare_exchange_strong(t, t + 1, ::std::memory_order_seq_cst, ::std::memory_order_relaxed))
+			{
+				return false;
+			}
+			out = tmp;
+			return true;
 		}
 		return false;
 	}
@@ -269,7 +318,7 @@ public:
 	}
 
 	[[nodiscard]] inline ::std::size_t push_batch(
-		parallel_task_leaf_fn fn, void *const *ctxs, ::std::size_t count, parallel_task_kind kind) noexcept
+		::fast_io::parallel::task_leaf_fn fn, void *const *ctxs, ::std::size_t count, ::fast_io::parallel::task_kind kind) noexcept
 	{
 		if (count == 0u)
 		{
@@ -445,7 +494,7 @@ struct alignas(hardware_destructive_interference_align) worker_shard_cursor
 
 struct range_batch_descriptor
 {
-	parallel_range_leaf_fn fn{};
+	::fast_io::parallel::range_leaf_fn fn{};
 	void *ctx{};
 	::std::size_t first{};
 	::std::size_t last{};
@@ -453,13 +502,13 @@ struct range_batch_descriptor
 	::std::size_t num_participants{};
 	::std::size_t l3_clusters{1u};
 	::std::size_t numa_nodes{1u};
-	parallel_schedule_kind kind{};
+	::fast_io::parallel::schedule_kind kind{};
 	bool use_packed_split{};
 	::std::size_t const *aff_boundaries{};
 	alignas(hardware_destructive_interference_align)::std::atomic<::std::uint_least64_t> slice_claimed_mask[3]{};
 	alignas(hardware_destructive_interference_align)::std::atomic<::std::size_t> guided_cursor{};
 	alignas(hardware_destructive_interference_align)::std::atomic<::std::size_t> completed_span{};
-	alignas(hardware_destructive_interference_align)::std::atomic<::std::size_t> in_flight{};
+	alignas(hardware_destructive_interference_align) mutable ::std::atomic<::std::size_t> in_flight{};
 	alignas(hardware_destructive_interference_align)::std::atomic<bool> closed{true};
 	worker_shard_cursor *shards{};
 };
@@ -608,7 +657,7 @@ inline void execute_range_participant(range_batch_descriptor &job, ::std::size_t
 	::std::size_t const total{job.last - job.first};
 	::std::size_t local_done{};
 
-	if (job.kind == parallel_schedule_kind::numa_affinity || job.kind == parallel_schedule_kind::static_balanced)
+	if (job.kind == ::fast_io::parallel::schedule_kind::numa_affinity || job.kind == ::fast_io::parallel::schedule_kind::static_balanced)
 	{
 		auto claim_and_run_slice = [&](::std::size_t s) noexcept {
 			::std::size_t const w{s >> 6u};
@@ -643,7 +692,7 @@ inline void execute_range_participant(range_batch_descriptor &job, ::std::size_t
 		// Only steal unclaimed slices on `numa_affinity` if stragglers remain; `static_balanced` stays 1-to-1 unless helping
 		if (job.completed_span.load(::std::memory_order_relaxed) + local_done < total)
 		{
-			for (::std::size_t k{1u}; k < P; ++k)
+			for (::std::size_t k{slot < P ? 1u : 0u}; k < P; ++k)
 			{
 				::std::size_t const s{(slot + k) % P};
 				claim_and_run_slice(s);
@@ -660,7 +709,7 @@ inline void execute_range_participant(range_batch_descriptor &job, ::std::size_t
 		return;
 	}
 
-	if (job.kind == parallel_schedule_kind::guided)
+	if (job.kind == ::fast_io::parallel::schedule_kind::guided)
 	{
 		for (;;)
 		{
@@ -1282,6 +1331,8 @@ struct posix_scheduler_backend
 
 } // namespace details::scheduler_impl
 
+namespace parallel
+{
 /**
  * @brief High-Throughput Multi-ISA Work-Stealing, Concurrent Range-Ring & Cache-Affinity Pool.
  * @details Eliminates all global atomic counters on push/pop/steal, eliminates startup deque page-faults,
@@ -1647,11 +1698,11 @@ private:
 	inline void run_popped_task_slot(details::scheduler_impl::task_slot const &item, ::std::size_t my_slot) noexcept
 	{
 		item.fn(item.ctx, my_slot);
-		if (item.kind == parallel_task_kind::detached)
+		if (item.kind == task_kind::detached)
 		{
 			detached_in_flight.fetch_sub(1u, ::std::memory_order_release);
 		}
-		else if (item.kind == parallel_task_kind::blocking_io)
+		else if (item.kind == task_kind::blocking_io)
 		{
 			blocking_in_flight.fetch_sub(1u, ::std::memory_order_release);
 		}
@@ -1687,6 +1738,22 @@ private:
 		{
 			return false;
 		}
+		struct in_flight_pin_guard
+		{
+			::std::atomic<::std::size_t> *cnt{};
+			inline explicit in_flight_pin_guard(::std::atomic<::std::size_t> *p) noexcept : cnt(p)
+			{
+				cnt->fetch_add(1u, ::std::memory_order_seq_cst);
+			}
+			inline ~in_flight_pin_guard() noexcept
+			{
+				cnt->fetch_sub(1u, ::std::memory_order_release);
+			}
+		} pin{__builtin_addressof(rs.job.in_flight)};
+		if (rs.job.closed.load(::std::memory_order_seq_cst))
+		{
+			return false;
+		}
 		::std::size_t const span{rs.job.last - rs.job.first};
 		if (rs.job.completed_span.load(::std::memory_order_relaxed) >= span)
 		{
@@ -1697,7 +1764,7 @@ private:
 		{
 			return false;
 		}
-		if (rs.job.kind == parallel_schedule_kind::numa_affinity || rs.job.kind == parallel_schedule_kind::static_balanced)
+		if (rs.job.kind == schedule_kind::numa_affinity || rs.job.kind == schedule_kind::static_balanced)
 		{
 			for (::std::size_t w{}; w != 3u; ++w)
 			{
@@ -1716,7 +1783,7 @@ private:
 			}
 			return false;
 		}
-		if (rs.job.kind == parallel_schedule_kind::guided)
+		if (rs.job.kind == schedule_kind::guided)
 		{
 			return rs.job.guided_cursor.load(::std::memory_order_relaxed) < rs.job.last;
 		}
@@ -1889,29 +1956,23 @@ private:
 			{
 				continue;
 			}
-			::std::size_t const span{rs.job.last - rs.job.first};
-			if (rs.job.completed_span.load(::std::memory_order_relaxed) >= span)
-			{
-				if (seen_epochs != nullptr)
-				{
-					seen_epochs[r] = cur_ep;
-				}
-				continue;
-			}
 			rs.job.in_flight.fetch_add(1u, ::std::memory_order_seq_cst);
 			if (!rs.job.closed.load(::std::memory_order_seq_cst) &&
 				rs.epoch.load(::std::memory_order_acquire) == cur_ep)
 			{
+				::std::size_t const span{rs.job.last - rs.job.first};
 				if (seen_epochs != nullptr)
 				{
 					seen_epochs[r] = cur_ep;
 				}
-				::std::size_t const P{rs.job.num_participants != 0u ? rs.job.num_participants : 1u};
-				if (seen_epochs == nullptr || slot < P || rs.job.in_flight.load(::std::memory_order_relaxed) <= P)
+				if (rs.job.completed_span.load(::std::memory_order_relaxed) < span)
 				{
-					::std::size_t const eff_slot{slot < P ? slot : (slot % P)};
-					details::scheduler_impl::execute_range_participant(rs.job, eff_slot);
-					ran_any = true;
+					::std::size_t const P{rs.job.num_participants != 0u ? rs.job.num_participants : 1u};
+					if (seen_epochs == nullptr || slot < P || rs.job.in_flight.load(::std::memory_order_relaxed) <= P)
+					{
+						details::scheduler_impl::execute_range_participant(rs.job, slot);
+						ran_any = true;
+					}
 				}
 			}
 			rs.job.in_flight.fetch_sub(1u, ::std::memory_order_release);
@@ -1955,10 +2016,10 @@ private:
 		tls_worker_slot = slot;
 		tls_steal_rng = static_cast<::std::uint_least32_t>((slot + 1u) * 0x85EBCA6Bu);
 		::std::uint_least32_t const max_spins{topo.adaptive_spin_iterations};
-		::std::uint_least32_t const warm_fast_spins{max_spins == 0u ? 0u : (max_spins < 256u ? max_spins : 256u)};
-		::std::uint_least32_t const warm_coarse_rounds{max_spins > warm_fast_spins ? 80u : 0u};
-		::std::uint_least32_t const cold_fast_spins{max_spins == 0u ? 0u : (max_spins < 96u ? max_spins : 96u)};
-		::std::uint_least32_t const cold_coarse_rounds{max_spins > cold_fast_spins ? 24u : 0u};
+		::std::uint_least32_t const warm_fast_spins{max_spins == 0u ? 0u : (max_spins < 128u ? max_spins : 128u)};
+		::std::uint_least32_t const warm_coarse_rounds{max_spins > warm_fast_spins ? 16u : 0u};
+		::std::uint_least32_t const cold_fast_spins{max_spins == 0u ? 0u : (max_spins < 64u ? max_spins : 64u)};
+		::std::uint_least32_t const cold_coarse_rounds{max_spins > cold_fast_spins ? 12u : 0u};
 		::std::uint_least32_t seen_epochs[concurrent_range_slots]{};
 		::std::uint_least32_t last_sig{0u};
 		bool recently_busy{false};
@@ -2358,7 +2419,7 @@ public:
 
 	inline void nested_fork_join_range(
 		::std::size_t first, ::std::size_t last, ::std::size_t split_threshold,
-		unsigned depth_rem, parallel_range_leaf_fn fn, void *ctx) noexcept
+		unsigned depth_rem, range_leaf_fn fn, void *ctx) noexcept
 	{
 		if (last - first <= split_threshold || depth_rem == 0u)
 		{
@@ -2392,7 +2453,7 @@ public:
 
 	[[nodiscard]] inline async_range_handle start_async_range(
 		::std::size_t first, ::std::size_t last, ::std::size_t grain,
-		parallel_range_leaf_fn fn, void *ctx) noexcept
+		range_leaf_fn fn, void *ctx) noexcept
 	{
 		if (first >= last)
 		{
@@ -2411,7 +2472,7 @@ public:
 		ensure_started();
 		if (compute_slots <= 1u || tls_owner == this)
 		{
-			execute_range(first, last, grain, parallel_schedule_kind::work_stealing, fn, ctx);
+			execute_range(first, last, grain, schedule_kind::work_stealing, fn, ctx);
 			return {};
 		}
 		::std::size_t const max_needed{(span + grain - 1u) / grain};
@@ -2471,7 +2532,7 @@ public:
 						}
 					}
 				}
-				::std::size_t const my_slot{current_worker_slot()};
+				::std::size_t const my_slot{tls_owner == this ? tls_worker_slot : (allocated_cap + r)};
 				::std::size_t const my_p{my_slot < P ? my_slot : (my_slot % P)};
 				::std::uint_least64_t const slot_bit{::std::uint_least64_t{1u} << r};
 				rs.job.fn = fn;
@@ -2482,22 +2543,21 @@ public:
 				rs.job.num_participants = P;
 				rs.job.l3_clusters = topo.l3_clusters;
 				rs.job.numa_nodes = topo.numa_nodes;
-				rs.job.kind = parallel_schedule_kind::work_stealing;
+				rs.job.kind = schedule_kind::work_stealing;
 				rs.job.use_packed_split = use_packed;
 				rs.job.aff_boundaries = nullptr;
 				rs.job.guided_cursor.store(first, ::std::memory_order_relaxed);
 				rs.job.completed_span.store(0u, ::std::memory_order_relaxed);
-				rs.job.in_flight.store(0u, ::std::memory_order_relaxed);
 				rs.job.shards = rs.shards;
 				rs.epoch.store(rs.epoch.load(::std::memory_order_relaxed) + 1u, ::std::memory_order_release);
-				rs.job.closed.store(false, ::std::memory_order_release);
+				rs.job.closed.store(false, ::std::memory_order_seq_cst);
 				active_range_mask.fetch_or(slot_bit, ::std::memory_order_release);
 				global_range_signal.fetch_add(1u, ::std::memory_order_seq_cst);
 				notify_workers_if_parked_no_fence(P > 1u ? static_cast<::std::uint_least32_t>(P - 1u) : 1u);
 				return {__builtin_addressof(rs), span, my_slot, my_p, slot_bit};
 			}
 		}
-		execute_range(first, last, grain, parallel_schedule_kind::work_stealing, fn, ctx);
+		execute_range(first, last, grain, schedule_kind::work_stealing, fn, ctx);
 		return {};
 	}
 
@@ -2510,18 +2570,18 @@ public:
 		auto &rs{*h.rs};
 		if (rs.job.completed_span.load(::std::memory_order_relaxed) < h.span)
 		{
-			details::scheduler_impl::execute_range_participant(rs.job, h.my_p);
+			details::scheduler_impl::execute_range_participant(rs.job, h.my_slot);
 		}
 		while (rs.job.completed_span.load(::std::memory_order_acquire) < h.span)
 		{
-			if (!try_run_one_task(h.my_slot))
+			if (!try_run_one_task(h.my_slot < allocated_cap ? h.my_slot : 0u))
 			{
 				details::scheduler_impl::cpu_relax_pause();
 			}
 		}
-		rs.job.closed.store(true, ::std::memory_order_seq_cst);
 		active_range_mask.fetch_and(~h.slot_bit, ::std::memory_order_release);
-		while (rs.job.in_flight.load(::std::memory_order_acquire) != 0u)
+		rs.job.closed.store(true, ::std::memory_order_seq_cst);
+		while (rs.job.in_flight.load(::std::memory_order_seq_cst) != 0u)
 		{
 			details::scheduler_impl::cpu_relax_pause();
 		}
@@ -2530,13 +2590,13 @@ public:
 
 	inline void dispatch_on_range_slot(
 		range_ring_slot &rs, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-		::std::size_t P, parallel_schedule_kind kind, ::std::size_t const *aff_bounds,
-		parallel_range_leaf_fn fn, void *ctx, bool use_packed_split = false) noexcept
+		::std::size_t P, schedule_kind kind, ::std::size_t const *aff_bounds,
+		range_leaf_fn fn, void *ctx, bool use_packed_split = false) noexcept
 	{
 		::std::size_t const span{last - first};
-		::std::size_t const my_slot{current_worker_slot()};
-		::std::size_t const my_p{my_slot < P ? my_slot : (my_slot % P)};
 		::std::size_t const slot_idx{static_cast<::std::size_t>(__builtin_addressof(rs) - range_slots)};
+		::std::size_t const my_slot{tls_owner == this ? tls_worker_slot : (allocated_cap + slot_idx)};
+		::std::size_t const my_p{my_slot < P ? my_slot : (my_slot % P)};
 		::std::uint_least64_t const slot_bit{::std::uint_least64_t{1u} << slot_idx};
 		rs.job.fn = fn;
 		rs.job.ctx = ctx;
@@ -2549,7 +2609,7 @@ public:
 		rs.job.kind = kind;
 		rs.job.use_packed_split = use_packed_split;
 		rs.job.aff_boundaries = aff_bounds;
-		if (kind == parallel_schedule_kind::numa_affinity || kind == parallel_schedule_kind::static_balanced)
+		if (kind == schedule_kind::numa_affinity || kind == schedule_kind::static_balanced)
 		{
 			rs.job.slice_claimed_mask[0].store(0u, ::std::memory_order_relaxed);
 			rs.job.slice_claimed_mask[1].store(0u, ::std::memory_order_relaxed);
@@ -2559,16 +2619,15 @@ public:
 		}
 		rs.job.guided_cursor.store(first, ::std::memory_order_relaxed);
 		rs.job.completed_span.store(0u, ::std::memory_order_relaxed);
-		rs.job.in_flight.store(0u, ::std::memory_order_relaxed);
 		rs.job.shards = rs.shards;
 
 		rs.epoch.store(rs.epoch.load(::std::memory_order_relaxed) + 1u, ::std::memory_order_release);
-		rs.job.closed.store(false, ::std::memory_order_release);
+		rs.job.closed.store(false, ::std::memory_order_seq_cst);
 		active_range_mask.fetch_or(slot_bit, ::std::memory_order_release);
 		global_range_signal.fetch_add(1u, ::std::memory_order_seq_cst);
 		notify_workers_if_parked_no_fence(P > 1u ? static_cast<::std::uint_least32_t>(P - 1u) : 1u);
 
-		if (kind == parallel_schedule_kind::numa_affinity || kind == parallel_schedule_kind::static_balanced)
+		if (kind == schedule_kind::numa_affinity || kind == schedule_kind::static_balanced)
 		{
 			::std::size_t const b{
 				aff_bounds != nullptr ? (first + aff_bounds[my_p]) : (first + (my_p * span) / P)};
@@ -2581,24 +2640,24 @@ public:
 			}
 			if (rs.job.completed_span.load(::std::memory_order_relaxed) < span)
 			{
-				details::scheduler_impl::execute_range_participant(rs.job, my_p);
+				details::scheduler_impl::execute_range_participant(rs.job, my_slot);
 			}
 		}
 		else
 		{
-			details::scheduler_impl::execute_range_participant(rs.job, my_p);
+			details::scheduler_impl::execute_range_participant(rs.job, my_slot);
 		}
 
 		while (rs.job.completed_span.load(::std::memory_order_acquire) < span)
 		{
-			if (!try_run_one_task(my_slot))
+			if (!try_run_one_task(my_slot < allocated_cap ? my_slot : 0u))
 			{
 				details::scheduler_impl::cpu_relax_pause();
 			}
 		}
-		rs.job.closed.store(true, ::std::memory_order_seq_cst);
 		active_range_mask.fetch_and(~slot_bit, ::std::memory_order_release);
-		while (rs.job.in_flight.load(::std::memory_order_acquire) != 0u)
+		rs.job.closed.store(true, ::std::memory_order_seq_cst);
+		while (rs.job.in_flight.load(::std::memory_order_seq_cst) != 0u)
 		{
 			details::scheduler_impl::cpu_relax_pause();
 		}
@@ -2607,7 +2666,7 @@ public:
 
 	inline void execute_range(
 		::std::size_t first, ::std::size_t last, ::std::size_t grain,
-		parallel_schedule_kind kind, parallel_range_leaf_fn fn, void *ctx) noexcept
+		schedule_kind kind, range_leaf_fn fn, void *ctx) noexcept
 	{
 		if (first >= last)
 		{
@@ -2629,15 +2688,18 @@ public:
 			fn(ctx, first, last, 0u);
 			return;
 		}
-		// Nested parallel_for (`tls_owner == this`): stay on private L1 Chase-Lev deque (0 global range broadcasts!)
-		if (tls_owner == this)
+		// Nested parallel_for (`tls_owner == this`), OR tiny <=8-grain range while another range is already active:
+		// avoid global 32-core `global_range_signal` broadcast contention!
+		::std::size_t const max_needed{(span + grain - 1u) / grain};
+		if (tls_owner == this ||
+			(max_needed <= 8u && active_range_mask.load(::std::memory_order_relaxed) != 0u))
 		{
-			::std::size_t const nested_thresh{(span / compute_slots) > grain ? (span / compute_slots) : grain};
+			::std::size_t const nested_thresh{
+				tls_owner == this ? ((span / compute_slots) > grain ? (span / compute_slots) : grain) : grain};
 			nested_fork_join_range(first, last, nested_thresh, 5u, fn, ctx);
 			return;
 		}
 		external_slot0_guard g0{this};
-		::std::size_t const max_needed{(span + grain - 1u) / grain};
 		::std::size_t const rr_start{range_slot_rr.fetch_add(1u, ::std::memory_order_relaxed)};
 
 		for (::std::size_t k{}; k != concurrent_range_slots; ++k)
@@ -2649,13 +2711,13 @@ public:
 				auto &rs{range_slots[r]};
 				::std::size_t const P{max_needed < compute_slots ? max_needed : compute_slots};
 				bool const use_packed{
-					kind != parallel_schedule_kind::guided &&
-					kind != parallel_schedule_kind::static_balanced &&
-					kind != parallel_schedule_kind::numa_affinity &&
+					kind != schedule_kind::guided &&
+					kind != schedule_kind::static_balanced &&
+					kind != schedule_kind::numa_affinity &&
 					span <= 0xFFFFFFFFu && grain <= 0xFFFFFFFFu};
-				if (kind != parallel_schedule_kind::guided &&
-					kind != parallel_schedule_kind::static_balanced &&
-					kind != parallel_schedule_kind::numa_affinity)
+				if (kind != schedule_kind::guided &&
+					kind != schedule_kind::static_balanced &&
+					kind != schedule_kind::numa_affinity)
 				{
 					::std::size_t const grains_per{(max_needed + P - 1u) / P};
 					::std::size_t const chunk_per{grains_per * grain};
@@ -2715,7 +2777,7 @@ public:
 
 	inline void execute_affinity_range(
 		::std::size_t first, ::std::size_t last, ::std::size_t grain,
-		parallel_affinity_partitioner &aff, parallel_range_leaf_fn fn, void *ctx) noexcept
+		affinity_partitioner &aff, range_leaf_fn fn, void *ctx) noexcept
 	{
 		if (first >= last)
 		{
@@ -2766,11 +2828,11 @@ public:
 			{
 				dispatch_on_range_slot(
 					range_slots[r], first, last, grain, P,
-					parallel_schedule_kind::numa_affinity, aff.boundaries, fn, ctx);
+					schedule_kind::numa_affinity, aff.boundaries, fn, ctx);
 				return;
 			}
 		}
-		execute_range(first, last, grain, parallel_schedule_kind::numa_affinity, fn, ctx);
+		execute_range(first, last, grain, schedule_kind::numa_affinity, fn, ctx);
 	}
 
 	[[nodiscard]] inline bool push_task_item_ex(
@@ -2838,9 +2900,9 @@ public:
 		}
 	}
 
-	[[nodiscard]] inline bool submit_task(parallel_task_leaf_fn fn, void *ctx, parallel_task_kind kind) noexcept
+	[[nodiscard]] inline bool submit_task(task_leaf_fn fn, void *ctx, task_kind kind) noexcept
 	{
-		if (kind == parallel_task_kind::compute)
+		if (kind == task_kind::compute)
 		{
 			if (compute_slots <= 1u)
 			{
@@ -2855,7 +2917,7 @@ public:
 			}
 			bool pushed_ext{};
 			bool new_ext_shard{};
-			if (push_task_item_ex({fn, ctx, parallel_task_kind::compute}, pushed_ext, new_ext_shard)) [[likely]]
+			if (push_task_item_ex({fn, ctx, task_kind::compute}, pushed_ext, new_ext_shard)) [[likely]]
 			{
 				notify_after_push(pushed_ext, new_ext_shard, 1u);
 				return true;
@@ -2863,7 +2925,7 @@ public:
 			fn(ctx, current_worker_slot());
 			return true;
 		}
-		if (kind == parallel_task_kind::detached)
+		if (kind == task_kind::detached)
 		{
 			if (compute_slots <= 1u || stopping.load(::std::memory_order_acquire))
 			{
@@ -2877,7 +2939,7 @@ public:
 			detached_in_flight.fetch_add(1u, ::std::memory_order_acq_rel);
 			bool pushed_ext{};
 			bool new_ext_shard{};
-			if (push_task_item_ex({fn, ctx, parallel_task_kind::detached}, pushed_ext, new_ext_shard)) [[likely]]
+			if (push_task_item_ex({fn, ctx, task_kind::detached}, pushed_ext, new_ext_shard)) [[likely]]
 			{
 				notify_after_push(pushed_ext, new_ext_shard, 1u);
 				return true;
@@ -2899,7 +2961,7 @@ public:
 		maybe_spawn_elastic_io_worker();
 		bool pushed_ext{};
 		bool new_ext_shard{};
-		if (push_task_item_ex({fn, ctx, parallel_task_kind::blocking_io}, pushed_ext, new_ext_shard)) [[likely]]
+		if (push_task_item_ex({fn, ctx, task_kind::blocking_io}, pushed_ext, new_ext_shard)) [[likely]]
 		{
 			notify_after_push(pushed_ext, new_ext_shard, 1u);
 			return true;
@@ -2909,13 +2971,13 @@ public:
 	}
 
 	inline void submit_task_batch(
-		parallel_task_leaf_fn fn, void *const *ctxs, ::std::size_t count, parallel_task_kind kind) noexcept
+		task_leaf_fn fn, void *const *ctxs, ::std::size_t count, task_kind kind) noexcept
 	{
 		if (count == 0u)
 		{
 			return;
 		}
-		if (kind != parallel_task_kind::compute)
+		if (kind != task_kind::compute)
 		{
 			for (::std::size_t i{}; i != count; ++i)
 			{
@@ -3004,17 +3066,19 @@ public:
 		slot0_claimed.store(false, ::std::memory_order_release);
 	}
 
-	inline void wait_for_token(parallel_wait_token &tok) noexcept
+	inline void wait_for_token(wait_token &tok) noexcept
 	{
 		external_slot0_guard g0{this};
 		if (has_parked_workers_relaxed()) [[unlikely]]
 		{
-			notify_workers_if_parked(static_cast<::std::uint_least32_t>(compute_slots > 1u ? (compute_slots - 1u) : 1u));
+			notify_workers_if_parked_no_fence(
+				static_cast<::std::uint_least32_t>(compute_slots > 1u ? (compute_slots - 1u) : 1u));
 		}
-		::std::size_t const my_slot{current_worker_slot()};
+		::std::size_t const help_slot{
+			tls_owner == this ? tls_worker_slot : external_thread_shard_index()};
 		while (tok.pending.load(::std::memory_order_acquire) != 0u)
 		{
-			if (!try_help_any_work(my_slot))
+			if (!try_help_any_work(help_slot))
 			{
 				details::scheduler_impl::cpu_relax_pause();
 			}
@@ -3023,7 +3087,9 @@ public:
 
 	inline void help_one_pending_task() noexcept
 	{
-		(void)try_help_any_work(current_worker_slot());
+		::std::size_t const help_slot{
+			tls_owner == this ? tls_worker_slot : external_thread_shard_index()};
+		(void)try_help_any_work(help_slot);
 	}
 
 	template <typename LeftFn, typename RightFn>
@@ -3050,7 +3116,7 @@ public:
 		};
 		right_task_state st{__builtin_addressof(right_fn), false};
 		::std::size_t const my_slot{current_worker_slot()};
-		parallel_task_leaf_fn const leaf{
+		task_leaf_fn const leaf{
 			[](void *raw, ::std::size_t) noexcept {
 				auto *s{static_cast<right_task_state *>(raw)};
 				(*s->fn_ptr)();
@@ -3058,7 +3124,7 @@ public:
 			}};
 		bool pushed_ext{};
 		bool new_ext_shard{};
-		if (!push_task_item_ex({leaf, __builtin_addressof(st), parallel_task_kind::compute}, pushed_ext, new_ext_shard))
+		if (!push_task_item_ex({leaf, __builtin_addressof(st), task_kind::compute}, pushed_ext, new_ext_shard))
 		{
 			left_fn();
 			right_fn();
@@ -3130,7 +3196,7 @@ inline ::std::size_t scheduler_worker_numa_node_define(basic_work_stealing_pool<
 template <typename Backend>
 inline void parallel_for_range_define(
 	basic_work_stealing_pool<Backend> &p, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	parallel_schedule_kind kind, parallel_range_leaf_fn fn, void *ctx) noexcept
+	schedule_kind kind, range_leaf_fn fn, void *ctx) noexcept
 {
 	p.execute_range(first, last, grain, kind, fn, ctx);
 }
@@ -3138,28 +3204,28 @@ inline void parallel_for_range_define(
 template <typename Backend>
 inline void parallel_for_affinity_define(
 	basic_work_stealing_pool<Backend> &p, ::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	parallel_affinity_partitioner &aff, parallel_range_leaf_fn fn, void *ctx) noexcept
+	affinity_partitioner &aff, range_leaf_fn fn, void *ctx) noexcept
 {
 	p.execute_affinity_range(first, last, grain, aff, fn, ctx);
 }
 
 template <typename Backend>
 inline bool parallel_submit_define(
-	basic_work_stealing_pool<Backend> &p, parallel_task_leaf_fn fn, void *ctx, parallel_task_kind kind) noexcept
+	basic_work_stealing_pool<Backend> &p, task_leaf_fn fn, void *ctx, task_kind kind) noexcept
 {
 	return p.submit_task(fn, ctx, kind);
 }
 
 template <typename Backend>
 inline void parallel_submit_batch_define(
-	basic_work_stealing_pool<Backend> &p, parallel_task_leaf_fn fn, void *const *ctxs, ::std::size_t count,
-	parallel_task_kind kind) noexcept
+	basic_work_stealing_pool<Backend> &p, task_leaf_fn fn, void *const *ctxs, ::std::size_t count,
+	task_kind kind) noexcept
 {
 	p.submit_task_batch(fn, ctxs, count, kind);
 }
 
 template <typename Backend>
-inline void parallel_wait_define(basic_work_stealing_pool<Backend> &p, parallel_wait_token &tok) noexcept
+inline void parallel_wait_define(basic_work_stealing_pool<Backend> &p, wait_token &tok) noexcept
 {
 	p.wait_for_token(tok);
 }
@@ -3172,67 +3238,68 @@ using win32_work_stealing_pool = basic_work_stealing_pool<details::scheduler_imp
 using nt_work_stealing_pool = basic_work_stealing_pool<details::scheduler_impl::nt_scheduler_backend<::fast_io::nt_family::nt>>;
 using zw_work_stealing_pool = basic_work_stealing_pool<details::scheduler_impl::nt_scheduler_backend<::fast_io::nt_family::zw>>;
 // NTAPI-First Priority on Windows NT (matching `native_thread = nt_thread` and `native_file = nt_file`)!
-using native_work_stealing_pool = nt_work_stealing_pool;
+using work_stealing_pool = nt_work_stealing_pool;
 #else
-using native_work_stealing_pool = win32_work_stealing_pool;
+using work_stealing_pool = win32_work_stealing_pool;
 #endif
 #elif defined(__wasi__) && defined(_REENTRANT)
-using native_work_stealing_pool = inline_serial_scheduler;
+using work_stealing_pool = inline_serial_scheduler;
 #else
 using posix_work_stealing_pool = basic_work_stealing_pool<details::scheduler_impl::posix_scheduler_backend>;
-using native_work_stealing_pool = posix_work_stealing_pool;
+using work_stealing_pool = posix_work_stealing_pool;
 #endif
 
-using native_parallel_scheduler = native_work_stealing_pool;
-
-inline native_parallel_scheduler &global_parallel_scheduler() noexcept
+inline work_stealing_pool &global_scheduler() noexcept
 {
-	static native_parallel_scheduler instance{};
+	static work_stealing_pool instance{};
 	return instance;
 }
+} // namespace parallel
 
 namespace details
 {
-inline bool submit_global_detached_task(parallel_task_leaf_fn fn, void *ctx) noexcept
+inline bool submit_global_detached_task(::fast_io::parallel::task_leaf_fn fn, void *ctx) noexcept
 {
-	return ::fast_io::operations::schedule_detached_task(global_parallel_scheduler(), fn, ctx);
+	return ::fast_io::operations::schedule_detached_task(::fast_io::parallel::global_scheduler(), fn, ctx);
 }
 
 inline void submit_global_parallel_range(
 	::std::size_t first, ::std::size_t last, ::std::size_t grain,
-	parallel_range_leaf_fn fn, void *ctx) noexcept
+	::fast_io::parallel::range_leaf_fn fn, void *ctx) noexcept
 {
 	auto const custom{load_global_parallel_backend_ref()};
 	if (custom.valid()) [[unlikely]]
 	{
-		parallel_for_range_define(custom, first, last, grain, parallel_schedule_kind::static_balanced, fn, ctx);
+		parallel_for_range_define(custom, first, last, grain, ::fast_io::parallel::schedule_kind::static_balanced, fn, ctx);
 		return;
 	}
-	parallel_for_range_define(global_parallel_scheduler(), first, last, grain, parallel_schedule_kind::static_balanced, fn, ctx);
+	parallel_for_range_define(::fast_io::parallel::global_scheduler(), first, last, grain, ::fast_io::parallel::schedule_kind::static_balanced, fn, ctx);
 }
 } // namespace details
 
 #else
 
-using native_work_stealing_pool = inline_serial_scheduler;
-using native_parallel_scheduler = inline_serial_scheduler;
-
-inline native_parallel_scheduler &global_parallel_scheduler() noexcept
+namespace parallel
 {
-	static native_parallel_scheduler instance{};
+using work_stealing_pool = inline_serial_scheduler;
+
+inline work_stealing_pool &global_scheduler() noexcept
+{
+	static work_stealing_pool instance{};
 	return instance;
 }
+} // namespace parallel
 
 namespace details
 {
-inline bool submit_global_detached_task(parallel_task_leaf_fn, void *) noexcept
+inline bool submit_global_detached_task(::fast_io::parallel::task_leaf_fn, void *) noexcept
 {
 	return false;
 }
 
 inline void submit_global_parallel_range(
 	::std::size_t first, ::std::size_t last, [[maybe_unused]] ::std::size_t grain,
-	parallel_range_leaf_fn fn, void *ctx) noexcept
+	::fast_io::parallel::range_leaf_fn fn, void *ctx) noexcept
 {
 	if (first < last)
 	{

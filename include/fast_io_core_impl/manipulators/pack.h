@@ -38,7 +38,10 @@ consteval bool is_pure_io_device_not_printable_impl() noexcept
 		constexpr bool is_stream{
 			::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_t &> ||
 			::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_t &> ||
-			::fast_io::random_writable_sink<clean_t>};
+			::fast_io::region_output_device<clean_t> ||
+			::fast_io::region_input_device<clean_t> ||
+			::fast_io::positioned_output_device<clean_t> ||
+			::fast_io::positioned_input_device<clean_t>};
 		if constexpr (!is_stream)
 		{
 			return false;
@@ -74,7 +77,10 @@ consteval bool is_pure_io_device_not_scannable_impl() noexcept
 		constexpr bool is_stream{
 			::fast_io::operations::defines::has_input_or_io_stream_ref_define<clean_t &> ||
 			::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_t &> ||
-			::fast_io::random_writable_sink<clean_t>};
+			::fast_io::region_output_device<clean_t> ||
+			::fast_io::region_input_device<clean_t> ||
+			::fast_io::positioned_output_device<clean_t> ||
+			::fast_io::positioned_input_device<clean_t>};
 		if constexpr (!is_stream)
 		{
 			return false;

@@ -135,31 +135,28 @@
  *     (`EV_ADD | EV_ONESHOT` inline changelist), amortizing N operations into
  *     `ceil(N / Q)` syscalls under lock-free SPSC release/acquire ordering.
  *
- * 8. Random-Access (Arena / Positioned / Cache-Temporal) I/O Architecture
- * -----------------------------------------------------------------------
- *   - Orthogonal to cursor-stateful streams (`S_in`, `S_out`), random-access I/O
- *     models indexed byte domains M : [0, N) -> Byte across 4 tiers:
- *       Tier R0: `random_input_view`, `padded_random_input_view`, `random_output_arena`,
- *                `random_commit_arena`, `cache_temporal_random_arena`, `random_io_arena`
- *                (`native_file_loader`, `native_random_file_writer`, `random_arena_view`,
- *                `random_const_view`).
- *       Tier R1: `positioned_byte_input_device`, `positioned_byte_output_device`.
- *       Tier R2: `random_readable_source` (R0 u R1), `random_writable_sink` (R0 u R1).
- *       Tier R3: `async::native_positioned_input`, `async::native_positioned_output`,
- *                `async::native_scatter_positioned_output`.
- *   - Theorems 13 & 14 (Disjoint Subarena Commutativity & Non-Temporal Cache Bypass):
- *     Disjoint subarenas `[o_i, o_i + l_i)` commute and execute lock-free across P
- *     threads with 0 syscalls, pointer-converging leaf templates (`random_*_ptr_decay`),
+ * 8. Three-Model I/O Access Architecture (`region_io.h`)
+ * ------------------------------------------------------
+ *   - Formal separation of access models and orthogonal capabilities:
+ *       Stream (S):     `stream_input_device`, `stream_output_device`, `stream_io_device`.
+ *       Positioned (P): `positioned_input_device`, `positioned_output_device`, `positioned_io_device`.
+ *       Region (R):     `region_input_device`, `region_output_device`, `region_io_device`.
+ *     Independent capability refinements: `contiguous_*_region`, `padded_input_region`,
+ *     `cache_temporal_output_region`, `commit_capable_region`, `sliceable_*_region`,
+ *     `positioned_byte/char_*_device`, `async::native_positioned_*`.
+ *   - Theorems 13 & 14 (Disjoint Subregion Commutativity & Non-Temporal Cache Bypass):
+ *     Disjoint subregions `[o_i, o_i + l_i)` commute and execute lock-free across P
+ *     threads with 0 syscalls, pointer-converging leaf templates,
  *     and non-temporal streaming stores (`VMOVNTDQ`) when exceeding L3 cache capacity.
  *
  * 9. Multi-Threaded Work-Stealing, Cache/NUMA Topology, & Coroutine Task I/O
  * --------------------------------------------------------------------------
- *   - Clean 4-level CDP scheduler lattice (`parallel_scheduler` ->
- *     `work_stealing_scheduler` -> `locality_affinity_scheduler`, plus
- *     compile-time `deterministic_serial_scheduler`), hardware cache/NUMA
+ *   - Clean 4-level CDP scheduler lattice (`parallel::scheduler` ->
+ *     `parallel::work_stealing_scheduler` -> `parallel::locality_affinity_scheduler`, plus
+ *     compile-time `parallel::deterministic_serial_scheduler`), hardware cache/NUMA
  *     topology (`cache_topology_provider`, `numa_allocator_device`),
- *     splittable ranges (`splittable_parallel_range`), and unified
- *     Stream + Random + Async + Parallel CPOs.
+ *     splittable ranges (`parallel::splittable_range`), and unified
+ *     Stream + Positioned + Region + Async + Parallel CPOs.
  */
 
 #if !defined(__cplusplus)

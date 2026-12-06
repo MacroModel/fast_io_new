@@ -102,11 +102,11 @@ struct load_file_allocation_guard
 	inline explicit load_file_allocation_guard(::std::size_t file_size)
 		: address(file_size == 0 ? nullptr :
 #if FAST_IO_HAS_BUILTIN(__builtin_malloc)
-			  __builtin_malloc
+								 __builtin_malloc
 #else
-			  ::std::malloc
+								 ::std::malloc
 #endif
-			  (file_size))
+					  (file_size))
 	{
 		if (file_size != 0 && address == nullptr)
 		{
@@ -148,7 +148,7 @@ inline allocation_file_loader_ret allocation_load_address_options_impl(int fd,
 	if (filesize)
 	{
 		::fast_io::operations::decay::read_all_bytes_decay_dispatch(piob, reinterpret_cast<::std::byte *>(addr),
-														   reinterpret_cast<::std::byte *>(addr_ed));
+																	reinterpret_cast<::std::byte *>(addr_ed));
 	}
 	if (options.padding_mode == ::fast_io::file_loader_padding_mode::zero && options.extra_bytes)
 	{
@@ -578,6 +578,23 @@ inline constexpr ::std::true_type
 print_borrowed_scatter_source(io_reserve_type_t<char, allocation_file_loader>) noexcept
 {
 	return {};
+}
+
+inline constexpr ::std::size_t region_size_define(allocation_file_loader const &load) noexcept
+{
+	return load.size();
+}
+
+inline constexpr char const *region_input_data_define(allocation_file_loader const &load) noexcept
+{
+	return load.data();
+}
+
+inline constexpr padded_iregion_view
+region_subregion_define(allocation_file_loader const &load, ::std::size_t byte_offset,
+						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
 }
 
 } // namespace fast_io

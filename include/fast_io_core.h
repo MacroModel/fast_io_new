@@ -95,6 +95,7 @@
 
 #include "fast_io_core_impl/black_hole.h"
 #include "fast_io_core_impl/buffer_view.h"
+#include "fast_io_core_impl/region_view.h"
 
 #ifdef __cpp_lib_source_location
 #include <source_location>
@@ -116,7 +117,7 @@
 #include "fast_io_core_impl/codecvt/impl.h"
 #endif
 #include "fast_io_core_impl/io_deco_ref.h"
-#include "fast_io_core_impl/operations/random/impl.h"
+#include "fast_io_core_impl/operations/region/impl.h"
 
 #include "fast_io_core_impl/timestamp_counter.h"
 #include "fast_io_core_impl/dll_mode.h"
@@ -129,6 +130,7 @@
 #include "fast_io_core_impl/http_header.h"
 #include "fast_io_core_impl/io_lockable.h"
 #include "fast_io_core_impl/operations/semantic_composition.h"
+#include "fast_io_core_impl/operations/transactional/impl.h"
 
 #include "fast_io_dsal/impl/misc/pop_macros.h"
 #include "fast_io_dsal/impl/misc/pop_warnings.h"

@@ -19,6 +19,10 @@ struct posix_awaiter : posix_request
 {
 	using posix_request::posix_request;
 
+	constexpr posix_awaiter(posix_request const &req) noexcept : posix_request(req)
+	{
+	}
+
 #if defined(FAST_IO_ASYNC_URING)
 	/** @brief Borrows the write position established by the enclosing operation. */
 	constexpr posix_awaiter(int descriptor, void const *data, ::std::size_t bytes, ring_write_position proof) noexcept
@@ -28,9 +32,13 @@ struct posix_awaiter : posix_request
 	}
 #endif
 
-	/** @brief Completes an empty range without submitting it. */
+	/** @brief Completes an empty range without submitting it (except explicit fsync/sync_range barriers). */
 	constexpr bool await_ready() const noexcept
 	{
+		if (sync_op != ::fast_io::tx::sync_op_kind::none)
+		{
+			return false;
+		}
 		return iov_count == 0u ? (size == 0u) : false;
 	}
 
@@ -201,42 +209,7 @@ struct nt_awaiter : nt_request
 	}
 };
 
-/** @brief Presents one explicit-offset positioned NT operation (IoRing-accelerated on Win11 22H2+). */
-struct nt_positioned_awaiter : nt_positioned_request
-{
-	using nt_positioned_request::nt_positioned_request;
-
-	constexpr bool await_ready() const noexcept
-	{
-		return size == 0u;
-	}
-
-	template <typename Promise>
-	bool await_suspend(::std::coroutine_handle<Promise> handle, publication_frame *publication = nullptr, ::std::size_t depth = 0u) noexcept
-	{
-		return submit_nt_observed(*this, handle, publication, depth, work_request::wait_kind::io_event);
-	}
-
-	byte_completion await_resume() const noexcept
-	{
-		auto const result{status == 0x103u ? block.Status : status};
-		if (result == 0)
-		{
-			return {block.Information, {}};
-		}
-		if (!write && (result == 0xc0000011u || result == 0xc000014bu))
-		{
-			return {0u, {}};
-		}
-		return {0u, {raise_nt_status, result}};
-	}
-
-	friend bool async_layer_submit_define(nt_positioned_awaiter &request, ::std::coroutine_handle<> handle,
-										  publication_frame *publication, ::std::size_t depth) noexcept
-	{
-		return request.await_suspend(handle, publication, depth);
-	}
-};
+using nt_positioned_awaiter = nt_awaiter;
 
 [[noreturn]] inline void raise_winsock_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
 {
@@ -427,6 +400,16 @@ inline constexpr auto async_pwrite_some_define(basic_posix_family_io_observer<Fa
 		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
 }
 
+/** @brief Adapts explicit-offset vectored POSIX input (`io_uring` `IORING_OP_READV` / `preadv`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_scatter_pread_some_define(basic_posix_family_io_observer<Family, Char> input,
+													  ::fast_io::io_scatter_t const *scatters, unsigned count,
+													  ::fast_io::intfpos_t offset) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		input.native_handle(), scatters, count, false, static_cast<::std::int_least64_t>(offset)};
+}
+
 /** @brief Adapts explicit-offset vectored POSIX output (`io_uring` `IORING_OP_WRITEV` / `pwritev`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_scatter_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output,
@@ -435,6 +418,50 @@ inline constexpr auto async_scatter_pwrite_some_define(basic_posix_family_io_obs
 {
 	return ::fast_io::async::details::posix_awaiter{
 		output.native_handle(), scatters, count, true, static_cast<::std::int_least64_t>(offset)};
+}
+
+/** @brief Adapts explicit-offset positioned POSIX output with `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC` flags. */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_pwrite_flags_some_define(basic_posix_family_io_observer<Family, Char> output,
+													 ::std::byte const *data, ::std::size_t bytes,
+													 ::fast_io::intfpos_t offset, unsigned rwf) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset), rwf};
+}
+
+/** @brief Adapts explicit-offset vectored POSIX output with `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC` flags (`IORING_OP_WRITEV`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_scatter_pwrite_flags_some_define(basic_posix_family_io_observer<Family, Char> output,
+															 ::fast_io::io_scatter_t const *scatters, unsigned count,
+															 ::fast_io::intfpos_t offset, unsigned rwf) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		output.native_handle(), scatters, count, true, static_cast<::std::int_least64_t>(offset), rwf};
+}
+
+/** @brief Adapts `mnp::tx::*` positioned POSIX observer (`tx_positioned_observer`) into a single `io_uring` `IORING_OP_WRITE` SQE carrying `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC`. */
+template <::fast_io::tx::tx_spec Spec, typename Handle>
+	requires requires(::fast_io::details::tx_positioned_observer<Spec, Handle> o, ::std::byte const *d, ::std::size_t n, ::fast_io::intfpos_t off) {
+		async_pwrite_flags_some_define(o.obs, d, n, off, 0u);
+	}
+inline constexpr auto async_pwrite_some_define(::fast_io::details::tx_positioned_observer<Spec, Handle> output,
+											   ::std::byte const *data, ::std::size_t bytes,
+											   ::fast_io::intfpos_t offset) noexcept
+{
+	constexpr unsigned rwf{::fast_io::tx::tx_to_rwf_flags(Spec.durability, Spec.torn_safe)};
+	return async_pwrite_flags_some_define(output.obs, data, bytes, offset, rwf);
+}
+
+/** @brief Adapts descriptor durability barriers (`IORING_OP_FSYNC` / `IORING_OP_SYNC_FILE_RANGE`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_posix_sync_define(basic_posix_family_io_observer<Family, Char> output,
+											  ::fast_io::tx::sync_op_kind sync_kind, ::fast_io::intfpos_t offset = 0,
+											  ::std::size_t bytes = 0u) noexcept
+{
+	return ::fast_io::async::details::posix_awaiter{
+		::fast_io::async::details::posix_request::make_sync_request(
+			output.native_handle(), sync_kind, static_cast<::std::int_least64_t>(offset), bytes)};
 }
 
 #if defined(FAST_IO_ASYNC_FILE_WORKER)
@@ -448,7 +475,7 @@ inline constexpr bool plain_posix_tie_leaf<basic_posix_family_io_observer<Family
 template <posix_family Family, ::std::integral Char>
 inline constexpr bool plain_posix_tie_leaf<basic_posix_family_file<Family, Char>> = true;
 template <typename Selection, typename Operand>
-inline constexpr bool plain_posix_tie_leaf<::fast_io::async::basic_async<Selection, Operand>> =
+inline constexpr bool plain_posix_tie_leaf<::fast_io::manipulators::basic_async<Selection, Operand>> =
 	plain_posix_tie_leaf<::std::remove_cvref_t<Operand>>;
 } // namespace details
 

@@ -71,37 +71,6 @@ inline ::std::size_t nt_load_file_get_file_size(void *handle)
 
 namespace details
 {
-struct linux_statx_timestamp
-{
-	::std::int_least64_t tv_sec;
-	::std::uint_least32_t tv_nsec, pad;
-};
-
-struct linux_struct_statx
-{
-	::std::uint_least32_t stx_mask;
-	::std::uint_least32_t stx_blksize;
-	::std::uint_least64_t stx_attributes;
-	::std::uint_least32_t stx_nlink;
-	::std::uint_least32_t stx_uid;
-	::std::uint_least32_t stx_gid;
-	::std::uint_least16_t stx_mode;
-	::std::uint_least16_t pad0[1];
-	::std::uint_least64_t stx_ino;
-	::std::uint_least64_t stx_size;
-	::std::uint_least64_t stx_blocks;
-	::std::uint_least64_t stx_attributes_mask;
-	::fast_io::details::linux_statx_timestamp stx_atime;
-	::fast_io::details::linux_statx_timestamp stx_btime;
-	::fast_io::details::linux_statx_timestamp stx_ctime;
-	::fast_io::details::linux_statx_timestamp stx_mtime;
-	::std::uint_least32_t stx_rdev_major;
-	::std::uint_least32_t stx_rdev_minor;
-	::std::uint_least32_t stx_dev_major;
-	::std::uint_least32_t stx_dev_minor;
-	::std::uint_least64_t pad1[14];
-};
-
 inline constexpr ::std::uint_least32_t linux_statx_size{0x200U};
 
 /** @brief Obtains the open file size with statx when available and falls back to descriptor stat on older kernels. */
@@ -113,7 +82,7 @@ inline ::std::size_t posix_loader_get_file_size(int fd)
 		reinterpret_cast<void *>(noexcept_call(_get_osfhandle, fd)));
 #elif defined(__linux__) && defined(__NR_statx)
 	// AT_EMPTY_PATH was part of the statx ABI from its first release.
-	linux_struct_statx statxbuf;
+	::fast_io::linux_statxbuf statxbuf;
 	auto const result{system_call<__NR_statx, int>(fd, "", 0x1000, linux_statx_size, __builtin_addressof(statxbuf))};
 	if (result != -ENOSYS) [[likely]]
 	{

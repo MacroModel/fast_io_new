@@ -9,7 +9,7 @@ namespace fast_io::async::details
 
 /**
  * @brief Executes opaque synchronous CPOs while their coroutines are suspended by multiplexing directly
- *        onto `::fast_io::global_parallel_scheduler()` (Theorem 21: `0` per-loop `pthread_create`, `0` `malloc`,
+ *        onto `::fast_io::parallel::global_scheduler()` (Theorem 21: `0` per-loop `pthread_create`, `0` `malloc`,
  *        elastic blocking-I/O compensation, and automatic single-thread fallback).
  */
 class workers
@@ -184,7 +184,7 @@ public:
 		}
 		request.next = reinterpret_cast<request_link *>(this);
 		if (::fast_io::operations::schedule_blocking_io_task(
-				::fast_io::global_parallel_scheduler(),
+				::fast_io::parallel::global_scheduler(),
 				execute_on_shared_pool,
 				__builtin_addressof(request))) [[likely]]
 		{

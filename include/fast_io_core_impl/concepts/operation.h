@@ -28,6 +28,23 @@
 namespace fast_io
 {
 
+inline namespace io
+{
+/** @brief Recognizes an input projection independently of coroutine and scheduler headers. */
+template <typename T>
+concept input_device = requires(T &value) { input_stream_ref_define(value); } ||
+					   requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::input_char_type; };
+
+/** @brief Recognizes an output projection independently of coroutine and scheduler headers. */
+template <typename T>
+concept output_device = requires(T &value) { output_stream_ref_define(value); } ||
+						requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::output_char_type; };
+
+/** @brief Recognizes either direction of an input/output object. */
+template <typename T>
+concept device = input_device<T> || output_device<T>;
+} // namespace io
+
 /**
  * @brief Recognizes a stable, borrowed span containing the complete remaining public input.
  * @details The provider lends live code units until the caller changes their storage. Reading a prefix

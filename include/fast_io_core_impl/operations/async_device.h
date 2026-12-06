@@ -57,7 +57,27 @@ public:
 			return (storage);
 		}
 	}
+
+	/** @brief Preserves lvalue category for borrowed operands or moves owned rvalues. */
+	constexpr T &&forward() noexcept
+	{
+		if constexpr (borrowed)
+		{
+			return *storage;
+		}
+		else
+		{
+			return static_cast<T &&>(storage);
+		}
+	}
 };
+
+template <typename T>
+[[nodiscard]] inline constexpr capture<T> make_capture(T &&value) noexcept(
+	noexcept(capture<T>{static_cast<T &&>(value)}))
+{
+	return capture<T>{static_cast<T &&>(value)};
+}
 
 /** @brief Proves the operation can keep the operand alive in its coroutine frame. */
 template <typename T>
@@ -81,12 +101,16 @@ inline constexpr bool is_device<device<T, Path>> = true;
 
 } // namespace details
 
+} // namespace fast_io::async
+
+namespace fast_io::manipulators
+{
 /** @brief Owns or borrows one operand and selects its provider-defined asynchronous observations. */
 template <typename Selection, typename T>
-	requires details::capturable<T>
-struct basic_async : details::capture<T>
+	requires ::fast_io::async::details::capturable<T>
+struct basic_async : ::fast_io::async::details::capture<T>
 {
-	using details::capture<T>::capture;
+	using ::fast_io::async::details::capture<T>::capture;
 	using stream_category = T;
 	using selection_type = Selection;
 	using operand_type = T;
@@ -97,23 +121,31 @@ struct basic_async : details::capture<T>
 		return marker.get();
 	}
 };
+} // namespace fast_io::manipulators
+
+namespace fast_io::async
+{
 namespace details
 {
 template <typename>
 inline constexpr bool is_annotation = false;
 template <typename S, typename T>
-inline constexpr bool is_annotation<basic_async<S, T>> = true;
+inline constexpr bool is_annotation<::fast_io::manipulators::basic_async<S, T>> = true;
 } // namespace details
 
 /** @brief Recognizes only annotations constructed for the public per-operand interface. */
 template <typename T>
 concept annotated_operand = details::is_annotation<::std::remove_cvref_t<T>>;
 
+} // namespace fast_io::async
+
+namespace fast_io::manipulators
+{
 /** @brief Borrows the annotated endpoint's input projection for a decorator's ordinary stream protocol.
  * @details The decorator retains the original operand, including its selection and ownership. The
  * projection only supplies the character domain and ordinary primitives of this particular direction.
  */
-template <annotated_operand T>
+template <::fast_io::async::annotated_operand T>
 	requires requires(T &value) { ::fast_io::operations::input_stream_ref(value.get()); }
 constexpr decltype(auto) input_stream_ref_define(T &&value) noexcept(noexcept(::fast_io::operations::input_stream_ref(value.get())))
 {
@@ -121,13 +153,17 @@ constexpr decltype(auto) input_stream_ref_define(T &&value) noexcept(noexcept(::
 }
 
 /** @brief Projects an annotated writable endpoint without starting an operation or moving its owner. */
-template <annotated_operand T>
+template <::fast_io::async::annotated_operand T>
 	requires requires(T &value) { ::fast_io::operations::output_stream_ref(value.get()); }
 constexpr decltype(auto) output_stream_ref_define(T &&value) noexcept(noexcept(::fast_io::operations::output_stream_ref(value.get())))
 {
 	return ::fast_io::operations::output_stream_ref(value.get());
 }
 
+} // namespace fast_io::manipulators
+
+namespace fast_io::async
+{
 namespace details
 {
 /** @brief Finds an explicit marker in a stored decorator expression without normalizing a value or opening a file. */
@@ -138,6 +174,10 @@ consteval bool contains_annotation() noexcept
 	if constexpr (annotated_operand<operand>)
 	{
 		return true;
+	}
+	else if constexpr (requires { typename operand::tx_inner_endpoint_type; })
+	{
+		return contains_annotation<typename operand::tx_inner_endpoint_type>();
 	}
 	else if constexpr (requires { typename operand::decorated_stream_type; })
 	{
@@ -187,7 +227,7 @@ concept marked_device = is_device<::std::remove_cvref_t<T>> || annotated_operand
 namespace fast_io::details
 {
 template <typename Selection, typename T>
-struct annotation_inner_type<::fast_io::async::basic_async<Selection, T>>
+struct annotation_inner_type<::fast_io::manipulators::basic_async<Selection, T>>
 {
 	using type = T;
 };
@@ -200,13 +240,13 @@ struct async_intent_container_probe
 };
 } // namespace fast_io::details
 
-namespace fast_io
+namespace fast_io::manipulators
 {
 
 /** @brief Projects a `mnp::parallel*(stream)` input stream ref so transcoder decorators can wrap parallel-annotated streams!
  * @details Only enabled when the wrapped operand itself is an input stream (`mnp::parallel(42)` is NOT a stream!).
  */
-template <::fast_io::parallel_annotated T>
+template <::fast_io::parallel::annotated_operand T>
 	requires requires(T &value) { ::fast_io::operations::input_stream_ref(value.get()); }
 inline constexpr decltype(auto) input_stream_ref_define(T &&value) noexcept(noexcept(::fast_io::operations::input_stream_ref(value.get())))
 {
@@ -214,7 +254,7 @@ inline constexpr decltype(auto) input_stream_ref_define(T &&value) noexcept(noex
 }
 
 /** @brief Projects a `mnp::parallel*(stream)` output stream ref so transcoder decorators can wrap parallel-annotated streams! */
-template <::fast_io::parallel_annotated T>
+template <::fast_io::parallel::annotated_operand T>
 	requires requires(T &value) { ::fast_io::operations::output_stream_ref(value.get()); }
 inline constexpr decltype(auto) output_stream_ref_define(T &&value) noexcept(noexcept(::fast_io::operations::output_stream_ref(value.get())))
 {
@@ -222,14 +262,14 @@ inline constexpr decltype(auto) output_stream_ref_define(T &&value) noexcept(noe
 }
 
 /** @brief Projects a `mnp::parallel*(stream)` duplex io stream ref when the wrapped operand is a duplex stream! */
-template <::fast_io::parallel_annotated T>
+template <::fast_io::parallel::annotated_operand T>
 	requires requires(T &value) { ::fast_io::operations::io_stream_ref(value.get()); }
 inline constexpr decltype(auto) io_stream_ref_define(T &&value) noexcept(noexcept(::fast_io::operations::io_stream_ref(value.get())))
 {
 	return ::fast_io::operations::io_stream_ref(value.get());
 }
 
-} // namespace fast_io
+} // namespace fast_io::manipulators
 
 namespace fast_io::async::details
 {

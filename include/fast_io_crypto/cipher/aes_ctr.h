@@ -374,7 +374,7 @@ transcode_finish_define(aes_ctr<N> &, ::std::byte *out, ::std::byte *) noexcept
 
 template <::std::size_t N>
 inline constexpr ::fast_io::transcode_block_ratio
-	transcode_random_block_sizes_define(::fast_io::io_reserve_type_t<char, aes_ctr<N>>) noexcept
+	transcode_region_block_sizes_define(::fast_io::io_reserve_type_t<char, aes_ctr<N>>) noexcept
 {
 	return {16u, 16u};
 }
@@ -406,24 +406,25 @@ inline constexpr ::std::byte *transcode_at_block_define(
 namespace fast_io
 {
 
-/** @brief Seekable random-access AES-CTR keystream source (`mnp::aes_ctr_stream`) understood by `fast_io::io`! */
+/** @brief Seekable Region & Positioned AES-CTR keystream source (`mnp::aes_ctr_stream`) understood by `fast_io::io`! */
 template <::std::size_t KeyBytes>
 struct basic_aes_ctr_stream_source
 {
 	::fast_io::aes_ctx<KeyBytes> const *cipher_ptr{};
 	::std::byte nonce[16]{};
 	::std::size_t total_bytes{};
+	::std::uint_least64_t base_offset{};
 };
 
 template <::std::size_t KeyBytes>
 [[nodiscard]] inline constexpr ::std::size_t
-random_sequence_size_define(basic_aes_ctr_stream_source<KeyBytes> const &s) noexcept
+region_sequence_size_define(basic_aes_ctr_stream_source<KeyBytes> const &s) noexcept
 {
 	return s.total_bytes;
 }
 
 template <::std::size_t KeyBytes>
-inline constexpr void random_sequence_read_at_define(
+inline constexpr void region_sequence_read_at_define(
 	basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::uint_least64_t byte_offset,
 	::std::byte *first, ::std::byte *last) noexcept
 {
@@ -432,8 +433,8 @@ inline constexpr void random_sequence_read_at_define(
 		return;
 	}
 	::std::size_t rem{static_cast<::std::size_t>(last - first)};
-	::std::uint_least64_t blk_idx{byte_offset >> 4u};
-	::std::size_t const blk_rem{static_cast<::std::size_t>(byte_offset & 15u)};
+	::std::uint_least64_t blk_idx{(s.base_offset + byte_offset) >> 4u};
+	::std::size_t const blk_rem{static_cast<::std::size_t>((s.base_offset + byte_offset) & 15u)};
 	auto gen_block = [&](::std::uint_least64_t idx, ::std::byte(&out16)[16]) noexcept {
 		for (::std::size_t i{}; i != 16u; ++i)
 		{
@@ -494,6 +495,79 @@ inline constexpr void random_sequence_read_at_define(
 		first += take;
 		rem -= take;
 	}
+}
+
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr ::std::size_t
+region_size_define(basic_aes_ctr_stream_source<KeyBytes> const &s) noexcept
+{
+	return s.total_bytes;
+}
+
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_DETAIL_AES_CTR_HERB_THROWS throws
+#else
+#define FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+#endif
+
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr basic_aes_ctr_stream_source<KeyBytes>
+region_subregion_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::size_t offset,
+						::std::size_t len) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+{
+	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len)) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	auto res{s};
+	res.total_bytes = len;
+	res.base_offset += static_cast<::std::uint_least64_t>(offset);
+	return res;
+}
+
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr ::std::byte *
+region_read_some_bytes_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::size_t offset,
+							  ::std::byte *first, ::std::byte *last) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+{
+	if (offset > s.total_bytes) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	::std::size_t const req{static_cast<::std::size_t>(last - first)};
+	::std::size_t const avail{s.total_bytes - offset};
+	::std::size_t const n{req < avail ? req : avail};
+	if (n != 0u && s.cipher_ptr != nullptr)
+	{
+		region_sequence_read_at_define(s, static_cast<::std::uint_least64_t>(offset), first, first + n);
+	}
+	return first + (s.cipher_ptr != nullptr ? n : 0u);
+}
+
+#undef FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+
+template <::std::size_t KeyBytes>
+[[nodiscard]] inline constexpr ::std::byte *
+pread_some_bytes_underflow_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::byte *first,
+								  ::std::byte *last, ::fast_io::intfpos_t off) noexcept
+{
+	if (off < 0 || s.cipher_ptr == nullptr)
+	{
+		return first;
+	}
+	::std::uint_least64_t const uoff{static_cast<::std::uint_least64_t>(off)};
+	if (uoff >= s.total_bytes)
+	{
+		return first;
+	}
+	::std::size_t const req{static_cast<::std::size_t>(last - first)};
+	::std::size_t const avail{s.total_bytes - static_cast<::std::size_t>(uoff)};
+	::std::size_t const n{req < avail ? req : avail};
+	if (n != 0u)
+	{
+		region_sequence_read_at_define(s, uoff, first, first + n);
+	}
+	return first + n;
 }
 
 namespace manipulators

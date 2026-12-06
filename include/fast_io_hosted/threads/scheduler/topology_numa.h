@@ -754,29 +754,86 @@ inline cache_numa_topology_info detect_hardware_topology_uncached() noexcept
 	}
 #endif
 #if defined(__linux__)
+	// Respect Linux `sched_getaffinity` / cgroup cpuset restrictions so containers never oversubscribe workers!
+	::std::uint_least64_t aff_mask[16]{};
+	::std::size_t aff_cpus{};
+	::std::size_t first_allowed_cpu{0u};
+	bool has_aff_mask{false};
+#if defined(__NR_sched_getaffinity)
+	long const aff_bytes{::fast_io::system_call<__NR_sched_getaffinity, long>(0, sizeof(aff_mask), aff_mask)};
+	if (aff_bytes > 0)
+	{
+		::std::size_t const words{static_cast<::std::size_t>(aff_bytes) / sizeof(::std::uint_least64_t)};
+		::std::size_t const lim_w{words < 16u ? words : 16u};
+		bool found_first{false};
+		for (::std::size_t w{}; w != lim_w; ++w)
+		{
+			::std::uint_least64_t bits{aff_mask[w]};
+			while (bits != 0u)
+			{
+				if (!found_first)
+				{
+#if FAST_IO_HAS_BUILTIN(__builtin_ctzll)
+					unsigned const b{static_cast<unsigned>(__builtin_ctzll(bits))};
+#else
+					unsigned b{};
+					while (((bits >> b) & 1u) == 0u)
+					{
+						++b;
+					}
+#endif
+					first_allowed_cpu = (w << 6u) + b;
+					found_first = true;
+				}
+				bits &= (bits - 1u);
+				++aff_cpus;
+			}
+		}
+		if (aff_cpus != 0u)
+		{
+			has_aff_mask = true;
+			if (aff_cpus < info.logical_cpus)
+			{
+				info.logical_cpus = aff_cpus;
+			}
+		}
+	}
+#endif
+	auto build_cpu_sysfs_path = [](char *dst, ::std::size_t cpu_id, char const *suffix, ::std::size_t suffix_len) noexcept {
+		__builtin_memcpy(dst, "/sys/devices/system/cpu/cpu", 27u);
+		char *p{append_uint_to_path(dst + 27u, cpu_id)};
+		__builtin_memcpy(p, suffix, suffix_len);
+	};
 	::std::size_t const nodes{parse_linux_online_max_id("/sys/devices/system/node/online")};
 	if (nodes >= 1u && nodes <= 64u)
 	{
 		info.numa_nodes = nodes;
 	}
-	::std::size_t const line_sz{parse_linux_cache_size_file("/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size")};
+	char cpu_sysfs[96];
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/cache/index0/coherency_line_size", 34u);
+	::std::size_t const line_sz{parse_linux_cache_size_file(cpu_sysfs)};
 	if (line_sz >= 32u && line_sz <= 512u)
 	{
 		info.cacheline_bytes = line_sz;
 	}
-	::std::size_t const smt_siblings{parse_linux_cpu_list_span_count("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list")};
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/topology/thread_siblings_list", 31u);
+	::std::size_t const smt_siblings{parse_linux_cpu_list_span_count(cpu_sysfs)};
 	if (smt_siblings >= 1u && smt_siblings <= 16u)
 	{
 		info.smt_degree = smt_siblings;
 	}
-	::std::size_t const l3_shared{parse_linux_cpu_list_span_count("/sys/devices/system/cpu/cpu0/cache/index3/shared_cpu_list")};
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/cache/index3/shared_cpu_list", 30u);
+	::std::size_t const l3_shared{parse_linux_cpu_list_span_count(cpu_sysfs)};
 	if (l3_shared != 0u && l3_shared < info.logical_cpus)
 	{
 		info.l3_clusters = (info.logical_cpus + l3_shared - 1u) / l3_shared;
 	}
-	::std::size_t const l1{parse_linux_cache_size_file("/sys/devices/system/cpu/cpu0/cache/index0/size")};
-	::std::size_t const l2{parse_linux_cache_size_file("/sys/devices/system/cpu/cpu0/cache/index2/size")};
-	::std::size_t const l3{parse_linux_cache_size_file("/sys/devices/system/cpu/cpu0/cache/index3/size")};
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/cache/index0/size", 19u);
+	::std::size_t const l1{parse_linux_cache_size_file(cpu_sysfs)};
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/cache/index2/size", 19u);
+	::std::size_t const l2{parse_linux_cache_size_file(cpu_sysfs)};
+	build_cpu_sysfs_path(cpu_sysfs, first_allowed_cpu, "/cache/index3/size", 19u);
+	::std::size_t const l3{parse_linux_cache_size_file(cpu_sysfs)};
 	if (l1 != 0u)
 	{
 		info.l1d_bytes = l1;
@@ -789,15 +846,47 @@ inline cache_numa_topology_info detect_hardware_topology_uncached() noexcept
 	{
 		info.l3_bytes = l3;
 	}
-	// 1. Intel Hybrid PMU (`/sys/devices/cpu_core/cpus` & `/sys/devices/cpu_atom/cpus`) + exact `p_core_mask`!
-	::std::size_t const p_threads{parse_linux_cpu_list_span_count("/sys/devices/cpu_core/cpus", info.p_core_mask)};
-	::std::size_t const e_threads{parse_linux_cpu_list_span_count("/sys/devices/cpu_atom/cpus")};
-	if (p_threads != 0u && e_threads != 0u)
+	// 1. Intel Hybrid PMU (`/sys/devices/cpu_core/cpus` & `/sys/devices/cpu_atom/cpus`) intersected with cgroup/affinity mask!
+	::std::uint_least64_t raw_p_mask[2]{};
+	::std::uint_least64_t raw_e_mask[2]{};
+	::std::size_t const raw_p_threads{parse_linux_cpu_list_span_count("/sys/devices/cpu_core/cpus", raw_p_mask)};
+	::std::size_t const raw_e_threads{parse_linux_cpu_list_span_count("/sys/devices/cpu_atom/cpus", raw_e_mask)};
+	if (raw_p_threads != 0u || raw_e_threads != 0u)
 	{
-		info.has_asymmetric_cores = true;
-		info.p_core_threads = p_threads;
-		info.e_core_threads = e_threads;
-		info.physical_cores = ((p_threads + info.smt_degree - 1u) / info.smt_degree) + e_threads;
+		if (has_aff_mask)
+		{
+			auto popcnt64 = [](::std::uint_least64_t x) noexcept -> ::std::size_t {
+				::std::size_t c{};
+				while (x != 0u)
+				{
+					x &= (x - 1u);
+					++c;
+				}
+				return c;
+			};
+			info.p_core_mask[0] = raw_p_mask[0] & aff_mask[0];
+			info.p_core_mask[1] = raw_p_mask[1] & aff_mask[1];
+			::std::size_t const p_eff{popcnt64(info.p_core_mask[0]) + popcnt64(info.p_core_mask[1])};
+			::std::size_t const e_eff{
+				popcnt64(raw_e_mask[0] & aff_mask[0]) + popcnt64(raw_e_mask[1] & aff_mask[1])};
+			info.p_core_threads = p_eff;
+			info.e_core_threads = e_eff;
+			info.has_asymmetric_cores = (p_eff != 0u && e_eff != 0u);
+			if (p_eff != 0u || e_eff != 0u)
+			{
+				::std::size_t const p_smt{info.smt_degree >= 1u ? info.smt_degree : 1u};
+				info.physical_cores = ((p_eff + p_smt - 1u) / p_smt) + e_eff;
+			}
+		}
+		else if (raw_p_threads != 0u && raw_e_threads != 0u)
+		{
+			info.p_core_mask[0] = raw_p_mask[0];
+			info.p_core_mask[1] = raw_p_mask[1];
+			info.has_asymmetric_cores = true;
+			info.p_core_threads = raw_p_threads;
+			info.e_core_threads = raw_e_threads;
+			info.physical_cores = ((raw_p_threads + info.smt_degree - 1u) / info.smt_degree) + raw_e_threads;
+		}
 	}
 	else
 	{
@@ -1415,7 +1504,7 @@ using native_numa_allocator = posix_numa_allocator;
 #endif
 
 /**
- * @brief RAII ISA-cacheline / 2 MiB-THP / NT-64K aligned NUMA buffer satisfying `random_output_arena` & `random_input_view`.
+ * @brief RAII ISA-cacheline / 2 MiB-THP / NT-64K aligned NUMA buffer satisfying `contiguous_io_region` & `cache_temporal_output_region`.
  */
 class cache_aligned_numa_buffer
 {
@@ -1504,14 +1593,18 @@ public:
 		return ptr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr random_arena_view operator[](::std::size_t off, ::std::size_t cnt) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subview(off, cnt);
+		return subregion(off, cnt);
 	}
 #endif
-	[[nodiscard]] inline constexpr random_arena_view subview(::std::size_t off, ::std::size_t cnt) const noexcept
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return random_arena_view{ptr, len}.subview(off, cnt);
+		return byte_ioregion_view{ptr, len}.subregion(off, cnt);
+	}
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t off, ::std::size_t cnt) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return byte_iregion_view{ptr, len}.subregion(off, cnt);
 	}
 
 	inline ~cache_aligned_numa_buffer()
@@ -1598,24 +1691,36 @@ struct persistent_slab_lease
 
 } // namespace details::scheduler_os
 
-inline constexpr ::std::byte *random_output_data_define(cache_aligned_numa_buffer const &b) noexcept
+inline constexpr ::std::byte *region_output_data_define(cache_aligned_numa_buffer &b) noexcept
 {
 	return b.data();
 }
 
-inline constexpr ::std::size_t random_output_size_define(cache_aligned_numa_buffer const &b) noexcept
-{
-	return b.size();
-}
-
-inline constexpr ::std::byte const *random_input_data_define(cache_aligned_numa_buffer const &b) noexcept
+inline constexpr ::std::byte const *region_input_data_define(cache_aligned_numa_buffer const &b) noexcept
 {
 	return b.data();
 }
 
-inline constexpr ::std::size_t random_input_size_define(cache_aligned_numa_buffer const &b) noexcept
+inline constexpr ::std::size_t region_size_define(cache_aligned_numa_buffer const &b) noexcept
 {
 	return b.size();
+}
+
+inline constexpr region_cache_policy region_cache_policy_define(io_reserve_type_t<char, cache_aligned_numa_buffer>) noexcept
+{
+	return {8u * 1024u * 1024u, 2u * 1024u * 1024u, false};
+}
+
+inline constexpr byte_ioregion_view
+region_subregion_define(cache_aligned_numa_buffer &b, ::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return b.subregion(off, cnt);
+}
+
+inline constexpr byte_iregion_view
+region_subregion_define(cache_aligned_numa_buffer const &b, ::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return b.subregion(off, cnt);
 }
 
 } // namespace fast_io

@@ -11,7 +11,7 @@ namespace fast_io::async::details
  */
 class uring
 {
-	static inline constexpr unsigned queue_depth{64};
+	static inline constexpr unsigned queue_depth{256};
 	int fd{-1};
 	void *rings{};
 	::std::size_t rings_size{};
@@ -75,8 +75,32 @@ class uring
 		entry.off = request.explicit_offset >= 0
 						? static_cast<::std::uint_least64_t>(request.explicit_offset)
 						: static_cast<::std::uint_least64_t>(-1);
+		if (request.sync_op != ::fast_io::tx::sync_op_kind::none)
+		{
+#if defined(IORING_OP_SYNC_FILE_RANGE)
+			if (request.sync_op == ::fast_io::tx::sync_op_kind::sync_file_range)
+			{
+				entry.opcode = IORING_OP_SYNC_FILE_RANGE;
+				entry.off = static_cast<::std::uint_least64_t>(request.explicit_offset);
+				entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
+				entry.sync_range_flags = 7u;
+			}
+			else
+#endif
+			{
+				entry.opcode = IORING_OP_FSYNC;
+				entry.off = 0u;
+				entry.len = 0u;
+#if defined(IORING_FSYNC_DATASYNC)
+				entry.fsync_flags = (request.sync_op == ::fast_io::tx::sync_op_kind::fdatasync)
+										? IORING_FSYNC_DATASYNC
+										: 0u;
+#endif
+			}
+		}
+		else
 #if defined(FAST_IO_ASYNC_SPLICE)
-		if (request.splice_source >= 0)
+			if (request.splice_source >= 0)
 		{
 			// The two implicit file positions advance by the actual CQE byte count.
 			entry.opcode = IORING_OP_SPLICE;
@@ -100,6 +124,7 @@ class uring
 			entry.opcode = request.write ? IORING_OP_WRITEV : IORING_OP_READV;
 			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
 			entry.len = request.iov_count;
+			entry.rw_flags = request.rw_flags;
 		}
 		else
 		{
@@ -107,6 +132,7 @@ class uring
 			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
 			// Bound the length to the signed completion domain.
 			entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
+			entry.rw_flags = request.rw_flags;
 		}
 		entry.user_data = reinterpret_cast<::std::uintptr_t>(::fast_io::freestanding::addressof(request));
 		entries[index] = entry;

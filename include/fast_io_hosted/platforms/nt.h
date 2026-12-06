@@ -776,13 +776,6 @@ io_stream_ref_define(basic_nt_family_io_observer<family, ch_type> other) noexcep
 	return other;
 }
 
-template <nt_family family, ::std::integral ch_type>
-inline constexpr basic_nt_family_io_observer<family, char>
-io_bytes_stream_ref_define(basic_nt_family_io_observer<family, ch_type> other) noexcept
-{
-	return {other.handle};
-}
-
 template <nt_family family, ::std::integral char_type>
 inline constexpr ::std::true_type print_semantic_optional_scatter_plan_stream(
 	::fast_io::io_reserve_type_t<
@@ -1626,22 +1619,8 @@ input_stream_ref_define(basic_nt_family_pipe<family, ch_type> &pp) noexcept
 }
 
 template <nt_family family, ::std::integral ch_type>
-inline constexpr basic_nt_family_io_observer<family, char>
-input_bytes_stream_ref_define(basic_nt_family_pipe<family, ch_type> &pp) noexcept
-{
-	return {pp.in().handle};
-}
-
-template <nt_family family, ::std::integral ch_type>
 inline constexpr basic_nt_family_io_observer<family, ch_type>
 output_stream_ref_define(basic_nt_family_pipe<family, ch_type> &pp) noexcept
-{
-	return {pp.out().handle};
-}
-
-template <nt_family family, ::std::integral ch_type>
-inline constexpr basic_nt_family_io_observer<family, char>
-output_bytes_stream_ref_define(basic_nt_family_pipe<family, ch_type> &pp) noexcept
 {
 	return {pp.out().handle};
 }

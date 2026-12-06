@@ -504,7 +504,7 @@ inline auto transcode_input_checked_step(basic_itranscoder_ref<Owner> ref, Read 
 	if (steps.failure.domain != nullptr) [[unlikely]]
 	{
 		ref.ptr->state = itranscoder_state::failed;
-		throw throws steps.failure;
+		throw throws steps.take_failure();
 	}
 	return result;
 }

@@ -1553,7 +1553,7 @@ struct resident_scan_pack
 
 /** @brief Scans a marked input through its original normalized scanner and buffering protocols. */
 template <::fast_io::async::details::marked_device I, typename... Args>
-	requires ::fast_io::async::input_device<::fast_io::async::details::operand_type<I>>
+	requires ::fast_io::io::input_device<::fast_io::async::details::operand_type<I>>
 FAST_IO_GNU_ALWAYS_INLINE inline auto make_scan(I &&input, Args &&...args)
 {
 	using namespace ::fast_io::async::details;
@@ -2020,7 +2020,7 @@ consteval bool accepts_file_marker() noexcept
 	}
 	else
 	{
-		using path = decltype(endpoint_selection<Input, basic_async<Selection, T>>());
+		using path = decltype(endpoint_selection<Input, ::fast_io::manipulators::basic_async<Selection, T>>());
 		if constexpr (Input)
 		{
 			return valid_file_selection<path, in_levels<T>>();
@@ -2050,9 +2050,10 @@ concept selectable_operand = accepts_file_marker<false, T, Selection>() || accep
 							 || (::std::integral<__int128_t> && value_marker_in<T, Selection, __int128_t>) ||
 							 (::std::integral<__uint128_t> && value_marker_in<T, Selection, __uint128_t>)
 #endif
-							 || (Selection::all && (::fast_io::has_parallel_intent<T> || ::fast_io::random_writable_sink<T> ||
-													::fast_io::random_readable_source<T> || ::fast_io::random_sequence_source<T> ||
-													::fast_io::details::is_positioned_endpoint_v<::std::remove_cvref_t<T>>));
+							 || (Selection::all && (::fast_io::details::has_parallel_intent<T> || ::fast_io::details::is_tx_endpoint_v<T> ||
+													::fast_io::region_output_device<T> ||
+													::fast_io::region_input_device<T> || ::fast_io::positioned_output_device<T> ||
+													::fast_io::positioned_input_device<T> || ::fast_io::region_sequence_source<T>));
 } // namespace details
 } // namespace fast_io::async
 
@@ -2069,12 +2070,38 @@ template <auto... Indices, typename T>
 			::fast_io::async::details::selectable_operand<T, ::fast_io::async::point_selection<Indices...>>
 [[nodiscard]] inline constexpr auto async(T &&value)
 {
-	return ::fast_io::async::basic_async<::fast_io::async::point_selection<Indices...>, T>{static_cast<T &&>(value)};
+	return ::fast_io::manipulators::basic_async<::fast_io::async::point_selection<Indices...>, T>{static_cast<T &&>(value)};
 }
 } // namespace fast_io::manipulators
 
 namespace fast_io::async::details
 {
+// Operations without observation points accept the whole-endpoint marker.
+template <typename T>
+concept whole_endpoint = annotated_operand<T> && ::std::remove_cvref_t<T>::selection_type::all &&
+						 !::fast_io::details::has_parallel_intent<T>;
+
+template <typename Marker, typename Start>
+inline auto start_with_owner(Marker marker, Start start) FAST_IO_ASYNC_THROWS
+	-> task<decltype(start(marker.get()).get())>
+{
+	co_return co_await start(marker.get());
+}
+
+template <whole_endpoint Marker, typename Start>
+inline auto start_marked(Marker &&marker, Start start) FAST_IO_ASYNC_THROWS
+{
+	if constexpr (::std::is_lvalue_reference_v<Marker> ||
+				  ::std::is_lvalue_reference_v<typename ::std::remove_cvref_t<Marker>::operand_type>)
+	{
+		return start(marker.get());
+	}
+	else
+	{
+		return start_with_owner(static_cast<Marker &&>(marker), ::std::move(start));
+	}
+}
+
 /**
  * @brief Scans through an asynchronous endpoint and reports parse failures through the configured exception ABI.
  * @details There is no Boolean reporting mode for asynchronous scan. EOF, invalid input, and overflow propagate as
@@ -2150,7 +2177,7 @@ inline namespace io
 /** @brief Preserves the original synchronous transmit call when neither endpoint is annotated. */
 template <typename I, typename O>
 	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
-			(!async::details::has_async_intent<I, O>) && (!::fast_io::has_parallel_intent<I, O>) &&
+			(!async::details::has_async_intent<I, O>) && (!::fast_io::details::has_parallel_intent<I, O>) &&
 			async::details::transfer_pair<I, O>
 #if defined(__HERBCEPTIONS__)
 			&& (!::fast_io::details::uses_checked_transmit_eof<false, true, O, I>)
@@ -2162,7 +2189,7 @@ inline constexpr auto transmit(I &&in, O &&out)
 #if defined(__HERBCEPTIONS__)
 template <typename I, typename O>
 	requires(!async::details::contains_annotation<I>()) && (!async::details::contains_annotation<O>()) &&
-			(!async::details::has_async_intent<I, O>) && (!::fast_io::has_parallel_intent<I, O>) &&
+			(!async::details::has_async_intent<I, O>) && (!::fast_io::details::has_parallel_intent<I, O>) &&
 			async::details::transfer_pair<I, O> && ::fast_io::details::uses_checked_transmit_eof<false, true, O, I>
 inline constexpr auto transmit(I &&in, O &&out) throws
 {
@@ -2172,8 +2199,8 @@ inline constexpr auto transmit(I &&in, O &&out) throws
 
 /** @brief Formats a record using the selections attached to its file and original values. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O, Args...> && (!::fast_io::has_parallel_intent<O, Args...>) &&
-			 async::output_device<async::details::unannotated_t<O>> &&
+	requires async::details::has_annotation<O, Args...> && (!::fast_io::details::has_parallel_intent<O, Args...>) &&
+			 io::output_device<async::details::unannotated_t<O>> &&
 			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
 			 (async::details::async_print_pack<false, async::details::unannotated_t<O>, Args...>())
 inline auto print(O &&out, Args &&...args)
@@ -2184,8 +2211,8 @@ inline auto print(O &&out, Args &&...args)
 
 /** @brief Appends the newline to the same owned record before submitting it to the output. */
 template <typename O, typename... Args>
-	requires async::details::has_annotation<O, Args...> && (!::fast_io::has_parallel_intent<O, Args...>) &&
-			 async::output_device<async::details::unannotated_t<O>> &&
+	requires async::details::has_annotation<O, Args...> && (!::fast_io::details::has_parallel_intent<O, Args...>) &&
+			 io::output_device<async::details::unannotated_t<O>> &&
 			 async::details::binds_points<async::details::output_request<O, Args...>, async::details::print_graph<async::details::unannotated_t<O>, Args...>> &&
 			 (async::details::async_print_pack<true, async::details::unannotated_t<O>, Args...>())
 inline auto println(O &&out, Args &&...args)
@@ -2196,8 +2223,8 @@ inline auto println(O &&out, Args &&...args)
 
 /** @brief Binds scan targets at issue. Joining the result completes with void or raises the first failure. */
 template <typename I, typename... Args>
-	requires async::details::has_annotation<I, Args...> && (!::fast_io::has_parallel_intent<I, Args...>) &&
-			 async::input_device<async::details::unannotated_t<I>> &&
+	requires async::details::has_annotation<I, Args...> && (!::fast_io::details::has_parallel_intent<I, Args...>) &&
+			 io::input_device<async::details::unannotated_t<I>> &&
 			 async::details::binds_points<async::details::input_request<I, Args...>, async::details::scan_graph<async::details::unannotated_t<I>, Args...>> &&
 			 (async::details::async_scan_pack<async::details::unannotated_t<I>, Args...>())
 inline auto scan(I &&in, Args &&...args)
@@ -2209,7 +2236,7 @@ inline auto scan(I &&in, Args &&...args)
 /** @brief Drains the input until EOF with independently selected input and output drivers. */
 template <typename I, typename O>
 	requires(async::details::contains_annotation<I>() || async::details::contains_annotation<O>()) &&
-			(!::fast_io::has_parallel_intent<I, O>) &&
+			(!::fast_io::details::has_parallel_intent<I, O>) &&
 			async::details::transfer_pair<async::details::unannotated_t<I>, async::details::unannotated_t<O>> &&
 			async::details::binds_points<async::details::transmit_request<I, O>, async::details::transfer_graph<async::details::unannotated_t<I>, async::details::unannotated_t<O>>>
 inline auto transmit(I &&in, O &&out)

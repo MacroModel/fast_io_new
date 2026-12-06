@@ -3,10 +3,23 @@
 namespace fast_io::async
 {
 /** @brief Distinguishes the input and output paths when one object is used in both positions. */
-enum class point_side : unsigned char { input, output, argument };
+enum class point_side : unsigned char
+{
+	input,
+	output,
+	argument
+};
 
 /** @brief Classifies the observable boundary supplied by a file, buffer, decorator, or value. */
-enum class point_kind : unsigned char { argument, memory, buffer, decorator, transport, opaque };
+enum class point_kind : unsigned char
+{
+	argument,
+	memory,
+	buffer,
+	decorator,
+	transport,
+	opaque
+};
 
 /** @brief Identifies one operation-local observation by direction, wrapper depth, and optional value-local index. */
 struct observable_point
@@ -19,11 +32,11 @@ struct observable_point
 
 /** @brief Identifies the terminal observation of the value at its original argument position. */
 template <::std::size_t Index>
-inline constexpr observable_point argument_point{point_side::argument,Index};
+inline constexpr observable_point argument_point{point_side::argument, Index};
 
 /** @brief Identifies one provider-defined internal observation of the value at its original argument position. */
 template <::std::size_t Argument, ::std::size_t Local>
-	requires (Local != static_cast<::std::size_t>(-1))
+	requires(Local != static_cast<::std::size_t>(-1))
 inline constexpr observable_point argument_subpoint{point_side::argument, Argument, Local + 1u};
 
 /** @brief Identifies a point in the input wrapper path, with the outermost layer at depth zero. */
@@ -35,7 +48,17 @@ template <::std::size_t Depth>
 inline constexpr observable_point output_point{point_side::output, Depth};
 
 /** @brief Reports whether a point is absent, pending, complete, skipped, failed, unreachable, or submitted. */
-enum class point_state : unsigned { unavailable, pending, complete, unused, failed, unreached, submitted, started };
+enum class point_state : unsigned
+{
+	unavailable,
+	pending,
+	complete,
+	unused,
+	failed,
+	unreached,
+	submitted,
+	started
+};
 
 /** @brief A file-provided ordered description of all observable points in one normalized direction. */
 template <point_kind... Kinds>
@@ -66,8 +89,14 @@ struct ordered_start_points
 	static constexpr bool has_start_points{Count != 0};
 	static constexpr bool observe_field{false};
 	static constexpr ::std::size_t edge_count{}; // The binder generates the adjacent start edges directly.
-	static constexpr point_kind kind(::std::size_t) noexcept { return Kind; }
-	static constexpr bool starts_at(::std::size_t index) noexcept { return index < count; }
+	static constexpr point_kind kind(::std::size_t) noexcept
+	{
+		return Kind;
+	}
+	static constexpr bool starts_at(::std::size_t index) noexcept
+	{
+		return index < count;
+	}
 };
 
 namespace details
@@ -80,8 +109,14 @@ inline constexpr bool has_start_points = requires { requires Description::has_st
 template <typename Description>
 constexpr bool describes_start(::std::size_t index) noexcept
 {
-	if constexpr (has_start_points<Description>) return Description::starts_at(index);
-	else return false;
+	if constexpr (has_start_points<Description>)
+	{
+		return Description::starts_at(index);
+	}
+	else
+	{
+		return false;
+	}
 }
 } // namespace details
 
@@ -91,20 +126,6 @@ concept file_point_description = ::std::is_empty_v<T> && requires {
 	typename ::std::integral_constant<::std::size_t, T::count>;
 	{ T::kind(::std::size_t{}) } noexcept -> ::std::same_as<point_kind>;
 };
-
-/** @brief Recognizes an input projection independently of coroutine and scheduler headers. */
-template <typename T>
-concept input_device = requires(T &value) { input_stream_ref_define(value); } ||
-	requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::input_char_type; };
-
-/** @brief Recognizes an output projection independently of coroutine and scheduler headers. */
-template <typename T>
-concept output_device = requires(T &value) { output_stream_ref_define(value); } ||
-	requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::output_char_type; };
-
-/** @brief Recognizes either direction of an input/output object. */
-template <typename T>
-concept io_device = input_device<T> || output_device<T>;
 
 /** @brief Accepts integral or enumeration selectors so APIs can use readable, type-specific point names. */
 template <auto Value>
@@ -119,14 +140,22 @@ consteval ::std::size_t point_selector_index() noexcept
 	if constexpr (::std::is_enum_v<decltype(Value)>)
 	{
 		using underlying = ::std::underlying_type_t<decltype(Value)>;
-		if constexpr (::std::same_as<underlying,bool>) return static_cast<::std::size_t>(Value);
-		else return point_selector_index<static_cast<underlying>(Value)>();
+		if constexpr (::std::same_as<underlying, bool>)
+		{
+			return static_cast<::std::size_t>(Value);
+		}
+		else
+		{
+			return point_selector_index<static_cast<underlying>(Value)>();
+		}
 	}
 	else
 	{
 		// Reject negative and unrepresentable indices before narrowing on a smaller target.
 		if constexpr (::std::is_signed_v<decltype(Value)> && Value < 0)
+		{
 			return static_cast<::std::size_t>(-1);
+		}
 		constexpr auto index{static_cast<::std::size_t>(Value)};
 		return static_cast<decltype(Value)>(index) == Value ? index : static_cast<::std::size_t>(-1);
 	}
@@ -134,7 +163,7 @@ consteval ::std::size_t point_selector_index() noexcept
 
 /** @brief Selects explicit zero-based observation indices, or every available point when the pack is empty. */
 template <auto... Indices>
-	requires (valid_point_selector<Indices> && ...)
+	requires(valid_point_selector<Indices> && ...)
 struct point_selection
 {
 	static inline constexpr bool all{sizeof...(Indices) == 0};
@@ -145,8 +174,17 @@ struct point_selection
 	static constexpr bool well_formed{[] {
 		for (::std::size_t i{}; i != count; ++i)
 		{
-			if (indices[i] == static_cast<::std::size_t>(-1)) return false;
-			for (::std::size_t j{}; j != i; ++j) if (indices[j] == indices[i]) return false;
+			if (indices[i] == static_cast<::std::size_t>(-1))
+			{
+				return false;
+			}
+			for (::std::size_t j{}; j != i; ++j)
+			{
+				if (indices[j] == indices[i])
+				{
+					return false;
+				}
+			}
 		}
 		return true;
 	}()};
@@ -158,8 +196,14 @@ struct point_selection
 	/** @brief Tests whether an available object-local point is selected by this annotation. */
 	static constexpr bool selects(::std::size_t index) noexcept
 	{
-		if constexpr (all) return true;
-		else return ((point_selector_index<Indices>() == index) || ...);
+		if constexpr (all)
+		{
+			return true;
+		}
+		else
+		{
+			return ((point_selector_index<Indices>() == index) || ...);
+		}
 	}
 };
 
@@ -173,38 +217,65 @@ struct decorated_point_selection
 	using local_selection = Local;
 	using child_selection = Child;
 	static constexpr ::std::size_t local_count{LocalCount};
+
 private:
 	/** @brief Validates local indices before rebasing can hide an invalid index in a child. */
 	static consteval bool check() noexcept
 	{
 		if constexpr (requires { Child::valid; })
-			if (!Child::valid) return false;
+		{
+			if (!Child::valid)
+			{
+				return false;
+			}
+		}
 		for (::std::size_t i{}; i < Local::count; ++i)
 		{
-			if (Local::indices[i] >= LocalCount) return false;
+			if (Local::indices[i] >= LocalCount)
+			{
+				return false;
+			}
 			for (::std::size_t j{}; j < i; ++j)
-				if (Local::indices[i] == Local::indices[j]) return false;
+			{
+				if (Local::indices[i] == Local::indices[j])
+				{
+					return false;
+				}
+			}
 		}
 		if constexpr (requires { Child::indices; })
+		{
 			for (::std::size_t i{}; i < Child::count; ++i)
 			{
-				if (Child::indices[i] >= ChildCount) return false;
+				if (Child::indices[i] >= ChildCount)
+				{
+					return false;
+				}
 				for (::std::size_t j{}; j < i; ++j)
-					if (Child::indices[i] == Child::indices[j]) return false;
+				{
+					if (Child::indices[i] == Child::indices[j])
+					{
+						return false;
+					}
+				}
 			}
+		}
 		return true;
 	}
+
 public:
 	/** @brief Tests one global position against the two disjoint local domains. */
 	static constexpr bool selects(::std::size_t index) noexcept
 	{
-		return index < LocalCount ? Local::selects(index) :
-			index - LocalCount < ChildCount && Child::selects(index - LocalCount);
+		return index < LocalCount ? Local::selects(index) : index - LocalCount < ChildCount && Child::selects(index - LocalCount);
 	}
 	static constexpr ::std::size_t extent{LocalCount + ChildCount};
 	static constexpr ::std::size_t count{[] {
 		::std::size_t result{};
-		for (::std::size_t i{}; i != extent; ++i) result += selects(i);
+		for (::std::size_t i{}; i != extent; ++i)
+		{
+			result += selects(i);
+		}
 		return result;
 	}()};
 	static constexpr bool all{count == extent && count != 0};
@@ -217,21 +288,39 @@ struct no_point_selection
 	static inline constexpr bool all{};
 	static inline constexpr ::std::size_t count{};
 	static inline constexpr ::std::size_t indices[]{static_cast<::std::size_t>(-1)};
-	static constexpr bool selects(::std::size_t) noexcept { return false; }
+	static constexpr bool selects(::std::size_t) noexcept
+	{
+		return false;
+	}
 };
 
 /** @brief Proves an annotation uses unique, valid in-range point indices for one object's point count. */
 template <typename Selection, ::std::size_t Count>
 consteval bool valid_point_selection() noexcept
 {
-	if constexpr (requires { Selection::valid; }) return Selection::valid && Selection::extent == Count;
-	else if constexpr (Selection::count == 0) return true;
+	if constexpr (requires { Selection::valid; })
+	{
+		return Selection::valid && Selection::extent == Count;
+	}
+	else if constexpr (Selection::count == 0)
+	{
+		return true;
+	}
 	else if constexpr (requires { Selection::well_formed; })
 	{
-		if constexpr (!Selection::well_formed) return false;
+		if constexpr (!Selection::well_formed)
+		{
+			return false;
+		}
 		else
 		{
-			for (::std::size_t i{}; i != Selection::count; ++i) if (Selection::indices[i] >= Count) return false;
+			for (::std::size_t i{}; i != Selection::count; ++i)
+			{
+				if (Selection::indices[i] >= Count)
+				{
+					return false;
+				}
+			}
 			return true;
 		}
 	}
@@ -239,8 +328,17 @@ consteval bool valid_point_selection() noexcept
 	{
 		for (::std::size_t i{}; i != Selection::count; ++i)
 		{
-			if (Selection::indices[i] >= Count) return false;
-			for (::std::size_t j{}; j != i; ++j) if (Selection::indices[i] == Selection::indices[j]) return false;
+			if (Selection::indices[i] >= Count)
+			{
+				return false;
+			}
+			for (::std::size_t j{}; j != i; ++j)
+			{
+				if (Selection::indices[i] == Selection::indices[j])
+				{
+					return false;
+				}
+			}
 		}
 		return true;
 	}
