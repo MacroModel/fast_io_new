@@ -111,11 +111,6 @@ inline QString strlike_construct_define(io_strlike_type_t<char16_t, QString>, ch
 	return QString(reinterpret_cast<qchar_may_alias_ptr>(first), static_cast<int>(static_cast<unsigned>(diff)));
 }
 
-inline QString strlike_single_character_construct_define(io_strlike_type_t<char16_t, QString>, char16_t ch)
-{
-	return QString(ch);
-}
-
 template <typename... Args>
 inline QString u16concat_qt_qstring(Args &&...args)
 {

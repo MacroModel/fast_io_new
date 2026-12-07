@@ -82,8 +82,7 @@ struct bounded_cstr_scatter_t
 		: base(scatter_base), len(scatter_len)
 	{}
 
-	[[nodiscard]] inline constexpr operator
-		::fast_io::basic_io_scatter_t<ch_type>() const noexcept
+	[[nodiscard]] inline constexpr operator ::fast_io::basic_io_scatter_t<ch_type>() const noexcept
 	{
 		return {base, len};
 	}
@@ -490,10 +489,25 @@ print_eager_materialization_safe(io_reserve_type_t<char_type, source_char_type[n
 	return {};
 }
 
+namespace details
+{
+
 template <typename T>
-	requires(::std::ranges::contiguous_range<T> && requires(T &&t) { t.substr(); })
+concept substr_contiguous_range_aliasable =
+	::std::is_class_v<::std::remove_cvref_t<T>> &&
+	requires(T &&t) { t.substr(); } &&
+	::std::ranges::contiguous_range<T> &&
+	::std::ranges::sized_range<T> &&
+	::std::integral<::std::remove_cvref_t<::std::ranges::range_value_t<T>>> &&
+	!requires(T &&t) {
+		print_alias_define(::fast_io::details::io_alias_exact_probe_t{}, ::fast_io::freestanding::forward<T>(t));
+	};
+
+} // namespace details
+
+template <::fast_io::details::substr_contiguous_range_aliasable T>
 inline constexpr basic_io_scatter_t<::std::remove_cvref_t<::std::ranges::range_value_t<T>>>
-print_alias_define(io_alias_t, T &&svw) noexcept
+print_alias_define(io_alias_fallback_t, T &&svw) noexcept
 {
 	return {::std::ranges::data(svw), ::std::ranges::size(svw)};
 }
@@ -640,8 +654,8 @@ print_reserve_precise_size(io_reserve_type_t<char_type, ::fast_io::manipulators:
 template <::std::integral char_type, ::std::size_t N>
 inline constexpr char_type *
 print_reserve_precise_define(io_reserve_type_t<char_type, ::fast_io::manipulators::small_scatter_t<char_type, N>>,
-								 char_type *iter, ::std::size_t,
-								 ::fast_io::manipulators::small_scatter_t<char_type, N> scatter) noexcept
+							 char_type *iter, ::std::size_t,
+							 ::fast_io::manipulators::small_scatter_t<char_type, N> scatter) noexcept
 {
 	scatter.validate();
 	return ::fast_io::details::small_scatter_print_reserve_define_impl(iter, scatter.base, scatter.len);

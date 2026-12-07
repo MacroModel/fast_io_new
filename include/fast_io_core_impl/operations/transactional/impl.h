@@ -1700,6 +1700,34 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 		return end_off;
 	}
 
+	// ---- TIER-1 CONSTEVAL `.rodata` ZERO-STAGING FAST PATH ----
+	if constexpr (!any_otranscoder_wrapper<raw_t> &&
+				  ::fast_io::operations::decay::print_static_provider_slice_available<Line, DefaultChar, Args &&...>() &&
+				  ::fast_io::region_byte_output_device<raw_t>)
+	{
+		constexpr auto slice{
+			::fast_io::operations::decay::print_static_provider_slice<Line, DefaultChar, Args &&...>()};
+		constexpr ::std::size_t req_bytes{slice.len * sizeof(DefaultChar)};
+		if (req_bytes > avail_bytes) [[unlikely]]
+		{
+			raise_region_overflow();
+		}
+		auto const *const bf{reinterpret_cast<::std::byte const *>(slice.base)};
+		if constexpr (Spec.torn_safe)
+		{
+			::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, offset, bf, bf + req_bytes, Spec.durability);
+		}
+		else
+		{
+			if constexpr (req_bytes != 0u)
+			{
+				::fast_io::operations::rwrite_all_bytes(raw, offset, bf, bf + req_bytes);
+			}
+			::fast_io::operations::tx::details::complete_region_durability(raw, offset, req_bytes, Spec.durability);
+		}
+		return offset + req_bytes;
+	}
+
 	// ---- ZERO-COPY NO-DIRTY-PREFIX THEOREM FAST PATH ----
 	// When `raw` is a contiguous memory/mapped region (no stateful transcoder) and the semantic upper bound
 	// fits in `avail_bytes` without unhandled overstore, emit directly into `raw` with 0 staging copies!
@@ -1873,15 +1901,47 @@ pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intf
 	{
 		if constexpr (::fast_io::positioned_byte_output_device<raw_t>)
 		{
-			::fast_io::intfpos_t next_off{};
-			if (try_pprint_stack_fast_path<Line, DefaultChar>(
-					offset, next_off,
+			if constexpr (::fast_io::operations::decay::print_static_provider_slice_available<
+							  Line, DefaultChar, Args &&...>())
+			{
+				constexpr auto slice{
+					::fast_io::operations::decay::print_static_provider_slice<Line, DefaultChar, Args &&...>()};
+				constexpr ::std::size_t nbytes{slice.len * sizeof(DefaultChar)};
+				::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+				auto const *const bf{reinterpret_cast<::std::byte const *>(slice.base)};
+				pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), bf, bf + nbytes, offset);
+				return nxt;
+			}
+			else if constexpr (pprint_large_tiled_bounded_available<Line, DefaultChar, Args...>())
+			{
+				return emit_pprint_large_tiled_bounded<Line, DefaultChar>(
+					offset,
 					[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
 						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
 					},
-					::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
+					::fast_io::freestanding::forward<Args>(args)...);
+			}
+			else if constexpr (pprint_static_stack_fast_path_available<Line, DefaultChar, Args &&...>())
 			{
-				return next_off;
+				return emit_pprint_static_stack_fast_path<Line, DefaultChar>(
+					offset,
+					[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
+					},
+					::fast_io::freestanding::forward<Args>(args)...);
+			}
+			else if constexpr (sizeof...(Args) <= 32u)
+			{
+				::fast_io::intfpos_t next_off{};
+				if (try_pprint_stack_fast_path<Line, DefaultChar>(
+						offset, next_off,
+						[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+							pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
+						},
+						::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
+				{
+					return next_off;
+				}
 			}
 		}
 		return pprint_tx_stage_cold_impl<Line, DefaultChar>(

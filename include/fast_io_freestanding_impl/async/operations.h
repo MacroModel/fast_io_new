@@ -507,12 +507,13 @@ public:
 		}
 		source.allocation = nullptr;
 		source.size = 0;
+		source.capacity = 0;
 	}
 
 	/** @brief Releases the allocation with the same allocator and extent used by the staging buffer. */
 	~print_record()
 	{
-		if (allocation != nullptr)
+		if (allocation != nullptr && capacity != 0u)
 		{
 			using allocator = ::fast_io::typed_generic_allocator_adapter<::fast_io::native_global_allocator, Char>;
 			if constexpr (allocator::has_deallocate)
@@ -523,6 +524,23 @@ public:
 			{
 				allocator::deallocate_n(allocation, capacity);
 			}
+		}
+	}
+
+	/** @brief Borrows an immortal `.rodata` static-provider slice with zero copy and zero allocation. */
+	FAST_IO_GNU_ALWAYS_INLINE void borrow_immortal(Char const *rodata_ptr, ::std::size_t n) noexcept
+	{
+		if (n != 0u)
+		{
+			allocation = const_cast<Char *>(rodata_ptr);
+			size = n;
+			capacity = 0u;
+		}
+		else
+		{
+			allocation = nullptr;
+			size = 0u;
+			capacity = 0u;
 		}
 	}
 
@@ -1337,18 +1355,22 @@ inline task<void> printed_during_issue()
 }
 
 /** @brief Selects the existing print planner before a native submission or inside an opaque stream operation. */
-template <bool Line, typename O, typename... Args>
-FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&...args) FAST_IO_ASYNC_THROWS
+template <bool Line, typename Char, typename... AdaptedArgs>
+FAST_IO_GNU_ALWAYS_INLINE inline void format_fused_print_record(
+	print_record<Char> &record, AdaptedArgs &&...args) FAST_IO_ASYNC_THROWS
 {
-	using ref = output_ref_type<O>;
-	using Char = typename ref::output_char_type;
-	if constexpr (staged_print<Line, O, Args...>)
+	if constexpr (::fast_io::operations::decay::print_static_provider_slice_available<
+					  Line, Char, AdaptedArgs &&...>())
 	{
-		// Format while compiler-known values and the caller's temporary payloads are still visible.
-		print_record<Char> record;
-		constexpr auto bound{inline_record_bound<Line, Char, Args...>()};
+		constexpr auto slice{
+			::fast_io::operations::decay::print_static_provider_slice<Line, Char, AdaptedArgs &&...>()};
+		record.borrow_immortal(slice.base, slice.len);
+	}
+	else
+	{
+		constexpr auto bound{inline_record_bound<Line, Char, AdaptedArgs...>()};
 		if constexpr (bound <= inline_record_capacity &&
-					  (::fast_io::details::decay::print_fixed_public_source_available<Char, Args>() && ...))
+					  (::fast_io::details::decay::print_fixed_public_source_available<Char, AdaptedArgs>() && ...))
 		{
 			record.template spell_inline<bound>([&](Char *cursor) noexcept {
 				((cursor = emit_reserved_snapshot(cursor, args)), ...);
@@ -1360,7 +1382,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&.
 			});
 		}
 		else if constexpr ((::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
-								Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+								Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, AdaptedArgs>>() &&
 							...))
 		{
 			::std::size_t total{Line ? 1u : 0u};
@@ -1371,22 +1393,35 @@ FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&.
 			{
 				record.template spell_inline<inline_record_capacity>([&](Char *cursor) noexcept {
 					return ::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-						Line, Char, true, false>(cursor, static_cast<Args &&>(args)...);
+						Line, Char, true, false>(cursor, static_cast<AdaptedArgs &&>(args)...);
 				});
 			}
 			else
 			{
 				typename print_record<Char>::base staging;
-				::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<Args &&>(args)...);
+				::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<AdaptedArgs &&>(args)...);
 				record.adopt(staging);
 			}
 		}
 		else
 		{
 			typename print_record<Char>::base staging;
-			::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<Args &&>(args)...);
+			::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<AdaptedArgs &&>(args)...);
 			record.adopt(staging);
 		}
+	}
+}
+
+template <bool Line, typename O, typename... Args>
+FAST_IO_GNU_ALWAYS_INLINE inline task<void> print_operation(O &&output, Args &&...args) FAST_IO_ASYNC_THROWS
+{
+	using ref = output_ref_type<O>;
+	using Char = typename ref::output_char_type;
+	if constexpr (staged_print<Line, O, Args...>)
+	{
+		// Format while compiler-known values and the caller's temporary payloads are still visible.
+		print_record<Char> record;
+		format_fused_print_record<Line, Char>(record, static_cast<Args &&>(args)...);
 		return emit_record(capture<O>(static_cast<O &&>(output)), static_cast<print_record<Char> &&>(record));
 	}
 	else

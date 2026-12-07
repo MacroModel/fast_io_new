@@ -8,8 +8,7 @@ class basic_generic_posix_dev_urandom
 {
 public:
 	using handle_type = handletype;
-	using observer_type = ::std::remove_cvref_t<decltype(
-		::fast_io::operations::io_stream_ref(*((handle_type *)nullptr)))>;
+	using observer_type = ::std::remove_cvref_t<decltype(::fast_io::operations::io_stream_ref(*((handle_type *)nullptr)))>;
 	using input_char_type = chtype;
 	handle_type handle;
 	template <typename... Args>
@@ -58,11 +57,6 @@ inline constexpr basic_generic_posix_dev_urandom_ref<observetype, char_type>
 io_stream_ref_define(basic_generic_posix_dev_urandom_ref<observetype, char_type> pdur) noexcept
 {
 	return pdur;
-}
-
-template <typename observetype, ::std::integral char_type>
-inline constexpr void io_stream_require_secure_clear_define(basic_generic_posix_dev_urandom_ref<observetype, char_type>)
-{
 }
 
 template <::std::integral char_type>

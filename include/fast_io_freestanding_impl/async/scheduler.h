@@ -14,6 +14,8 @@ struct scheduler
 	::std::coroutine_handle<> standalone_root{};
 	// The issuer exposes the number of roots submitted together to its execution policy.
 	::std::size_t root_count{};
+	// Minimum completions a leaf-only batch loop (`wait_all`) can wait for in a single kernel enter.
+	::std::size_t min_completions{};
 	// A submission-only ring enter is useful when an actual observer is waiting for admission.
 	::std::size_t admission_waiters{};
 	// A phase observer may attach to an independently submitted root without resuming it a second time.
@@ -151,7 +153,12 @@ inline void drive(scheduler &loop, ::std::coroutine_handle<> const *roots, ::std
 		batch.append(loop.ready);
 		while (!batch.empty())
 		{
-			batch.pop().continuation.resume();
+			auto &item{batch.pop()};
+			if (item.intercept != nullptr && item.intercept(item)) [[unlikely]]
+			{
+				continue;
+			}
+			item.continuation.resume();
 		}
 	}
 }

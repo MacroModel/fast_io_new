@@ -38,14 +38,6 @@ concept has_io_stream_transcode_deco_filter_define =
 		io_stream_transcode_deco_filter_define(t, ::fast_io::freestanding::forward<P>(p));
 	};
 
-template <typename T, typename P>
-concept has_output_or_io_stream_transcode_deco_filter_define =
-	has_output_stream_transcode_deco_filter_define<T, P> || has_io_stream_transcode_deco_filter_define<T, P>;
-
-template <typename T, typename P>
-concept has_input_or_io_stream_transcode_deco_filter_define =
-	has_input_stream_transcode_deco_filter_define<T, P> || has_io_stream_transcode_deco_filter_define<T, P>;
-
 /// @brief Proves that the transcode CPO's result can become the returned stream owner exactly once.
 /// @details A same-type prvalue is admitted without asking for a move constructor because direct initialization and
 ///          return use the C++17 guaranteed-elision model. A reference result is different: the public operation
@@ -95,16 +87,6 @@ concept has_storable_io_stream_transcode_deco_filter_define =
 	has_io_stream_transcode_deco_filter_define<T, P> && requires(T &t, P &&p) {
 		requires storable_stream_transcode_deco_filter_result<decltype(io_stream_transcode_deco_filter_define(t, ::fast_io::freestanding::forward<P>(p)))>;
 	};
-
-template <typename T, typename P>
-concept has_storable_output_or_io_stream_transcode_deco_filter_define =
-	has_storable_output_stream_transcode_deco_filter_define<T, P> ||
-	has_storable_io_stream_transcode_deco_filter_define<T, P>;
-
-template <typename T, typename P>
-concept has_storable_input_or_io_stream_transcode_deco_filter_define =
-	has_storable_input_stream_transcode_deco_filter_define<T, P> ||
-	has_storable_io_stream_transcode_deco_filter_define<T, P>;
 
 /// @brief Proves the post-transcode decorator chain against the exact named-reference expressions used by execution.
 /// @details The transcode result is owned once as `newdecof`. Its filter-reference result is then named with

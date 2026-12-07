@@ -243,7 +243,7 @@ inline constexpr char_type *print_reserve_define(basic_lc_all<char_type> const *
 		}
 		auto const scatter{
 			::fast_io::details::lc_resolve_scatter(all, all->time.abday[value])};
-		return details::non_overlapped_copy_n(scatter.base, scatter.len, it);
+		return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, it);
 	}
 }
 
@@ -281,7 +281,7 @@ inline constexpr Iter print_reserve_define(basic_lc_all<char_type> const *__rest
 	{
 		auto const scatter{
 			::fast_io::details::lc_resolve_scatter(all, all->time.abmon[value])};
-		return details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+		return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
 	}
 	else
 	{
@@ -332,13 +332,13 @@ inline constexpr Iter print_reserve_define(basic_lc_all<char_type> const *__rest
 		{
 			auto const scatter{
 				::fast_io::details::lc_resolve_scatter(all, all->time.abmon[value])};
-			return details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+			return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
 		}
 		else
 		{
 			auto const scatter{
 				::fast_io::details::lc_resolve_scatter(all, all->time.ab_alt_mon[value])};
-			return details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+			return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
 		}
 	}
 	else
@@ -354,7 +354,7 @@ template <::std::integral char_type, typename T>
 	requires(::std::same_as<T, ::std::chrono::month> || ::std::same_as<T, ::std::chrono::day> ||
 			 ::std::same_as<T, ::std::chrono::weekday>)
 inline constexpr ::std::size_t print_reserve_size(basic_lc_all<char_type> const *__restrict all,
-											  alt_num_t<T> m) noexcept
+												  alt_num_t<T> m) noexcept
 {
 	using namespace ::std::chrono;
 	// `alt_digits` is a relative descriptor into the locale's descriptor table. Resolve that outer table once; the
@@ -409,7 +409,7 @@ inline constexpr Iter print_reserve_define(basic_lc_all<char_type> const *__rest
 		{
 			auto const scatter{
 				::fast_io::details::lc_resolve_scatter(all, alt_digits.base[value])};
-			return details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+			return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
 		}
 		else
 		{
@@ -423,7 +423,7 @@ inline constexpr Iter print_reserve_define(basic_lc_all<char_type> const *__rest
 		{
 			auto const scatter{
 				::fast_io::details::lc_resolve_scatter(all, alt_digits.base[value])};
-			return details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
+			return ::fast_io::details::non_overlapped_copy_n(scatter.base, scatter.len, iter);
 		}
 		else
 		{

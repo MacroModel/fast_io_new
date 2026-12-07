@@ -237,11 +237,21 @@ struct basic_tx_endpoint
 
 	Handle handle;
 
-	[[nodiscard]] inline constexpr ::std::remove_reference_t<Handle> &get() noexcept
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+	[[nodiscard, __gnu__::__always_inline__]]
+#else
+	[[nodiscard]]
+#endif
+	inline constexpr ::std::remove_reference_t<Handle> &get() noexcept
 	{
 		return handle;
 	}
-	[[nodiscard]] inline constexpr ::std::remove_reference_t<Handle> const &get() const noexcept
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+	[[nodiscard, __gnu__::__always_inline__]]
+#else
+	[[nodiscard]]
+#endif
+	inline constexpr ::std::remove_reference_t<Handle> const &get() const noexcept
 	{
 		return handle;
 	}

@@ -131,12 +131,12 @@ struct basic_iregion_view
 		return end_ptr;
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr);
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size_bytes() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size_bytes() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr) * sizeof(Val);
 	}
@@ -194,13 +194,13 @@ template <details::region_value_type Val, ::std::size_t N>
 basic_iregion_view(Val const (&)[N]) -> basic_iregion_view<Val>;
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr ::std::size_t region_size_define(basic_iregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t region_size_define(basic_iregion_view<Val> v) noexcept
 {
 	return v.size_bytes();
 }
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr Val const *region_input_data_define(basic_iregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr Val const *region_input_data_define(basic_iregion_view<Val> v) noexcept
 {
 	return v.begin_ptr;
 }
@@ -261,12 +261,12 @@ struct basic_padded_iregion_view
 		return end_ptr;
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr);
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size_bytes() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size_bytes() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr) * sizeof(Val);
 	}
@@ -397,12 +397,12 @@ struct basic_oregion_view
 		return end_ptr;
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr);
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size_bytes() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size_bytes() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr) * sizeof(Val);
 	}
@@ -453,13 +453,13 @@ template <details::region_value_type Val, ::std::size_t N>
 basic_oregion_view(Val (&)[N]) -> basic_oregion_view<Val>;
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr ::std::size_t region_size_define(basic_oregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t region_size_define(basic_oregion_view<Val> v) noexcept
 {
 	return v.size_bytes();
 }
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr Val *region_output_data_define(basic_oregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr Val *region_output_data_define(basic_oregion_view<Val> v) noexcept
 {
 	return v.begin_ptr;
 }
@@ -526,12 +526,12 @@ struct basic_ioregion_view
 		return end_ptr;
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr);
 	}
 
-	[[nodiscard]] inline constexpr ::std::size_t size_bytes() const noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t size_bytes() const noexcept
 	{
 		return static_cast<::std::size_t>(end_ptr - begin_ptr) * sizeof(Val);
 	}
@@ -587,19 +587,19 @@ template <details::region_value_type Val, ::std::size_t N>
 basic_ioregion_view(Val (&)[N]) -> basic_ioregion_view<Val>;
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr ::std::size_t region_size_define(basic_ioregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t region_size_define(basic_ioregion_view<Val> v) noexcept
 {
 	return v.size_bytes();
 }
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr Val const *region_input_data_define(basic_ioregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr Val const *region_input_data_define(basic_ioregion_view<Val> v) noexcept
 {
 	return v.begin_ptr;
 }
 
 template <details::region_value_type Val>
-[[nodiscard]] inline constexpr Val *region_output_data_define(basic_ioregion_view<Val> v) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr Val *region_output_data_define(basic_ioregion_view<Val> v) noexcept
 {
 	return v.begin_ptr;
 }

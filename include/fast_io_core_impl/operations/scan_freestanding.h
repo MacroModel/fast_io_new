@@ -1491,20 +1491,20 @@ template <typename stack_policy, typename input, typename... Args>
 #endif
 inline constexpr bool scan_controls_scalar_fallback(input &in, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	auto targets{::fast_io::containers::forward_as_tuple(args...)};
-	return ::fast_io::details::decay::scan_controls_scalar_tuple<stack_policy>(
-		in, targets, ::std::index_sequence_for<Args...>{});
+	if constexpr (sizeof...(Args) <= 16u)
+	{
+		return (::fast_io::details::scan_single_impl<stack_policy>(in, args) && ...);
+	}
+	else
+	{
+		return ::fast_io::details::pack_indexing::all_pack_tiles16(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &...targs) constexpr -> bool {
+				return ::fast_io::details::decay::scan_controls_scalar_fallback<stack_policy>(in, targs...);
+			},
+			args...);
+	}
 }
 
-/// @brief Outlined scalar fallback for one bounded pack of semantically transport-safe proxy values.
-/// @details The reference fallback above forces every proxy address to escape to a no-inline call. Even when the
-///          aggregate-buffer branch is taken, GCC must then materialize those addresses before the bounds check. This
-///          separate by-value overload lets the compiler keep proxy fields in SSA form on the hot branch and emit call
-///          setup only after the fallback branch is selected. It is never instantiated merely because a type is
-///          trivial: public dispatch also requires the semantic transport marker and strict object/call-shape budgets.
-///          Large packs do not call this function with an unbounded argument list; the always-inline chunk bridge below
-///          partitions them first. The reference overload remains necessary for noncopyable and identity-sensitive
-///          aliases.
 template <typename stack_policy, typename input, typename... Args>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -1513,9 +1513,7 @@ template <typename stack_policy, typename input, typename... Args>
 #endif
 inline constexpr bool scan_controls_scalar_fallback_owned(input &in, Args... args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	auto targets{::fast_io::containers::forward_as_tuple(args...)};
-	return ::fast_io::details::decay::scan_controls_scalar_tuple<stack_policy>(
-		in, targets, ::std::index_sequence_for<Args...>{});
+	return (::fast_io::details::scan_single_impl<stack_policy>(in, args) && ...);
 }
 
 /// @brief Copies one bounded slice into the only no-inline function used by the large value fallback.
@@ -1590,9 +1588,11 @@ template <typename stack_policy, typename input, typename... Args>
 inline constexpr bool scan_controls_scalar_fallback_value_chunks(input &in, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	static_assert(sizeof...(Args) != 0u);
-	auto targets{::fast_io::containers::forward_as_tuple(args...)};
-	return ::fast_io::details::decay::scan_controls_scalar_fallback_value_chunks_impl<
-		0u, sizeof...(Args), stack_policy>(in, targets);
+	return ::fast_io::details::pack_indexing::all_pack_tiles16(
+		[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &...targs) constexpr -> bool {
+			return ::fast_io::details::decay::scan_controls_scalar_fallback_owned<stack_policy>(in, targs...);
+		},
+		args...);
 }
 
 /// @brief Preserves one compile-time transport decision through every controller suffix.
@@ -2679,6 +2679,20 @@ FAST_IO_GNU_ALWAYS_INLINE
 }
 
 template <typename Ref, typename... Args>
+inline constexpr void scan_explicit_normalized_ref_fastpath(Ref &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <typename Ref, typename... TileArgs>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void scan_large_pack_tile16(Ref &ref, TileArgs &&...targs) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::scan_explicit_normalized_ref_fastpath(ref, static_cast<TileArgs &&>(targs)...);
+}
+
+template <typename Ref, typename... Args>
 #if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
 	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
 	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
@@ -2708,6 +2722,18 @@ FAST_IO_GNU_ALWAYS_INLINE
 			::fast_io::operations::scan_explicit_ref(ref, static_cast<Args &&>(args)...);
 			return;
 		}
+	}
+	else if constexpr (sizeof...(Args) > 16u && requires { typename ::std::remove_cvref_t<Ref>::input_char_type; } && !requires(Ref &r) { requires ::fast_io::operations::decay::defines::has_status_scan_define<
+																																			  ::std::remove_cvref_t<Ref>,
+																																			  decltype(::fast_io::io_scan_forward<typename ::std::remove_cvref_t<Ref>::input_char_type>(
+																																				  ::fast_io::io_scan_alias(args))) &...>; })
+	{
+		::fast_io::details::pack_indexing::for_each_pack_tile16(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr {
+				::fast_io::operations::scan_large_pack_tile16(ref, static_cast<TileArgs &&>(targs)...);
+			},
+			static_cast<Args &&>(args)...);
+		return;
 	}
 	else if constexpr (sizeof...(Args) > 1u &&
 					   (::fast_io::details::io_buffer::integer_or_scalar_manip_scan_target<Args> && ...) &&

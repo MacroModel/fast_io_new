@@ -19,10 +19,8 @@ struct sized_range_view_t
 	using iterator = It;
 	using source_reference = ::std::iter_reference_t<iterator>;
 	using source_type = ::std::remove_cvref_t<source_reference>;
-	using alias_type = ::std::remove_cvref_t<decltype(
-		::fast_io::io_print_alias(*::std::declval<iterator &>()))>;
-	using forwarded_expression_type = decltype(
-		::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(*::std::declval<iterator &>())));
+	using alias_type = ::std::remove_cvref_t<decltype(::fast_io::io_print_alias(*::std::declval<iterator &>()))>;
+	using forwarded_expression_type = decltype(::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(*::std::declval<iterator &>())));
 	using forwarded_value_type = ::std::remove_cvref_t<forwarded_expression_type>;
 	basic_io_scatter_t<char_type> sep;
 	iterator begin;
@@ -98,9 +96,9 @@ inline constexpr bool sized_range_view_reserve_element_v =
 	::fast_io::reserve_printable<
 		char_type, typename sized_range_view_t<char_type, It>::forwarded_value_type> ||
 	(::std::forward_iterator<It> &&
-		 (::fast_io::dynamic_reserve_printable<
-			  char_type, typename sized_range_view_t<char_type, It>::forwarded_value_type> ||
-		  ::fast_io::sized_range_view_two_pass_scatter_element_v<char_type, It>));
+	 (::fast_io::dynamic_reserve_printable<
+		  char_type, typename sized_range_view_t<char_type, It>::forwarded_value_type> ||
+	  ::fast_io::sized_range_view_two_pass_scatter_element_v<char_type, It>));
 
 template <::std::integral char_type, ::std::input_iterator I>
 sized_range_view_t(basic_io_scatter_t<char_type>, I, ::std::size_t) -> sized_range_view_t<char_type, I>;
@@ -349,7 +347,7 @@ Contiguous staged-range extension
 
 A scalar range is the ordered byte fold
 
-    emit(x[0]); for i > 0: emit(separator); emit(x[i]).
+	emit(x[0]); for i > 0: emit(separator); emit(x[i]).
 
 Some element formatters can prove and implement a stronger, source-aware batch
 schedule.  The extension point below deliberately passes the raw contiguous
@@ -398,8 +396,7 @@ sized_range_view_contiguous_staged() noexcept
 	{
 		return requires(
 			char_type *destination, It source, ::std::size_t count,
-			::fast_io::basic_io_scatter_t<char_type> separator)
-		{
+			::fast_io::basic_io_scatter_t<char_type> separator) {
 			/*
 			The source-specific kernel owns its profitable scheduling width.
 			That width cannot be borrowed from an element's ordinary staged CPO:
@@ -443,7 +440,7 @@ sized_range_view_staged_define(
 template <::std::integral char_type, ::std::input_iterator It>
 	requires(::fast_io::sized_range_view_reserve_element_v<char_type, It>)
 inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, sized_range_view_t<char_type, It>>,
-											 char_type *__restrict ptr, sized_range_view_t<char_type, It> t)
+												 char_type *__restrict ptr, sized_range_view_t<char_type, It> t)
 #if __cpp_lib_string_resize_and_overwrite >= 202110L
 	noexcept(::fast_io::sized_range_view_nothrow_reserve_define<char_type, It>())
 #endif
@@ -475,8 +472,7 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, si
 		*/
 	}
 	auto curr_ptr{t.begin};
-	auto emit_element = [&ptr](auto &&value) constexpr
-	{
+	auto emit_element = [&ptr](auto &&value) constexpr {
 		using element_type = ::std::remove_cvref_t<decltype(value)>;
 		if constexpr (reserve_printable<char_type, element_type> ||
 					  dynamic_reserve_printable<char_type, element_type>)
@@ -488,9 +484,9 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, si
 		{
 			// The lambda deliberately preserves the forwarded result's original category for the emitting CPO.
 			static_assert(::fast_io::scatter_printable_for<
-				char_type, decltype(::std::forward<decltype(value)>(value))>);
+						  char_type, decltype(::std::forward<decltype(value)>(value))>);
 			auto scatter{print_scatter_define(io_reserve_type<char_type, element_type>,
-										 ::std::forward<decltype(value)>(value))};
+											  ::std::forward<decltype(value)>(value))};
 			ptr = ::fast_io::details::decay::small_scatter_copy_n(scatter.base, scatter.len, ptr);
 		}
 	};
@@ -767,7 +763,7 @@ namespace operations::decay
 ///          inner by-value parameter would additionally make observer cost linear in the element count.
 template <bool line, typename outputstmtype, typename... Args>
 inline constexpr void print_freestanding_decay_unforwarded(outputstmtype &optstm, Args &&...args);
-}
+} // namespace operations::decay
 
 /// @brief Proves the source/iterator half of deferred-commit direct scatter streaming.
 /// @details `noexcept` and borrowed/repeatable provenance alone do not prove that delaying cursor publication is
@@ -853,9 +849,9 @@ concept sized_range_view_nothrow_put_area = ::std::integral<char_type> && requir
 ///          two GCC 15 cold-helper experiments changed fitting-loop register allocation and regressed 16--512 element
 ///          string sinks by 13--56 percent. Replacing the pair bridge with primitive writes is not a valid size remedy;
 ///          it can change status dispatch, lock scope, alias lifetime, and the prefix visible on an allocation failure.
-	template <::std::integral char_type, ::std::input_iterator It, typename output>
-		requires(
-			::fast_io::sized_range_view_nothrow_direct_scatter<char_type, It>() &&
+template <::std::integral char_type, ::std::input_iterator It, typename output>
+	requires(
+		::fast_io::sized_range_view_nothrow_direct_scatter<char_type, It>() &&
 		::fast_io::sized_range_view_nothrow_put_area<output, char_type> &&
 		::fast_io::deferred_obuffer_commit_safe<char_type, output>)
 #if __has_cpp_attribute(__gnu__::__noinline__) && __has_cpp_attribute(__gnu__::__aligned__)
@@ -1188,8 +1184,7 @@ inline constexpr void print_define(io_reserve_type_t<char_type, sized_range_view
 	::fast_io::operations::decay::print_freestanding_decay_unforwarded<false>(out, *current);
 	++current;
 	::std::size_t const remaining{t.size - 1u};
-	auto emit_remaining_element = [&out, &t](auto &&element) constexpr
-	{
+	auto emit_remaining_element = [&out, &t](auto &&element) constexpr {
 		// Keeping separator and element in one print run lets the mature reserve/scatter scanner coalesce the pair. Two
 		// independent write calls were measured to erase the one-pass benefit on long ranges even when both target the
 		// same put area.
@@ -1378,8 +1373,9 @@ inline constexpr auto rgvw(rg &&r, char_type const (&sep)[n])
 ///          named parameter exactly once. This hidden alias preserves references returned by the alias CPO until later
 ///          code explicitly removes transport cv/ref qualifiers.
 template <typename T>
-using range_separator_alias_result_t = decltype(print_alias_define(
-	::fast_io::io_alias, ::std::declval<::std::remove_reference_t<T> &>()));
+	requires(::fast_io::alias_printable<::std::remove_reference_t<T> &>)
+using range_separator_alias_result_t = decltype(::fast_io::io_print_alias(
+	::std::declval<::std::remove_reference_t<T> &>()));
 
 /// @brief Proves that a string-like separator may be stored as a non-owning scatter in a range view.
 /// @details The view stores neither its range nor its separator. Consequently the range must satisfy the standard
@@ -1417,7 +1413,7 @@ template <::std::ranges::range rg, ::fast_io::manipulators::stable_range_separat
 				 ::fast_io::manipulators::range_separator_char_type_t<T>, rg>)
 inline constexpr auto rgvw(rg &&r, T &&sep)
 {
-	decltype(auto) printed = print_alias_define(io_alias, sep);
+	decltype(auto) printed = ::fast_io::io_print_alias(sep);
 	// The admission concept deliberately permits a stable alias reference as well as an owned scatter value. Strip
 	// transport cv/ref here for the same reason; querying a member directly on `decltype(printed)` would accept the
 	// reference during constraint checking and then fail only inside this function body.
@@ -1439,7 +1435,7 @@ template <::std::ranges::range rg, ::fast_io::manipulators::stable_range_separat
 inline constexpr auto rgvw(rg &&r, T &&sep)
 {
 	using range_type = ::std::remove_cvref_t<rg>;
-	decltype(auto) printed = print_alias_define(io_alias, sep);
+	decltype(auto) printed = ::fast_io::io_print_alias(sep);
 	using char_type = typename ::std::remove_cvref_t<decltype(printed)>::value_type;
 	return ::fast_io::owning_range_view_t<range_type, char_type>{
 		::std::forward<rg>(r),

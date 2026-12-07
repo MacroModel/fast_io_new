@@ -51,39 +51,27 @@ inline constexpr ::std::size_t calculate_scatter_reserve_size_unit()
 	}
 }
 
-template <::std::integral char_type, typename T, typename... Args>
+template <::std::integral char_type, typename... Args>
+	requires(sizeof...(Args) != 0u)
 inline constexpr ::std::size_t calculate_scatter_reserve_size()
 {
-	if constexpr (sizeof...(Args) == 0)
-	{
-		return calculate_scatter_reserve_size_unit<char_type, T>();
-	}
-	else
-	{
-		// This historical exact-sum helper is also consumed by non-concat code whose caller owns overflow handling.
-		return ::fast_io::details::intrinsics::add_or_overflow_die(
-			calculate_scatter_reserve_size_unit<char_type, T>(), calculate_scatter_reserve_size<char_type, Args...>());
-	}
+	::std::size_t total{};
+	((total = ::fast_io::details::intrinsics::add_or_overflow_die(
+		  total, calculate_scatter_reserve_size_unit<char_type, Args>())),
+	 ...);
+	return total;
 }
 
 /// @brief Computes concat's optional static reserve aggregate, or reports that the one-buffer plan is unavailable.
-/// @details Unlike the shared exact-sum helper above, concat can preserve valid component protocols when conservative
-///          upper bounds do not fit one C++ pointer domain. Keeping this classifier concat-specific prevents unrelated
-///          consumers such as `to` and kernel printing from interpreting SIZE_MAX as an allocation request.
-template <::std::integral char_type, typename T, typename... Args>
+template <::std::integral char_type, typename... Args>
+	requires(sizeof...(Args) != 0u)
 inline constexpr ::std::size_t calculate_concat_scatter_reserve_size_or_unavailable() noexcept
 {
-	::std::size_t const current{::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
-		0u, calculate_scatter_reserve_size_unit<char_type, T>())};
-	if constexpr (sizeof...(Args) == 0)
-	{
-		return current;
-	}
-	else
-	{
-		return ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
-			current, calculate_concat_scatter_reserve_size_or_unavailable<char_type, Args...>());
-	}
+	::std::size_t total{};
+	((total = ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
+		  total, calculate_scatter_reserve_size_unit<char_type, Args>())),
+	 ...);
+	return total;
 }
 
 /// @brief Folds an already-selected reserve leaf run into one contiguous concat destination.
@@ -132,21 +120,15 @@ FAST_IO_GNU_ALWAYS_INLINE
 		::fast_io::io_reserve_type<char_type, ::fast_io::manipulators::scalar_manip_t<flags, T>>, out, value);
 }
 
-template <bool line, ::std::integral char_type, typename T, typename... Args>
+template <bool line, ::std::integral char_type, typename... Args>
+	requires(sizeof...(Args) != 0u)
 #if defined(__clang__) && 21 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #elif defined(__GNUC__) && !defined(__clang__)
-// GCC does not infer the recursive reserve chain's inline boundary after the
-// arguments were changed to references (the old by-value chain was fully
-// folded).  Keep this force-inline contract local to concat; the generic print
-// reserve CPO remains cost-model controlled for all other destinations.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-	inline constexpr char_type *print_reserve_define_chain_impl(char_type *p, T &t, Args &...args)
+	inline constexpr char_type *print_reserve_define_chain_impl(char_type *p, Args &...args)
 {
-	// The default integer scalar carrier has a stronger local spelling proof than
-	// arbitrary reserve providers. Keep its force-inlined decimal leaf confined to
-	// concat; the global integer reserve CPO retains its normal cost model.
 	auto emit_one = [](char_type *out, auto &value) constexpr {
 		using value_type = ::std::remove_cvref_t<decltype(value)>;
 		if constexpr (
@@ -183,21 +165,13 @@ FAST_IO_GNU_ALWAYS_INLINE
 			return print_reserve_define(io_reserve_type<char_type, value_type>, out, value);
 		}
 	};
-	if constexpr (sizeof...(Args) == 0)
+	((p = emit_one(p, args)), ...);
+	if constexpr (line)
 	{
-		p = emit_one(p, t);
-		if constexpr (line)
-		{
-			*p = char_literal_v<u8'\n', char_type>;
-			++p;
-		}
-		return p;
+		*p = char_literal_v<u8'\n', char_type>;
+		++p;
 	}
-	else
-	{
-		return print_reserve_define_chain_impl<line>(
-			emit_one(p, t), args...);
-	}
+	return p;
 }
 
 /// @brief Stores the one-shot metadata selected for a mixed concat component.
@@ -277,6 +251,88 @@ inline constexpr ::std::size_t concat_measure_mixed_components_once(
 	return total;
 }
 
+template <bool line, ::std::integral char_type, typename T, typename... Args>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void basic_general_concat_cached_mixed_overflow_cold(
+	::fast_io::details::decay::concat_mixed_component_cache<char_type> const *cache, T &str, Args &...args)
+{
+	::std::size_t maximum_reserve_bound{};
+	::std::size_t index{};
+	auto observe_bound = [cache, &maximum_reserve_bound, &index](auto &arg) constexpr {
+		using arg_type = ::std::remove_cvref_t<decltype(arg)>;
+		auto const &component{cache[index++]};
+		if constexpr (::fast_io::reserve_printable<char_type, arg_type> ||
+					  ::fast_io::dynamic_reserve_printable<char_type, arg_type>)
+		{
+			if (maximum_reserve_bound < component.scatter.len)
+			{
+				maximum_reserve_bound = component.scatter.len;
+			}
+		}
+	};
+	(observe_bound(args), ...);
+
+	::fast_io::io_strlike_reference_wrapper<char_type, T> destination{__builtin_addressof(str)};
+	auto emit_sequentially = [&](char_type *scratch) constexpr {
+		::std::size_t component_index{};
+		auto emit_one = [cache, &destination, &component_index, scratch](auto &arg) constexpr {
+			using arg_type = ::std::remove_cvref_t<decltype(arg)>;
+			auto const &component{cache[component_index++]};
+			if constexpr (::fast_io::reserve_printable<char_type, arg_type> ||
+						  ::fast_io::dynamic_reserve_printable<char_type, arg_type>)
+			{
+				char_type *const scratch_last{
+					component.scatter.len == 0u ? scratch : scratch + component.scatter.len};
+				char_type *const result{print_reserve_define(
+					::fast_io::io_reserve_type<char_type, arg_type>, scratch, arg)};
+				if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
+						scratch, scratch_last, result)) [[unlikely]]
+				{
+					::fast_io::fast_terminate();
+				}
+				::fast_io::operations::decay::write_all_decay_dispatch(destination, scratch, result);
+			}
+			else if (component.scatter.len != 0u)
+			{
+				::fast_io::operations::decay::write_all_decay_dispatch(
+					destination, component.scatter.base, component.scatter.base + component.scatter.len);
+			}
+		};
+		(emit_one(args), ...);
+	};
+
+	constexpr bool zero_bound_possible{!(::fast_io::reserve_printable<char_type, ::std::remove_cvref_t<Args>> || ...)};
+	if (zero_bound_possible && maximum_reserve_bound == 0u)
+	{
+		char_type scratch{};
+		emit_sequentially(__builtin_addressof(scratch));
+	}
+	else
+	{
+		constexpr ::std::size_t maximum_scratch_chars{
+			static_cast<::std::size_t>(PTRDIFF_MAX) / sizeof(char_type)};
+		if (maximum_scratch_chars < maximum_reserve_bound) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
+		FAST_IO_ASSUME(maximum_reserve_bound <= maximum_scratch_chars);
+		::fast_io::details::local_operator_new_array_ptr<char_type> scratch(maximum_reserve_bound);
+		emit_sequentially(scratch.ptr);
+	}
+	if constexpr (line)
+	{
+		::fast_io::operations::decay::char_put_decay_dispatch(
+			destination, ::fast_io::char_literal_v<u8'\n', char_type>);
+	}
+}
+
 /// @brief Emits a cached concat plan either into one exact aggregate allocation or sequentially through one scratch.
 /// @details Successful aggregation and the unavailable-plan fallback consume the same cached size/scatter metadata;
 ///          neither path replays a size or scatter CPO. The grouped path validates every reserve producer's returned
@@ -345,89 +401,7 @@ inline constexpr void basic_general_concat_decay_ref_impl_cached_mixed_with_stor
 		strlike_set_curr(::fast_io::io_strlike_type<char_type, T>, str, current);
 		return;
 	}
-
-	::std::size_t maximum_reserve_bound{};
-	::std::size_t index{};
-	auto observe_bound = [cache, &maximum_reserve_bound, &index](auto &arg) constexpr {
-		using arg_type = ::std::remove_cvref_t<decltype(arg)>;
-		auto const &component{cache[index++]};
-		if constexpr (::fast_io::reserve_printable<char_type, arg_type> ||
-					  ::fast_io::dynamic_reserve_printable<char_type, arg_type>)
-		{
-			if (maximum_reserve_bound < component.scatter.len)
-			{
-				maximum_reserve_bound = component.scatter.len;
-			}
-		}
-	};
-	(observe_bound(args), ...);
-
-	// This branch is selected only for an exact writable-buffer result: the aggregate bound was unavailable, not the
-	// result's cursor protocol. Use fast_io's maintained cursor adapter directly. An associated `io_strlike_ref` is not
-	// evidence that its result supports primitive writes (it may be an unrelated or malformed customization), and
-	// requiring such a customization here made a valid buffer-only result fail only on the rare overflow fallback.
-	::fast_io::io_strlike_reference_wrapper<char_type, T> destination{__builtin_addressof(str)};
-	auto emit_sequentially = [&](char_type *scratch) constexpr {
-		::std::size_t component_index{};
-		auto emit_one = [cache, &destination, &component_index, scratch](auto &arg) constexpr {
-			using arg_type = ::std::remove_cvref_t<decltype(arg)>;
-			auto const &component{cache[component_index++]};
-			if constexpr (::fast_io::reserve_printable<char_type, arg_type> ||
-						  ::fast_io::dynamic_reserve_printable<char_type, arg_type>)
-			{
-				char_type *const scratch_last{
-					component.scatter.len == 0u ? scratch : scratch + component.scatter.len};
-				char_type *const result{print_reserve_define(
-					::fast_io::io_reserve_type<char_type, arg_type>, scratch, arg)};
-				if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-						scratch, scratch_last, result)) [[unlikely]]
-				{
-					::fast_io::fast_terminate();
-				}
-				::fast_io::operations::decay::write_all_decay_dispatch(destination, scratch, result);
-			}
-			else if (component.scatter.len != 0u)
-			{
-				::fast_io::operations::decay::write_all_decay_dispatch(
-					destination, component.scatter.base, component.scatter.base + component.scatter.len);
-			}
-		};
-		(emit_one(args), ...);
-	};
-
-	// A static reserve writer always has a positive bound. Only an all-dynamic/scatter pack
-	// can emit into the single-unit sentinel after measurement yields a zero maximum.
-	constexpr bool zero_bound_possible{!(::fast_io::reserve_printable<char_type, ::std::remove_cvref_t<Args>> || ...)};
-	if (zero_bound_possible && maximum_reserve_bound == 0u)
-	{
-		char_type scratch{};
-		emit_sequentially(__builtin_addressof(scratch));
-	}
-	else
-	{
-		// Aggregate unavailability implies that this branch is already exceptional. One reusable dynamic scratch keeps
-		// the frame bounded and avoids the sum-of-upper-bounds allocation that this fallback exists to reject. Every
-		// component was checked against the contiguous character limit while the cache was built, but this actual object
-		// allocation needs the tighter byte-domain proof `count * sizeof(char_type) <= PTRDIFF_MAX`. GCC 13/15 do not retain
-		// either range fact through the two generic lambdas above and otherwise diagnose the allocation as potentially near
-		// SIZE_MAX under -Walloc-size-larger-than. Repeat the fail-closed allocation limit here: it executes only after
-		// aggregate overflow selected this cold fallback and gives both the allocator and later pointer arithmetic one local
-		// proof without adding work to the successful aggregate path.
-		constexpr ::std::size_t maximum_scratch_chars{
-			static_cast<::std::size_t>(PTRDIFF_MAX) / sizeof(char_type)};
-		if (maximum_scratch_chars < maximum_reserve_bound) [[unlikely]]
-		{
-			::fast_io::fast_terminate();
-		}
-		FAST_IO_ASSUME(maximum_reserve_bound <= maximum_scratch_chars);
-		::fast_io::details::local_operator_new_array_ptr<char_type> scratch(maximum_reserve_bound);
-		emit_sequentially(scratch.ptr);
-	}
-	if constexpr (line)
-	{
-		::fast_io::operations::decay::char_put_decay_dispatch(
-			destination, ::fast_io::char_literal_v<u8'\n', char_type>);
-	}
+	basic_general_concat_cached_mixed_overflow_cold<line>(cache, str, args...);
 }
 
 /// @brief Applies the shared stack-byte policy to cached mixed-concat metadata.
@@ -6038,6 +6012,119 @@ inline constexpr T basic_general_concat(Args &&...args)
 				normalize_continuation{},
 				io_print_forward<char_type>(io_print_alias(::std::forward<Args>(args)))...);
 		}
+		else if constexpr (
+			sizeof...(Args) > 32u &&
+			(::fast_io::buffer_strlike<char_type, T> || ::fast_io::range_constructible_strlike<char_type, T>) &&
+			(::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+				 char_type,
+				 ::std::remove_cvref_t<decltype(io_print_forward<char_type>(
+					 io_print_alias(::std::declval<Args &&>())))>>() &&
+			 ...) &&
+			!requires(T &s) {
+				requires ::fast_io::operations::decay::defines::has_status_print_define<
+					line,
+					::std::remove_reference_t<decltype(io_strlike_ref(::fast_io::io_alias, s))>,
+					::std::remove_cvref_t<decltype(io_print_forward<char_type>(
+						io_print_alias(::std::declval<Args &&>())))>...>;
+			})
+		{
+			constexpr ::std::size_t max_possible_elems{
+				static_cast<::std::size_t>(PTRDIFF_MAX) / sizeof(char_type)};
+			constexpr ::std::size_t static_bound{
+				::fast_io::operations::decay::print_semantic_static_bounded_total_size<
+					line, char_type,
+					::std::remove_cvref_t<decltype(io_print_forward<char_type>(
+						io_print_alias(::std::declval<Args &&>())))>...>()};
+			::std::size_t total_bound{};
+			if constexpr (static_bound != SIZE_MAX)
+			{
+				total_bound = static_bound;
+			}
+			else
+			{
+				::fast_io::details::pack_indexing::for_each_pack_tile8(
+					[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+						::fast_io::operations::decay::size_large_unchecked_tile_carriers<IsLast ? line : false, char_type>(
+							total_bound, max_possible_elems,
+							::fast_io::operations::decay::make_large_tile_carrier(
+								io_print_forward<char_type>(io_print_alias(::std::forward<TileArgs>(targs))))...);
+					},
+					::std::forward<Args>(args)...);
+			}
+			if (total_bound == SIZE_MAX) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
+			if constexpr (::fast_io::buffer_strlike<char_type, T>)
+			{
+				T str;
+				if constexpr (::fast_io::sso_buffer_strlike<char_type, T>)
+				{
+					constexpr ::std::size_t local_cap{
+						strlike_sso_size(::fast_io::io_strlike_type<char_type, T>)};
+					if (local_cap < total_bound)
+					{
+						strlike_reserve(::fast_io::io_strlike_type<char_type, T>, str, total_bound);
+					}
+				}
+				else
+				{
+					strlike_reserve(::fast_io::io_strlike_type<char_type, T>, str, total_bound);
+				}
+				char_type *end_p{strlike_begin(::fast_io::io_strlike_type<char_type, T>, str)};
+				if (total_bound != 0u)
+				{
+					::fast_io::details::pack_indexing::for_each_pack_tile8(
+						[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+							end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+								IsLast ? line : false, char_type, false>(
+								end_p,
+								::fast_io::operations::decay::make_large_tile_carrier(
+									io_print_forward<char_type>(io_print_alias(::std::forward<TileArgs>(targs))))...);
+						},
+						::std::forward<Args>(args)...);
+				}
+				strlike_set_curr(::fast_io::io_strlike_type<char_type, T>, str, end_p);
+				return str;
+			}
+			else
+			{
+				constexpr ::std::size_t stack_cap{
+					4096u / sizeof(char_type) == 0u ? 1u : (4096u / sizeof(char_type))};
+				if (total_bound <= stack_cap) [[likely]]
+				{
+					char_type stack_buf[stack_cap];
+					char_type *end_p{stack_buf};
+					if (total_bound != 0u)
+					{
+						::fast_io::details::pack_indexing::for_each_pack_tile8(
+							[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+								end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+									IsLast ? line : false, char_type, false>(
+									end_p,
+									::fast_io::operations::decay::make_large_tile_carrier(
+										io_print_forward<char_type>(io_print_alias(::std::forward<TileArgs>(targs))))...);
+							},
+							::std::forward<Args>(args)...);
+					}
+					return strlike_construct_define(
+						::fast_io::io_strlike_type<char_type, T>, stack_buf, end_p);
+				}
+				::fast_io::details::local_operator_new_array_ptr<char_type> dyn_buf{total_bound};
+				char_type *end_p{dyn_buf.ptr};
+				::fast_io::details::pack_indexing::for_each_pack_tile8(
+					[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+						end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+							IsLast ? line : false, char_type, false>(
+							end_p,
+							::fast_io::operations::decay::make_large_tile_carrier(
+								io_print_forward<char_type>(io_print_alias(::std::forward<TileArgs>(targs))))...);
+					},
+					::std::forward<Args>(args)...);
+				return strlike_construct_define(
+					::fast_io::io_strlike_type<char_type, T>, dyn_buf.ptr, end_p);
+			}
+		}
 		else
 		{
 			// A structurally flat run retains the original direct instantiation and pays no continuation machinery.
@@ -6171,6 +6258,10 @@ FAST_IO_GNU_ALWAYS_INLINE
 							basic_general_concat_single_condition_active_record<
 								line, char_type, T>(::std::forward<Args>(args)),
 						...);
+			}
+			else if constexpr (sizeof...(Args) > 32u)
+			{
+				// Large multi-argument runs bypass whole-pack constant proxy formation and enter tiled materialization.
 			}
 			else if constexpr (
 				!::fast_io::details::decay::

@@ -52,7 +52,7 @@ template <::fast_io::fmt::basic_fixed_string format_literal,
 {
 	auto const resolution{
 		resolve_argument_reference_value<format_literal,
-									 argument_types...>(reference)};
+										 argument_types...>(reference)};
 	if (resolution.error != argument_resolution_error::none)
 	{
 		result.error = brace_argument_list_error::reference_resolution;
@@ -186,10 +186,6 @@ template <basic_fixed_string format_literal>
 	}
 	return result.program;
 }
-
-/** Public proof that the brace rule owns a compile-time program for a literal. */
-template <basic_fixed_string format_literal>
-concept brace_format_rule = format_rule_for<format_literal, brace_fmt_t>;
 
 /** Enforces the exact brace argument domain before syntax-neutral lowering. */
 template <basic_fixed_string format_literal, typename... argument_types>

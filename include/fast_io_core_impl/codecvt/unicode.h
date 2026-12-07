@@ -226,9 +226,9 @@ inline constexpr bool utf_widen_bmp_packet(Input, Output) noexcept
 #endif
 #undef FAST_IO_UNICODE_FIXED_BMP_WIDEN
 
-template <encoding_scheme FromOrder, encoding_scheme ToOrder, bool Replace, typename Input, typename Output>
+template <encoding_scheme FromOrder, encoding_scheme ToOrder, bool Replace, bool Prevalidated = false, typename Input, typename Output>
 inline constexpr unicode_cursor_progress<Input, Output> unicode_convert_range(Input first, Input last, Output out,
-																			 ::std::size_t room) noexcept
+																			  ::std::size_t room) noexcept
 {
 	using To = unicode_cursor_value_t<Output>;
 #if defined(FAST_IO_UNICODE_SHORT_INPUT)
@@ -280,7 +280,7 @@ inline constexpr unicode_cursor_progress<Input, Output> unicode_convert_range(In
 				}
 			}
 			else if (extent < 128 && utf_widen_mixed_prefix<FromOrder>(first, room < static_cast<::std::size_t>(extent)) &&
-				utf_medium_widen<FromOrder, ToOrder>(first, last, out, room))
+					 utf_medium_widen<FromOrder, ToOrder>(first, last, out, room))
 			{
 				return {first, out, unicode_status::complete};
 			}
@@ -301,7 +301,7 @@ inline constexpr unicode_cursor_progress<Input, Output> unicode_convert_range(In
 	while (first != last)
 	{
 #if defined(FAST_IO_UNICODE_BLOCKS)
-		if (!::std::is_constant_evaluated() && unicode_block<FromOrder, ToOrder, Replace>(first, last, out, room))
+		if (!::std::is_constant_evaluated() && unicode_block<FromOrder, ToOrder, Replace, Prevalidated>(first, last, out, room))
 		{
 			continue;
 		}
@@ -329,7 +329,7 @@ inline constexpr unicode_cursor_progress<Input, Output> unicode_convert_range(In
 }
 template <encoding_scheme FromOrder, encoding_scheme ToOrder, bool Replace, typename From, typename To>
 inline constexpr unicode_progress<From, To> unicode_convert(From const *first, From const *last, To *out,
-														   ::std::size_t room) noexcept
+															::std::size_t room) noexcept
 {
 	if constexpr (unicode_has_bmp_packet && sizeof(From) == 2 && sizeof(To) == 4)
 	{

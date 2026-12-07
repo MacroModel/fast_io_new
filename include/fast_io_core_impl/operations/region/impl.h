@@ -88,7 +88,7 @@ template <::std::integral P, typename S, typename E>
 inline constexpr bool is_positioned_itranscoder_v<::fast_io::basic_positioned_itranscoder<P, S, E>> = true;
 
 template <typename T>
-inline constexpr decltype(auto) unwrap_nonstream_endpoint(T &&x) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr decltype(auto) unwrap_nonstream_endpoint(T &&x) noexcept
 {
 	using clean_t = ::std::remove_cvref_t<T>;
 	if constexpr (::fast_io::async::annotated_operand<clean_t>)
@@ -228,10 +228,50 @@ inline void non_temporal_fill_bytes_leaf(::std::byte *dst, ::std::byte byte_val,
 	::fast_io::operations::isa_non_temporal_fill(dst, byte_val, count);
 }
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 inline constexpr void region_copy_bytes_checked(::std::byte const *src, ::std::size_t n, ::std::byte *dst) noexcept
 {
-	(void)::fast_io::freestanding::bytes_copy_n(src, n, dst);
+	FAST_IO_IF_CONSTEVAL
+	{
+		for (::std::size_t i{}; i != n; ++i)
+		{
+			dst[i] = src[i];
+		}
+	}
+	else
+	{
+		if (n != 0u)
+		{
+			__builtin_memmove(dst, src, n);
+		}
+	}
 }
+
+template <::std::size_t N, ::std::integral Char>
+inline constexpr void region_copy_chars_checked(Char const *src, Char *dst) noexcept
+{
+	FAST_IO_IF_CONSTEVAL
+	{
+		for (::std::size_t i{}; i != N; ++i)
+		{
+			dst[i] = src[i];
+		}
+	}
+	else
+	{
+		if constexpr (N != 0u)
+		{
+			__builtin_memcpy(dst, src, N * sizeof(Char));
+		}
+	}
+}
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
 
 // =========================================================================
 // 2. Positioned offset validation & direct byte/char primitives
@@ -600,6 +640,11 @@ struct positioned_output_sink
 		}
 	}
 
+#if __has_cpp_attribute(__gnu__::__noinline__)
+	[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+	[[msvc::noinline]]
+#endif
 	inline void flush_range(Char const *first, Char const *last) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		::std::size_t const elems{static_cast<::std::size_t>(last - first)};
@@ -2201,7 +2246,7 @@ inline void write_all_bytes_overflow_define(transcoder_raw_collector_sink<InChar
 }
 
 template <typename Out>
-[[nodiscard]] inline constexpr decltype(auto) region_otranscoder_root(Out &out) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr decltype(auto) region_otranscoder_root(Out &out) noexcept
 {
 	if constexpr (any_otranscoder_wrapper<Out>)
 	{
@@ -2393,7 +2438,7 @@ inline consteval bool semantic_direct_region_emit_capable() noexcept
 }
 
 template <bool Line, ::std::integral Char, typename... Args>
-inline constexpr ::std::size_t semantic_bounded_elem_upper_bound(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t semantic_bounded_elem_upper_bound(
 	::std::size_t max_elems, Args const &...args) noexcept
 {
 	constexpr ::std::size_t static_bound{
@@ -2417,18 +2462,105 @@ inline constexpr ::std::size_t semantic_bounded_elem_upper_bound(
 	}
 }
 
+template <::std::size_t SliceElems, ::std::integral Char, typename Out>
+	requires region_output_device<Out>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t emit_rprint_static_rodata_slice(
+	Out &out, ::std::size_t offset, ::std::size_t avail_bytes,
+	Char const *slice_base) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr ::std::size_t nbytes{SliceElems * sizeof(Char)};
+	if (nbytes > avail_bytes) [[unlikely]]
+	{
+		if constexpr (contiguous_output_region<Out>)
+		{
+			raise_region_overflow();
+		}
+		else
+		{
+			if (avail_bytes != 0u)
+			{
+				auto const *const bf{reinterpret_cast<::std::byte const *>(slice_base)};
+				r_write_all_bytes_impl(out, offset, bf, bf + avail_bytes);
+			}
+			raise_region_overflow();
+		}
+	}
+	if constexpr (nbytes == 0u)
+	{
+		return offset;
+	}
+	else
+	{
+		if constexpr (contiguous_output_region<Out>)
+		{
+			auto *raw_base{region_output_data_define(out)};
+			using val_t = ::std::remove_pointer_t<decltype(raw_base)>;
+			if constexpr (::std::same_as<val_t, Char>)
+			{
+				if (sizeof(Char) == 1u || (offset % sizeof(Char)) == 0u) [[likely]]
+				{
+					Char *dst{raw_base + (offset / sizeof(Char))};
+					region_copy_chars_checked<SliceElems>(slice_base, dst);
+					return offset + nbytes;
+				}
+			}
+			FAST_IO_IF_NOT_CONSTEVAL
+			{
+				auto *dst_b{reinterpret_cast<::std::byte *>(raw_base) + offset};
+				region_copy_bytes_checked(reinterpret_cast<::std::byte const *>(slice_base), nbytes, dst_b);
+				return offset + nbytes;
+			}
+		}
+		auto const *const bf{reinterpret_cast<::std::byte const *>(slice_base)};
+		r_write_all_bytes_impl(out, offset, bf, bf + nbytes);
+		return offset + nbytes;
+	}
+}
+
 template <bool Line, ::std::integral Char, typename Out, typename... Args>
 	requires contiguous_output_region<Out>
-inline constexpr bool try_rprint_direct_contiguous(
-	Out &out, ::std::size_t offset, ::std::size_t avail_bytes, ::std::size_t &written_bytes,
-	Args &&...args) noexcept
+#if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
+	(defined(__clang__) && 17 <= __clang_major__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr bool try_rprint_direct_contiguous_core(
+		Out &out, ::std::size_t offset, ::std::size_t avail_bytes, ::std::size_t &written_bytes,
+		Args &&...args) noexcept
 {
 	if constexpr (semantic_direct_region_emit_capable<Line, Char, Args...>())
 	{
 		auto *raw_base{region_output_data_define(out)};
 		using val_t = ::std::remove_pointer_t<decltype(raw_base)>;
 		::std::size_t const max_elems{avail_bytes / sizeof(Char)};
-		::std::size_t const bound_elems{semantic_bounded_elem_upper_bound<Line, Char>(max_elems, args...)};
+		constexpr bool plain_large_pack{
+			sizeof...(Args) > 16u &&
+			!(false || ... || ::fast_io::details::decay::print_semantic_input_argument_v<Char, Args &&>)};
+		::std::size_t bound_elems{};
+		if constexpr (plain_large_pack)
+		{
+			constexpr ::std::size_t static_bound{
+				::fast_io::operations::decay::print_semantic_static_bounded_total_size<
+					Line, Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>...>()};
+			if constexpr (static_bound != SIZE_MAX)
+			{
+				bound_elems = static_bound;
+			}
+			else
+			{
+				::fast_io::details::pack_indexing::for_each_pack_tile8(
+					[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+						::fast_io::operations::decay::size_large_unchecked_tile_carriers<IsLast ? Line : false, Char>(
+							bound_elems, max_elems,
+							::fast_io::operations::decay::make_large_tile_carrier(
+								::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+					},
+					args...);
+			}
+		}
+		else
+		{
+			bound_elems = semantic_bounded_elem_upper_bound<Line, Char>(max_elems, args...);
+		}
 		if (bound_elems != SIZE_MAX && bound_elems <= max_elems) [[likely]]
 		{
 			if constexpr (::std::same_as<val_t, Char>)
@@ -2436,8 +2568,34 @@ inline constexpr bool try_rprint_direct_contiguous(
 				if (sizeof(Char) == 1u || (offset % sizeof(Char)) == 0u) [[likely]]
 				{
 					Char *start_p{raw_base + (offset / sizeof(Char))};
-					Char *end_p{::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-						Line, Char, true, true>(start_p, ::fast_io::freestanding::forward<Args>(args)...)};
+#if FAST_IO_HAS_BUILTIN(__builtin_object_size)
+					FAST_IO_IF_NOT_CONSTEVAL
+					{
+						::std::size_t const objsz{__builtin_object_size(start_p, 0)};
+						if (objsz != ~::std::size_t{} && bound_elems > objsz / sizeof(Char))
+						{
+							return false;
+						}
+					}
+#endif
+					Char *end_p{start_p};
+					if constexpr (plain_large_pack)
+					{
+						::fast_io::details::pack_indexing::for_each_pack_tile8(
+							[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+								end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+									IsLast ? Line : false, Char, true>(
+									end_p,
+									::fast_io::operations::decay::make_large_tile_carrier(
+										::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+							},
+							args...);
+					}
+					else
+					{
+						end_p = ::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+							Line, Char, true, true>(start_p, ::fast_io::freestanding::forward<Args>(args)...);
+					}
 					written_bytes = static_cast<::std::size_t>(end_p - start_p) * sizeof(Char);
 					return true;
 				}
@@ -2450,8 +2608,31 @@ inline constexpr bool try_rprint_direct_contiguous(
 						((reinterpret_cast<::std::uintptr_t>(raw_base) + offset) % alignof(Char)) == 0u) [[likely]]
 					{
 						auto *start_p{reinterpret_cast<Char *>(raw_base + offset)};
-						Char *end_p{::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-							Line, Char, true, true>(start_p, ::fast_io::freestanding::forward<Args>(args)...)};
+#if FAST_IO_HAS_BUILTIN(__builtin_object_size)
+						::std::size_t const objsz{__builtin_object_size(start_p, 0)};
+						if (objsz != ~::std::size_t{} && bound_elems > objsz / sizeof(Char))
+						{
+							return false;
+						}
+#endif
+						Char *end_p{start_p};
+						if constexpr (plain_large_pack)
+						{
+							::fast_io::details::pack_indexing::for_each_pack_tile8(
+								[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) noexcept {
+									end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+										IsLast ? Line : false, Char, true>(
+										end_p,
+										::fast_io::operations::decay::make_large_tile_carrier(
+											::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+								},
+								args...);
+						}
+						else
+						{
+							end_p = ::fast_io::operations::decay::print_semantic_emit_unchecked_run<
+								Line, Char, true, true>(start_p, ::fast_io::freestanding::forward<Args>(args)...);
+						}
 						written_bytes = static_cast<::std::size_t>(end_p - start_p) * sizeof(Char);
 						return true;
 					}
@@ -2462,27 +2643,136 @@ inline constexpr bool try_rprint_direct_contiguous(
 	return false;
 }
 
-template <bool Line, ::std::integral Char, typename EmitBytesFn, typename... Args>
-inline bool try_pprint_stack_fast_path(
-	::fast_io::intfpos_t offset, ::fast_io::intfpos_t &out_next_offset,
-	EmitBytesFn &&emit_bytes, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+template <bool Line, ::std::integral Char, typename Out, typename... Args>
+	requires contiguous_output_region<Out>
+#if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
+	(defined(__clang__) && 17 <= __clang_major__)
+FAST_IO_GNU_ALWAYS_INLINE
+#endif
+	inline constexpr bool try_rprint_direct_contiguous(
+		Out &out, ::std::size_t offset, ::std::size_t avail_bytes, ::std::size_t &written_bytes,
+		Args &&...args) noexcept
 {
-	if constexpr ((::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
-					   Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
-				   ...))
+	if constexpr (sizeof...(Args) <= 32u &&
+				  ::fast_io::operations::decay::print_compiler_constant_direct_pack_available<Char, Args &&...>())
+	{
+		if (::fast_io::operations::decay::print_compiler_constant_pre_normalization_gate<Char>(args...))
+		{
+			return try_rprint_direct_contiguous_core<Line, Char>(
+				out, offset, avail_bytes, written_bytes,
+				::fast_io::operations::decay::print_compiler_constant_pre_normalization_materialize_one<Char>(
+					::fast_io::freestanding::forward<Args>(args))...);
+		}
+	}
+	return try_rprint_direct_contiguous_core<Line, Char>(
+		out, offset, avail_bytes, written_bytes, ::fast_io::freestanding::forward<Args>(args)...);
+}
+
+template <bool Line, ::std::integral Char, typename... Args>
+inline consteval bool pprint_static_stack_fast_path_available() noexcept
+{
+	if constexpr (!(::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+						Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+					...))
+	{
+		return false;
+	}
+	else
 	{
 		constexpr ::std::size_t max_stack_elems{512u / sizeof(Char) == 0u ? 1u : (512u / sizeof(Char))};
 		constexpr ::std::size_t static_bound{
 			::fast_io::operations::decay::print_semantic_static_bounded_total_size<
 				Line, Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>...>()};
-		if constexpr (static_bound != SIZE_MAX && static_bound <= max_stack_elems)
+		return static_bound != SIZE_MAX && static_bound <= max_stack_elems;
+	}
+}
+
+template <bool Line, ::std::integral Char, typename EmitBytesFn, typename... Args>
+FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::intfpos_t emit_pprint_static_stack_fast_path_core(
+	::fast_io::intfpos_t offset, EmitBytesFn &&emit_bytes, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr ::std::size_t static_bound{
+		::fast_io::operations::decay::print_semantic_static_bounded_total_size<
+			Line, Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>...>()};
+	Char stack_buf[static_bound == 0u ? 1u : static_bound];
+	Char *end_p{
+		static_bound == 0u
+			? stack_buf
+			: ::fast_io::operations::decay::print_semantic_emit_unchecked_run<Line, Char, true, false>(
+				  stack_buf, ::fast_io::freestanding::forward<Args>(args)...)};
+	::std::size_t const nbytes{static_cast<::std::size_t>(end_p - stack_buf) * sizeof(Char)};
+	::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+	auto const *const bf{reinterpret_cast<::std::byte const *>(stack_buf)};
+	emit_bytes(bf, bf + nbytes);
+	return nxt;
+}
+
+template <bool Line, ::std::integral Char, typename EmitBytesFn, typename... Args>
+FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::intfpos_t emit_pprint_static_stack_fast_path(
+	::fast_io::intfpos_t offset, EmitBytesFn &&emit_bytes, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::operations::decay::print_compiler_constant_direct_pack_available<Char, Args &&...>())
+	{
+		if (::fast_io::operations::decay::print_compiler_constant_pre_normalization_gate<Char>(args...))
 		{
-			Char stack_buf[static_bound == 0u ? 1u : static_bound];
-			Char *end_p{
-				static_bound == 0u
-					? stack_buf
-					: ::fast_io::operations::decay::print_semantic_emit_unchecked_run<Line, Char, true, false>(
-						  stack_buf, ::fast_io::freestanding::forward<Args>(args)...)};
+			if constexpr (pprint_static_stack_fast_path_available<
+							  Line, Char,
+							  decltype(::fast_io::operations::decay::print_compiler_constant_pre_normalization_materialize_one<Char>(
+								  ::std::declval<Args &&>()))...>())
+			{
+				return emit_pprint_static_stack_fast_path_core<Line, Char>(
+					offset, ::fast_io::freestanding::forward<EmitBytesFn>(emit_bytes),
+					::fast_io::operations::decay::print_compiler_constant_pre_normalization_materialize_one<Char>(
+						::fast_io::freestanding::forward<Args>(args))...);
+			}
+		}
+	}
+	return emit_pprint_static_stack_fast_path_core<Line, Char>(
+		offset, ::fast_io::freestanding::forward<EmitBytesFn>(emit_bytes),
+		::fast_io::freestanding::forward<Args>(args)...);
+}
+
+template <bool Line, ::std::integral Char, typename EmitBytesFn, typename... Args>
+inline bool try_pprint_stack_fast_path(
+	::fast_io::intfpos_t offset, ::fast_io::intfpos_t &out_next_offset,
+	EmitBytesFn &&emit_bytes, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (pprint_static_stack_fast_path_available<Line, Char, Args...>())
+	{
+		out_next_offset = emit_pprint_static_stack_fast_path<Line, Char>(
+			offset, ::fast_io::freestanding::forward<EmitBytesFn>(emit_bytes),
+			::fast_io::freestanding::forward<Args>(args)...);
+		return true;
+	}
+	else if constexpr (sizeof...(Args) <= 32u &&
+					   (::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+							Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+						...))
+	{
+		if constexpr (::fast_io::operations::decay::print_compiler_constant_direct_pack_available<Char, Args &&...>())
+		{
+			if (::fast_io::operations::decay::print_compiler_constant_pre_normalization_gate<Char>(args...))
+			{
+				if constexpr (pprint_static_stack_fast_path_available<
+								  Line, Char,
+								  decltype(::fast_io::operations::decay::print_compiler_constant_pre_normalization_materialize_one<Char>(
+									  ::std::declval<Args &&>()))...>())
+				{
+					out_next_offset = emit_pprint_static_stack_fast_path_core<Line, Char>(
+						offset, ::fast_io::freestanding::forward<EmitBytesFn>(emit_bytes),
+						::fast_io::operations::decay::print_compiler_constant_pre_normalization_materialize_one<Char>(
+							::fast_io::freestanding::forward<Args>(args))...);
+					return true;
+				}
+			}
+		}
+		constexpr ::std::size_t max_stack_elems{512u / sizeof(Char) == 0u ? 1u : (512u / sizeof(Char))};
+		::std::size_t const bound_elems{semantic_bounded_elem_upper_bound<Line, Char>(max_stack_elems, args...)};
+		if (bound_elems != SIZE_MAX && bound_elems <= max_stack_elems) [[likely]]
+		{
+			Char stack_buf[max_stack_elems];
+			Char *end_p{::fast_io::operations::decay::print_semantic_emit_unchecked_run<Line, Char, true, false>(
+				stack_buf, ::fast_io::freestanding::forward<Args>(args)...)};
 			::std::size_t const nbytes{static_cast<::std::size_t>(end_p - stack_buf) * sizeof(Char)};
 			::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
 			auto const *const bf{reinterpret_cast<::std::byte const *>(stack_buf)};
@@ -2490,24 +2780,105 @@ inline bool try_pprint_stack_fast_path(
 			out_next_offset = nxt;
 			return true;
 		}
-		else
-		{
-			::std::size_t const bound_elems{semantic_bounded_elem_upper_bound<Line, Char>(max_stack_elems, args...)};
-			if (bound_elems != SIZE_MAX && bound_elems <= max_stack_elems) [[likely]]
-			{
-				Char stack_buf[max_stack_elems];
-				Char *end_p{::fast_io::operations::decay::print_semantic_emit_unchecked_run<Line, Char, true, false>(
-					stack_buf, ::fast_io::freestanding::forward<Args>(args)...)};
-				::std::size_t const nbytes{static_cast<::std::size_t>(end_p - stack_buf) * sizeof(Char)};
-				::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
-				auto const *const bf{reinterpret_cast<::std::byte const *>(stack_buf)};
-				emit_bytes(bf, bf + nbytes);
-				out_next_offset = nxt;
-				return true;
-			}
-		}
 	}
 	return false;
+}
+
+template <bool Line, ::std::integral Char, typename EmitBytesFn, typename... Args>
+inline ::fast_io::intfpos_t emit_pprint_large_tiled_bounded(
+	::fast_io::intfpos_t offset, EmitBytesFn &&emit_bytes, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr ::std::size_t max_stack_elems{4096u / sizeof(Char) == 0u ? 1u : (4096u / sizeof(Char))};
+	constexpr ::std::size_t static_bound{
+		::fast_io::operations::decay::print_semantic_static_bounded_total_size<
+			Line, Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>...>()};
+	if constexpr (static_bound != SIZE_MAX && static_bound <= max_stack_elems)
+	{
+		Char stack_buf[static_bound == 0u ? 1u : static_bound];
+		Char *end_p{stack_buf};
+		if constexpr (static_bound != 0u)
+		{
+			::fast_io::details::pack_indexing::for_each_pack_tile8(
+				[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) noexcept {
+					end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+						IsLast ? Line : false, Char, false>(
+						end_p,
+						::fast_io::operations::decay::make_large_tile_carrier(
+							::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+				},
+				args...);
+		}
+		::std::size_t const nbytes{static_cast<::std::size_t>(end_p - stack_buf) * sizeof(Char)};
+		::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+		auto const *const bf{reinterpret_cast<::std::byte const *>(stack_buf)};
+		emit_bytes(bf, bf + nbytes);
+		return nxt;
+	}
+	else
+	{
+		constexpr ::std::size_t max_possible_elems{static_cast<::std::size_t>(PTRDIFF_MAX) / sizeof(Char)};
+		::std::size_t bound_elems{};
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) noexcept {
+				::fast_io::operations::decay::size_large_unchecked_tile_carriers<IsLast ? Line : false, Char>(
+					bound_elems, max_possible_elems,
+					::fast_io::operations::decay::make_large_tile_carrier(
+						::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+			},
+			args...);
+		if (bound_elems == SIZE_MAX) [[unlikely]]
+		{
+			raise_region_overflow();
+		}
+		if (bound_elems <= max_stack_elems) [[likely]]
+		{
+			Char stack_buf[max_stack_elems];
+			Char *end_p{stack_buf};
+			if (bound_elems != 0u)
+			{
+				::fast_io::details::pack_indexing::for_each_pack_tile8(
+					[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) noexcept {
+						end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+							IsLast ? Line : false, Char, false>(
+							end_p,
+							::fast_io::operations::decay::make_large_tile_carrier(
+								::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+					},
+					args...);
+			}
+			::std::size_t const nbytes{static_cast<::std::size_t>(end_p - stack_buf) * sizeof(Char)};
+			::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+			auto const *const bf{reinterpret_cast<::std::byte const *>(stack_buf)};
+			emit_bytes(bf, bf + nbytes);
+			return nxt;
+		}
+		::fast_io::details::local_operator_new_array_ptr<Char> dyn_buf{bound_elems};
+		Char *end_p{dyn_buf.ptr};
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) noexcept {
+				end_p = ::fast_io::operations::decay::emit_large_unchecked_tile_carriers<
+					IsLast ? Line : false, Char, false>(
+					end_p,
+					::fast_io::operations::decay::make_large_tile_carrier(
+						::fast_io::io_print_forward<Char>(::fast_io::io_print_alias(targs)))...);
+			},
+			args...);
+		::std::size_t const nbytes{static_cast<::std::size_t>(end_p - dyn_buf.ptr) * sizeof(Char)};
+		::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+		auto const *const bf{reinterpret_cast<::std::byte const *>(dyn_buf.ptr)};
+		emit_bytes(bf, bf + nbytes);
+		return nxt;
+	}
+}
+
+template <bool Line, ::std::integral Char, typename... Args>
+inline consteval bool pprint_large_tiled_bounded_available() noexcept
+{
+	return sizeof...(Args) > 16u &&
+		   !(false || ... || ::fast_io::details::decay::print_semantic_input_argument_v<Char, Args &&>) &&
+		   (::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+				Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, Args>>() &&
+			...);
 }
 
 template <bool Line, ::std::integral DefaultChar, typename Dev, typename... Args>
@@ -2526,6 +2897,27 @@ inline ::fast_io::intfpos_t pprint_sink_cold_impl(
 	return sink.cur_offset;
 }
 
+template <bool Line, ::std::integral Char, typename... Args>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr ::std::size_t rprint_bounded_contiguous_cold_impl(
+	Char *start_p, ::std::size_t offset, ::std::size_t avail_elems, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	bounded_region_output_sink<Char> sink{start_p, start_p + avail_elems};
+	::fast_io::operations::print_freestanding<Line>(sink, ::fast_io::freestanding::forward<Args>(args)...);
+	if (sink.overflowed) [[unlikely]]
+	{
+		raise_region_overflow();
+	}
+	return offset + sink.bytes_written();
+}
+
 template <bool Line, ::std::integral DefaultChar, typename Out, typename... Args>
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
@@ -2541,111 +2933,128 @@ FAST_IO_GNU_ALWAYS_INLINE
 	}
 	else
 	{
-	::std::size_t const rsize{region_size_define(out)};
-	if (offset > rsize) [[unlikely]]
-	{
-		raise_region_overflow();
-	}
-	if constexpr (any_otranscoder_wrapper<Out>)
-	{
-		using pub_char = typename ::std::remove_cvref_t<Out>::output_char_type;
-		auto &root{region_otranscoder_root(out)};
-		using root_t = ::std::remove_reference_t<decltype(root)>;
-		auto &child{transcoder_child_handle(out)};
-		using eng_t = ::std::remove_cvref_t<decltype(otranscoder_engine_member(out))>;
-		if constexpr (!any_otranscoder_wrapper<decltype(child)> && contiguous_output_region<root_t> &&
-					  alignof(typename eng_t::to_value_type) == 1u &&
-					  (sizeof(pub_char) % sizeof(typename eng_t::from_value_type)) == 0u)
-		{
-			FAST_IO_IF_NOT_CONSTEVAL
-			{
-				auto *raw_base{reinterpret_cast<::std::byte *>(region_output_data_define(root))};
-				direct_contiguous_region_transcode_sink<eng_t> direct_sink{
-					otranscoder_engine_member(out), raw_base, offset, rsize};
-				transcoder_raw_collector_sink<pub_char, direct_contiguous_region_transcode_sink<eng_t>> collector{
-					direct_sink};
-				::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
-				collector.herb_err.deliver();
-				collector.flush();
-				return direct_sink.finish();
-			}
-		}
-		bounded_device_region_output_sink<pub_char, root_t> bounded_root{root, offset, rsize};
-
-		auto push_root_bytes = [&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			bounded_root.write_bounded_bytes(f, static_cast<::std::size_t>(l - f));
-		};
-		region_otranscoder_run_with_stages(
-			out, push_root_bytes, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
-				transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
-					top_sink};
-				::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
-				collector.herb_err.deliver();
-				collector.flush();
-			});
-		if (bounded_root.overflowed) [[unlikely]]
+		::std::size_t const rsize{region_size_define(out)};
+		if (offset > rsize) [[unlikely]]
 		{
 			raise_region_overflow();
 		}
-		return bounded_root.cur_offset;
-	}
-	else
-	{
-		using char_type = DefaultChar;
-		if constexpr (contiguous_output_region<Out>)
+		if constexpr (any_otranscoder_wrapper<Out>)
 		{
-			::std::size_t const avail_bytes{rsize - offset};
-			::std::size_t direct_written{};
-			if (try_rprint_direct_contiguous<Line, char_type>(
-					out, offset, avail_bytes, direct_written, ::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
+			using pub_char = typename ::std::remove_cvref_t<Out>::output_char_type;
+			auto &root{region_otranscoder_root(out)};
+			using root_t = ::std::remove_reference_t<decltype(root)>;
+			auto &child{transcoder_child_handle(out)};
+			using eng_t = ::std::remove_cvref_t<decltype(otranscoder_engine_member(out))>;
+			if constexpr (!any_otranscoder_wrapper<decltype(child)> && contiguous_output_region<root_t> &&
+						  alignof(typename eng_t::to_value_type) == 1u &&
+						  (sizeof(pub_char) % sizeof(typename eng_t::from_value_type)) == 0u)
 			{
-				return offset + direct_written;
-			}
-			auto *raw_base{region_output_data_define(out)};
-			using val_t = ::std::remove_pointer_t<decltype(raw_base)>;
-			if constexpr (::std::same_as<val_t, char_type>)
-			{
-				if (sizeof(char_type) == 1u || (offset % sizeof(char_type)) == 0u)
+				FAST_IO_IF_NOT_CONSTEVAL
 				{
-					char_type *start_p{raw_base + (offset / sizeof(char_type))};
-					bounded_region_output_sink<char_type> sink{start_p, start_p + (avail_bytes / sizeof(char_type))};
+					auto *raw_base{reinterpret_cast<::std::byte *>(region_output_data_define(root))};
+					direct_contiguous_region_transcode_sink<eng_t> direct_sink{
+						otranscoder_engine_member(out), raw_base, offset, rsize};
+					transcoder_raw_collector_sink<pub_char, direct_contiguous_region_transcode_sink<eng_t>> collector{
+						direct_sink};
+					::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
+					collector.herb_err.deliver();
+					collector.flush();
+					return direct_sink.finish();
+				}
+			}
+			bounded_device_region_output_sink<pub_char, root_t> bounded_root{root, offset, rsize};
+
+			auto push_root_bytes = [&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+				bounded_root.write_bounded_bytes(f, static_cast<::std::size_t>(l - f));
+			};
+			region_otranscoder_run_with_stages(
+				out, push_root_bytes, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
+					transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
+						top_sink};
+					::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
+					collector.herb_err.deliver();
+					collector.flush();
+				});
+			if (bounded_root.overflowed) [[unlikely]]
+			{
+				raise_region_overflow();
+			}
+			return bounded_root.cur_offset;
+		}
+		else
+		{
+			using char_type = DefaultChar;
+			if constexpr (::fast_io::operations::decay::print_static_provider_slice_available<Line, char_type, Args &&...>() &&
+						  (contiguous_output_region<Out> || region_byte_output_device<Out>))
+			{
+				constexpr auto slice{
+					::fast_io::operations::decay::print_static_provider_slice<Line, char_type, Args &&...>()};
+				return emit_rprint_static_rodata_slice<slice.len, char_type>(out, offset, rsize - offset, slice.base);
+			}
+			if constexpr (contiguous_output_region<Out>)
+			{
+				::std::size_t const avail_bytes{rsize - offset};
+				::std::size_t direct_written{};
+				if (try_rprint_direct_contiguous<Line, char_type>(
+						out, offset, avail_bytes, direct_written, ::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
+				{
+					return offset + direct_written;
+				}
+				auto *raw_base{region_output_data_define(out)};
+				using val_t = ::std::remove_pointer_t<decltype(raw_base)>;
+				if constexpr (::std::same_as<val_t, char_type> && sizeof(char_type) == 1u)
+				{
+					return rprint_bounded_contiguous_cold_impl<Line, char_type>(
+						raw_base + offset, offset, avail_bytes, ::fast_io::freestanding::forward<Args>(args)...);
+				}
+				else
+				{
+					if constexpr (::std::same_as<val_t, char_type>)
+					{
+						if ((offset % sizeof(char_type)) == 0u)
+						{
+							return rprint_bounded_contiguous_cold_impl<Line, char_type>(
+								raw_base + (offset / sizeof(char_type)), offset, avail_bytes / sizeof(char_type),
+								::fast_io::freestanding::forward<Args>(args)...);
+						}
+					}
+					else if constexpr (::std::same_as<val_t, ::std::byte>)
+					{
+						FAST_IO_IF_NOT_CONSTEVAL
+						{
+							if (sizeof(char_type) == 1u ||
+								((reinterpret_cast<::std::uintptr_t>(raw_base) + offset) % alignof(char_type)) == 0u)
+							{
+								return rprint_bounded_contiguous_cold_impl<Line, char_type>(
+									reinterpret_cast<char_type *>(raw_base + offset), offset, avail_bytes / sizeof(char_type),
+									::fast_io::freestanding::forward<Args>(args)...);
+							}
+						}
+					}
+					bounded_device_region_output_sink<char_type, Out> sink{out, offset, rsize};
 					::fast_io::operations::print_freestanding<Line>(sink, ::fast_io::freestanding::forward<Args>(args)...);
+					sink.herb_err.deliver();
+					sink.flush();
 					if (sink.overflowed) [[unlikely]]
 					{
 						raise_region_overflow();
 					}
-					return offset + sink.bytes_written();
+					return sink.cur_offset;
 				}
 			}
-			else if constexpr (::std::same_as<val_t, ::std::byte>)
+			else
 			{
-				FAST_IO_IF_NOT_CONSTEVAL
+				bounded_device_region_output_sink<char_type, Out> sink{out, offset, rsize};
+				::fast_io::operations::print_freestanding<Line>(sink, ::fast_io::freestanding::forward<Args>(args)...);
+				sink.herb_err.deliver();
+				sink.flush();
+				if (sink.overflowed) [[unlikely]]
 				{
-					if (sizeof(char_type) == 1u ||
-						((reinterpret_cast<::std::uintptr_t>(raw_base) + offset) % alignof(char_type)) == 0u)
-					{
-						auto *start_p{reinterpret_cast<char_type *>(raw_base + offset)};
-						bounded_region_output_sink<char_type> sink{start_p, start_p + (avail_bytes / sizeof(char_type))};
-						::fast_io::operations::print_freestanding<Line>(sink, ::fast_io::freestanding::forward<Args>(args)...);
-						if (sink.overflowed) [[unlikely]]
-						{
-							raise_region_overflow();
-						}
-						return offset + sink.bytes_written();
-					}
+					raise_region_overflow();
 				}
+				return sink.cur_offset;
 			}
 		}
-		bounded_device_region_output_sink<char_type, Out> sink{out, offset, rsize};
-		::fast_io::operations::print_freestanding<Line>(sink, ::fast_io::freestanding::forward<Args>(args)...);
-		sink.herb_err.deliver();
-		sink.flush();
-		if (sink.overflowed) [[unlikely]]
-		{
-			raise_region_overflow();
-		}
-		return sink.cur_offset;
-	}
 	}
 }
 
@@ -2664,54 +3073,95 @@ FAST_IO_GNU_ALWAYS_INLINE
 	}
 	else
 	{
-	if (offset < 0) [[unlikely]]
-	{
-		raise_region_invalid();
-	}
-	if constexpr (any_otranscoder_wrapper<Dev>)
-	{
-		using pub_char = typename ::std::remove_cvref_t<Dev>::output_char_type;
-		auto &root{region_otranscoder_root(dev)};
-		::fast_io::intfpos_t cur_off{offset};
-		auto push_pos = [&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			::std::size_t const n{static_cast<::std::size_t>(l - f)};
-			if (n != 0u)
-			{
-				::fast_io::intfpos_t const nxt{positioned_offset_add(cur_off, n)};
-				p_write_all_bytes_norm(root, f, l, cur_off);
-				cur_off = nxt;
-			}
-		};
-		region_otranscoder_run_with_stages(
-			dev, push_pos, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
-				transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
-					top_sink};
-				::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
-				collector.herb_err.deliver();
-				collector.flush();
-			});
-		return cur_off;
-	}
-	else
-	{
-		if constexpr (positioned_byte_output_device<Dev>)
+		if (offset < 0) [[unlikely]]
 		{
-			::fast_io::intfpos_t next_off{};
-			if (try_pprint_stack_fast_path<Line, DefaultChar>(
-					offset, next_off,
-					[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-						if (f != l)
-						{
-							p_write_all_bytes_norm(dev, f, l, offset);
-						}
-					},
-					::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
-			{
-				return next_off;
-			}
+			raise_region_invalid();
 		}
-		return pprint_sink_cold_impl<Line, DefaultChar>(dev, offset, ::fast_io::freestanding::forward<Args>(args)...);
-	}
+		if constexpr (any_otranscoder_wrapper<Dev>)
+		{
+			using pub_char = typename ::std::remove_cvref_t<Dev>::output_char_type;
+			auto &root{region_otranscoder_root(dev)};
+			::fast_io::intfpos_t cur_off{offset};
+			auto push_pos = [&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+				::std::size_t const n{static_cast<::std::size_t>(l - f)};
+				if (n != 0u)
+				{
+					::fast_io::intfpos_t const nxt{positioned_offset_add(cur_off, n)};
+					p_write_all_bytes_norm(root, f, l, cur_off);
+					cur_off = nxt;
+				}
+			};
+			region_otranscoder_run_with_stages(
+				dev, push_pos, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
+					transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
+						top_sink};
+					::fast_io::operations::print_freestanding<Line>(collector, ::fast_io::freestanding::forward<Args>(args)...);
+					collector.herb_err.deliver();
+					collector.flush();
+				});
+			return cur_off;
+		}
+		else
+		{
+			if constexpr (positioned_byte_output_device<Dev>)
+			{
+				if constexpr (::fast_io::operations::decay::print_static_provider_slice_available<
+								  Line, DefaultChar, Args &&...>())
+				{
+					constexpr auto slice{
+						::fast_io::operations::decay::print_static_provider_slice<Line, DefaultChar, Args &&...>()};
+					constexpr ::std::size_t nbytes{slice.len * sizeof(DefaultChar)};
+					::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+					if constexpr (nbytes != 0u)
+					{
+						auto const *const bf{reinterpret_cast<::std::byte const *>(slice.base)};
+						p_write_all_bytes_norm(dev, bf, bf + nbytes, offset);
+					}
+					return nxt;
+				}
+				else if constexpr (pprint_large_tiled_bounded_available<Line, DefaultChar, Args...>())
+				{
+					return emit_pprint_large_tiled_bounded<Line, DefaultChar>(
+						offset,
+						[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+							if (f != l)
+							{
+								p_write_all_bytes_norm(dev, f, l, offset);
+							}
+						},
+						::fast_io::freestanding::forward<Args>(args)...);
+				}
+				else if constexpr (pprint_static_stack_fast_path_available<Line, DefaultChar, Args &&...>())
+				{
+					return emit_pprint_static_stack_fast_path<Line, DefaultChar>(
+						offset,
+						[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+							if (f != l)
+							{
+								p_write_all_bytes_norm(dev, f, l, offset);
+							}
+						},
+						::fast_io::freestanding::forward<Args>(args)...);
+				}
+				else if constexpr (sizeof...(Args) <= 32u)
+				{
+					::fast_io::intfpos_t next_off{};
+					if (try_pprint_stack_fast_path<Line, DefaultChar>(
+							offset, next_off,
+							[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
+								if (f != l)
+								{
+									p_write_all_bytes_norm(dev, f, l, offset);
+								}
+							},
+							::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
+					{
+						return next_off;
+					}
+				}
+			}
+			return pprint_sink_cold_impl<Line, DefaultChar>(dev, offset, ::fast_io::freestanding::forward<Args>(args)...);
+		}
 	}
 }
 
@@ -3383,11 +3833,69 @@ template <typename PublicChar = void, typename Handle, typename Inner, typename 
 // 7. Public Positioned (P) & Region (R) Operations in `operations` & `io`
 // =========================================================================
 
+namespace details
+{
+
+template <typename... Ts>
+concept sync_only_intent =
+	!::fast_io::async::details::has_async_intent<Ts...> &&
+	!::fast_io::details::has_parallel_intent<Ts...>;
+
+template <typename Dev>
+concept sync_only_pos_byte_in = sync_only_intent<Dev> && positioned_byte_input_device<Dev>;
+
+template <typename Dev>
+concept sync_only_pos_in = sync_only_intent<Dev> && positioned_input_device<Dev>;
+
+template <typename Dev>
+concept sync_only_pos_byte_out = sync_only_intent<Dev> && positioned_byte_output_device<Dev>;
+
+template <typename Dev>
+concept sync_only_pos_out = sync_only_intent<Dev> && positioned_output_device<Dev>;
+
+template <typename Reg>
+concept sync_only_reg_byte_in = sync_only_intent<Reg> && region_byte_input_device<Reg>;
+
+template <typename Reg>
+concept sync_only_reg_in = sync_only_intent<Reg> && region_input_device<Reg>;
+
+template <typename Reg>
+concept sync_only_reg_byte_out = sync_only_intent<Reg> && region_byte_output_device<Reg>;
+
+template <typename Reg>
+concept sync_only_reg_out = sync_only_intent<Reg> && region_output_device<Reg>;
+
+template <typename Dev>
+concept sync_pprint_endpoint =
+	positioned_output_device<Dev> ||
+	(any_otranscoder_wrapper<Dev> &&
+	 positioned_output_device<decltype(region_otranscoder_root(::std::declval<Dev &>()))>) ||
+	(is_tx_endpoint_v<Dev> &&
+	 any_otranscoder_wrapper<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type> &&
+	 positioned_output_device<decltype(region_otranscoder_root(
+		 ::std::declval<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type &>()))>);
+
+template <typename Dev>
+concept sync_pscan_endpoint =
+	positioned_byte_input_device<Dev> ||
+	(any_itranscoder_wrapper<Dev> &&
+	 positioned_byte_input_device<decltype(region_otranscoder_root(::std::declval<Dev &>()))>);
+
+template <typename Reg>
+concept sync_rprint_endpoint =
+	region_output_device<Reg> ||
+	(is_tx_endpoint_v<Reg> &&
+	 (region_output_device<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> ||
+	  (any_otranscoder_wrapper<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> &&
+	   region_output_device<decltype(region_otranscoder_root(
+		   ::std::declval<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type &>()))>)));
+
+} // namespace details
+
 namespace operations
 {
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 [[nodiscard]] inline ::std::byte *
 pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
 				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
@@ -3395,8 +3903,7 @@ pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
 	return details::p_read_some_bytes_norm(dev, first, last, offset);
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 [[nodiscard]] inline ::std::size_t
 pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
 				 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -3404,24 +3911,21 @@ pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
 	return details::p_read_some_bytes_n_norm(dev, static_cast<::std::byte *>(dst), bytes, offset);
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
 							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::p_read_all_bytes_norm(dev, first, last, offset);
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
 							::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::p_read_all_bytes_n_norm(dev, static_cast<::std::byte *>(dst), bytes, offset);
 }
 
-template <positioned_input_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_in Dev, ::std::integral Elem>
 [[nodiscard]] inline Elem *
 pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -3450,8 +3954,7 @@ pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST
 	}
 }
 
-template <positioned_input_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_in Dev, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
 pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -3466,16 +3969,14 @@ pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t coun
 	return static_cast<::std::size_t>(pread_some(dev, offset, dst, dst + count) - dst);
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 [[nodiscard]] inline ::std::size_t
 pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return pread_some_bytes(dev, offset, dst, bytes);
 }
 
-template <positioned_input_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_in Dev, ::std::integral Elem>
 inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (positioned_char_input_device<Dev> &&
@@ -3501,8 +4002,7 @@ inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem 
 	}
 }
 
-template <positioned_input_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_in Dev, ::std::integral Elem>
 inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && dst == nullptr) [[unlikely]]
@@ -3516,15 +4016,13 @@ inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::
 	pread_all(dev, offset, dst, dst + count);
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	pread_all_bytes(dev, offset, dst, bytes);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 [[nodiscard]] inline ::std::byte const *
 pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
 				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
@@ -3532,8 +4030,7 @@ pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *fir
 	return details::p_write_some_bytes_norm(dev, first, last, offset);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 [[nodiscard]] inline ::std::size_t
 pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
 				  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -3541,24 +4038,21 @@ pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
 	return details::p_write_some_bytes_n_norm(dev, static_cast<::std::byte const *>(src), bytes, offset);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
 							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::p_write_all_bytes_norm(dev, first, last, offset);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
 							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::p_write_all_bytes_n_norm(dev, static_cast<::std::byte const *>(src), bytes, offset);
 }
 
-template <positioned_output_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_out Dev, ::std::integral Elem>
 [[nodiscard]] inline Elem const *
 pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -3586,8 +4080,7 @@ pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem cons
 	}
 }
 
-template <positioned_output_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_out Dev, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
 pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -3602,16 +4095,14 @@ pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size
 	return static_cast<::std::size_t>(pwrite_some(dev, offset, src, src + count) - src);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 [[nodiscard]] inline ::std::size_t
 pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return pwrite_some_bytes(dev, offset, src, bytes);
 }
 
-template <positioned_output_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_out Dev, ::std::integral Elem>
 inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (positioned_char_output_device<Dev> &&
@@ -3637,8 +4128,7 @@ inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first
 	}
 }
 
-template <positioned_output_device Dev, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_out Dev, ::std::integral Elem>
 inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && src == nullptr) [[unlikely]]
@@ -3652,8 +4142,7 @@ inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, 
 	pwrite_all(dev, offset, src, src + count);
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	pwrite_all_bytes(dev, offset, src, bytes);
@@ -3771,8 +4260,7 @@ inline void drive_sync_chunked_transcode(
 namespace operations
 {
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
 scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
 						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -3823,8 +4311,7 @@ scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_s
 	}
 }
 
-template <positioned_byte_input_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_in Dev>
 inline void scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
 									::fast_io::io_scatter_t const *scatters,
 									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -3871,8 +4358,7 @@ inline void scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
 	}
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
 scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
 						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -3942,8 +4428,7 @@ scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_
 	}
 }
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 inline void scatter_pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
 									 ::fast_io::io_scatter_t const *scatters,
 									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -4012,15 +4497,7 @@ inline namespace io
 {
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
-			 (positioned_output_device<Dev> ||
-			  (details::any_otranscoder_wrapper<Dev> &&
-			   positioned_output_device<decltype(details::region_otranscoder_root(::std::declval<Dev &>()))>) ||
-			  (details::is_tx_endpoint_v<Dev> &&
-			   details::any_otranscoder_wrapper<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type> &&
-			   positioned_output_device<decltype(details::region_otranscoder_root(
-				   ::std::declval<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type &>()))>)))
+	requires(details::sync_only_intent<Dev, Args...> && details::sync_pprint_endpoint<Dev>)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -4031,15 +4508,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 }
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
-			 (positioned_output_device<Dev> ||
-			  (details::any_otranscoder_wrapper<Dev> &&
-			   positioned_output_device<decltype(details::region_otranscoder_root(::std::declval<Dev &>()))>) ||
-			  (details::is_tx_endpoint_v<Dev> &&
-			   details::any_otranscoder_wrapper<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type> &&
-			   positioned_output_device<decltype(details::region_otranscoder_root(
-				   ::std::declval<typename ::std::remove_cvref_t<Dev>::tx_inner_endpoint_type &>()))>)))
+	requires(details::sync_only_intent<Dev, Args...> && details::sync_pprint_endpoint<Dev>)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -4050,11 +4519,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 }
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
-			 (positioned_byte_input_device<Dev> ||
-			  (details::any_itranscoder_wrapper<Dev> &&
-			   positioned_byte_input_device<decltype(details::region_otranscoder_root(::std::declval<Dev &>()))>)))
+	requires(details::sync_only_intent<Dev, Args...> && details::sync_pscan_endpoint<Dev>)
 inline ::fast_io::intfpos_t pscan(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (offset < 0) [[unlikely]]
@@ -4087,8 +4552,7 @@ inline ::fast_io::intfpos_t pscan(Dev &&dev, ::fast_io::intfpos_t offset, Args &
 namespace operations
 {
 
-template <positioned_byte_output_device Dev>
-	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev>)
+template <details::sync_only_pos_byte_out Dev>
 inline ::fast_io::intfpos_t pfill(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
 								  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4114,10 +4578,8 @@ inline ::fast_io::intfpos_t pfill(Dev &&dev, ::fast_io::intfpos_t offset, ::std:
 	return final_off;
 }
 
-template <positioned_byte_input_device InDev, positioned_byte_output_device OutDev, typename Engine>
-	requires(!::fast_io::async::details::has_async_intent<InDev, OutDev> &&
-			 !::fast_io::details::has_parallel_intent<InDev, OutDev> &&
-			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
+template <details::sync_only_pos_byte_in InDev, details::sync_only_pos_byte_out OutDev, typename Engine>
+	requires(::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 inline positioned_transcode_result
 ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 		   OutDev &&out, ::fast_io::intfpos_t out_offset, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
@@ -4158,8 +4620,7 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 
 // ---- Bounded Region primitives & operations (`R`) ----
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 [[nodiscard]] inline ::std::byte *
 rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
 				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
@@ -4167,31 +4628,27 @@ rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
 	return details::r_read_some_bytes_impl(reg, offset, first, last);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 [[nodiscard]] inline ::std::size_t
 rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return details::r_read_some_bytes_n_impl(reg, offset, static_cast<::std::byte *>(dst), bytes);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
 							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::r_read_all_bytes_impl(reg, offset, first, last);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::r_read_all_bytes_n_impl(reg, offset, static_cast<::std::byte *>(dst), bytes);
 }
 
-template <region_input_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_in Reg, ::std::integral Elem>
 [[nodiscard]] inline Elem *
 rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4218,8 +4675,7 @@ rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HER
 	return first + static_cast<::std::size_t>(bend - bfirst) / sizeof(Elem);
 }
 
-template <region_input_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_in Reg, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
 rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4252,16 +4708,14 @@ rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST
 		   sizeof(Elem);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 [[nodiscard]] inline ::std::size_t
 rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return rread_some_bytes(reg, offset, dst, bytes);
 }
 
-template <region_input_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_in Reg, ::std::integral Elem>
 inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const rsize{region_size_define(reg)};
@@ -4283,8 +4737,7 @@ inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) 
 	details::r_read_all_bytes_impl(reg, offset, bfirst, bfirst + req_bytes);
 }
 
-template <region_input_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_in Reg, ::std::integral Elem>
 inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && dst == nullptr) [[unlikely]]
@@ -4299,15 +4752,13 @@ inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t 
 	details::r_read_all_bytes_n_impl(reg, offset, reinterpret_cast<::std::byte *>(dst), req_bytes);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 inline void rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	rread_all_bytes(reg, offset, dst, bytes);
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
 scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
 						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -4360,8 +4811,7 @@ scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_
 	}
 }
 
-template <region_byte_input_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_in Reg>
 inline void scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
 									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4426,8 +4876,7 @@ inline void scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::
 	}
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 [[nodiscard]] inline ::std::byte const *
 rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
 				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
@@ -4435,32 +4884,28 @@ rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
 	return details::r_write_some_bytes_impl(reg, offset, first, last);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 [[nodiscard]] inline ::std::size_t
 rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return details::r_write_some_bytes_n_impl(reg, offset, static_cast<::std::byte const *>(src), bytes);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
 							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::r_write_all_bytes_impl(reg, offset, first, last);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src,
 							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	details::r_write_all_bytes_n_impl(reg, offset, static_cast<::std::byte const *>(src), bytes);
 }
 
-template <region_output_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_out Reg, ::std::integral Elem>
 [[nodiscard]] inline Elem const *
 rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4487,8 +4932,7 @@ rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last
 	return first + static_cast<::std::size_t>(bend - bfirst) / sizeof(Elem);
 }
 
-template <region_output_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_out Reg, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
 rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4521,16 +4965,14 @@ rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t coun
 		   sizeof(Elem);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 [[nodiscard]] inline ::std::size_t
 rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return rwrite_some_bytes(reg, offset, src, bytes);
 }
 
-template <region_output_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_out Reg, ::std::integral Elem>
 inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const rsize{region_size_define(reg)};
@@ -4548,8 +4990,7 @@ inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem 
 	details::r_write_all_bytes_impl(reg, offset, bfirst, bfirst + req_bytes);
 }
 
-template <region_output_device Reg, ::std::integral Elem>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_out Reg, ::std::integral Elem>
 inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && src == nullptr) [[unlikely]]
@@ -4564,15 +5005,13 @@ inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::
 	details::r_write_all_bytes_n_impl(reg, offset, reinterpret_cast<::std::byte const *>(src), req_bytes);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 inline void rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	rwrite_all_bytes(reg, offset, src, bytes);
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
 scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
 						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
@@ -4625,8 +5064,7 @@ scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter
 	}
 }
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 inline void scatter_rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
 									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4693,14 +5131,7 @@ inline namespace io
 {
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...> &&
-			 (region_output_device<Reg> ||
-			  (details::is_tx_endpoint_v<Reg> &&
-			   (region_output_device<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> ||
-				(details::any_otranscoder_wrapper<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> &&
-				 region_output_device<decltype(details::region_otranscoder_root(
-					 ::std::declval<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type &>()))>)))))
+	requires(details::sync_only_intent<Reg, Args...> && details::sync_rprint_endpoint<Reg>)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -4711,14 +5142,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...> &&
-			 (region_output_device<Reg> ||
-			  (details::is_tx_endpoint_v<Reg> &&
-			   (region_output_device<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> ||
-				(details::any_otranscoder_wrapper<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type> &&
-				 region_output_device<decltype(details::region_otranscoder_root(
-					 ::std::declval<typename ::std::remove_cvref_t<Reg>::tx_inner_endpoint_type &>()))>)))))
+	requires(details::sync_only_intent<Reg, Args...> && details::sync_rprint_endpoint<Reg>)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -4929,14 +5353,66 @@ template <typename T>
 	return true;
 }
 
+template <::std::integral DefaultChar, typename... TileArgs>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void rscan_swar_tile_cold(
+	DefaultChar const *base, ::std::size_t rsize, ::std::size_t pad_bytes,
+	::std::size_t &cur, TileArgs &...targs) FAST_IO_HERBCEPTIONS_THROWS
+{
+	DefaultChar const *const start_p{base + cur};
+	::std::size_t const avail{rsize - cur};
+	if (pad_bytes != 0u)
+	{
+		::fast_io::basic_padded_ibuffer_view<DefaultChar> view{start_p, start_p + avail, pad_bytes};
+		::fast_io::operations::scan_explicit(view, targs...);
+		cur += static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
+		return;
+	}
+	::fast_io::basic_ibuffer_view<DefaultChar> view{start_p, start_p + avail};
+	::fast_io::operations::scan_explicit(view, targs...);
+	cur += static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
+}
+
+template <::std::integral DefaultChar, typename... TileArgs>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void rscan_swar_tile16(
+	DefaultChar const *base, char const *cbase, ::std::size_t rsize, ::std::size_t pad_bytes,
+	::std::size_t &cur, TileArgs &...targs) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::std::size_t try_cur{cur};
+	::fast_io::containers::tuple<::std::remove_cvref_t<TileArgs>...> staged{};
+	bool const ok{[&]<::std::size_t... I>(::std::index_sequence<I...>) constexpr noexcept -> bool {
+		return (step_swar_u10(cbase, rsize, try_cur, ::fast_io::containers::get<I>(staged)) && ...);
+	}(::std::make_index_sequence<sizeof...(TileArgs)>{})};
+	if (ok) [[likely]]
+	{
+		[&]<::std::size_t... I>(::std::index_sequence<I...>) constexpr noexcept {
+			((targs = ::fast_io::containers::get<I>(staged)), ...);
+		}(::std::make_index_sequence<sizeof...(TileArgs)>{});
+		cur = try_cur;
+		return;
+	}
+	rscan_swar_tile_cold<DefaultChar>(base, rsize, pad_bytes, cur, targs...);
+}
+
 } // namespace details::region_swar_scan
 
 inline namespace io
 {
 
-template <::std::integral DefaultChar = char, region_input_device Reg, typename... Args>
-	requires(!::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...>)
+template <::std::integral DefaultChar = char, details::sync_only_reg_in Reg, typename... Args>
+	requires(details::sync_only_intent<Args...>)
 inline constexpr ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const rsize{region_size_define(reg)};
@@ -4961,58 +5437,69 @@ inline constexpr ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...
 	{
 		auto const *raw_base{region_input_data_define(reg)};
 		using val_t = ::std::remove_const_t<::std::remove_pointer_t<decltype(raw_base)>>;
-		if constexpr (sizeof(DefaultChar) == 1u && (::std::same_as<val_t, DefaultChar> || ::std::same_as<val_t, ::std::byte>) &&
+		::std::size_t const pad_bytes{::fast_io::region_input_padding(reg)};
+		if constexpr (sizeof(DefaultChar) == 1u && ::std::same_as<val_t, char> && ::std::same_as<DefaultChar, char> &&
+					  sizeof...(Args) > 16u &&
 					  details::region_swar_scan::swar_scannable_unsigned_pack<Args...>)
 		{
-			FAST_IO_IF_NOT_CONSTEVAL
+			::std::size_t cur{offset};
+			::fast_io::details::pack_indexing::for_each_pack_tile16(
+				[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &...targs) constexpr {
+					details::region_swar_scan::rscan_swar_tile16<char>(
+						raw_base, raw_base, rsize, pad_bytes, cur, targs...);
+				},
+				args...);
+			return cur;
+		}
+		else
+		{
+			if constexpr (sizeof(DefaultChar) == 1u && (::std::same_as<val_t, DefaultChar> || ::std::same_as<val_t, ::std::byte>) &&
+						  details::region_swar_scan::swar_scannable_unsigned_pack<Args...>)
 			{
-				char const *cbase{reinterpret_cast<char const *>(raw_base)};
-				::std::size_t cur{offset};
-				if constexpr (sizeof...(Args) == 1u)
+				FAST_IO_IF_NOT_CONSTEVAL
 				{
-					if ((details::region_swar_scan::step_swar_u10(cbase, rsize, cur, args) && ...)) [[likely]]
+					char const *cbase{reinterpret_cast<char const *>(raw_base)};
+					::std::size_t cur{offset};
+					if constexpr (sizeof...(Args) == 1u)
 					{
+						if ((details::region_swar_scan::step_swar_u10(cbase, rsize, cur, args) && ...)) [[likely]]
+						{
+							return cur;
+						}
+					}
+					else if constexpr (sizeof...(Args) > 16u)
+					{
+						auto const *dbase{reinterpret_cast<DefaultChar const *>(raw_base)};
+						::fast_io::details::pack_indexing::for_each_pack_tile16(
+							[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &...targs) {
+								details::region_swar_scan::rscan_swar_tile16<DefaultChar>(
+									dbase, cbase, rsize, pad_bytes, cur, targs...);
+							},
+							args...);
 						return cur;
 					}
-				}
-				else
-				{
-					::fast_io::containers::tuple<::std::remove_cvref_t<Args>...> staged{};
-					bool const ok{[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-						return (details::region_swar_scan::step_swar_u10(
-									cbase, rsize, cur, ::fast_io::containers::get<I>(staged)) &&
-								...);
-					}(::std::make_index_sequence<sizeof...(Args)>{})};
-					if (ok) [[likely]]
+					else
 					{
-						[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-							((args = ::fast_io::containers::get<I>(staged)), ...);
-						}(::std::make_index_sequence<sizeof...(Args)>{});
-						return cur;
+						::fast_io::containers::tuple<::std::remove_cvref_t<Args>...> staged{};
+						bool const ok{[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
+							return (details::region_swar_scan::step_swar_u10(
+										cbase, rsize, cur, ::fast_io::containers::get<I>(staged)) &&
+									...);
+						}(::std::make_index_sequence<sizeof...(Args)>{})};
+						if (ok) [[likely]]
+						{
+							[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
+								((args = ::fast_io::containers::get<I>(staged)), ...);
+							}(::std::make_index_sequence<sizeof...(Args)>{});
+							return cur;
+						}
 					}
 				}
 			}
-		}
-		::std::size_t const pad_bytes{::fast_io::region_input_padding(reg)};
-		::std::size_t const avail_bytes{rsize - offset};
-		if constexpr (::std::same_as<val_t, DefaultChar> && sizeof(DefaultChar) == 1u)
-		{
-			DefaultChar const *start_p{raw_base + offset};
-			if (pad_bytes != 0u)
+			::std::size_t const avail_bytes{rsize - offset};
+			if constexpr (::std::same_as<val_t, DefaultChar> && sizeof(DefaultChar) == 1u)
 			{
-				basic_padded_ibuffer_view<DefaultChar> view{start_p, start_p + avail_bytes, pad_bytes};
-				::fast_io::operations::scan_explicit(view, ::fast_io::freestanding::forward<Args>(args)...);
-				return offset + static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
-			}
-			basic_ibuffer_view<DefaultChar> view{start_p, start_p + avail_bytes};
-			::fast_io::operations::scan_explicit(view, ::fast_io::freestanding::forward<Args>(args)...);
-			return offset + static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
-		}
-		else if constexpr (::std::same_as<val_t, ::std::byte> && sizeof(DefaultChar) == 1u)
-		{
-			FAST_IO_IF_NOT_CONSTEVAL
-			{
-				auto const *start_p{reinterpret_cast<DefaultChar const *>(raw_base + offset)};
+				DefaultChar const *start_p{raw_base + offset};
 				if (pad_bytes != 0u)
 				{
 					basic_padded_ibuffer_view<DefaultChar> view{start_p, start_p + avail_bytes, pad_bytes};
@@ -5023,11 +5510,30 @@ inline constexpr ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...
 				::fast_io::operations::scan_explicit(view, ::fast_io::freestanding::forward<Args>(args)...);
 				return offset + static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
 			}
+			else
+			{
+				if constexpr (::std::same_as<val_t, ::std::byte> && sizeof(DefaultChar) == 1u)
+				{
+					FAST_IO_IF_NOT_CONSTEVAL
+					{
+						auto const *start_p{reinterpret_cast<DefaultChar const *>(raw_base + offset)};
+						if (pad_bytes != 0u)
+						{
+							basic_padded_ibuffer_view<DefaultChar> view{start_p, start_p + avail_bytes, pad_bytes};
+							::fast_io::operations::scan_explicit(view, ::fast_io::freestanding::forward<Args>(args)...);
+							return offset + static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
+						}
+						basic_ibuffer_view<DefaultChar> view{start_p, start_p + avail_bytes};
+						::fast_io::operations::scan_explicit(view, ::fast_io::freestanding::forward<Args>(args)...);
+						return offset + static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr);
+					}
+				}
+				using reg_t = ::std::remove_reference_t<decltype(reg)>;
+				details::bounded_region_scan_stream<DefaultChar, reg_t> stream{reg, offset, rsize};
+				::fast_io::operations::scan_explicit(stream, ::fast_io::freestanding::forward<Args>(args)...);
+				return stream.exact_cursor_offset();
+			}
 		}
-		using reg_t = ::std::remove_reference_t<decltype(reg)>;
-		details::bounded_region_scan_stream<DefaultChar, reg_t> stream{reg, offset, rsize};
-		::fast_io::operations::scan_explicit(stream, ::fast_io::freestanding::forward<Args>(args)...);
-		return stream.exact_cursor_offset();
 	}
 	else
 	{
@@ -5043,8 +5549,7 @@ inline constexpr ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...
 namespace operations
 {
 
-template <region_byte_output_device Reg>
-	requires(!::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg>)
+template <details::sync_only_reg_byte_out Reg>
 inline constexpr ::std::size_t rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 									 ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -5112,10 +5617,8 @@ inline constexpr ::std::size_t rfill(Reg &&reg, ::std::size_t offset, ::std::siz
 	return offset + byte_count;
 }
 
-template <region_byte_input_device InReg, region_byte_output_device OutReg, typename Engine>
-	requires(!::fast_io::async::details::has_async_intent<InReg, OutReg> &&
-			 !::fast_io::details::has_parallel_intent<InReg, OutReg> &&
-			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
+template <details::sync_only_reg_byte_in InReg, details::sync_only_reg_byte_out OutReg, typename Engine>
+	requires(::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 inline region_transcode_result
 rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 		   OutReg &&out_reg, ::std::size_t out_off, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS

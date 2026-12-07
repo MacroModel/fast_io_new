@@ -59,12 +59,15 @@ struct posix_awaiter : posix_request
 	template <typename Promise>
 	bool await_suspend(::std::coroutine_handle<Promise> handle) noexcept
 	{
-		if constexpr (requires(Promise &p) { p.history; p.observers; })
+		if constexpr (!::std::is_void_v<Promise>)
 		{
-			admission = [](posix_request &r, bool wake) noexcept {
-				auto h{::std::coroutine_handle<Promise>::from_address(r.continuation.address())};
-				native_admitted(h.promise(), r.write, wake);
-			};
+			if constexpr (requires(Promise &p) { p.history; p.observers; })
+			{
+				admission = [](posix_request &r, bool wake) noexcept {
+					auto h{::std::coroutine_handle<Promise>::from_address(r.continuation.address())};
+					native_admitted(h.promise(), r.write, wake);
+				};
+			}
 		}
 		return submit_request(handle);
 	}

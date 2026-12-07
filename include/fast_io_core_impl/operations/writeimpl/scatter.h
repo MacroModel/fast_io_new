@@ -154,22 +154,22 @@ scatter_write_some_bytes_abi_value_direct_impl(
 		::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
 	if constexpr (::fast_io::details::abi_value_direct_write_some_bytes<outstmtype>)
 	{
-		if (count == 1u)
-		{
-			auto const [basep, len] = pscatters[0];
-			if (len == 0u)
-			{
-				return {1u, 0u};
-			}
-			auto const *base{reinterpret_cast<::std::byte const *>(basep)};
-			auto const *written{write_some_bytes_overflow_define(outstmtype{outsm}, base, base + len)};
-			::std::size_t const done{static_cast<::std::size_t>(written - base)};
-			return done == len ? ::fast_io::io_scatter_status_t{1u, 0u}
-							   : ::fast_io::io_scatter_status_t{0u, done};
-		}
 		constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
 		if constexpr (vec_coal != 0u)
 		{
+			if (count == 1u)
+			{
+				auto const [basep, len] = pscatters[0];
+				if (len == 0u)
+				{
+					return {1u, 0u};
+				}
+				auto const *base{reinterpret_cast<::std::byte const *>(basep)};
+				auto const *written{write_some_bytes_overflow_define(outstmtype{outsm}, base, base + len)};
+				::std::size_t const done{static_cast<::std::size_t>(written - base)};
+				return done == len ? ::fast_io::io_scatter_status_t{1u, 0u}
+								   : ::fast_io::io_scatter_status_t{0u, done};
+			}
 			::std::size_t total{};
 			if (!::std::is_constant_evaluated() && count >= 2u &&
 				::fast_io::details::scatter_try_sum_under_limit(pscatters, count, vec_coal, total))
@@ -204,19 +204,19 @@ scatter_write_all_bytes_abi_value_direct_impl(
 	outstmtype outsm, ::fast_io::io_scatter_t const *pscatters,
 	::std::size_t n)
 {
-	if (n == 1u)
-	{
-		auto const [basep, len] = pscatters[0];
-		if (len != 0u)
-		{
-			auto const *base{reinterpret_cast<::std::byte const *>(basep)};
-			::fast_io::details::write_all_bytes_abi_value_direct_impl(outsm, base, base + len);
-		}
-		return;
-	}
 	constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
 	if constexpr (vec_coal != 0u)
 	{
+		if (n == 1u)
+		{
+			auto const [basep, len] = pscatters[0];
+			if (len != 0u)
+			{
+				auto const *base{reinterpret_cast<::std::byte const *>(basep)};
+				::fast_io::details::write_all_bytes_abi_value_direct_impl(outsm, base, base + len);
+			}
+			return;
+		}
 		::std::size_t total{};
 		if (!::std::is_constant_evaluated() && n >= 2u &&
 			::fast_io::details::scatter_try_sum_under_limit(pscatters, n, vec_coal, total))

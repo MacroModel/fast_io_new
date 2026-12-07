@@ -111,12 +111,34 @@ struct basic_reserve_scatters_define_result
 	char_type *reserve_pos_ptr;
 };
 
+struct io_alias_fallback_t
+{
+	inline explicit constexpr io_alias_fallback_t() noexcept = default;
+};
+
+inline constexpr io_alias_fallback_t io_alias_fallback{};
+
 struct io_alias_t
 {
 	inline explicit constexpr io_alias_t() noexcept = default;
+	inline constexpr operator io_alias_fallback_t() const noexcept
+	{
+		return io_alias_fallback_t{};
+	}
 };
 
 inline constexpr io_alias_t io_alias{};
+
+namespace details
+{
+struct io_alias_exact_probe_t
+{
+	inline constexpr operator ::fast_io::io_alias_t() const noexcept
+	{
+		return ::fast_io::io_alias_t{};
+	}
+};
+} // namespace details
 
 template <::std::integral char_type>
 struct io_alias_type_t

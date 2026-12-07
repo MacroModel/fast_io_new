@@ -93,14 +93,16 @@ inline ::std::uintmax_t qio_device_seek_impl(QIODevice *__restrict qdevice, ::st
 } // namespace details
 
 template <::std::integral ch_type, typename T>
-inline ::std::byte const *write_some_bytes_define(basic_general_qdevice_io_observer<ch_type, T> qiob, ::std::byte const *begin, ::std::byte const *end)
+inline ::std::byte const *write_some_bytes_overflow_define(
+	basic_general_qdevice_io_observer<ch_type, T> qiob, ::std::byte const *begin, ::std::byte const *end)
 {
 	return begin + ::fast_io::details::qio_device_write_impl(
 					   qiob.qdevice, begin, static_cast<::std::size_t>(end - begin));
 }
 
 template <::std::integral ch_type, typename T>
-inline ::std::byte *read_some_bytes_define(basic_general_qdevice_io_observer<ch_type, T> qiob, , ::std::byte *begin, ::std::byte *end)
+inline ::std::byte *read_some_bytes_underflow_define(
+	basic_general_qdevice_io_observer<ch_type, T> qiob, ::std::byte *begin, ::std::byte *end)
 {
 	return begin + ::fast_io::details::qio_device_read_impl(
 					   qiob.qdevice, begin, static_cast<::std::size_t>(end - begin));
@@ -123,10 +125,12 @@ inline void try_unget(basic_general_qdevice_io_observer<ch_type, T> qiob, ch_typ
 }
 
 template <::std::integral ch_type, typename T>
-inline ::std::uintmax_t seek(basic_general_qdevice_io_observer<ch_type, T> qiob, ::std::intmax_t offset = 0,
-							 seekdir s = seekdir::cur)
+inline ::fast_io::intfpos_t io_stream_seek_bytes_define(
+	basic_general_qdevice_io_observer<ch_type, T> qiob, ::fast_io::intfpos_t offset = 0,
+	seekdir s = seekdir::cur)
 {
-	return qio_device_seek_impl(qiob->qdevice, offset, s);
+	return static_cast<::fast_io::intfpos_t>(
+		::fast_io::details::qio_device_seek_impl(qiob.qdevice, static_cast<::std::intmax_t>(offset), s));
 }
 template <::std::integral char_type>
 using basic_qiodevice_io_observer = basic_general_qdevice_io_observer<char_type, QIODevice>;

@@ -270,7 +270,7 @@ template <typename T>
 struct count_allocator
 {
 	using value_type = T;
-	inline static ::std::size_t calls{};
+	[[maybe_unused]] inline static ::std::size_t calls{};
 	/** @brief Counts each allocation before forwarding it to this test string's allocator. */
 	T *allocate(::std::size_t n)
 	{

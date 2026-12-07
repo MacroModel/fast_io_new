@@ -127,20 +127,20 @@ inline constexpr bool is_static_argument_string_value_v{[]() consteval {
 		return true;
 	}
 	else if constexpr (requires(value_type const &value) {
-		typename value_type::value_type;
-		value_type::extent;
-		value.elements;
-		value.size();
-	})
+						   typename value_type::value_type;
+						   value_type::extent;
+						   value.elements;
+						   value.size();
+					   })
 	{
 		using char_type = typename value_type::value_type;
 		using elements_type = decltype(::std::declval<value_type const &>().elements);
 		return static_argument_character<char_type> &&
-			::std::is_bounded_array_v<elements_type> &&
-			::std::same_as<
-				::std::remove_cv_t<::std::remove_extent_t<elements_type>>,
-				::std::remove_cv_t<char_type>> &&
-			value_type::extent == ::std::extent_v<elements_type>;
+			   ::std::is_bounded_array_v<elements_type> &&
+			   ::std::same_as<
+				   ::std::remove_cv_t<::std::remove_extent_t<elements_type>>,
+				   ::std::remove_cv_t<char_type>> &&
+			   value_type::extent == ::std::extent_v<elements_type>;
 	}
 	else
 	{
@@ -227,7 +227,7 @@ inline constexpr bool is_basic_static_c_array_value_v{
  */
 template <typename provider_type>
 concept static_provider_recipe = requires(
-	typename provider_type::char_type *output) {
+									 typename provider_type::char_type *output) {
 	typename provider_type::char_type;
 	typename ::std::integral_constant<::std::size_t, provider_type::size>;
 	{
@@ -263,7 +263,8 @@ template <static_provider_recipe provider_type>
 	// A real one-element object keeps the empty-provider case free of null
 	// pointer arithmetic while exposing an empty range to every consumer.
 	::fast_io::freestanding::array<
-		char_type, size == 0u ? 1u : size> result{};
+		char_type, size == 0u ? 1u : size>
+		result{};
 	auto const end{provider_type::emit(result.data())};
 	if (end != result.data() + size)
 	{
@@ -281,13 +282,13 @@ struct static_provider_storage_t
 	using char_type = typename provider_type::char_type;
 	static inline constexpr ::std::size_t size{provider_type::size};
 	static_assert(size <= static_provider_materialization_code_unit_limit,
-		"fast_io static provider: materialized output exceeds the 65536-code-unit compile-time budget");
+				  "fast_io static provider: materialized output exceeds the 65536-code-unit compile-time budget");
 	static_assert(size <= static_cast<::std::size_t>(
-		::std::numeric_limits<::std::ptrdiff_t>::max()),
-		"fast_io static provider: character extent exceeds pointer-difference range");
+							  ::std::numeric_limits<::std::ptrdiff_t>::max()),
+				  "fast_io static provider: character extent exceeds pointer-difference range");
 	static_assert(size <= ::std::numeric_limits<::std::size_t>::max() /
-		sizeof(char_type),
-		"fast_io static provider: byte extent is not representable");
+							  sizeof(char_type),
+				  "fast_io static provider: byte extent is not representable");
 
 	// Hidden visibility prevents an ELF interposition/GOT boundary from being
 	// introduced for this implementation-owned COMDAT. It does not request
@@ -324,9 +325,9 @@ struct static_provider_storage_t
  * once per format operation.
  */
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 	requires(offset <= static_provider_storage_t<provider_type>::size &&
-		extent <= static_provider_storage_t<provider_type>::size - offset)
+			 extent <= static_provider_storage_t<provider_type>::size - offset)
 struct static_provider_scatter_descriptor_t
 {
 	using char_type = typename provider_type::char_type;
@@ -339,9 +340,9 @@ struct static_provider_scatter_descriptor_t
 /// @details Bounds are compile-time constrained; the returned reference remains valid for the program lifetime and
 ///          points into `static_provider_storage_t` rather than caller-owned storage.
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 	requires(offset <= static_provider_storage_t<provider_type>::size &&
-		extent <= static_provider_storage_t<provider_type>::size - offset)
+			 extent <= static_provider_storage_t<provider_type>::size - offset)
 [[nodiscard]] inline constexpr auto const &
 static_provider_scatter_descriptor() noexcept
 {
@@ -359,9 +360,9 @@ static_provider_scatter_descriptor() noexcept
  * value-carrying ABI edge.
  */
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 	requires(offset <= static_provider_storage_t<provider_type>::size &&
-		extent <= static_provider_storage_t<provider_type>::size - offset)
+			 extent <= static_provider_storage_t<provider_type>::size - offset)
 struct static_provider_node
 {
 	using provider = provider_type;
@@ -387,9 +388,9 @@ namespace syntax_transport_details
  * `static_arg`.
  */
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 	requires(offset <= static_provider_storage_t<provider_type>::size &&
-		extent <= static_provider_storage_t<provider_type>::size - offset)
+			 extent <= static_provider_storage_t<provider_type>::size - offset)
 struct static_provider_scatter_node
 {
 	using provider = provider_type;
@@ -407,7 +408,7 @@ struct is_static_provider_scatter_node : ::std::false_type
 /// @brief Recognizes an internal syntax-owned provider scatter node specialization.
 /// @details Provider identity and subrange bounds do not affect the positive classification.
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 struct is_static_provider_scatter_node<
 	static_provider_scatter_node<provider_type, offset, extent>>
 	: ::std::true_type
@@ -430,7 +431,7 @@ struct is_static_provider_node : ::std::false_type
 /// @brief Recognizes one `static_provider_node` specialization.
 /// @details Provider identity, offset, and extent do not affect classification.
 template <static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  ::std::size_t extent>
 struct is_static_provider_node<
 	static_provider_node<provider_type, offset, extent>> : ::std::true_type
 {};
@@ -456,8 +457,8 @@ inline constexpr ::std::true_type print_async_snapshot_safe(
 /// @brief Returns the exact reserve extent of an internal syntax-owned provider scatter node.
 /// @details The result is the type-level subrange extent and requires matching source/output code-unit types.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t print_reserve_size(
@@ -471,24 +472,55 @@ template <::std::integral output_char_type,
 /// @brief Returns the static precise size of an internal syntax-owned provider scatter node.
 /// @details The size is exactly the node's compile-time extent.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t
-print_reserve_static_precise_size(
-	::fast_io::io_reserve_type_t<
-		output_char_type,
-		static_provider_scatter_node<provider_type, offset, extent>>) noexcept
+	print_reserve_static_precise_size(
+		::fast_io::io_reserve_type_t<
+			output_char_type,
+			static_provider_scatter_node<provider_type, offset, extent>>) noexcept
 {
 	return extent;
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+template <::std::size_t extent, ::std::integral output_char_type>
+inline constexpr output_char_type *copy_static_provider_extent(
+	output_char_type const *source, output_char_type *output) noexcept
+{
+	if constexpr (extent == 0u)
+	{
+		return output;
+	}
+	else
+	{
+		if (__builtin_is_constant_evaluated())
+		{
+			for (::std::size_t index{}; index != extent; ++index)
+			{
+				output[index] = source[index];
+			}
+			return output + extent;
+		}
+		__builtin_memcpy(output, source, extent * sizeof(output_char_type));
+		return output + extent;
+	}
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 /// @brief Copies an internal syntax-owned provider subrange into contiguous output.
 /// @details The caller supplies at least `extent` writable code units; the function returns one-past the copied range.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 inline constexpr output_char_type *print_reserve_define(
@@ -500,15 +532,14 @@ inline constexpr output_char_type *print_reserve_define(
 {
 	auto const source{
 		static_provider_storage_t<provider_type>::storage.data() + offset};
-	return ::fast_io::freestanding::non_overlapped_copy_n(
-		source, extent, output);
+	return copy_static_provider_extent<extent>(source, output);
 }
 
 /// @brief Returns the object-level precise size of an internal syntax-owned provider scatter node.
 /// @details The stateless value cannot change its type-level extent.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t print_reserve_precise_size(
@@ -523,14 +554,15 @@ template <::std::integral output_char_type,
 /// @brief Implements precise contiguous output for an internal syntax-owned provider scatter node.
 /// @details The supplied size is already proved equal to `extent`; emission delegates to the ordinary reserve writer.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 inline constexpr output_char_type *print_reserve_precise_define(
 	::fast_io::io_reserve_type_t<
 		output_char_type,
-		static_provider_scatter_node<provider_type, offset, extent>> tag,
+		static_provider_scatter_node<provider_type, offset, extent>>
+		tag,
 	output_char_type *output, ::std::size_t,
 	static_provider_scatter_node<provider_type, offset, extent> value) noexcept
 {
@@ -542,8 +574,8 @@ inline constexpr output_char_type *print_reserve_precise_define(
 /// @brief Returns the exact reserve extent of a language-level immutable provider node.
 /// @details The stateless node always emits its compile-time `extent` in the provider's character type.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t print_reserve_size(
@@ -557,15 +589,15 @@ template <::std::integral output_char_type,
 /// @brief Returns the static precise size of an immutable provider node.
 /// @details The result is independent of any run-time object because the complete payload is type-owned.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t
-print_reserve_static_precise_size(
-	::fast_io::io_reserve_type_t<
-		output_char_type,
-		static_provider_node<provider_type, offset, extent>>) noexcept
+	print_reserve_static_precise_size(
+		::fast_io::io_reserve_type_t<
+			output_char_type,
+			static_provider_node<provider_type, offset, extent>>) noexcept
 {
 	return extent;
 }
@@ -573,8 +605,8 @@ print_reserve_static_precise_size(
 /// @brief Copies a core-owned immutable provider subrange into contiguous output.
 /// @details Exactly `extent` code units are copied and the returned pointer identifies the end of the result.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 inline constexpr output_char_type *print_reserve_define(
@@ -586,18 +618,15 @@ inline constexpr output_char_type *print_reserve_define(
 {
 	auto const source{
 		static_provider_storage_t<provider_type>::storage.data() + offset};
-	// Use the core constexpr copy primitive: constant evaluation keeps its
-	// element-wise definition, while run time reaches the existing memcpy/SIMD
-	// selection instead of creating a second provider-specific copy loop.
-	return ::fast_io::freestanding::non_overlapped_copy_n(
-		source, extent, output);
+	return syntax_transport_details::copy_static_provider_extent<extent>(
+		source, output);
 }
 
 /// @brief Returns the object-level precise size of an immutable provider node.
 /// @details The stateless object contributes no run-time size variation.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t print_reserve_precise_size(
@@ -612,14 +641,15 @@ template <::std::integral output_char_type,
 /// @brief Implements precise contiguous output for an immutable provider node.
 /// @details Emission delegates to the same exact copy used by ordinary reserve output.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 inline constexpr output_char_type *print_reserve_precise_define(
 	::fast_io::io_reserve_type_t<
 		output_char_type,
-		static_provider_node<provider_type, offset, extent>> tag,
+		static_provider_node<provider_type, offset, extent>>
+		tag,
 	output_char_type *output, ::std::size_t,
 	static_provider_node<provider_type, offset, extent> value) noexcept
 {
@@ -629,15 +659,15 @@ inline constexpr output_char_type *print_reserve_precise_define(
 /// @brief Reports the maximum static-fragment descriptor count for an immutable provider node.
 /// @details A nonempty provider occupies one descriptor; the conservative count remains one for the empty type case.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::std::size_t
-print_compiler_constant_static_fragments_size(
-	::fast_io::io_reserve_type_t<
-		output_char_type,
-		static_provider_node<provider_type, offset, extent>>) noexcept
+	print_compiler_constant_static_fragments_size(
+		::fast_io::io_reserve_type_t<
+			output_char_type,
+			static_provider_node<provider_type, offset, extent>>) noexcept
 {
 	return 1u;
 }
@@ -645,8 +675,8 @@ print_compiler_constant_static_fragments_size(
 /// @brief Appends an immutable provider subrange to a compiler-constant scatter descriptor sequence.
 /// @details Empty ranges append nothing; nonempty ranges append one borrowed descriptor backed by core-owned storage.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 inline constexpr ::fast_io::basic_io_scatter_t<output_char_type> *
@@ -669,8 +699,8 @@ print_compiler_constant_static_fragments_define(
 /// @brief Returns the single immutable scatter fragment represented by a provider node.
 /// @details The descriptor points into program-lifetime core storage and has exactly the node's type-level extent.
 template <::std::integral output_char_type,
-	static_provider_recipe provider_type, ::std::size_t offset,
-	::std::size_t extent>
+		  static_provider_recipe provider_type, ::std::size_t offset,
+		  ::std::size_t extent>
 	requires ::std::same_as<
 		output_char_type, typename provider_type::char_type>
 [[nodiscard]] inline constexpr ::fast_io::basic_io_scatter_t<output_char_type>
@@ -752,7 +782,7 @@ struct static_arg_t
 	{
 		using stored_type = ::std::remove_cv_t<decltype(stored_value)>;
 		if constexpr (is_static_argument_string_value_v<stored_type> ||
-				  is_basic_static_c_array_value_v<stored_type>)
+					  is_basic_static_c_array_value_v<stored_type>)
 		{
 			return (stored_value.elements);
 		}
@@ -767,7 +797,7 @@ struct static_arg_t
 /// @details Core IO prints only the stored value; format lowering may use `name` for named-argument resolution. Neither
 ///          the name nor value adds per-object state.
 template <static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 struct static_named_arg_t
 {
 	static_assert(is_static_argument_string_value_v<decltype(name_literal.value)>);
@@ -798,7 +828,7 @@ struct is_static_arg<static_arg_t<value_literal>> : ::std::true_type
 /// @brief Recognizes a named static argument specialization as a static argument.
 /// @details Both named and unnamed forms participate in common static-argument handling.
 template <static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 struct is_static_arg<static_named_arg_t<name_literal, value_literal>>
 	: ::std::true_type
 {};
@@ -818,7 +848,7 @@ struct is_static_named_arg : ::std::false_type
 /// @brief Recognizes a `static_named_arg_t` specialization.
 /// @details Name and value contents do not affect classification.
 template <static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 struct is_static_named_arg<
 	static_named_arg_t<name_literal, value_literal>> : ::std::true_type
 {};
@@ -835,8 +865,8 @@ namespace static_argument_details
 /// @brief Constructs an unnamed stateless static-argument node after rejecting pointer-like values.
 /// @details The result carries the value entirely in its type and has no run-time data members.
 template <static_argument_constant value_literal>
-	 requires (!is_static_argument_pointer_like_v<
-		 ::std::remove_cv_t<decltype(value_literal.value)>>)
+	requires(!is_static_argument_pointer_like_v<
+			 ::std::remove_cv_t<decltype(value_literal.value)>>)
 [[nodiscard]] inline consteval auto make_static_argument() noexcept
 {
 	return static_arg_t<value_literal>{};
@@ -845,11 +875,11 @@ template <static_argument_constant value_literal>
 /// @brief Constructs a named stateless static-argument node after validating its name and value domains.
 /// @details The name must be structural text and the value must not be pointer-like; both remain type-owned.
 template <static_argument_constant name_literal,
-	static_argument_constant value_literal>
-	 requires (
-		 is_static_argument_string_value_v<decltype(name_literal.value)> &&
-		 !is_static_argument_pointer_like_v<
-			 ::std::remove_cv_t<decltype(value_literal.value)>>)
+		  static_argument_constant value_literal>
+	requires(
+		is_static_argument_string_value_v<decltype(name_literal.value)> &&
+		!is_static_argument_pointer_like_v<
+			::std::remove_cv_t<decltype(value_literal.value)>>)
 [[nodiscard]] inline consteval auto make_static_argument() noexcept
 {
 	return static_named_arg_t<name_literal, value_literal>{};
@@ -865,10 +895,10 @@ template <static_argument_constant name_literal,
  * factory function.
  */
 template <static_argument_constant... value_literals>
-	 requires requires {
-		 ::fast_io::manipulators::static_argument_details::
-			 make_static_argument<value_literals...>();
-	 }
+	requires requires {
+		::fast_io::manipulators::static_argument_details::
+			make_static_argument<value_literals...>();
+	}
 inline constexpr auto static_arg{
 	::fast_io::manipulators::static_argument_details::
 		make_static_argument<value_literals...>()};
@@ -889,9 +919,8 @@ template <::std::integral char_type, static_argument_constant value_literal>
 /// @brief Type alias for the native normalized leaf of one static argument and output character type.
 /// @details Cv/ref transport is removed because the materialization pipeline owns the resulting constant record.
 template <::std::integral char_type, static_argument_constant value_literal>
-using native_value_t = ::std::remove_cvref_t<decltype(
-	::fast_io::manipulators::static_argument_details::
-		make_native_value<char_type, value_literal>())>;
+using native_value_t = ::std::remove_cvref_t<decltype(::fast_io::manipulators::static_argument_details::
+														  make_native_value<char_type, value_literal>())>;
 
 /// @brief Namespace-scope constant instance of a static argument's native normalized leaf.
 /// @details It is produced once from `make_native_value` and used by compile-time size/storage materialization.
@@ -930,7 +959,8 @@ template <::std::integral char_type, static_argument_constant value_literal>
 		constexpr ::std::size_t capacity{print_reserve_size(
 			::fast_io::io_reserve_type<char_type, native_type>)};
 		::fast_io::freestanding::array<
-			char_type, capacity == 0u ? 1u : capacity> buffer{};
+			char_type, capacity == 0u ? 1u : capacity>
+			buffer{};
 		auto const end{print_reserve_define(
 			::fast_io::io_reserve_type<char_type, native_type>,
 			buffer.data(), value)};
@@ -942,7 +972,8 @@ template <::std::integral char_type, static_argument_constant value_literal>
 		constexpr ::std::size_t capacity{print_reserve_size(
 			::fast_io::io_reserve_type<char_type, native_type>, value)};
 		::fast_io::freestanding::array<
-			char_type, capacity == 0u ? 1u : capacity> buffer{};
+			char_type, capacity == 0u ? 1u : capacity>
+			buffer{};
 		auto const end{print_reserve_define(
 			::fast_io::io_reserve_type<char_type, native_type>,
 			buffer.data(), value)};
@@ -951,12 +982,13 @@ template <::std::integral char_type, static_argument_constant value_literal>
 	else if constexpr (::fast_io::scatter_printable_for<char_type, native_type>)
 	{
 		return print_scatter_define(
-			::fast_io::io_reserve_type<char_type, native_type>, value).len;
+				   ::fast_io::io_reserve_type<char_type, native_type>, value)
+			.len;
 	}
 	else
 	{
 		static_assert(sizeof(native_type) == 0u,
-			"fast_io: mnp::static_arg has no native contiguous core print protocol");
+					  "fast_io: mnp::static_arg has no native contiguous core print protocol");
 		return 0u;
 	}
 }
@@ -1002,7 +1034,7 @@ template <::std::integral char_type, static_argument_constant value_literal>
 			}
 		}
 		else if constexpr (::fast_io::reserve_printable<char_type, native_type> ||
-			::fast_io::dynamic_reserve_printable<char_type, native_type>)
+						   ::fast_io::dynamic_reserve_printable<char_type, native_type>)
 		{
 			auto const end{print_reserve_define(
 				::fast_io::io_reserve_type<char_type, native_type>,
@@ -1057,21 +1089,21 @@ inline constexpr bool native_static_argument_frontend_safe{
 ///          complete structural storage value.
 template <typename char_type, static_argument_constant value_literal>
 concept native_materializable = ::std::integral<char_type> &&
-	native_static_argument_frontend_safe<value_literal> && requires {
-	typename structural_value_token<
-		::fast_io::manipulators::static_argument_details::
-			make_native_storage<char_type, value_literal>()>;
-};
+								native_static_argument_frontend_safe<value_literal> && requires {
+									typename structural_value_token<
+										::fast_io::manipulators::static_argument_details::
+											make_native_storage<char_type, value_literal>()>;
+								};
 
 } // namespace static_argument_details
 
 /// @brief Defines the core provider recipe for the native spelling of one NTTP-backed value.
 /// @details `size` is exact and `emit` copies the precomputed spelling into caller storage, returning one-past-end.
 template <::std::integral output_char_type,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<output_char_type, value_literal>
-struct static_argument_native_provider
+	struct static_argument_native_provider
 {
 	using char_type = output_char_type;
 	static inline constexpr ::std::size_t size{
@@ -1096,7 +1128,7 @@ struct static_argument_native_provider
 /// @details The alias covers the complete materialized provider range `[0, size)` and carries no run-time state.
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
-		native_materializable<char_type, value_literal>
+				 native_materializable<char_type, value_literal>
 using static_argument_materialized_t = static_provider_node<
 	static_argument_native_provider<char_type, value_literal>, 0u,
 	static_argument_native_provider<char_type, value_literal>::size>;
@@ -1143,7 +1175,7 @@ template <static_argument_constant value_literal>
 /// @details The stored value is aliased exactly as the corresponding unnamed static argument; format frontends may
 ///          consume the name before this raw-IO boundary.
 template <static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 [[nodiscard]] inline constexpr auto print_alias_define(
 	::fast_io::io_alias_t,
 	static_named_arg_t<name_literal, value_literal>) noexcept
@@ -1157,10 +1189,10 @@ template <static_argument_constant name_literal,
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr bool
-print_compiler_constant_materialization_eligible(
-	::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>,
-	static_arg_t<value_literal> const &) noexcept
+	[[nodiscard]] inline constexpr bool
+	print_compiler_constant_materialization_eligible(
+		::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>,
+		static_arg_t<value_literal> const &) noexcept
 {
 	return true;
 }
@@ -1170,14 +1202,14 @@ print_compiler_constant_materialization_eligible(
 /// @brief Proves named static arguments safe for compiler-constant classification before normalization.
 /// @details The compile-time name adds metadata only; the value retains the same type-owned safety proof.
 template <::std::integral char_type, static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr bool
-print_compiler_constant_materialization_eligible(
-	::fast_io::io_reserve_type_t<
-		char_type, static_named_arg_t<name_literal, value_literal>>,
-	static_named_arg_t<name_literal, value_literal> const &) noexcept
+	[[nodiscard]] inline constexpr bool
+	print_compiler_constant_materialization_eligible(
+		::fast_io::io_reserve_type_t<
+			char_type, static_named_arg_t<name_literal, value_literal>>,
+		static_named_arg_t<name_literal, value_literal> const &) noexcept
 {
 	return true;
 }
@@ -1187,9 +1219,9 @@ print_compiler_constant_materialization_eligible(
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr auto print_compiler_constant_materialize(
-	::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>,
-	static_arg_t<value_literal> const &) noexcept
+	[[nodiscard]] inline constexpr auto print_compiler_constant_materialize(
+		::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>,
+		static_arg_t<value_literal> const &) noexcept
 {
 	return static_argument_materialized_t<char_type, value_literal>{};
 }
@@ -1197,13 +1229,13 @@ template <::std::integral char_type, static_argument_constant value_literal>
 /// @brief Materializes a named static argument's value as its exact immutable provider node.
 /// @details Compile-time name metadata does not enter raw output materialization.
 template <::std::integral char_type, static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr auto print_compiler_constant_materialize(
-	::fast_io::io_reserve_type_t<
-		char_type, static_named_arg_t<name_literal, value_literal>>,
-	static_named_arg_t<name_literal, value_literal> const &) noexcept
+	[[nodiscard]] inline constexpr auto print_compiler_constant_materialize(
+		::fast_io::io_reserve_type_t<
+			char_type, static_named_arg_t<name_literal, value_literal>>,
+		static_named_arg_t<name_literal, value_literal> const &) noexcept
 {
 	return static_argument_materialized_t<char_type, value_literal>{};
 }
@@ -1213,9 +1245,9 @@ template <::std::integral char_type, static_argument_constant name_literal,
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_query_inline_safe(
-	::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_materialization_query_inline_safe(
+			::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
 {
 	return {};
 }
@@ -1223,13 +1255,13 @@ print_compiler_constant_materialization_query_inline_safe(
 /// @brief Proves inline-safe materialization queries for named static arguments.
 /// @details Both name and value are type-owned; the query performs no run-time observation.
 template <::std::integral char_type, static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_query_inline_safe(
-	::fast_io::io_reserve_type_t<
-		char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_materialization_query_inline_safe(
+			::fast_io::io_reserve_type_t<
+				char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
 {
 	return {};
 }
@@ -1239,9 +1271,9 @@ print_compiler_constant_materialization_query_inline_safe(
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_pre_normalization_safe(
-	::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_pre_normalization_safe(
+			::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
 {
 	return {};
 }
@@ -1253,9 +1285,9 @@ print_compiler_constant_pre_normalization_safe(
 template <::std::integral char_type, static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_graph_proven(
-	::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_materialization_graph_proven(
+			::fast_io::io_reserve_type_t<char_type, static_arg_t<value_literal>>) noexcept
 {
 	return {};
 }
@@ -1263,13 +1295,13 @@ print_compiler_constant_materialization_graph_proven(
 /// @brief Proves named static arguments safe for compiler-constant classification before normalization.
 /// @details The compile-time name adds metadata only; the value retains the same type-owned safety proof.
 template <::std::integral char_type, static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_pre_normalization_safe(
-	::fast_io::io_reserve_type_t<
-		char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_pre_normalization_safe(
+			::fast_io::io_reserve_type_t<
+				char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
 {
 	return {};
 }
@@ -1277,13 +1309,13 @@ print_compiler_constant_pre_normalization_safe(
 /// @brief Applies the same type-owned graph proof to a named static argument.
 /// @details Name metadata does not add a run-time provider edge, so the stored value remains graph-proven.
 template <::std::integral char_type, static_argument_constant name_literal,
-	static_argument_constant value_literal>
+		  static_argument_constant value_literal>
 	requires ::fast_io::manipulators::static_argument_details::
 		native_materializable<char_type, value_literal>
-[[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_graph_proven(
-	::fast_io::io_reserve_type_t<
-		char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
+	[[nodiscard]] inline constexpr ::std::true_type
+		print_compiler_constant_materialization_graph_proven(
+			::fast_io::io_reserve_type_t<
+				char_type, static_named_arg_t<name_literal, value_literal>>) noexcept
 {
 	return {};
 }

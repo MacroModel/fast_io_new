@@ -37,21 +37,21 @@ inline constexpr io_scatter_status_t scatter_write_some_bytes_cold_impl(outstmty
 			::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
 		if constexpr (::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype>)
 		{
-			if (count == 1u)
-			{
-				auto const [baseb, len] = pscatters[0];
-				if (len == 0u)
-				{
-					return {1u, 0u};
-				}
-				::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
-				auto const *written{::fast_io::details::write_some_bytes_impl(outsm, base, base + len)};
-				::std::size_t const sz{static_cast<::std::size_t>(written - base)};
-				return sz == len ? io_scatter_status_t{1u, 0u} : io_scatter_status_t{0u, sz};
-			}
 			constexpr ::std::size_t vec_coal{::fast_io::details::scatter_vectored_coalesce_bytes_of<outstmtype>()};
 			if constexpr (vec_coal != 0u)
 			{
+				if (count == 1u)
+				{
+					auto const [baseb, len] = pscatters[0];
+					if (len == 0u)
+					{
+						return {1u, 0u};
+					}
+					::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
+					auto const *written{::fast_io::details::write_some_bytes_impl(outsm, base, base + len)};
+					::std::size_t const sz{static_cast<::std::size_t>(written - base)};
+					return sz == len ? io_scatter_status_t{1u, 0u} : io_scatter_status_t{0u, sz};
+				}
 				::std::size_t total{};
 				if (!::std::is_constant_evaluated() && count >= 2u &&
 					::fast_io::details::scatter_try_sum_under_limit(pscatters, count, vec_coal, total))

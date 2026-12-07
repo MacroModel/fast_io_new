@@ -6285,10 +6285,66 @@ print_native_scatter_define(T &t)
 /// @param    pscatters   the current scatter descriptor cursor
 /// @param    t           the current argument
 /// @param    args        the remaining arguments
+template <::std::integral char_type, typename scattertype, typename T>
+inline constexpr void print_one_scatter_descriptor(
+	basic_io_scatter_t<scattertype> *&pscatters, T &t)
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	if constexpr (::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		return;
+	}
+	else if constexpr (
+		::fast_io::details::decay::print_static_scatter_traits<
+			char_type, nocvreft>::available)
+	{
+		auto const sct{
+			::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
+		if constexpr (::std::same_as<scattertype, void>)
+		{
+			*pscatters = io_scatter_t{
+				sct.base,
+				::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
+		}
+		else
+		{
+			*pscatters = sct;
+		}
+		++pscatters;
+	}
+	else if constexpr (::std::same_as<nocvreft, basic_io_scatter_t<scattertype>>)
+	{
+		if constexpr (::std::same_as<scattertype, void>)
+		{
+			*pscatters = io_scatter_t{
+				t.base,
+				::fast_io::details::intrinsics::mul_or_overflow_die(t.len, sizeof(char_type))};
+		}
+		else
+		{
+			*pscatters = t;
+		}
+		++pscatters;
+	}
+	else
+	{
+		basic_io_scatter_t<char_type> sct{
+			::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
+		if constexpr (::std::same_as<scattertype, void>)
+		{
+			*pscatters = io_scatter_t{
+				sct.base,
+				::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
+		}
+		else
+		{
+			*pscatters = sct;
+		}
+		++pscatters;
+	}
+}
+
 template <::std::size_t n, ::std::integral char_type, typename scattertype, typename T, typename... Args>
-// Every tested frontend naturally folds the descriptor count and null cases.
-// Do not force the recursive builder into callers whose selected stream later
-// coalesces or copies the same run.
 inline constexpr void print_n_scatters(basic_io_scatter_t<scattertype> *pscatters,
 #if __has_cpp_attribute(maybe_unused)
 									   [[maybe_unused]]
@@ -6299,91 +6355,48 @@ inline constexpr void print_n_scatters(basic_io_scatter_t<scattertype> *pscatter
 #endif
 									   Args &...args)
 {
-	if constexpr (n != 0)
+	if constexpr (n != 0u)
 	{
-		// A non-empty scatter run consumes the current argument position.
-		if constexpr (::std::same_as<::std::remove_cvref_t<T>, ::fast_io::io_null_t>)
+		if constexpr (n == 1u + sizeof...(Args))
 		{
-			// Null output contributes no scatter descriptor but may be followed by more output positions.
-			if constexpr (1 < n)
-			{
-				// Continue building descriptors for the remaining argument positions.
-				return print_n_scatters<n - 1, char_type>(pscatters, args...);
-			}
+			print_one_scatter_descriptor<char_type, scattertype>(pscatters, t);
+			(print_one_scatter_descriptor<char_type, scattertype>(pscatters, args), ...);
 		}
-		// Static scatter leaves already own stable descriptors and need no reserve-buffer materialization.
-		else if constexpr (
-			::fast_io::details::decay::print_static_scatter_traits<
-				char_type, ::std::remove_cvref_t<T>>::available)
-		{
-			// A fixed scatter already names stable storage; retain that pointer instead of copying its reserve spelling.
-			auto const sct{
-				::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
-			if constexpr (::std::same_as<scattertype, void>)
-			{
-				*pscatters = io_scatter_t{
-					sct.base,
-					::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
-			}
-			else
-			{
-				*pscatters = sct;
-			}
-		}
-		else if constexpr (::std::same_as<::std::remove_cvref_t<T>, basic_io_scatter_t<scattertype>>)
-		{
-			// Existing scatter descriptors can be copied or byte-length-adjusted without calling customization.
-			if constexpr (::std::same_as<scattertype, void>)
-			{
-				// Byte scatter output stores the payload extent in bytes.
-				*pscatters = io_scatter_t{
-					t.base,
-					::fast_io::details::intrinsics::mul_or_overflow_die(t.len, sizeof(char_type))};
-			}
-			else
-			{
-				// Character scatter output preserves the existing typed descriptor.
-				*pscatters = t;
-			}
-		}
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
 		else
 		{
-			// Scatter-printable output is queried for its single contiguous output range.
-			basic_io_scatter_t<char_type> sct{
-				::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
-			if constexpr (::std::same_as<scattertype, void>)
-			{
-				// Byte scatter output stores the produced scatter extent in bytes.
-				*pscatters = io_scatter_t{
-					sct.base,
-					::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
-			}
-			else
-			{
-				// Character scatter output stores the produced scatter extent in characters.
-				*pscatters = sct;
-			}
+			[&]<::std::size_t... idx, typename... Values>(::std::index_sequence<idx...>, Values &...values) constexpr {
+				(print_one_scatter_descriptor<char_type, scattertype>(pscatters, values...[idx]), ...);
+			}(::std::make_index_sequence<n>{}, t, args...);
 		}
-		if constexpr (1 < n)
+#else
+		else
 		{
-			// More consumed positions remain, so advance the descriptor cursor and continue.
-			++pscatters;
-			return print_n_scatters<n - 1, char_type>(pscatters, args...);
+			print_one_scatter_descriptor<char_type, scattertype>(pscatters, t);
+			if constexpr (1u < n)
+			{
+				print_n_scatters<n - 1u, char_type>(pscatters, args...);
+			}
 		}
+#endif
 	}
 }
 
-/// @brief    Computes the total character count for N scatter-printable/null arguments.
-/// @tparam   n         the number of argument positions to consume
-/// @tparam   char_type the print character type
-/// @tparam   T         the current argument type
-/// @tparam   Args      the remaining argument types
-/// @param    t         the current argument
-/// @param    args      the remaining arguments
-/// @return   ::std::size_t the combined scatter character count, or SIZE_MAX when one contiguous extent is unavailable
+template <::std::integral char_type, typename T>
+inline constexpr ::std::size_t print_one_scatter_char_size(T &t)
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	if constexpr (::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		return 0u;
+	}
+	else
+	{
+		return ::fast_io::details::decay::print_native_scatter_define<char_type>(t).len;
+	}
+}
+
 template <::std::size_t n, ::std::integral char_type, typename T, typename... Args>
-// Exact-size A/B binaries are identical without forcing on GCC 11--16 and
-// Clang 17--23, including retained and null descriptors.
 inline constexpr ::std::size_t print_n_scatter_total_size(
 #if __has_cpp_attribute(maybe_unused)
 	[[maybe_unused]]
@@ -6394,34 +6407,47 @@ inline constexpr ::std::size_t print_n_scatter_total_size(
 #endif
 	Args &...args)
 {
-	if constexpr (n == 0)
+	if constexpr (n == 0u)
 	{
-		// An empty scatter prefix contributes no characters.
-		return 0;
+		return 0u;
 	}
+	else if constexpr (n == 1u + sizeof...(Args))
+	{
+		::std::size_t total{
+			::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
+				0u, print_one_scatter_char_size<char_type>(t))};
+		((total = ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
+			  total, print_one_scatter_char_size<char_type>(args))),
+		 ...);
+		return total;
+	}
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
 	else
 	{
-		// A non-empty scatter prefix accumulates the current descriptor length and the tail length.
-		using nocvreft = ::std::remove_cvref_t<T>;
-		::std::size_t current{};
-		if constexpr (!::std::same_as<nocvreft, ::fast_io::io_null_t>)
+		return [&]<::std::size_t... idx, typename... Values>(
+				   ::std::index_sequence<idx...>, Values &...values) constexpr -> ::std::size_t {
+			::std::size_t total{};
+			((total = ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
+				  total, print_one_scatter_char_size<char_type>(values...[idx]))),
+			 ...);
+			return total;
+		}(::std::make_index_sequence<n>{}, t, args...);
+	}
+#else
+	else
+	{
+		::std::size_t const current{print_one_scatter_char_size<char_type>(t)};
+		if constexpr (n == 1u)
 		{
-			// Non-null scatter-printable arguments expose their character length through print_scatter_define.
-			current = ::fast_io::details::decay::print_native_scatter_define<char_type>(t).len;
-		}
-		if constexpr (n == 1)
-		{
-			// The current argument is the final consumed scatter position.
-			return current;
+			return ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(0u, current);
 		}
 		else
 		{
-			// This total is used only to decide optional materialization. Individual retained scatters remain valid when
-			// their aggregate cannot inhabit one character-pointer domain, so reject the optimization instead of dying.
 			return ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
-				current, ::fast_io::details::decay::print_n_scatter_total_size<n - 1, char_type>(args...));
+				current, ::fast_io::details::decay::print_n_scatter_total_size<n - 1u, char_type>(args...));
 		}
 	}
+#endif
 }
 
 /// @brief Tests print's retained byte threshold without multiplying a character length by its width.
@@ -6546,9 +6572,34 @@ inline constexpr char_type *print_bounded_cstr_scatter_materialize(
 /// @param    t         the current argument
 /// @param    args      the remaining arguments
 /// @return   char_type* one past the copied scatter output
+template <::std::integral char_type, typename T>
+inline constexpr char_type *print_one_scatter_materialize(char_type *ptr, T &t)
+{
+	using nocvreft = ::std::remove_cvref_t<T>;
+	if constexpr (!::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		if constexpr (::fast_io::details::decay::
+						  print_bounded_cstr_scatter_traits<nocvreft>::available)
+		{
+			ptr = ::fast_io::details::decay::
+				print_bounded_cstr_scatter_materialize<
+					::fast_io::details::decay::
+						print_bounded_cstr_scatter_traits<
+							nocvreft>::readable_extent>(t.base, t.len, ptr);
+		}
+		else
+		{
+			auto scatter{
+				::fast_io::details::decay::print_native_scatter_define<
+					char_type>(t)};
+			ptr = ::fast_io::details::decay::small_scatter_copy_n(
+				scatter.base, scatter.len, ptr);
+		}
+	}
+	return ptr;
+}
+
 template <::std::size_t n, ::std::integral char_type, typename T, typename... Args>
-// GCC 11--16 and Clang 17--23 produce the same large-scatter materializer
-// without forcing; leave placement to the selected copy strategy.
 inline constexpr char_type *print_n_scatter_materialize(char_type *ptr,
 #if __has_cpp_attribute(maybe_unused)
 														[[maybe_unused]]
@@ -6559,50 +6610,39 @@ inline constexpr char_type *print_n_scatter_materialize(char_type *ptr,
 #endif
 														Args &...args)
 {
-	if constexpr (n == 0)
+	if constexpr (n == 0u)
 	{
-		// An empty scatter prefix leaves the materialization cursor unchanged.
 		return ptr;
 	}
+	else if constexpr (n == 1u + sizeof...(Args))
+	{
+		ptr = print_one_scatter_materialize<char_type>(ptr, t);
+		((ptr = print_one_scatter_materialize<char_type>(ptr, args)), ...);
+		return ptr;
+	}
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
 	else
 	{
-		// A non-empty scatter prefix copies the current range when it is not null output.
-		using nocvreft = ::std::remove_cvref_t<T>;
-		if constexpr (!::std::same_as<nocvreft, ::fast_io::io_null_t>)
+		return [&]<::std::size_t... idx, typename... Values>(
+				   ::std::index_sequence<idx...>, Values &...values) constexpr -> char_type * {
+			((ptr = print_one_scatter_materialize<char_type>(ptr, values...[idx])), ...);
+			return ptr;
+		}(::std::make_index_sequence<n>{}, t, args...);
+	}
+#else
+	else
+	{
+		ptr = print_one_scatter_materialize<char_type>(ptr, t);
+		if constexpr (n == 1u)
 		{
-			if constexpr (::fast_io::details::decay::
-							  print_bounded_cstr_scatter_traits<nocvreft>::available)
-			{
-				// Do not project this producer to the generic scatter ABI before
-				// its readable array extent has discharged the copy bound.
-				ptr = ::fast_io::details::decay::
-					print_bounded_cstr_scatter_materialize<
-						::fast_io::details::decay::
-							print_bounded_cstr_scatter_traits<
-								nocvreft>::readable_extent>(t.base, t.len, ptr);
-			}
-			else
-			{
-				// Scatter-printable arguments expose a contiguous range that can
-				// be copied into the output buffer.
-				auto scatter{
-					::fast_io::details::decay::print_native_scatter_define<
-						char_type>(t)};
-				ptr = ::fast_io::details::decay::small_scatter_copy_n(
-					scatter.base, scatter.len, ptr);
-			}
-		}
-		if constexpr (n == 1)
-		{
-			// The current argument is the final consumed scatter position.
 			return ptr;
 		}
 		else
 		{
-			// More scatter positions remain, so continue from the advanced cursor.
-			return ::fast_io::details::decay::print_n_scatter_materialize<n - 1, char_type>(ptr, args...);
+			return ::fast_io::details::decay::print_n_scatter_materialize<n - 1u, char_type>(ptr, args...);
 		}
 	}
+#endif
 }
 
 /// @brief Identifies core reserve nodes whose emission reads no output state or user customization.
@@ -6698,6 +6738,16 @@ inline consteval bool print_buffered_mixed_put_area_leaf() noexcept
 }
 
 /// @brief Checks the leaf protocol for the first N positions of a normalized argument run.
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
+template <::std::integral char_type, bool exact_external, typename... Values, ::std::size_t... idx>
+inline consteval bool print_buffered_mixed_put_area_run_available_idx(::std::index_sequence<idx...>) noexcept
+{
+	return (::fast_io::details::decay::print_buffered_mixed_put_area_leaf<
+				char_type, Values...[idx], exact_external>() &&
+			...);
+}
+#endif
+
 template <::std::size_t n, ::std::integral char_type, typename T, typename... Args>
 inline consteval bool print_buffered_mixed_put_area_run_available() noexcept
 {
@@ -6705,6 +6755,18 @@ inline consteval bool print_buffered_mixed_put_area_run_available() noexcept
 	{
 		return true;
 	}
+	else if constexpr (n == 1u + sizeof...(Args))
+	{
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, T>() &&
+			   (::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, Args>() && ...);
+	}
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
+	else
+	{
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available_idx<
+			char_type, false, T, Args...>(::std::make_index_sequence<n>{});
+	}
+#else
 	else if constexpr (!::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, T>())
 	{
 		return false;
@@ -6719,6 +6781,7 @@ inline consteval bool print_buffered_mixed_put_area_run_available() noexcept
 		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available<
 			n - 1u, char_type, Args...>();
 	}
+#endif
 }
 
 template <::std::size_t n, ::std::integral char_type, bool exact_external, typename T, typename... Args>
@@ -6728,6 +6791,18 @@ inline consteval bool print_buffered_mixed_put_area_run_available_for_output() n
 	{
 		return true;
 	}
+	else if constexpr (n == 1u + sizeof...(Args))
+	{
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, T, exact_external>() &&
+			   (::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, Args, exact_external>() && ...);
+	}
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
+	else
+	{
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available_idx<
+			char_type, exact_external, T, Args...>(::std::make_index_sequence<n>{});
+	}
+#else
 	else if constexpr (!::fast_io::details::decay::print_buffered_mixed_put_area_leaf<char_type, T, exact_external>())
 	{
 		return false;
@@ -6742,6 +6817,7 @@ inline consteval bool print_buffered_mixed_put_area_run_available_for_output() n
 		return ::fast_io::details::decay::print_buffered_mixed_put_area_run_available_for_output<
 			n - 1u, char_type, exact_external, Args...>();
 	}
+#endif
 }
 
 /// @brief Tests whether N mixed reserve/scatter leaves fit in one already-measured put area.
@@ -6943,7 +7019,7 @@ inline constexpr char_type *print_buffered_mixed_put_area_emit(
  */
 template <bool compact_copy, bool line, ::std::size_t n, ::std::integral char_type,
 		  typename outputstmtype, typename... Args>
-	requires(n > 96u && n == sizeof...(Args))
+	requires(n >= 24u && n == sizeof...(Args))
 #if defined(__clang__) && !defined(_MSC_VER) && __clang_major__ >= 23
 // Clang 23 at -O3 otherwise keeps two multi-kilobyte specializations out of line.
 // Forcing this single record boundary removes both calls and lets the two folds share
@@ -7004,37 +7080,45 @@ inline constexpr bool print_buffered_mixed_put_area_try_impl(
 	static_assert(n != 0u);
 	static_assert(::fast_io::details::decay::print_buffered_mixed_nothrow_put_area<
 				  outputstmtype, char_type>);
-	char_type *const initial{obuffer_curr(optstm)};
-	char_type *const end{obuffer_end(optstm)};
-	// A zero-capacity adapter may use null sentinels; even null-minus-null is not a valid pointer-domain proof.
-	if (initial == nullptr || end == nullptr)
+	if constexpr (n >= 24u && n == 1u + sizeof...(Args))
 	{
-		return false;
+		return ::fast_io::details::decay::print_buffered_mixed_put_area_try_large<
+			compact_copy, line, n, char_type>(optstm, t, args...);
 	}
-	::std::ptrdiff_t const difference{end - initial};
-	if (difference < static_cast<::std::ptrdiff_t>(line))
+	else
 	{
-		return false;
+		char_type *const initial{obuffer_curr(optstm)};
+		char_type *const end{obuffer_end(optstm)};
+		// A zero-capacity adapter may use null sentinels; even null-minus-null is not a valid pointer-domain proof.
+		if (initial == nullptr || end == nullptr)
+		{
+			return false;
+		}
+		::std::ptrdiff_t const difference{end - initial};
+		if (difference < static_cast<::std::ptrdiff_t>(line))
+		{
+			return false;
+		}
+		::std::size_t remaining{
+			static_cast<::std::size_t>(difference) - static_cast<::std::size_t>(line)};
+		if (!::fast_io::details::decay::print_buffered_mixed_put_area_fits<n, char_type>(
+				remaining, t, args...))
+		{
+			return false;
+		}
+		constexpr bool exact_external{
+			::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
+		char_type *cursor{
+			::fast_io::details::decay::print_buffered_mixed_put_area_emit<
+				n, char_type, compact_copy, exact_external>(initial, t, args...)};
+		if constexpr (line)
+		{
+			*cursor = ::fast_io::char_literal_v<u8'\n', char_type>;
+			++cursor;
+		}
+		obuffer_set_curr(optstm, cursor);
+		return true;
 	}
-	::std::size_t remaining{
-		static_cast<::std::size_t>(difference) - static_cast<::std::size_t>(line)};
-	if (!::fast_io::details::decay::print_buffered_mixed_put_area_fits<n, char_type>(
-			remaining, t, args...))
-	{
-		return false;
-	}
-	constexpr bool exact_external{
-		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
-	char_type *cursor{
-		::fast_io::details::decay::print_buffered_mixed_put_area_emit<
-			n, char_type, compact_copy, exact_external>(initial, t, args...)};
-	if constexpr (line)
-	{
-		*cursor = ::fast_io::char_literal_v<u8'\n', char_type>;
-		++cursor;
-	}
-	obuffer_set_curr(optstm, cursor);
-	return true;
 }
 
 /// @brief Attempts one-capacity-check emission for an output carrying the general deferred-commit proof.
@@ -7494,200 +7578,86 @@ inline constexpr bool ndynamic_print_reserve_has_static_stack_size()
 	}
 }
 
-/// @brief    Builds mixed reserve/scatter descriptors for a prefix into caller-provided storage.
-/// @tparam   needprintlf true when the final descriptor should include a trailing newline
-/// @tparam   n           the number of argument positions to consume
-/// @tparam   char_type   the print character type
-/// @tparam   scattertype void for byte scatters, or char_type for character scatters
-/// @tparam   T           the current argument type
-/// @tparam   Args        the remaining argument types
-/// @param    pscatters   the current scatter descriptor cursor
-/// @param    ptr         the current reserve-buffer cursor
-/// @param    t           the current argument
-/// @param    args        the remaining arguments
-/// @return   one past the final scatter descriptor written
-template <bool needprintlf, ::std::size_t n, ::std::integral char_type, bool retain_static_scatter,
-		  typename scattertype, typename T,
-		  typename... Args>
-inline constexpr auto print_n_scatters_reserve(basic_io_scatter_t<scattertype> *pscatters, char_type *ptr, T &t,
-											   Args &...args);
-
-/// @brief    Tests whether the next argument in a pack is reserve-like.
-/// @tparam   char_type the print character type
-/// @tparam   T         the next argument type
-/// @tparam   Args      ignored remaining argument types
-/// @return   bool true when the next argument can continue a reserve coalescing run
-template <bool retain_static_scatter, ::std::integral char_type, typename T, typename... Args>
-inline constexpr bool print_next_is_reserve() noexcept
+template <::std::integral char_type, typename scattertype>
+inline constexpr void print_commit_active_reserve_scatter(
+	basic_io_scatter_t<scattertype> *&pscatters, char_type *rsv_base, char_type *ptr) noexcept
 {
-	using nocvreft = ::std::remove_cvref_t<T>;
-	if constexpr (
-		(!retain_static_scatter ||
-		 !::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>::available) &&
-		(::fast_io::reserve_printable<char_type, nocvreft> ||
-		 ::fast_io::dynamic_reserve_printable<char_type, nocvreft>))
+	::std::size_t const sz{static_cast<::std::size_t>(ptr - rsv_base)};
+	if constexpr (::std::same_as<scattertype, void>)
 	{
-		// Static and dynamic reserve-printable arguments can extend the current reserve scatter.
-		return true;
+		*pscatters = io_scatter_t{
+			rsv_base,
+			::fast_io::details::intrinsics::mul_or_overflow_die(sz, sizeof(char_type))};
 	}
 	else
 	{
-		// Non-reserve output terminates the current reserve scatter.
-		return false;
+		*pscatters = basic_io_scatter_t<char_type>{rsv_base, sz};
 	}
+	++pscatters;
 }
 
-/// @brief    Empty-pack overload for reserve-lookahead checks.
-/// @tparam   char_type the print character type
-/// @return   bool false because no next argument exists
-template <bool retain_static_scatter, ::std::integral char_type>
-inline constexpr bool print_next_is_reserve() noexcept
+template <::std::integral char_type, bool retain_static_scatter, typename scattertype, typename T>
+inline constexpr void print_one_scatter_reserve_step(
+	basic_io_scatter_t<scattertype> *&pscatters, char_type *&rsv_base, char_type *&ptr, bool &in_reserve, T &t)
 {
-	return false;
-}
-
-/// @brief    Continues coalescing adjacent reserve outputs into the current scatter descriptor.
-/// @details  The continuation keeps one reserve-buffer base pointer while reserve-like arguments remain adjacent.
-///           When the run ends, it commits the coalesced range as either a byte or character scatter descriptor. The
-///           mutually recursive builder returns its descriptor cursor before the owning controller writes; reference
-///           parameters keep every self-borrowed scatter attached to that controller's live normalized arguments.
-/// @tparam   needprintlf true when the final consumed output should append a newline
-/// @tparam   n           the number of argument positions remaining
-/// @tparam   char_type   the print character type
-/// @tparam   scattertype void for byte scatters, or char_type for character scatters
-/// @tparam   T           the current argument type
-/// @tparam   Args        the remaining argument types
-/// @param    pscatters   the current scatter descriptor cursor
-/// @param    base        the first character in the coalesced reserve range
-/// @param    ptr         the current reserve-buffer cursor
-/// @param    t           the current argument
-/// @param    args        the remaining arguments
-/// @return   one past the final scatter descriptor written
-template <bool needprintlf, ::std::size_t n, ::std::integral char_type, bool retain_static_scatter = false,
-		  typename scattertype, typename T,
-		  typename... Args>
-// The complete compiler matrix produces the same cursor pipeline without
-// forcing, so recursive descriptor construction remains ordinary inline.
-inline constexpr auto print_n_scatters_reserve_cont(basic_io_scatter_t<scattertype> *pscatters, char_type *base,
-													char_type *ptr, T &t, Args &...args)
-{
-	if constexpr (n != 0)
+	using nocvreft = ::std::remove_cvref_t<T>;
+	using static_scatter_traits =
+		::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>;
+	if constexpr (retain_static_scatter && static_scatter_traits::available)
 	{
-		// A non-empty continuation consumes the current position in the active reserve run.
-		using nocvreft = ::std::remove_cvref_t<T>;
-		if constexpr (
-			(!retain_static_scatter ||
-			 !::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>::available) &&
-			(reserve_printable<char_type, nocvreft> || dynamic_reserve_printable<char_type, nocvreft>))
+		if (in_reserve)
 		{
-			// Reserve-like output extends the active contiguous reserve buffer range.
-			ptr = print_reserve_define(::fast_io::io_reserve_type<char_type, nocvreft>, ptr, t);
-			if constexpr (::fast_io::details::decay::print_next_is_reserve<
-							  retain_static_scatter, char_type, Args...>())
+			print_commit_active_reserve_scatter<char_type, scattertype>(pscatters, rsv_base, ptr);
+			in_reserve = false;
+		}
+		auto const sct{
+			::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
+		if constexpr (::std::same_as<scattertype, void>)
+		{
+			*pscatters = io_scatter_t{
+				sct.base,
+				::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
+		}
+		else
+		{
+			*pscatters = sct;
+		}
+		++pscatters;
+	}
+	else if constexpr (::fast_io::reserve_printable<char_type, nocvreft> ||
+					   ::fast_io::dynamic_reserve_printable<char_type, nocvreft>)
+	{
+		if (!in_reserve)
+		{
+			in_reserve = true;
+			rsv_base = ptr;
+		}
+		ptr = print_reserve_define(::fast_io::io_reserve_type<char_type, nocvreft>, ptr, t);
+	}
+	else if constexpr (::fast_io::scatter_printable_for<char_type, decltype((t))>)
+	{
+		if (in_reserve)
+		{
+			print_commit_active_reserve_scatter<char_type, scattertype>(pscatters, rsv_base, ptr);
+			in_reserve = false;
+		}
+		if constexpr (::std::same_as<nocvreft, basic_io_scatter_t<scattertype>>)
+		{
+			if constexpr (::std::same_as<scattertype, void>)
 			{
-				// The next output is also reserve-like, so keep coalescing into the same scatter descriptor.
-				return ::fast_io::details::decay::print_n_scatters_reserve_cont<
-					needprintlf, n - 1, char_type, retain_static_scatter>(
-					pscatters, base, ptr, args...);
+				*pscatters = io_scatter_t{
+					t.base,
+					::fast_io::details::intrinsics::mul_or_overflow_die(t.len, sizeof(char_type))};
 			}
 			else
 			{
-				// The reserve run ends here, so commit the buffered range as one scatter descriptor.
-				if constexpr (n == 1 && needprintlf)
-				{
-					// The line variant appends its newline inside the final coalesced reserve range.
-					*ptr = char_literal_v<u8'\n', char_type>;
-					++ptr;
-				}
-				::std::size_t const sz{static_cast<::std::size_t>(ptr - base)};
-				if constexpr (::std::same_as<scattertype, void>)
-				{
-					// Byte scatter output records the coalesced reserve range length in bytes.
-					*pscatters = io_scatter_t{
-						base,
-						::fast_io::details::intrinsics::mul_or_overflow_die(sz, sizeof(char_type))};
-				}
-				else
-				{
-					// Character scatter output records the coalesced reserve range length in characters.
-					*pscatters = basic_io_scatter_t<char_type>{base, sz};
-				}
-				++pscatters;
-				if constexpr (1 < n)
-				{
-					// More output remains after the reserve run, so resume the mixed materializer.
-					return ::fast_io::details::decay::print_n_scatters_reserve<
-						needprintlf, n - 1, char_type, retain_static_scatter>(
-						pscatters, ptr, args...);
-				}
+				*pscatters = t;
 			}
 		}
 		else
 		{
-			// A non-reserve argument terminates the current reserve run before it is processed.
-			::std::size_t const sz{static_cast<::std::size_t>(ptr - base)};
-			if constexpr (::std::same_as<scattertype, void>)
-			{
-				// Byte scatter output commits the completed reserve run in bytes.
-				*pscatters = io_scatter_t{
-					base,
-					::fast_io::details::intrinsics::mul_or_overflow_die(sz, sizeof(char_type))};
-			}
-			else
-			{
-				// Character scatter output commits the completed reserve run in characters.
-				*pscatters = basic_io_scatter_t<char_type>{base, sz};
-			}
-			++pscatters;
-			if constexpr (1 < n)
-			{
-				// The terminating argument still belongs to the overall run and is processed next.
-				return ::fast_io::details::decay::print_n_scatters_reserve<
-					needprintlf, n - 1, char_type, retain_static_scatter>(
-					pscatters, ptr, t, args...);
-			}
-		}
-	}
-	// No more output positions remain, so return the current scatter cursor.
-	return pscatters;
-}
-
-/// @brief    Materializes a mixed scatter/reserve prefix into scatter descriptors and reserve storage.
-/// @details  Reserve-like outputs are coalesced into contiguous reserve scatters, existing scatter outputs are
-///           forwarded as descriptors, reserve-scatters outputs append their own descriptors, and nulls are skipped.
-///           This function and its continuation only build the caller's descriptor array; they do not consume it.
-///           Binding the caller-owned normalized objects is consequently a lifetime requirement, not merely a copy
-///           optimization, because a legal borrowed producer may return a descriptor into itself.
-/// @tparam   needprintlf true when the final consumed output should append a newline
-/// @tparam   n           the number of argument positions to consume
-/// @tparam   char_type   the print character type
-/// @tparam   scattertype void for byte scatters, or char_type for character scatters
-/// @tparam   T           the current argument type
-/// @tparam   Args        the remaining argument types
-/// @param    pscatters   the current scatter descriptor cursor
-/// @param    ptr         the current reserve-buffer cursor
-/// @param    t           the current argument
-/// @param    args        the remaining arguments
-/// @return   one past the final scatter descriptor written
-template <bool needprintlf, ::std::size_t n, ::std::integral char_type, bool retain_static_scatter = false,
-		  typename scattertype, typename T,
-		  typename... Args>
-// GCC 11--16 and Clang 17--23 naturally inline the selected descriptor writes;
-// forcing the complete recursion has no code-generation benefit.
-inline constexpr auto print_n_scatters_reserve(basic_io_scatter_t<scattertype> *pscatters, char_type *ptr, T &t,
-											   Args &...args)
-{
-	if constexpr (n != 0)
-	{
-		// A non-empty mixed run consumes the current argument position.
-		using nocvreft = ::std::remove_cvref_t<T>;
-		using static_scatter_traits =
-			::fast_io::details::decay::print_static_scatter_traits<char_type, nocvreft>;
-		if constexpr (retain_static_scatter && static_scatter_traits::available)
-		{
-			// Native-scatter endpoints retain a fixed scatter's original storage and exact type-level extent.
-			auto const sct{
-				::fast_io::details::decay::print_native_scatter_define<char_type>(t)};
+			basic_io_scatter_t<char_type> sct{print_scatter_define(
+				::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t)};
 			if constexpr (::std::same_as<scattertype, void>)
 			{
 				*pscatters = io_scatter_t{
@@ -7698,194 +7668,100 @@ inline constexpr auto print_n_scatters_reserve(basic_io_scatter_t<scattertype> *
 			{
 				*pscatters = sct;
 			}
-			++pscatters;
-			if constexpr (n == 1 && needprintlf)
-			{
-				*pscatters = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
-				++pscatters;
-			}
-			if constexpr (1 < n)
-			{
-				return ::fast_io::details::decay::print_n_scatters_reserve<
-					needprintlf, n - 1, char_type, retain_static_scatter>(
-					pscatters, ptr, args...);
-			}
 		}
-		else if constexpr (::fast_io::reserve_printable<char_type, nocvreft> ||
-						   ::fast_io::dynamic_reserve_printable<char_type, nocvreft>)
+		++pscatters;
+	}
+	else if constexpr (::fast_io::reserve_scatters_printable<char_type, nocvreft>)
+	{
+		if (in_reserve)
 		{
-			// Reserve-like output is materialized into reserve storage before becoming a scatter descriptor.
-			auto ptred{print_reserve_define(::fast_io::io_reserve_type<char_type, nocvreft>, ptr, t)};
-			if constexpr (sizeof...(Args) != 0 &&
-						  ::fast_io::details::decay::print_next_is_reserve<
-							  retain_static_scatter, char_type, Args...>())
-			{
-				// Adjacent reserve-like output is coalesced into the same scatter descriptor.
-				return ::fast_io::details::decay::print_n_scatters_reserve_cont<
-					needprintlf, n - 1, char_type, retain_static_scatter>(
-					pscatters, ptr, ptred, args...);
-			}
-			else
-			{
-				// This reserve output stands alone and is committed as one scatter descriptor.
-				if constexpr (n == 1 && needprintlf)
-				{
-					// The line variant appends its newline to the final reserve range before committing it.
-					*ptred = char_literal_v<u8'\n', char_type>;
-					++ptred;
-				}
-				::std::size_t const sz{static_cast<::std::size_t>(ptred - ptr)};
-				if constexpr (::std::same_as<scattertype, void>)
-				{
-					// Byte scatter output records the reserve range length in bytes.
-					*pscatters = io_scatter_t{
-						ptr,
-						::fast_io::details::intrinsics::mul_or_overflow_die(sz, sizeof(char_type))};
-				}
-				else
-				{
-					// Character scatter output records the reserve range length in characters.
-					*pscatters = basic_io_scatter_t<char_type>{ptr, sz};
-				}
-				++pscatters;
-				if constexpr (1 < n)
-				{
-					// Remaining positions continue after the committed reserve range.
-					return ::fast_io::details::decay::print_n_scatters_reserve<
-						needprintlf, n - 1, char_type, retain_static_scatter>(
-						pscatters, ptred, args...);
-				}
-			}
+			print_commit_active_reserve_scatter<char_type, scattertype>(pscatters, rsv_base, ptr);
+			in_reserve = false;
 		}
-		else if constexpr (::fast_io::scatter_printable_for<char_type, decltype((t))>)
+		if constexpr (::std::same_as<scattertype, void>)
 		{
-			// Scatter-printable output contributes a descriptor without consuming reserve storage.
-			if constexpr (::std::same_as<nocvreft, basic_io_scatter_t<scattertype>>)
-			{
-				// Existing scatter descriptor arguments are copied directly when their representation matches.
-				if constexpr (::std::same_as<scattertype, void>)
-				{
-					// Byte scatter output converts an existing character length to bytes.
-					*pscatters = io_scatter_t{
-						t.base,
-						::fast_io::details::intrinsics::mul_or_overflow_die(t.len, sizeof(char_type))};
-				}
-				else
-				{
-					// Character scatter output preserves the existing typed descriptor.
-					*pscatters = t;
-				}
-			}
-			else
-			{
-				// General scatter-printable output is queried for its exposed output range.
-				basic_io_scatter_t<char_type> sct{print_scatter_define(
-					::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>, t)};
-				if constexpr (::std::same_as<scattertype, void>)
-				{
-					// Byte scatter output stores the exposed range length in bytes.
-					*pscatters = io_scatter_t{
-						sct.base,
-						::fast_io::details::intrinsics::mul_or_overflow_die(sct.len, sizeof(char_type))};
-				}
-				else
-				{
-					// Character scatter output stores the exposed range length in characters.
-					*pscatters = sct;
-				}
-			}
-			++pscatters;
-			if constexpr (n == 1 && needprintlf)
-			{
-				// The line variant appends a separate newline scatter after the final scatter output.
-				*pscatters = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
-				++pscatters;
-			}
-			if constexpr (1 < n)
-			{
-				// Remaining positions continue with the same reserve-buffer cursor.
-				return ::fast_io::details::decay::print_n_scatters_reserve<
-					needprintlf, n - 1, char_type, retain_static_scatter>(pscatters, ptr, args...);
-			}
+			auto pit{::fast_io::details::decay::prrsvsct_byte_common_rsvsc_impl(pscatters, ptr, t)};
+			pscatters = pit.scatters_pos_ptr;
+			ptr = pit.reserve_pos_ptr;
 		}
-		else if constexpr (::fast_io::reserve_scatters_printable<char_type, nocvreft>)
+		else
 		{
-			// Reserve-scatters output supplies one or more descriptors and advances reserve storage itself.
-			if constexpr (::std::same_as<scattertype, void>)
+			constexpr auto component_capacity{
+				print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, nocvreft>)};
+			auto pit{
+				print_reserve_scatters_define(::fast_io::io_reserve_type<char_type, nocvreft>, pscatters, ptr, t)};
+			if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
+					pscatters, pscatters + component_capacity.scatters_size, pit.scatters_pos_ptr) ||
+				!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
+					ptr, ptr + component_capacity.reserve_size, pit.reserve_pos_ptr)) [[unlikely]]
 			{
-				// Byte scatter output uses the byte-oriented reserve-scatters adapter.
-				auto pit{::fast_io::details::decay::prrsvsct_byte_common_rsvsc_impl(pscatters, ptr, t)};
-				if constexpr (1 < n)
-				{
-					// Remaining positions continue from the adapter's updated cursors.
-					return ::fast_io::details::decay::print_n_scatters_reserve<
-						needprintlf, n - 1, char_type, retain_static_scatter>(
-						pit.scatters_pos_ptr, pit.reserve_pos_ptr, args...);
-				}
-				else if constexpr (n == 1 && needprintlf)
-				{
-					// The line variant appends a newline scatter after the final byte reserve-scatters output.
-					*pit.scatters_pos_ptr = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
-					++pit.scatters_pos_ptr;
-				}
-				return pit.scatters_pos_ptr;
+				::fast_io::fast_terminate();
 			}
-			else
-			{
-				// Character scatter output uses the typed reserve-scatters customization directly.
-				constexpr auto component_capacity{
-					print_reserve_scatters_size(::fast_io::io_reserve_type<char_type, nocvreft>)};
-				auto pit{
-					print_reserve_scatters_define(::fast_io::io_reserve_type<char_type, nocvreft>, pscatters, ptr, t)};
-				if (!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-						pscatters, pscatters + component_capacity.scatters_size, pit.scatters_pos_ptr) ||
-					!::fast_io::details::decay::print_reserve_scatters_cursor_in_closed_range(
-						ptr, ptr + component_capacity.reserve_size, pit.reserve_pos_ptr)) [[unlikely]]
-				{
-					/*
-					A typed descriptor plan shares the caller's aggregate arrays with every later producer. Checking only
-					the aggregate end after recursion is too late: an escaped cursor would already have become the next
-					producer's base, and subtracting that unrelated pointer would itself be undefined. The component-local
-					closed ranges are the exact proof supplied by this CPO's constexpr capacity declaration.
-					*/
-					::fast_io::fast_terminate();
-				}
-				if constexpr (1 < n)
-				{
-					// Remaining positions continue from the customization's updated cursors.
-					return ::fast_io::details::decay::print_n_scatters_reserve<
-						needprintlf, n - 1, char_type, retain_static_scatter>(
-						pit.scatters_pos_ptr, pit.reserve_pos_ptr, args...);
-				}
-				else if constexpr (n == 1 && needprintlf)
-				{
-					// The line variant appends a newline scatter after the final typed reserve-scatters output. The
-					// returned cursor is intentionally mutable because this descriptor belongs to the caller's array,
-					// not to the producer's capacity result.
-					*pit.scatters_pos_ptr = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
-					++pit.scatters_pos_ptr;
-				}
-				return pit.scatters_pos_ptr;
-			}
-		}
-		else if constexpr (::std::same_as<nocvreft, ::fast_io::io_null_t>)
-		{
-			// Null output consumes a position while emitting no scatter descriptor.
-			if constexpr (n == 1 && needprintlf)
-			{
-				// A final null still carries the caller's requested trailing newline.
-				*pscatters = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
-				++pscatters;
-			}
-			if constexpr (1 < n)
-			{
-				// Continue with the next argument while preserving the current cursors.
-				return ::fast_io::details::decay::print_n_scatters_reserve<
-					needprintlf, n - 1, char_type, retain_static_scatter>(pscatters, ptr, args...);
-			}
+			pscatters = pit.scatters_pos_ptr;
+			ptr = pit.reserve_pos_ptr;
 		}
 	}
-	// No more positions remain, so return the current scatter cursor.
+	else if constexpr (::std::same_as<nocvreft, ::fast_io::io_null_t>)
+	{
+		if (in_reserve)
+		{
+			print_commit_active_reserve_scatter<char_type, scattertype>(pscatters, rsv_base, ptr);
+			in_reserve = false;
+		}
+	}
+}
+
+/// @brief    Materializes a mixed scatter/reserve prefix into scatter descriptors and reserve storage via flat fold.
+template <bool needprintlf, ::std::size_t n, ::std::integral char_type, bool retain_static_scatter = false,
+		  typename scattertype, typename T,
+		  typename... Args>
+inline constexpr auto print_n_scatters_reserve(basic_io_scatter_t<scattertype> *pscatters, char_type *ptr, T &t,
+											   Args &...args)
+{
+	if constexpr (n != 0u)
+	{
+		char_type *rsv_base{ptr};
+		bool in_reserve{false};
+		if constexpr (n == 1u + sizeof...(Args))
+		{
+			print_one_scatter_reserve_step<char_type, retain_static_scatter, scattertype>(
+				pscatters, rsv_base, ptr, in_reserve, t);
+			(print_one_scatter_reserve_step<char_type, retain_static_scatter, scattertype>(
+				 pscatters, rsv_base, ptr, in_reserve, args),
+			 ...);
+		}
+		else
+		{
+#if FAST_IO_HAS_CXX26_PACK_INDEXING
+			[&]<::std::size_t... idx, typename... Values>(::std::index_sequence<idx...>, Values &...values) constexpr {
+				(print_one_scatter_reserve_step<char_type, retain_static_scatter, scattertype>(
+					 pscatters, rsv_base, ptr, in_reserve, values...[idx]),
+				 ...);
+			}(::std::make_index_sequence<n>{}, t, args...);
+#else
+			auto tup{::fast_io::containers::forward_as_tuple(t, args...)};
+			[&]<::std::size_t... idx>(::std::index_sequence<idx...>) constexpr {
+				(print_one_scatter_reserve_step<char_type, retain_static_scatter, scattertype>(
+					 pscatters, rsv_base, ptr, in_reserve, ::fast_io::containers::get<idx>(tup)),
+				 ...);
+			}(::std::make_index_sequence<n>{});
+#endif
+		}
+		if (in_reserve)
+		{
+			if constexpr (needprintlf)
+			{
+				*ptr = char_literal_v<u8'\n', char_type>;
+				++ptr;
+			}
+			print_commit_active_reserve_scatter<char_type, scattertype>(pscatters, rsv_base, ptr);
+		}
+		else if constexpr (needprintlf)
+		{
+			*pscatters = ::fast_io::details::decay::line_scatter_common<char_type, scattertype>;
+			++pscatters;
+		}
+	}
 	return pscatters;
 }
 
@@ -8666,7 +8542,17 @@ inline constexpr void print_controls_impl(outputstmtype &optstm, T &t, Args &...
 #if __cplusplus > 202302L && __cpp_pack_indexing >= 202311L
 		::fast_io::details::decay::print_controls_skip<line, skippings>(optstm, t, args...);
 #else
-		print_controls_impl<line, outputstmtype, skippings - 1>(optstm, args...);
+		if constexpr (skippings >= 8u && sizeof...(Args) >= 8u)
+		{
+			[&]<typename S1, typename S2, typename S3, typename S4, typename S5, typename S6, typename S7, typename... Rest>(
+				S1 &, S2 &, S3 &, S4 &, S5 &, S6 &, S7 &, Rest &...rest) constexpr {
+				print_controls_impl<line, outputstmtype, skippings - 8u>(optstm, rest...);
+			}(args...);
+		}
+		else
+		{
+			print_controls_impl<line, outputstmtype, skippings - 1u>(optstm, args...);
+		}
 #endif
 	}
 	else if constexpr (sizeof...(Args) == 0)
@@ -8962,40 +8848,189 @@ inline constexpr void print_controls_impl(outputstmtype &optstm, T &t, Args &...
 /// @param    t             the current argument
 /// @param    args          the remaining arguments
 template <bool line, typename outputstmtype, ::std::size_t skippings = 0, typename T, typename... Args>
+inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Args &...args);
+
+#if __cplusplus > 202302L && __cpp_pack_indexing >= 202311L
+template <bool line, ::std::size_t skippings, typename outputstmtype, typename... Values>
+inline constexpr void print_controls_buffer_skip(outputstmtype &optstm, Values &...values)
+{
+	static_assert(skippings < sizeof...(Values));
+	[&]<::std::size_t... index>(::std::index_sequence<index...>) constexpr {
+		::fast_io::details::decay::print_controls_buffer_impl<line, outputstmtype, 0u>(
+			optstm, values...[skippings + index]...);
+	}(::std::make_index_sequence<sizeof...(Values) - skippings>{});
+}
+#endif
+
+template <bool line, typename outputstmtype, typename T>
+inline constexpr void print_control_buffered_one(outputstmtype &optstm, T &t)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	if constexpr (print_fixed_static_reserve_run_available<outputstmtype, char_type, T>())
+	{
+		print_fixed_static_reserve_run<line, outputstmtype, char_type>(optstm, t);
+	}
+	else if constexpr (print_buffered_hot_decimal_scalar_available<outputstmtype, char_type, T>())
+	{
+		print_control_single_buffered_hot<line>(optstm, t);
+	}
+	else if constexpr (::fast_io::details::decay::print_control_single_out_of_line_eligible<outputstmtype, T>)
+	{
+		::fast_io::details::decay::print_control_single_diagnostic_boundary<line>(optstm, t);
+	}
+	else
+	{
+		print_control_single<line>(optstm, t);
+	}
+}
+
+template <bool line, typename outputstmtype, typename T0, typename T1, typename T2, typename T3>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void print_control_buffered_chunk_out_of_line(
+	outputstmtype &outstm, T0 &t0, T1 &t1, T2 &t2, T3 &t3)
+{
+	print_control_buffered_one<false>(outstm, t0);
+	print_control_buffered_one<false>(outstm, t1);
+	print_control_buffered_one<false>(outstm, t2);
+	print_control_buffered_one<line>(outstm, t3);
+}
+
+template <bool line, typename outputstmtype, typename T0, typename T1, typename T2, typename T3, typename... Tail>
+	requires(sizeof...(Tail) >= 1u && sizeof...(Tail) <= 3u)
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void print_control_buffered_final_chunk_out_of_line(
+	outputstmtype &outstm, T0 &t0, T1 &t1, T2 &t2, T3 &t3, Tail &...tail)
+{
+	print_control_buffered_one<false>(outstm, t0);
+	print_control_buffered_one<false>(outstm, t1);
+	print_control_buffered_one<false>(outstm, t2);
+	print_control_buffered_one<false>(outstm, t3);
+	[&]<typename First, typename... Rest>(First &f, Rest &...r) constexpr {
+		if constexpr (sizeof...(Rest) == 0u)
+		{
+			print_control_buffered_one<line>(outstm, f);
+		}
+		else
+		{
+			print_control_buffered_one<false>(outstm, f);
+			[&]<typename Second, typename... Last>(Second &s, Last &...l) constexpr {
+				if constexpr (sizeof...(Last) == 0u)
+				{
+					print_control_buffered_one<line>(outstm, s);
+				}
+				else
+				{
+					print_control_buffered_one<false>(outstm, s);
+					(print_control_buffered_one<line>(outstm, l), ...);
+				}
+			}(r...);
+		}
+	}(tail...);
+}
+
+#if !(__cplusplus > 202302L && __cpp_pack_indexing >= 202311L)
+template <bool line, typename outputstmtype, typename T0, typename T1, typename T2, typename T3, typename... Args>
+inline constexpr void print_controls_buffered_chunks_cxx20(
+	outputstmtype &outstm, T0 &t0, T1 &t1, T2 &t2, T3 &t3, Args &...args)
+{
+	if constexpr (sizeof...(Args) == 0u)
+	{
+		print_control_buffered_chunk_out_of_line<line>(outstm, t0, t1, t2, t3);
+	}
+	else if constexpr (sizeof...(Args) <= 3u)
+	{
+		print_control_buffered_final_chunk_out_of_line<line>(outstm, t0, t1, t2, t3, args...);
+	}
+	else if constexpr (sizeof...(Args) >= 16u)
+	{
+		print_control_buffered_chunk_out_of_line<false>(outstm, t0, t1, t2, t3);
+		[&]<typename A0, typename A1, typename A2, typename A3,
+			typename A4, typename A5, typename A6, typename A7,
+			typename A8, typename A9, typename A10, typename A11, typename... Rest>(
+			A0 &a0, A1 &a1, A2 &a2, A3 &a3,
+			A4 &a4, A5 &a5, A6 &a6, A7 &a7,
+			A8 &a8, A9 &a9, A10 &a10, A11 &a11, Rest &...rest) constexpr {
+			print_control_buffered_chunk_out_of_line<false>(outstm, a0, a1, a2, a3);
+			print_control_buffered_chunk_out_of_line<false>(outstm, a4, a5, a6, a7);
+			print_control_buffered_chunk_out_of_line<false>(outstm, a8, a9, a10, a11);
+			print_controls_buffered_chunks_cxx20<line>(outstm, rest...);
+		}(args...);
+	}
+	else
+	{
+		print_control_buffered_chunk_out_of_line<false>(outstm, t0, t1, t2, t3);
+		print_controls_buffered_chunks_cxx20<line>(outstm, args...);
+	}
+}
+#endif
+
+template <bool line, typename outputstmtype, typename... Values>
+	requires(sizeof...(Values) >= 4u)
+inline constexpr void print_controls_buffered_out_of_line_chunks(
+	outputstmtype &outstm, Values &...values)
+{
+#if __cplusplus > 202302L && __cpp_pack_indexing >= 202311L
+	constexpr ::std::size_t total{sizeof...(Values)};
+	constexpr ::std::size_t rem{total % 4u};
+	constexpr ::std::size_t full_chunks{total / 4u - 1u};
+	[&]<::std::size_t... k>(::std::index_sequence<k...>) constexpr {
+		(print_control_buffered_chunk_out_of_line<false>(
+			 outstm, values...[4u * k], values...[4u * k + 1u], values...[4u * k + 2u], values...[4u * k + 3u]),
+		 ...);
+	}(::std::make_index_sequence<full_chunks>{});
+	constexpr ::std::size_t tail_base{4u * full_chunks};
+	if constexpr (rem == 0u)
+	{
+		print_control_buffered_chunk_out_of_line<line>(
+			outstm, values...[tail_base], values...[tail_base + 1u],
+			values...[tail_base + 2u], values...[tail_base + 3u]);
+	}
+	else
+	{
+		[&]<::std::size_t... r>(::std::index_sequence<r...>) constexpr {
+			print_control_buffered_final_chunk_out_of_line<line>(
+				outstm, values...[tail_base], values...[tail_base + 1u],
+				values...[tail_base + 2u], values...[tail_base + 3u],
+				values...[tail_base + 4u + r]...);
+		}(::std::make_index_sequence<rem>{});
+	}
+#else
+	print_controls_buffered_chunks_cxx20<line>(outstm, values...);
+#endif
+}
+
+template <bool line, typename outputstmtype, ::std::size_t skippings, typename T, typename... Args>
 inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Args &...args)
 {
 	if constexpr (skippings != 0)
 	{
-		// Already-emitted prefix positions are skipped before the buffered dispatcher resumes.
-		::fast_io::details::decay::print_controls_buffer_impl<line, outputstmtype, skippings - 1>(optstm, args...);
-	}
-	else if constexpr (sizeof...(Args) == 0)
-	{
-		// A single remaining argument uses the one-control emitter with the caller's line policy.
-		using char_type = typename outputstmtype::output_char_type;
-		if constexpr (print_fixed_static_reserve_run_available<outputstmtype, char_type, T>())
+#if __cplusplus > 202302L && __cpp_pack_indexing >= 202311L
+		::fast_io::details::decay::print_controls_buffer_skip<line, skippings>(optstm, t, args...);
+#else
+		if constexpr (skippings >= 8u && sizeof...(Args) >= 8u)
 		{
-			// Semantic condition selection can reduce a record to one ordinary reserve leaf. Re-apply the fixed-view
-			// boundary here so an audited formatter which initializes scratch inside its reserve bound is staged before
-			// the returned logical prefix is committed to externally visible storage.
-			print_fixed_static_reserve_run<line, outputstmtype, char_type>(optstm, t);
-		}
-		else if constexpr (print_buffered_hot_decimal_scalar_available<
-							   outputstmtype, char_type, T>())
-		{
-			print_control_single_buffered_hot<line>(optstm, t);
-		}
-		else if constexpr (
-			::fast_io::details::decay::print_control_single_out_of_line_eligible<
-				outputstmtype, T>)
-		{
-			::fast_io::details::decay::print_control_single_diagnostic_boundary<line>(
-				optstm, t);
+			[&]<typename S1, typename S2, typename S3, typename S4, typename S5, typename S6, typename S7, typename... Rest>(
+				S1 &, S2 &, S3 &, S4 &, S5 &, S6 &, S7 &, Rest &...rest) constexpr {
+				::fast_io::details::decay::print_controls_buffer_impl<line, outputstmtype, skippings - 8u>(optstm, rest...);
+			}(args...);
 		}
 		else
 		{
-			print_control_single<line>(optstm, t);
+			::fast_io::details::decay::print_controls_buffer_impl<line, outputstmtype, skippings - 1u>(optstm, args...);
 		}
+#endif
+	}
+	else if constexpr (sizeof...(Args) == 0)
+	{
+		print_control_buffered_one<line>(optstm, t);
 	}
 	else
 	{
@@ -9016,10 +9051,6 @@ inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Ar
 				 outputstmtype, Args> &&
 			 ...))
 		{
-			// GCC's isolated 32-control cliff benefits from chunks. Counts 33--51 retain inlining because their measured
-			// aggregate cost still benefits from local cursor propagation. From 52 onward the shared chunks bound compile
-			// resources, text size, and nonempty latency; this deliberately forgoes cross-leaf optimization of the rare
-			// all-empty pack rather than pre-observing size CPOs and changing their required evaluation order.
 			::fast_io::details::decay::print_controls_out_of_line_chunks<line>(optstm, t, args...);
 			return;
 		}
@@ -9032,8 +9063,6 @@ inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Ar
 				  char_type, ::std::remove_cvref_t<Args>>::available))};
 		constexpr auto mixed_result{
 			::fast_io::details::decay::find_continuous_scatters_n<char_type, T, Args...>()};
-		// A fixed view keeps its established retained-scatter dispatch here. Dedicated complete-run callers may still
-		// select the compact entry after proving the whole pack, while every external endpoint retains its prior choice.
 		constexpr bool generic_mixed_put_area_endpoint{
 			::fast_io::details::decay::print_buffered_mixed_generic_endpoint<
 				::std::remove_cvref_t<outputstmtype>>};
@@ -9060,6 +9089,22 @@ inline constexpr void print_controls_buffer_impl(outputstmtype &optstm, T &t, Ar
 				}
 				return;
 			}
+			if constexpr (n >= 24u && mixed_result.position == n &&
+						  !::fast_io::details::decay::print_retained_buffered_reserve_scatters_run_selected<
+							  line, char_type, outputstmtype, T, Args...>())
+			{
+				::fast_io::details::decay::print_controls_buffered_out_of_line_chunks<line>(optstm, t, args...);
+				return;
+			}
+		}
+		else if constexpr (
+			n >= 32u && mixed_result.position == n && mixed_result.hasscatters &&
+			(mixed_result.hasreserve || mixed_result.hasdynamicreserve) &&
+			!::fast_io::details::decay::print_retained_buffered_reserve_scatters_run_selected<
+				line, char_type, outputstmtype, T, Args...>())
+		{
+			::fast_io::details::decay::print_controls_buffered_out_of_line_chunks<line>(optstm, t, args...);
+			return;
 		}
 		if constexpr (
 			::fast_io::details::decay::print_retained_buffered_reserve_scatters_run_selected<
@@ -19008,28 +19053,20 @@ print_compiler_constant_materialization_gate(Args const &...args) noexcept
 #endif
 }
 
-template <bool line, ::std::integral char_type, typename T, typename... Args>
+template <bool line, ::std::integral char_type, typename... Args>
 inline constexpr char_type *
 print_compiler_constant_materialization_define_chain(
-	char_type *iter, T &value, Args &...args)
+	char_type *iter, Args &...args)
 {
-	iter = print_reserve_define(
-		::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<T>>,
-		iter, value);
-	if constexpr (sizeof...(Args) == 0u)
+	((iter = print_reserve_define(
+		  ::fast_io::io_reserve_type<char_type, ::std::remove_cvref_t<Args>>,
+		  iter, args)),
+	 ...);
+	if constexpr (line)
 	{
-		if constexpr (line)
-		{
-			*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
-		}
-		return iter;
+		*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
 	}
-	else
-	{
-		return ::fast_io::operations::decay::
-			print_compiler_constant_materialization_define_chain<line, char_type>(
-				iter, args...);
-	}
+	return iter;
 }
 
 /// @brief Owns and coalesces the materialized proxies in one exact strategy frame.
@@ -20099,16 +20136,295 @@ FAST_IO_GNU_ALWAYS_INLINE
 	}
 }
 
+template <typename T>
+struct large_tile_ref_carrier
+{
+	::std::remove_reference_t<T> *ptr;
+};
+
+template <typename T>
+inline constexpr bool is_large_tile_ref_carrier_v = false;
+
+template <typename T>
+inline constexpr bool is_large_tile_ref_carrier_v<large_tile_ref_carrier<T>> = true;
+
+template <typename T>
+struct is_static_scatter_carrier : ::std::false_type
+{};
+
+template <::std::integral char_type, ::std::size_t extent>
+struct is_static_scatter_carrier<::fast_io::manipulators::static_scatter_t<char_type, extent>> : ::std::true_type
+{
+	using value_char_type = char_type;
+	inline static constexpr ::std::size_t size{extent};
+};
+
+template <typename Norm>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto make_large_tile_carrier(Norm &&norm) noexcept
+{
+	using clean_t = ::std::remove_cvref_t<Norm>;
+	if constexpr (is_static_scatter_carrier<clean_t>::value)
+	{
+		using ch_t = typename is_static_scatter_carrier<clean_t>::value_char_type;
+		constexpr ::std::size_t ext{is_static_scatter_carrier<clean_t>::size};
+		if constexpr (ext == 0u)
+		{
+			return ::fast_io::io_null_t{};
+		}
+		else if constexpr (ext == 1u)
+		{
+			return ::fast_io::manipulators::chvw_t<ch_t>{*norm.base};
+		}
+		else
+		{
+			return ::fast_io::basic_io_scatter_t<ch_t>{norm.base, ext};
+		}
+	}
+	else if constexpr (::std::is_trivially_copyable_v<clean_t> && sizeof(clean_t) <= 2u * sizeof(::std::size_t))
+	{
+		return static_cast<clean_t>(::std::forward<Norm>(norm));
+	}
+	else
+	{
+		return large_tile_ref_carrier<Norm>{__builtin_addressof(norm)};
+	}
+}
+
+template <typename Carrier>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr decltype(auto) unwrap_large_tile_carrier(Carrier &c) noexcept
+{
+	if constexpr (is_large_tile_ref_carrier_v<::std::remove_cvref_t<Carrier>>)
+	{
+		return (*c.ptr);
+	}
+	else
+	{
+		return (c);
+	}
+}
+
+template <typename Carrier>
+using unwrapped_large_tile_carrier_t =
+	::std::remove_reference_t<decltype(unwrap_large_tile_carrier(::std::declval<Carrier &>()))>;
+
+template <::std::integral char_type, bool exact_external, typename... Carriers>
+inline consteval bool large_tile_carriers_bounded_emit_ok() noexcept
+{
+	return (::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+				char_type, unwrapped_large_tile_carrier_t<Carriers>>() &&
+			...) &&
+		   !(exact_external &&
+			 (false || ... ||
+			  ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+				  char_type, unwrapped_large_tile_carrier_t<Carriers>>::value));
+}
+
+template <bool tile_line, ::std::integral char_type, typename... Carriers>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void size_large_unchecked_tile_carriers(
+	::std::size_t &total, ::std::size_t maximum_size, Carriers... carriers) noexcept
+{
+	if (total == SIZE_MAX) [[unlikely]]
+	{
+		return;
+	}
+	if constexpr (tile_line)
+	{
+		if (maximum_size - total < 1u) [[unlikely]]
+		{
+			total = SIZE_MAX;
+			return;
+		}
+		total += 1u;
+	}
+	(::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<char_type>(
+		 total, maximum_size, unwrap_large_tile_carrier(carriers)),
+	 ...);
+}
+
+template <bool tile_line, ::std::integral char_type, bool exact_external, typename... Carriers>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr char_type *emit_large_unchecked_tile_carriers(
+	char_type *iter, Carriers... carriers) noexcept
+{
+	((iter = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+		  char_type, true, exact_external>(
+		  iter, unwrap_large_tile_carrier(carriers))),
+	 ...);
+	if constexpr (tile_line)
+	{
+		*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
+	}
+	return iter;
+}
+
+template <bool tile_line, typename outputstmtype, typename... Carriers>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void print_large_obuffer_tile_cold(
+	outputstmtype &optstm, Carriers... carriers)
+{
+	::fast_io::operations::decay::print_freestanding_decay_borrowed_output<tile_line>(
+		optstm, unwrap_large_tile_carrier(carriers)...);
+}
+
+template <bool tile_line, typename outputstmtype, typename... Carriers>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void print_large_obuffer_tile_carriers(
+	outputstmtype &optstm, Carriers... carriers)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	constexpr bool exact_external{
+		::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
+	if constexpr (large_tile_carriers_bounded_emit_ok<char_type, exact_external, Carriers...>())
+	{
+		char_type *const curr{obuffer_curr(optstm)};
+		char_type *const end{obuffer_end(optstm)};
+		if (curr != nullptr && end != nullptr && curr <= end) [[likely]]
+		{
+			::std::size_t const avail{static_cast<::std::size_t>(end - curr)};
+			::std::size_t total{tile_line ? 1u : 0u};
+			if (!tile_line || avail >= 1u) [[likely]]
+			{
+				(::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<char_type>(
+					 total, avail, unwrap_large_tile_carrier(carriers)),
+				 ...);
+				if (total != SIZE_MAX) [[likely]]
+				{
+					if (total != 0u)
+					{
+						char_type *iter{curr};
+						((iter = ::fast_io::operations::decay::print_semantic_emit_unchecked_arg<
+							  char_type, true, exact_external>(
+							  iter, unwrap_large_tile_carrier(carriers))),
+						 ...);
+						if constexpr (tile_line)
+						{
+							*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
+						}
+						obuffer_set_curr(optstm, iter);
+					}
+					return;
+				}
+			}
+		}
+		print_large_obuffer_tile_cold<tile_line>(optstm, carriers...);
+	}
+	else
+	{
+		::fast_io::operations::decay::print_freestanding_decay_borrowed_output<tile_line>(
+			optstm, unwrap_large_tile_carrier(carriers)...);
+	}
+}
+
+template <bool line, typename outputstmtype, typename... Args>
+inline constexpr void print_large_pack_unlocked_dispatch(
+	outputstmtype &optstm, Args &&...args)
+{
+	using char_type = typename outputstmtype::output_char_type;
+	constexpr bool has_whole_status{
+		::fast_io::operations::decay::defines::has_status_print_define<
+			line, outputstmtype,
+			::std::remove_cvref_t<decltype(::fast_io::io_print_forward<char_type>(
+				::fast_io::io_print_alias(args)))>...>};
+	if constexpr (has_whole_status)
+	{
+		::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
+			optstm, ::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(args))...);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype>)
+	{
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr {
+				print_large_obuffer_tile_carriers<IsLast ? line : false>(
+					optstm,
+					make_large_tile_carrier(
+						::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(targs)))...);
+			},
+			args...);
+	}
+	else if constexpr (
+		::fast_io::adaptive_syscall_coalesce_stream<char_type, outputstmtype> &&
+		(::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
+			 char_type,
+			 ::std::remove_cvref_t<decltype(::fast_io::io_print_forward<char_type>(
+				 ::fast_io::io_print_alias(args)))>>() &&
+		 ...))
+	{
+		constexpr ::std::size_t stack_cap{4096u / sizeof(char_type) == 0u ? 1u : (4096u / sizeof(char_type))};
+		constexpr ::std::size_t dyn_cap{65536u / sizeof(char_type) == 0u ? 1u : (65536u / sizeof(char_type))};
+		::std::size_t total_bound{};
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+				size_large_unchecked_tile_carriers<IsLast ? line : false, char_type>(
+					total_bound, dyn_cap,
+					make_large_tile_carrier(
+						::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(targs)))...);
+			},
+			args...);
+		if (total_bound == 0u)
+		{
+			return;
+		}
+		if (total_bound <= stack_cap) [[likely]]
+		{
+			char_type stack_buf[stack_cap];
+			char_type *ptr{stack_buf};
+			::fast_io::details::pack_indexing::for_each_pack_tile8(
+				[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+					ptr = emit_large_unchecked_tile_carriers<IsLast ? line : false, char_type, false>(
+						ptr,
+						make_large_tile_carrier(
+							::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(targs)))...);
+				},
+				args...);
+			::fast_io::operations::decay::write_all_decay_dispatch(optstm, stack_buf, ptr);
+			return;
+		}
+		if (total_bound != SIZE_MAX && total_bound <= dyn_cap)
+		{
+			::fast_io::details::local_operator_new_array_ptr<char_type> dyn_buf{total_bound};
+			char_type *ptr{dyn_buf.ptr};
+			::fast_io::details::pack_indexing::for_each_pack_tile8(
+				[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr noexcept {
+					ptr = emit_large_unchecked_tile_carriers<IsLast ? line : false, char_type, false>(
+						ptr,
+						make_large_tile_carrier(
+							::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(targs)))...);
+				},
+				args...);
+			::fast_io::operations::decay::write_all_decay_dispatch(optstm, dyn_buf.ptr, ptr);
+			return;
+		}
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr {
+				::fast_io::operations::decay::print_freestanding_decay_borrowed_output<IsLast ? line : false>(
+					optstm,
+					::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(targs))...);
+			},
+			args...);
+	}
+	else
+	{
+		::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
+			optstm, ::fast_io::io_print_forward<char_type>(::fast_io::io_print_alias(args))...);
+	}
+}
+
 /// @brief Emits source arguments through an output reference that has already been normalized.
-/// @details Recursive formatters such as range views are entered from `print_define` with the exact observer chosen by
-///          the outer public operation. Re-entering `print_freestanding` would incorrectly require that observer to
-///          provide another `output_stream_ref` customization. This bridge deliberately normalizes only the source
-///          side: semantic inputs retain their original value category, while ordinary inputs are aliased from the
-///          named parameter just as they are at the public entry. The resulting compact values or exact-reference
-///          `parameter` wrappers cross the argument ownership boundary by value. The enclosing print operation has
-///          already established a lifetime-valid output observer, whether caller-owned or materialized, so this bridge
-///          keeps one stable borrow. That is the lifetime premise for a move-only observer and the reason nested range
-///          iteration cannot accumulate observer copies.
 template <bool line, typename outputstmtype, typename... Args>
 #if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
 	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
@@ -20119,13 +20435,34 @@ FAST_IO_GNU_ALWAYS_INLINE
 	print_freestanding_decay_unforwarded(outputstmtype &optstm, Args &&...args)
 {
 	using char_type = typename outputstmtype::output_char_type;
-	if constexpr ((false || ... ||
-				   ::fast_io::details::decay::print_semantic_input_argument_v<char_type, Args &&>))
+	constexpr bool semantic_source_run{
+		(false || ... ||
+		 ::fast_io::details::decay::print_semantic_input_argument_v<char_type, Args &&>)};
+	if constexpr (semantic_source_run)
 	{
 		::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
 			optstm,
 			::fast_io::details::decay::print_semantic_input_forward<char_type>(
 				::std::forward<Args>(args))...);
+	}
+	else if constexpr (sizeof...(Args) > 32u)
+	{
+		if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outputstmtype>)
+		{
+			static_assert(
+				::fast_io::operations::decay::defines::has_complete_output_stream_mutex_protocol<outputstmtype>,
+				"fast_io: an output mutex CPO requires a storable lock/unlock proxy and a type-progressing, "
+				"character-preserving unlocked output reference");
+			::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
+				::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
+			decltype(auto) unlocked_output =
+				::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
+			print_large_pack_unlocked_dispatch<line>(unlocked_output, ::std::forward<Args>(args)...);
+		}
+		else
+		{
+			print_large_pack_unlocked_dispatch<line>(optstm, ::std::forward<Args>(args)...);
+		}
 	}
 	else
 	{
@@ -20675,7 +21012,8 @@ inline consteval bool
 print_compiler_constant_partial_fragment_available() noexcept
 {
 	using char_type = typename outputstmtype::output_char_type;
-	return ::fast_io::operations::decay::
+	return sizeof...(Args) <= 32u &&
+		   ::fast_io::operations::decay::
 			   print_compiler_constant_pre_normalization_common_available<
 				   false, line, false, outputstmtype, Args...>() &&
 		   ::fast_io::details::decay::
@@ -23839,6 +24177,96 @@ print_static_provider_component_run_emit(outputstmtype &optstm)
 	}
 }
 
+/// @brief Destination-independent Tier-1 `consteval` `.rodata` slice predicate shared across S/P/R/tx/async/parallel.
+template <bool line, ::std::integral char_type, typename... Args>
+inline consteval bool print_static_provider_slice_available() noexcept
+{
+	if constexpr (!::fast_io::operations::decay::print_all_static_provider_components_v<Args...>)
+	{
+		return false;
+	}
+	else
+	{
+		constexpr ::std::size_t merged_size{
+			::fast_io::operations::decay::print_static_provider_merged_run_size<
+				line, char_type, ::std::remove_cvref_t<Args>...>()};
+		return merged_size != SIZE_MAX &&
+			   merged_size <= ::fast_io::manipulators::static_provider_materialization_code_unit_limit;
+	}
+}
+
+/// @brief Returns an immortal `.rodata` scatter slice for a proved all-static-provider run without duplicate COMDATs.
+template <bool line, ::std::integral char_type, typename... Args>
+	requires(::fast_io::operations::decay::print_static_provider_slice_available<line, char_type, Args...>())
+[[nodiscard]] inline constexpr ::fast_io::basic_io_scatter_t<char_type>
+print_static_provider_slice() noexcept
+{
+	constexpr ::std::size_t merged_size{
+		::fast_io::operations::decay::print_static_provider_merged_run_size<
+			line, char_type, ::std::remove_cvref_t<Args>...>()};
+	constexpr ::std::size_t nonempty_count{
+		::fast_io::operations::decay::print_static_provider_nonempty_component_count<
+			char_type, ::std::remove_cvref_t<Args>...>()};
+	if constexpr (merged_size == 0u)
+	{
+		return {nullptr, 0u};
+	}
+	else if constexpr (!line && nonempty_count == 1u)
+	{
+		return ::fast_io::operations::decay::print_static_provider_single_component_selector<
+			char_type, ::std::remove_cvref_t<Args>...>::define();
+	}
+	else
+	{
+		using provider = ::fast_io::operations::decay::print_static_provider_merged_run_provider<
+			line, char_type, ::std::remove_cvref_t<Args>...>;
+		return {provider::storage.data(), provider::size};
+	}
+}
+
+/// @brief Destination-independent Tier-2 `__builtin_constant_p` candidate predicate for P/R/tx direct paths.
+template <::std::integral char_type, typename... Args>
+inline consteval bool print_compiler_constant_direct_pack_available() noexcept
+{
+	if constexpr (sizeof...(Args) == 0u || sizeof...(Args) > 16u ||
+				  !::fast_io::operations::decay::
+					  print_compiler_constant_pre_normalization_has_candidate_v<char_type, Args...> ||
+				  (false || ... ||
+				   ::fast_io::details::decay::print_semantic_input_argument_v<char_type, Args>))
+	{
+		return false;
+	}
+	else
+	{
+		constexpr ::std::size_t maximum{
+			::fast_io::details::compiler_constant_materialization_max_bytes};
+		::std::size_t proxy_bytes{};
+		::std::size_t reserve_size{};
+		((proxy_bytes = proxy_bytes == SIZE_MAX ||
+								::fast_io::operations::decay::
+										print_compiler_constant_pre_normalization_replacement<
+											char_type, Args>::proxy_bytes > maximum - proxy_bytes
+							? SIZE_MAX
+							: proxy_bytes +
+								  ::fast_io::operations::decay::
+									  print_compiler_constant_pre_normalization_replacement<
+										  char_type, Args>::proxy_bytes),
+		 ...);
+		((reserve_size = reserve_size == SIZE_MAX ||
+								 ::fast_io::operations::decay::
+										 print_compiler_constant_pre_normalization_replacement<
+											 char_type, Args>::reserve_size > maximum / sizeof(char_type) - reserve_size
+							 ? SIZE_MAX
+							 : reserve_size +
+								   ::fast_io::operations::decay::
+									   print_compiler_constant_pre_normalization_replacement<
+										   char_type, Args>::reserve_size),
+		 ...);
+		return proxy_bytes != SIZE_MAX && proxy_bytes <= maximum &&
+			   reserve_size != SIZE_MAX && reserve_size <= maximum / sizeof(char_type);
+	}
+}
+
 template <typename... component_types>
 struct print_static_provider_type_pack
 {};
@@ -23996,7 +24424,7 @@ print_static_provider_prefix_normalization_available() noexcept
 		}
 		else
 		{
-			using source_tuple = ::std::tuple<Args...>;
+			using source_tuple = ::fast_io::containers::tuple<Args...>;
 			if constexpr (!(false || ... || ::fast_io::operations::decay::print_compiler_constant_pre_normalization_candidate_v<char_type, Args>))
 			{
 				// A single audited runtime leaf can use the same reduced record on a transactional put area.
@@ -25736,177 +26164,165 @@ FAST_IO_GNU_ALWAYS_INLINE
 				line, outputstmtype, Args &&...>(optstm);
 		return;
 	}
-	if constexpr (
-		::fast_io::operations::decay::defines::
-			has_complete_output_stream_mutex_protocol<outputstmtype>)
+	if constexpr (sizeof...(Args) <= 32u)
 	{
-		using unlocked_output = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(
-			::std::declval<outputstmtype &>()))>;
 		if constexpr (
-			::fast_io::operations::decay::
-				print_static_provider_mixed_run_available<
-					line, unlocked_output, Args &&...>())
+			::fast_io::operations::decay::defines::
+				has_complete_output_stream_mutex_protocol<outputstmtype>)
 		{
-			// Match normal mutex precedence: outer status is unreachable, while an
-			// unlocked status owner was already rejected by the availability gate.
-			::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
-				::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
-			decltype(auto) unlocked =
-				::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
+			using unlocked_output = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(
+				::std::declval<outputstmtype &>()))>;
+			if constexpr (
+				::fast_io::operations::decay::
+					print_static_provider_mixed_run_available<
+						line, unlocked_output, Args &&...>())
+			{
+				::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
+					::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
+				decltype(auto) unlocked =
+					::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
+				::fast_io::operations::decay::
+					print_static_provider_mixed_run_emit<line>(
+						unlocked, args...);
+				return;
+			}
+		}
+		if constexpr (::fast_io::operations::decay::
+						  print_static_provider_mixed_run_available<
+							  line, outputstmtype, Args &&...>())
+		{
 			::fast_io::operations::decay::
-				print_static_provider_mixed_run_emit<line>(
-					unlocked, args...);
+				print_static_provider_mixed_run_emit<line>(optstm, args...);
 			return;
 		}
-	}
-	if constexpr (::fast_io::operations::decay::
-					  print_static_provider_mixed_run_available<
-						  line, outputstmtype, Args &&...>())
-	{
-		::fast_io::operations::decay::
-			print_static_provider_mixed_run_emit<line>(optstm, args...);
-		return;
-	}
-	if constexpr (
-		::fast_io::operations::decay::
-			print_static_provider_prefix_normalization_available<
-				line, outputstmtype, Args &&...>())
-	{
-		::fast_io::operations::decay::
-			print_static_provider_prefix_normalized_emit<line>(
-				optstm, args...);
-		return;
-	}
-	constexpr bool has_candidate{(false || ... ||
-								  ::fast_io::operations::decay::
-									  print_compiler_constant_pre_normalization_candidate_v<
-										  char_type, Args &&>)};
-	if constexpr (
-		!has_candidate &&
-		::fast_io::operations::decay::defines::
-			has_complete_output_stream_mutex_protocol<outputstmtype>)
-	{
-		using unlocked_output = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(
-			::std::declval<outputstmtype &>()))>;
+		if constexpr (
+			::fast_io::operations::decay::
+				print_static_provider_prefix_normalization_available<
+					line, outputstmtype, Args &&...>())
+		{
+			::fast_io::operations::decay::
+				print_static_provider_prefix_normalized_emit<line>(
+					optstm, args...);
+			return;
+		}
+		constexpr bool has_candidate{(false || ... ||
+									  ::fast_io::operations::decay::
+										  print_compiler_constant_pre_normalization_candidate_v<
+											  char_type, Args &&>)};
+		if constexpr (
+			!has_candidate &&
+			::fast_io::operations::decay::defines::
+				has_complete_output_stream_mutex_protocol<outputstmtype>)
+		{
+			using unlocked_output = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(
+				::std::declval<outputstmtype &>()))>;
+			if constexpr (
+				::fast_io::operations::decay::
+					print_compiler_constant_pre_normalization_fragment_run_available<
+						line, unlocked_output, Args &&...>())
+			{
+				::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
+					::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
+				decltype(auto) unlocked =
+					::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
+				::fast_io::operations::decay::
+					print_compiler_constant_pre_normalization_fragment_emit<line>(
+						unlocked, ::std::forward<Args>(args)...);
+				return;
+			}
+		}
 		if constexpr (
 			::fast_io::operations::decay::
 				print_compiler_constant_pre_normalization_fragment_run_available<
-					line, unlocked_output, Args &&...>())
+					line, outputstmtype, Args &&...>())
 		{
-			// Mutex precedence remains unchanged: acquire the wrapper lock before
-			// testing any unlocked output shortcut.  A literal/static-only run then
-			// keeps its provider pointer through the same synchronous direct branch
-			// available on the unlocked observer.
-			::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
-				::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
-			decltype(auto) unlocked =
-				::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
-			::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_fragment_emit<line>(
-					unlocked, ::std::forward<Args>(args)...);
-			return;
-		}
-	}
-	if constexpr (
-		::fast_io::operations::decay::
-			print_compiler_constant_pre_normalization_fragment_run_available<
-				line, outputstmtype, Args &&...>())
-	{
-		// A literal/static-scatter-only run has no value query. A candidate run
-		// first proves only compact proxy storage: its immutable-fragment spelling
-		// has an independently bounded descriptor array and must not inherit the
-		// much larger contiguous reserve capacity used by buffered destinations.
-		if constexpr (
-			!has_candidate ||
-			::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_common_available<
-					false, line, false, outputstmtype, Args &&...>())
-		{
-			if constexpr (!has_candidate)
-			{
+			if constexpr (
+				!has_candidate ||
 				::fast_io::operations::decay::
-					print_compiler_constant_pre_normalization_fragment_emit<line>(
-						optstm, ::std::forward<Args>(args)...);
-				return;
+					print_compiler_constant_pre_normalization_common_available<
+						false, line, false, outputstmtype, Args &&...>())
+			{
+				if constexpr (!has_candidate)
+				{
+					::fast_io::operations::decay::
+						print_compiler_constant_pre_normalization_fragment_emit<line>(
+							optstm, ::std::forward<Args>(args)...);
+					return;
+				}
+				else if (::fast_io::operations::decay::
+							 print_compiler_constant_pre_normalization_gate<char_type>(
+								 args...))
+				{
+					::fast_io::operations::decay::
+						print_compiler_constant_pre_normalization_true_emit_after_lock<line>(
+							optstm, ::std::forward<Args>(args)...);
+					return;
+				}
 			}
-			else if (::fast_io::operations::decay::
-						 print_compiler_constant_pre_normalization_gate<char_type>(
-							 args...))
+		}
+		if constexpr (
+			::fast_io::operations::decay::
+				print_compiler_constant_pre_normalization_exact_obuffer_available<
+					line, outputstmtype, Args &&...>())
+		{
+			if (::fast_io::operations::decay::
+					print_compiler_constant_pre_normalization_gate<char_type>(args...))
+			{
+				if (::fast_io::operations::decay::
+						print_compiler_constant_pre_normalization_exact_obuffer_try_after_lock<
+							line>(optstm, ::std::forward<Args>(args)...))
+				{
+					return;
+				}
+			}
+		}
+		if constexpr (
+			::fast_io::operations::decay::
+				print_compiler_constant_pre_normalization_available<
+					line, outputstmtype, Args &&...>())
+		{
+			if (::fast_io::operations::decay::
+					print_compiler_constant_pre_normalization_gate<char_type>(args...))
 			{
 				::fast_io::operations::decay::
 					print_compiler_constant_pre_normalization_true_emit_after_lock<line>(
-						optstm, ::std::forward<Args>(args)...);
+						optstm,
+						::std::forward<Args>(args)...);
 				return;
 			}
 		}
-	}
-	if constexpr (
-		::fast_io::operations::decay::
-			print_compiler_constant_pre_normalization_exact_obuffer_available<
-				line, outputstmtype, Args &&...>())
-	{
-		if (::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_gate<char_type>(args...))
-		{
-			if (::fast_io::operations::decay::
-					print_compiler_constant_pre_normalization_exact_obuffer_try_after_lock<
-						line>(optstm, ::std::forward<Args>(args)...))
-			{
-				return;
-			}
-		}
-	}
-	if constexpr (
-		::fast_io::operations::decay::
-			print_compiler_constant_pre_normalization_available<
-				line, outputstmtype, Args &&...>())
-	{
-		if (::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_gate<char_type>(args...))
-		{
+		if constexpr (
 			::fast_io::operations::decay::
-				print_compiler_constant_pre_normalization_true_emit_after_lock<line>(
-					optstm,
-					::std::forward<Args>(args)...);
+				print_compiler_constant_partial_fragment_available<
+					line, outputstmtype, Args &&...>())
+		{
+			auto sources{
+				::fast_io::containers::forward_as_tuple(args...)};
+			::fast_io::operations::decay::
+				print_compiler_constant_partial_fragment_transform<
+					line, char_type, 0u, false>(optstm, sources);
 			return;
 		}
-	}
-	if constexpr (
-		::fast_io::operations::decay::
-			print_compiler_constant_partial_fragment_available<
-				line, outputstmtype, Args &&...>())
-	{
-		auto sources{
-			::fast_io::containers::forward_as_tuple(args...)};
-		::fast_io::operations::decay::
-			print_compiler_constant_partial_fragment_transform<
-				line, char_type, 0u, false>(optstm, sources);
-		return;
-	}
-	if constexpr (
+		if constexpr (
 #if defined(__clang__)
-		// Clang outlines the general semantic dispatcher for a passive mixture of
-		// immutable scatters and bounded reserve leaves. Keep this policy at the
-		// IO source-normalization boundary: the type-only proof cannot evaluate a
-		// source CPO, while the selected call below aliases every named source once
-		// and retains each result through the complete synchronous put-area attempt.
-		::fast_io::operations::decay::
-			print_passive_mixed_put_area_fast_entry_available<
-				line, outputstmtype,
-				decltype(::fast_io::io_print_forward<char_type>(
-					::fast_io::io_print_alias(
-						::std::declval<::std::remove_reference_t<Args> &>())))...>()
+			::fast_io::operations::decay::
+				print_passive_mixed_put_area_fast_entry_available<
+					line, outputstmtype,
+					decltype(::fast_io::io_print_forward<char_type>(
+						::fast_io::io_print_alias(
+							::std::declval<::std::remove_reference_t<Args> &>())))...>()
 #else
-		false
+			false
 #endif
-	)
-	{
-		::fast_io::operations::decay::
-			print_passive_mixed_put_area_fast_entry<line>(
-				optstm,
-				::fast_io::io_print_forward<char_type>(
-					::fast_io::io_print_alias(args))...);
-		return;
+		)
+		{
+			::fast_io::operations::decay::
+				print_passive_mixed_put_area_fast_entry<line>(
+					optstm,
+					::fast_io::io_print_forward<char_type>(
+						::fast_io::io_print_alias(args))...);
+			return;
+		}
 	}
 	::fast_io::operations::decay::print_freestanding_decay_unforwarded<line>(
 		optstm, ::std::forward<Args>(args)...);
@@ -26248,47 +26664,60 @@ using print_freestanding_named_normalized_run_t =
 			print_freestanding_named_semantic_run_v<char_type, Args...>,
 			Args>::type...>;
 
-/// @brief    Validates public freestanding print parameters after the exact run-level source normalization.
-/// @details  Every public/default-output wrapper owns forwarding-reference parameters, but its body passes the named
-///           parameters as lvalues. The all-semantic-or-all-ordinary phase choice is identical to
-///           `print_freestanding_decay_unforwarded`; a per-argument choice is not an equivalent proof.
-/// @tparam   char_type the output character type
-/// @tparam   Args      the original public argument types
+template <typename char_type, bool semantic_run, typename... Args>
+concept print_freestanding_named_params_okay_impl =
+	::fast_io::operations::decay::defines::print_freestanding_params_okay<
+		char_type,
+		typename print_freestanding_named_source_arg<char_type, semantic_run, Args>::type...>;
+
+template <typename norm_output, typename char_type, bool semantic_run, typename... Args>
+concept print_freestanding_named_output_okay_impl =
+	::fast_io::operations::decay::defines::print_freestanding_okay<
+		norm_output,
+		typename print_freestanding_named_source_arg<char_type, semantic_run, Args>::type...>;
+
+template <bool line, typename norm_output, typename char_type, bool semantic_run, typename... Args>
+concept print_freestanding_named_output_okay_for_line_impl =
+	::fast_io::operations::decay::defines::print_freestanding_okay_for_line<
+		line, norm_output,
+		typename print_freestanding_named_source_arg<char_type, semantic_run, Args>::type...>;
+
 template <typename char_type, typename... Args>
 concept print_freestanding_params_okay =
 	::std::integral<char_type> &&
-	::fast_io::operations::defines::
-		print_freestanding_named_normalized_run_t<char_type, Args...>::
-			template params_okay<char_type>;
+	print_freestanding_named_params_okay_impl<
+		char_type,
+		print_freestanding_named_semantic_run_v<char_type, Args...>,
+		Args...>;
 
-/// @brief    Validates public freestanding print arguments for an output stream object.
-/// @details  This compatibility projection deliberately shares the source phase and named-lvalue model used by the
-///           exact line-aware public admission predicate.
-/// @tparam   output the public output stream object type
-/// @tparam   Args   the original public argument types
 template <typename output, typename... Args>
 concept print_freestanding_okay =
 	::std::integral<typename ::fast_io::operations::defines::
 						print_freestanding_named_output_t<output>::output_char_type> &&
-	::fast_io::operations::defines::print_freestanding_named_normalized_run_t<
+	print_freestanding_named_output_okay_impl<
+		::fast_io::operations::defines::print_freestanding_named_output_t<output>,
 		typename ::fast_io::operations::defines::
 			print_freestanding_named_output_t<output>::output_char_type,
-		Args...>::template output_okay<::fast_io::operations::defines::print_freestanding_named_output_t<output>>;
+		print_freestanding_named_semantic_run_v<
+			typename ::fast_io::operations::defines::
+				print_freestanding_named_output_t<output>::output_char_type,
+			Args...>,
+		Args...>;
 
-/// @brief Validates the exact public print or println operation after its named-lvalue normalization.
-/// @details Function parameters are named lvalues at the actual call site even when the caller supplied an rvalue.
-///          The run first selects one normalization phase for every source, then the resulting argument types are
-///          checked as one line-specific active record. Runtime binds the output CPO result with `decltype(auto)`, so
-///          its cv-qualification is likewise part of the executable expression.
 template <bool line, typename output, typename... Args>
 concept print_freestanding_okay_for_line =
 	::std::integral<typename ::fast_io::operations::defines::
 						print_freestanding_named_output_t<output>::output_char_type> &&
-	::fast_io::operations::defines::print_freestanding_named_normalized_run_t<
+	print_freestanding_named_output_okay_for_line_impl<
+		line,
+		::fast_io::operations::defines::print_freestanding_named_output_t<output>,
 		typename ::fast_io::operations::defines::
 			print_freestanding_named_output_t<output>::output_char_type,
-		Args...>::template output_okay_for_line<line,
-												::fast_io::operations::defines::print_freestanding_named_output_t<output>>;
+		print_freestanding_named_semantic_run_v<
+			typename ::fast_io::operations::defines::
+				print_freestanding_named_output_t<output>::output_char_type,
+			Args...>,
+		Args...>;
 
 /// @brief Selects the measured public fixed-view integral-manipulator entry.
 /// @details This is a code-generation policy layered on the target-independent semantic proof.  On Apple AArch64,

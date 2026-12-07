@@ -11,9 +11,11 @@
  *           - AArch64 3-way ILP `CRC32X` / `CRC32CX` parallel stripes + big-endian-safe `load_le` + runtime `AT_HWCAP`.
  */
 
-#if defined(__linux__) && defined(__aarch64__) && __has_include(<sys/auxv.h>)
+#if defined(__linux__) && defined(__aarch64__) && (__STDC_HOSTED__ == 1) && __has_include(<sys/auxv.h>)
 #include <sys/auxv.h>
+#if defined(AT_HWCAP)
 #define FAST_IO_INTRINSICS_CRC32_LINUX_AUXV 1
+#endif
 #endif
 
 namespace fast_io::details
@@ -306,7 +308,7 @@ crc32_fold_blocks_pclmul(::std::uint_least32_t crc, ::std::byte const *first, ::
 	}
 	else
 	{
-		current = crc32_load_x86_block<crc32_x86_block>(first) ^ crc32_x86_block{static_cast<long long>(crc), 0};
+		current = crc32_load_x86_block<crc32_x86_block>(first) ^ crc32_x86_block { static_cast<long long>(crc), 0 };
 		first += 16;
 		size -= 16u;
 	}

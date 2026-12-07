@@ -109,19 +109,6 @@ struct immediate_positioned_region_awaiter
 	}
 };
 
-template <typename Op>
-[[nodiscard]] inline constexpr bool can_batch_awaiter(Op const &op) noexcept
-{
-	if constexpr (requires { { op.can_batch_without_coro() } noexcept -> ::std::same_as<bool>; })
-	{
-		return op.can_batch_without_coro();
-	}
-	else
-	{
-		return true;
-	}
-}
-
 template <typename Owner, typename InnerFactory>
 struct owning_positioned_region_awaiter
 {
@@ -135,11 +122,6 @@ struct owning_positioned_region_awaiter
 		: owned_ep(static_cast<Owner &&>(own)),
 		  inner(fn(owned_ep))
 	{
-	}
-
-	[[nodiscard]] constexpr bool can_batch_without_coro() const noexcept
-	{
-		return can_batch_awaiter(inner);
 	}
 
 	void prepare_batch_scheduler() const noexcept
@@ -184,121 +166,6 @@ struct owning_positioned_region_awaiter
 	}
 };
 
-template <typename FastAwaiter>
-class adaptive_scatter_all_awaiter
-{
-	union storage_type
-	{
-		FastAwaiter fast;
-		task<void> coro;
-		explicit constexpr storage_type(FastAwaiter &&f) noexcept : fast(static_cast<FastAwaiter &&>(f))
-		{
-		}
-		explicit storage_type(task<void> &&c) noexcept : coro(static_cast<task<void> &&>(c))
-		{
-		}
-		~storage_type()
-		{
-		}
-	} storage;
-	bool is_coro{};
-
-public:
-	static constexpr bool is_batchable_positioned_region_awaiter{true};
-
-	explicit constexpr adaptive_scatter_all_awaiter(FastAwaiter &&f) noexcept
-		: storage(static_cast<FastAwaiter &&>(f)), is_coro(false)
-	{
-	}
-
-	explicit adaptive_scatter_all_awaiter(task<void> &&c) noexcept
-		: storage(static_cast<task<void> &&>(c)), is_coro(true)
-	{
-	}
-
-	adaptive_scatter_all_awaiter(adaptive_scatter_all_awaiter &&other) noexcept
-		: storage(other.is_coro
-					  ? storage_type{static_cast<task<void> &&>(other.storage.coro)}
-					  : storage_type{static_cast<FastAwaiter &&>(other.storage.fast)}),
-		  is_coro(other.is_coro)
-	{
-	}
-
-	adaptive_scatter_all_awaiter(adaptive_scatter_all_awaiter const &) = delete;
-	adaptive_scatter_all_awaiter &operator=(adaptive_scatter_all_awaiter const &) = delete;
-	adaptive_scatter_all_awaiter &operator=(adaptive_scatter_all_awaiter &&) = delete;
-
-	~adaptive_scatter_all_awaiter()
-	{
-		if (is_coro)
-		{
-			storage.coro.~task<void>();
-		}
-		else
-		{
-			storage.fast.~FastAwaiter();
-		}
-	}
-
-	[[nodiscard]] constexpr bool can_batch_without_coro() const noexcept
-	{
-		return !is_coro;
-	}
-
-	void prepare_batch_scheduler() const noexcept
-	{
-		if (!is_coro)
-		{
-			storage.fast.prepare_batch_scheduler();
-		}
-	}
-
-	bool start_in_batch() noexcept
-	{
-		return !is_coro && storage.fast.start_in_batch();
-	}
-
-	bool await_ready() noexcept
-	{
-		return is_coro ? storage.coro.finished() : storage.fast.await_ready();
-	}
-
-	template <typename Promise>
-	::std::coroutine_handle<> await_suspend(::std::coroutine_handle<Promise> handle) noexcept
-	{
-		if (is_coro)
-		{
-			return storage.coro.join_from(handle);
-		}
-		return storage.fast.await_suspend(handle) ? ::std::noop_coroutine()
-												  : static_cast<::std::coroutine_handle<>>(handle);
-	}
-
-	void await_resume() FAST_IO_ASYNC_THROWS
-	{
-		if (is_coro)
-		{
-			storage.coro.get();
-		}
-		else
-		{
-			storage.fast.await_resume();
-		}
-	}
-
-	void get() FAST_IO_ASYNC_THROWS
-	{
-		if (is_coro)
-		{
-			storage.coro.get();
-		}
-		else
-		{
-			storage.fast.get();
-		}
-	}
-};
-
 template <typename Dev, typename Mk>
 [[nodiscard]] inline constexpr auto wrap_async_endpoint_awaiter(Dev &&dev, Mk &&mk) noexcept
 {
@@ -312,6 +179,26 @@ template <typename Dev, typename Mk>
 		return owning_positioned_region_awaiter<::std::remove_cvref_t<decltype(raw)>, ::std::decay_t<Mk>>{
 			static_cast<decltype(raw)>(raw), static_cast<Mk &&>(mk)};
 	}
+}
+
+[[nodiscard]] inline constexpr async_region_error_kind
+validate_positioned_all_span(::fast_io::intfpos_t off, ::std::size_t n, async_region_error_kind err) noexcept
+{
+	if (err != async_region_error_kind::none)
+	{
+		return err;
+	}
+	if (off < 0)
+	{
+		return async_region_error_kind::invalid;
+	}
+	constexpr ::std::uint_least64_t max_pos{static_cast<::std::uint_least64_t>((~::std::uint_least64_t{}) >> 1u)};
+	auto const uoff{static_cast<::std::uint_least64_t>(off)};
+	if (uoff > max_pos || n > max_pos - uoff)
+	{
+		return async_region_error_kind::overflow;
+	}
+	return async_region_error_kind::none;
 }
 
 template <typename Obs, bool IsWrite, bool All>
@@ -331,7 +218,21 @@ struct native_positioned_io_awaiter
 		}
 	}
 
-	using inner_type = decltype(start(::std::declval<Obs &>(), ptr_type{}, ::std::size_t{}, ::fast_io::intfpos_t{}));
+	using inner_base = decltype(start(::std::declval<Obs &>(), ptr_type{}, ::std::size_t{}, ::fast_io::intfpos_t{}));
+	using error_type = ::std::remove_cvref_t<decltype(::std::declval<inner_base &>().await_resume().error)>;
+	static constexpr bool can_intercept_link{All && ::std::derived_from<inner_base, request_link>};
+
+	struct inner_slot : inner_base
+	{
+		native_positioned_io_awaiter *owner{};
+
+		constexpr inner_slot(inner_base &&b, native_positioned_io_awaiter *o = nullptr) noexcept
+			: inner_base(static_cast<inner_base &&>(b)), owner(o)
+		{
+		}
+	};
+
+	using inner_type = ::std::conditional_t<can_intercept_link, inner_slot, inner_base>;
 
 	static constexpr bool is_batchable_positioned_region_awaiter{true};
 
@@ -340,6 +241,7 @@ struct native_positioned_io_awaiter
 	::std::size_t count{};
 	::fast_io::intfpos_t offset{};
 	async_region_error_kind pre_err{async_region_error_kind::none};
+	error_type post_err{};
 	inner_type inner;
 
 	constexpr native_positioned_io_awaiter(Obs o, ptr_type p, ::std::size_t n, ::fast_io::intfpos_t off,
@@ -348,9 +250,54 @@ struct native_positioned_io_awaiter
 		  ptr(p),
 		  count(n),
 		  offset(off),
-		  pre_err(err),
-		  inner(start(obs, p, (err == async_region_error_kind::none ? n : 0u), (off < 0 ? 0 : off)))
+		  pre_err(All ? validate_positioned_all_span(off, n, err) : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err)),
+		  inner(start(obs, p, (pre_err == async_region_error_kind::none ? n : 0u), (off < 0 ? 0 : off)))
 	{
+	}
+
+	bool step_after_completion(::std::coroutine_handle<> cont) noexcept
+		requires(can_intercept_link)
+	{
+		for (;;)
+		{
+			auto const done{inner.await_resume()};
+			if (done.error.raise != nullptr) [[unlikely]]
+			{
+				post_err = done.error;
+				count = 0u;
+				return false;
+			}
+			if (done.transferred >= count) [[likely]]
+			{
+				count = 0u;
+				return false;
+			}
+			if (done.transferred == 0u) [[unlikely]]
+			{
+				pre_err = IsWrite ? async_region_error_kind::overflow : async_region_error_kind::eof;
+				count = 0u;
+				return false;
+			}
+			ptr += done.transferred;
+			count -= done.transferred;
+			offset = static_cast<::fast_io::intfpos_t>(
+				static_cast<::std::uint_least64_t>(offset) + done.transferred);
+			inner.~inner_slot();
+			::new (static_cast<void *>(::fast_io::freestanding::addressof(inner)))
+				inner_slot{start(obs, ptr, count, offset), this};
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(cont))
+			{
+				return true;
+			}
+		}
+	}
+
+	static bool on_intercept(request_link &link) noexcept
+		requires(can_intercept_link)
+	{
+		auto &slot{static_cast<inner_slot &>(static_cast<inner_base &>(link))};
+		return slot.owner->step_after_completion(slot.continuation);
 	}
 
 	void prepare_batch_scheduler() const noexcept
@@ -367,7 +314,20 @@ struct native_positioned_io_awaiter
 		{
 			return false;
 		}
-		return inner.await_suspend(::std::noop_coroutine());
+		if constexpr (can_intercept_link)
+		{
+			inner.owner = this;
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(::std::noop_coroutine()))
+			{
+				return true;
+			}
+			return step_after_completion(::std::noop_coroutine());
+		}
+		else
+		{
+			return inner.await_suspend(::std::noop_coroutine());
+		}
 	}
 
 	constexpr bool await_ready() noexcept
@@ -383,77 +343,93 @@ struct native_positioned_io_awaiter
 			return false;
 		}
 		activate_scheduler<Obs>();
-		return inner.await_suspend(handle);
+		if constexpr (can_intercept_link)
+		{
+			inner.owner = this;
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(handle))
+			{
+				return true;
+			}
+			return step_after_completion(handle);
+		}
+		else
+		{
+			return inner.await_suspend(handle);
+		}
 	}
 
 	auto await_resume() FAST_IO_ASYNC_THROWS
 	{
-		if (pre_err != async_region_error_kind::none) [[unlikely]]
+		if constexpr (can_intercept_link)
 		{
-			raise_async_region_error(pre_err);
-		}
-		if (count == 0u)
-		{
-			if constexpr (IsWrite && All)
+			if (count != 0u && pre_err == async_region_error_kind::none) [[unlikely]]
 			{
-				return;
+				(void)step_after_completion(::std::noop_coroutine());
 			}
-			else
+			if (post_err.raise != nullptr) [[unlikely]]
 			{
-				return ::std::size_t{};
+				post_err.raise(post_err.code);
 			}
-		}
-		auto const done{inner.await_resume()};
-		if (done.error.raise != nullptr) [[unlikely]]
-		{
-			done.error.raise(done.error.code);
-		}
-		if (done.transferred == 0u)
-		{
-			if constexpr (All)
+			if (pre_err != async_region_error_kind::none) [[unlikely]]
 			{
-				if constexpr (IsWrite)
+				raise_async_region_error(pre_err);
+			}
+			return;
+		}
+		else
+		{
+			if (pre_err != async_region_error_kind::none) [[unlikely]]
+			{
+				raise_async_region_error(pre_err);
+			}
+			if (count == 0u)
+			{
+				if constexpr (All)
 				{
-					::fast_io::details::raise_region_overflow();
-				}
-				else
-				{
-					::fast_io::details::raise_region_eof();
-				}
-			}
-			else
-			{
-				return ::std::size_t{};
-			}
-		}
-		if constexpr (All)
-		{
-			if (done.transferred < count) [[unlikely]]
-			{
-				auto const next_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
-				if constexpr (IsWrite)
-				{
-					::fast_io::details::p_write_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
 					return;
 				}
 				else
 				{
-					::fast_io::details::p_read_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
-					return count;
+					return ::std::size_t{};
 				}
 			}
-			if constexpr (IsWrite)
+			auto const done{inner.await_resume()};
+			if (done.error.raise != nullptr) [[unlikely]]
 			{
+				done.error.raise(done.error.code);
+			}
+			if constexpr (All)
+			{
+				if (done.transferred == 0u) [[unlikely]]
+				{
+					if constexpr (IsWrite)
+					{
+						::fast_io::details::raise_region_overflow();
+					}
+					else
+					{
+						::fast_io::details::raise_region_eof();
+					}
+				}
+				if (done.transferred < count) [[unlikely]]
+				{
+					auto const next_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
+					if constexpr (IsWrite)
+					{
+						::fast_io::details::p_write_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
+					}
+					else
+					{
+						::fast_io::details::p_read_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
+					}
+				}
 				return;
 			}
 			else
 			{
-				return count;
+				return static_cast<::std::size_t>(done.transferred);
 			}
-		}
-		else
-		{
-			return static_cast<::std::size_t>(done.transferred);
 		}
 	}
 
@@ -479,18 +455,61 @@ struct native_scatter_positioned_io_awaiter
 		}
 	}
 
-	using inner_type = decltype(start(::std::declval<Obs &>(), static_cast<::fast_io::io_scatter_t const *>(nullptr),
+	using inner_base = decltype(start(::std::declval<Obs &>(), static_cast<::fast_io::io_scatter_t const *>(nullptr),
 									  0u, ::fast_io::intfpos_t{}));
+	using error_type = ::std::remove_cvref_t<decltype(::std::declval<inner_base &>().await_resume().error)>;
+	static constexpr bool can_intercept_link{All && ::std::derived_from<inner_base, request_link>};
+
+	struct inner_slot : inner_base
+	{
+		native_scatter_positioned_io_awaiter *owner{};
+
+		constexpr inner_slot(inner_base &&b, native_scatter_positioned_io_awaiter *o = nullptr) noexcept
+			: inner_base(static_cast<inner_base &&>(b)), owner(o)
+		{
+		}
+	};
+
+	using inner_type = ::std::conditional_t<can_intercept_link, inner_slot, inner_base>;
 
 	static constexpr bool is_batchable_positioned_region_awaiter{true};
+
+	static constexpr ::std::size_t skip_empty_scatters(::fast_io::io_scatter_t const *scs, ::std::size_t n,
+													   ::std::size_t idx, async_region_error_kind err) noexcept
+	{
+		if (err != async_region_error_kind::none || scs == nullptr)
+		{
+			return idx;
+		}
+		while (idx < n && scs[idx].len == 0u)
+		{
+			++idx;
+		}
+		return idx;
+	}
+
+	static constexpr unsigned compute_batch_n(::std::size_t n, ::std::size_t idx, ::std::size_t tot,
+											  async_region_error_kind err) noexcept
+	{
+		if (err != async_region_error_kind::none || tot == 0u || idx >= n)
+		{
+			return 0u;
+		}
+		::std::size_t const rem_sc{n - idx};
+		return static_cast<unsigned>(rem_sc > 1024u ? 1024u : rem_sc);
+	}
 
 	Obs obs;
 	::fast_io::io_scatter_t const *scatters{};
 	::std::size_t count{};
-	::std::size_t total_bytes{};
+	::std::size_t cur_idx{};
+	::std::size_t rem_bytes{};
+	::fast_io::io_scatter_t partial_iov{};
+	bool using_partial{};
 	unsigned batch_n{};
 	::fast_io::intfpos_t offset{};
 	async_region_error_kind pre_err{async_region_error_kind::none};
+	error_type post_err{};
 	inner_type inner;
 
 	constexpr native_scatter_positioned_io_awaiter(
@@ -499,12 +518,100 @@ struct native_scatter_positioned_io_awaiter
 		: obs(o),
 		  scatters(scs),
 		  count(n),
-		  total_bytes(tot),
-		  batch_n(static_cast<unsigned>(err == async_region_error_kind::none && tot != 0u ? (n > 1024u ? 1024u : n) : 0u)),
+		  cur_idx(All ? skip_empty_scatters(scs, n, 0u, validate_positioned_all_span(off, tot, err)) : 0u),
+		  rem_bytes(tot),
+		  batch_n(compute_batch_n(
+			  n, cur_idx, tot,
+			  All ? validate_positioned_all_span(off, tot, err)
+				  : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err))),
 		  offset(off),
-		  pre_err(err),
-		  inner(start(obs, scs, batch_n, (off < 0 ? 0 : off)))
+		  pre_err(All ? validate_positioned_all_span(off, tot, err)
+					  : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err)),
+		  inner(start(obs, (scs != nullptr ? scs + cur_idx : scs), batch_n, (off < 0 ? 0 : off)))
 	{
+	}
+
+	bool step_after_completion(::std::coroutine_handle<> cont) noexcept
+		requires(can_intercept_link)
+	{
+		for (;;)
+		{
+			auto const done{inner.await_resume()};
+			if (done.error.raise != nullptr) [[unlikely]]
+			{
+				post_err = done.error;
+				batch_n = 0u;
+				rem_bytes = 0u;
+				return false;
+			}
+			if (done.transferred >= rem_bytes) [[likely]]
+			{
+				batch_n = 0u;
+				rem_bytes = 0u;
+				return false;
+			}
+			if (done.transferred == 0u) [[unlikely]]
+			{
+				pre_err = IsWrite ? async_region_error_kind::overflow : async_region_error_kind::eof;
+				batch_n = 0u;
+				rem_bytes = 0u;
+				return false;
+			}
+			rem_bytes -= done.transferred;
+			offset = static_cast<::fast_io::intfpos_t>(
+				static_cast<::std::uint_least64_t>(offset) + done.transferred);
+			::fast_io::io_scatter_t const *next_scs{};
+			if (using_partial)
+			{
+				if (done.transferred < partial_iov.len)
+				{
+					partial_iov.base = static_cast<::std::byte const *>(partial_iov.base) + done.transferred;
+					partial_iov.len -= done.transferred;
+					next_scs = __builtin_addressof(partial_iov);
+					batch_n = 1u;
+				}
+				else
+				{
+					using_partial = false;
+					++cur_idx;
+				}
+			}
+			else
+			{
+				auto const st{::fast_io::scatter_size_to_status(done.transferred, scatters + cur_idx, batch_n)};
+				cur_idx += st.position;
+				if (st.position_in_scatter != 0u)
+				{
+					partial_iov.base = static_cast<::std::byte const *>(scatters[cur_idx].base) + st.position_in_scatter;
+					partial_iov.len = scatters[cur_idx].len - st.position_in_scatter;
+					using_partial = true;
+					next_scs = __builtin_addressof(partial_iov);
+					batch_n = 1u;
+				}
+			}
+			if (!using_partial)
+			{
+				cur_idx = skip_empty_scatters(scatters, count, cur_idx, pre_err);
+				::std::size_t const rem_sc{count - cur_idx};
+				batch_n = static_cast<unsigned>(rem_sc > 1024u ? 1024u : rem_sc);
+				next_scs = scatters + cur_idx;
+			}
+			inner.~inner_slot();
+			::new (static_cast<void *>(::fast_io::freestanding::addressof(inner)))
+				inner_slot{start(obs, next_scs, batch_n, offset), this};
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(cont))
+			{
+				return true;
+			}
+		}
+	}
+
+	static bool on_intercept(request_link &link) noexcept
+		requires(can_intercept_link)
+	{
+		auto &slot{static_cast<inner_slot &>(static_cast<inner_base &>(link))};
+		return slot.owner->step_after_completion(slot.continuation);
 	}
 
 	void prepare_batch_scheduler() const noexcept
@@ -521,7 +628,20 @@ struct native_scatter_positioned_io_awaiter
 		{
 			return false;
 		}
-		return inner.await_suspend(::std::noop_coroutine());
+		if constexpr (can_intercept_link)
+		{
+			inner.owner = this;
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(::std::noop_coroutine()))
+			{
+				return true;
+			}
+			return step_after_completion(::std::noop_coroutine());
+		}
+		else
+		{
+			return inner.await_suspend(::std::noop_coroutine());
+		}
 	}
 
 	constexpr bool await_ready() noexcept
@@ -537,80 +657,112 @@ struct native_scatter_positioned_io_awaiter
 			return false;
 		}
 		activate_scheduler<Obs>();
-		return inner.await_suspend(handle);
+		if constexpr (can_intercept_link)
+		{
+			inner.owner = this;
+			inner.intercept = &on_intercept;
+			if (inner.await_suspend(handle))
+			{
+				return true;
+			}
+			return step_after_completion(handle);
+		}
+		else
+		{
+			return inner.await_suspend(handle);
+		}
 	}
 
 	auto await_resume() FAST_IO_ASYNC_THROWS
 	{
-		if (pre_err != async_region_error_kind::none) [[unlikely]]
+		if constexpr (can_intercept_link)
 		{
-			raise_async_region_error(pre_err);
-		}
-		if (batch_n == 0u)
-		{
-			if constexpr (All)
+			if (batch_n != 0u && pre_err == async_region_error_kind::none) [[unlikely]]
 			{
-				return;
+				(void)step_after_completion(::std::noop_coroutine());
 			}
-			else
+			if (post_err.raise != nullptr) [[unlikely]]
 			{
-				return ::fast_io::io_scatter_status_t{count, 0u};
+				post_err.raise(post_err.code);
 			}
-		}
-		auto const done{inner.await_resume()};
-		if (done.error.raise != nullptr) [[unlikely]]
-		{
-			done.error.raise(done.error.code);
-		}
-		if constexpr (!All)
-		{
-			return ::fast_io::scatter_size_to_status(done.transferred, scatters, batch_n);
+			if (pre_err != async_region_error_kind::none) [[unlikely]]
+			{
+				raise_async_region_error(pre_err);
+			}
+			return;
 		}
 		else
 		{
-			if (done.transferred == total_bytes) [[likely]]
+			if (pre_err != async_region_error_kind::none) [[unlikely]]
 			{
-				return;
+				raise_async_region_error(pre_err);
 			}
-			if (done.transferred == 0u) [[unlikely]]
+			if (batch_n == 0u)
 			{
-				if constexpr (IsWrite)
+				if constexpr (All)
 				{
-					::fast_io::details::raise_region_overflow();
+					return;
 				}
 				else
 				{
-					::fast_io::details::raise_region_eof();
+					return ::fast_io::io_scatter_status_t{count, 0u};
 				}
 			}
-			auto const st{::fast_io::scatter_size_to_status(done.transferred, scatters, batch_n)};
-			::fast_io::intfpos_t cur_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
-			::std::size_t idx{st.position};
-			if (st.position_in_scatter != 0u)
+			auto const done{inner.await_resume()};
+			if (done.error.raise != nullptr) [[unlikely]]
 			{
-				::std::size_t const tail_len{scatters[idx].len - st.position_in_scatter};
-				if constexpr (IsWrite)
-				{
-					auto const *tp{static_cast<::std::byte const *>(scatters[idx].base) + st.position_in_scatter};
-					::fast_io::details::p_write_all_bytes_norm(obs, tp, tp + tail_len, cur_off);
-				}
-				else
-				{
-					auto *tp{static_cast<::std::byte *>(const_cast<void *>(scatters[idx].base)) + st.position_in_scatter};
-					::fast_io::details::p_read_all_bytes_norm(obs, tp, tp + tail_len, cur_off);
-				}
-				cur_off = ::fast_io::details::positioned_offset_add(cur_off, tail_len);
-				++idx;
+				done.error.raise(done.error.code);
 			}
-			if (idx < count)
+			if constexpr (!All)
 			{
-				if constexpr (IsWrite)
+				return ::fast_io::scatter_size_to_status(done.transferred, scatters, batch_n);
+			}
+			else
+			{
+				if (done.transferred == rem_bytes) [[likely]]
 				{
-					::fast_io::operations::scatter_pwrite_all_bytes(obs, cur_off, scatters + idx, count - idx);
+					return;
 				}
-				else
+				if (done.transferred == 0u) [[unlikely]]
 				{
-					::fast_io::operations::scatter_pread_all_bytes(obs, cur_off, scatters + idx, count - idx);
+					if constexpr (IsWrite)
+					{
+						::fast_io::details::raise_region_overflow();
+					}
+					else
+					{
+						::fast_io::details::raise_region_eof();
+					}
+				}
+				auto const st{::fast_io::scatter_size_to_status(done.transferred, scatters, batch_n)};
+				::fast_io::intfpos_t next_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
+				::std::size_t idx{st.position};
+				if (st.position_in_scatter != 0u)
+				{
+					::std::size_t const tail_len{scatters[idx].len - st.position_in_scatter};
+					if constexpr (IsWrite)
+					{
+						auto const *tp{static_cast<::std::byte const *>(scatters[idx].base) + st.position_in_scatter};
+						::fast_io::details::p_write_all_bytes_norm(obs, tp, tp + tail_len, next_off);
+					}
+					else
+					{
+						auto *tp{static_cast<::std::byte *>(const_cast<void *>(scatters[idx].base)) + st.position_in_scatter};
+						::fast_io::details::p_read_all_bytes_norm(obs, tp, tp + tail_len, next_off);
+					}
+					next_off = ::fast_io::details::positioned_offset_add(next_off, tail_len);
+					++idx;
+				}
+				if (idx < count)
+				{
+					if constexpr (IsWrite)
+					{
+						::fast_io::operations::scatter_pwrite_all_bytes(obs, next_off, scatters + idx, count - idx);
+					}
+					else
+					{
+						::fast_io::operations::scatter_pread_all_bytes(obs, next_off, scatters + idx, count - idx);
+					}
 				}
 			}
 		}
@@ -622,7 +774,7 @@ struct native_scatter_positioned_io_awaiter
 	}
 };
 
-template <typename Obs, bool IsWrite, ::std::integral Elem>
+template <typename Obs, bool IsWrite, typename Elem, bool PtrMode = true>
 struct native_positioned_ptr_io_awaiter
 {
 	static constexpr bool is_batchable_positioned_region_awaiter{true};
@@ -660,13 +812,21 @@ struct native_positioned_ptr_io_awaiter
 		return base.await_suspend(handle);
 	}
 
-	elem_ptr_t await_resume() FAST_IO_ASYNC_THROWS
+	auto await_resume() FAST_IO_ASYNC_THROWS
 	{
 		::std::size_t const bytes_done{base.await_resume()};
-		return base_ptr + (bytes_done / sizeof(Elem));
+		::std::size_t const elems_done{bytes_done / sizeof(Elem)};
+		if constexpr (PtrMode)
+		{
+			return base_ptr + elems_done;
+		}
+		else
+		{
+			return elems_done;
+		}
 	}
 
-	elem_ptr_t get() FAST_IO_ASYNC_THROWS
+	auto get() FAST_IO_ASYNC_THROWS
 	{
 		return join_positioned_region_awaiter(*this).get();
 	}
@@ -780,62 +940,85 @@ consteval bool is_async_region_print_target() noexcept
 // Async Positioned Read / Write Builders (`P`)
 // =========================================================================
 
-template <typename Obs, bool IsWrite, bool All, ::fast_io::details::region_value_type Elem>
-[[nodiscard]] inline auto make_native_or_immediate_pos_op(
-	Obs obs, ::std::conditional_t<IsWrite, Elem const *, Elem *> first,
-	::std::conditional_t<IsWrite, Elem const *, Elem *> last, ::fast_io::intfpos_t offset) noexcept
+template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details::region_value_type Elem>
+[[nodiscard]] inline auto make_native_or_immediate_pos_elem_op(
+	Obs obs, ::std::conditional_t<IsWrite, Elem const *, Elem *> ptr,
+	::std::size_t count, ::fast_io::intfpos_t offset, bool check_ptr_range) noexcept
 {
-	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
 	::std::size_t req_bytes{};
-	bool const ok_off{offset >= 0};
-	bool const ok_mul{::fast_io::details::region_checked_mul(req_elems, sizeof(Elem), req_bytes)};
+	bool const ok_off{offset >= 0 && (!(!PtrMode && count != 0u) || ptr != nullptr)};
+	bool const ok_mul{::fast_io::details::region_checked_mul(count, sizeof(Elem), req_bytes) &&
+					  (!check_ptr_range || ::fast_io::details::region_pointer_add_valid(ptr, count))};
 	async_region_error_kind const err{!ok_off ? async_region_error_kind::invalid
 											  : (!ok_mul ? async_region_error_kind::overflow
 														 : async_region_error_kind::none)};
 	if constexpr ((IsWrite ? native_positioned_output<Obs> : native_positioned_input<Obs>))
 	{
+		auto *bp{reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(ptr)};
 		if constexpr (All)
 		{
 			return native_positioned_io_awaiter<Obs, IsWrite, true>{
-				obs, reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(first),
-				req_bytes, offset, err};
+				obs, bp, (err == async_region_error_kind::none ? req_bytes : 0u),
+				(err == async_region_error_kind::none ? offset : 0), err};
+		}
+		else if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
+		{
+			return native_positioned_io_awaiter<Obs, IsWrite, false>{
+				obs, bp, (err == async_region_error_kind::none ? req_bytes : 0u),
+				(err == async_region_error_kind::none ? offset : 0), err};
 		}
 		else
 		{
-			return native_positioned_ptr_io_awaiter<Obs, IsWrite, Elem>{obs, first, req_bytes, offset, err};
+			return native_positioned_ptr_io_awaiter<Obs, IsWrite, Elem, PtrMode>{
+				obs, ptr, (err == async_region_error_kind::none ? req_bytes : 0u),
+				(err == async_region_error_kind::none ? offset : 0), err};
 		}
 	}
 	else
 	{
-		auto fn = [obs, first, last, offset, err, req_bytes]() mutable FAST_IO_ASYNC_THROWS {
+		auto fn = [obs, ptr, offset, err, req_bytes]() mutable FAST_IO_ASYNC_THROWS {
 			if (err != async_region_error_kind::none) [[unlikely]]
 			{
 				raise_async_region_error(err);
 			}
 			if constexpr (IsWrite)
 			{
-				auto const *bp{reinterpret_cast<::std::byte const *>(first)};
+				auto const *bp{reinterpret_cast<::std::byte const *>(ptr)};
 				if constexpr (All)
 				{
-					::fast_io::details::p_write_all_bytes_norm(obs, bp, bp + req_bytes, offset);
+					::fast_io::details::p_write_all_bytes_n_norm(obs, bp, req_bytes, offset);
 				}
 				else
 				{
-					auto const *ep{::fast_io::details::p_write_some_bytes_norm(obs, bp, bp + req_bytes, offset)};
-					return first + static_cast<::std::size_t>(ep - bp) / sizeof(Elem);
+					::std::size_t const done_b{::fast_io::details::p_write_some_bytes_n_norm(obs, bp, req_bytes, offset)};
+					if constexpr (PtrMode)
+					{
+						return ptr + (done_b / sizeof(Elem));
+					}
+					else
+					{
+						return done_b / sizeof(Elem);
+					}
 				}
 			}
 			else
 			{
-				auto *bp{reinterpret_cast<::std::byte *>(first)};
+				auto *bp{reinterpret_cast<::std::byte *>(ptr)};
 				if constexpr (All)
 				{
-					::fast_io::details::p_read_all_bytes_norm(obs, bp, bp + req_bytes, offset);
+					::fast_io::details::p_read_all_bytes_n_norm(obs, bp, req_bytes, offset);
 				}
 				else
 				{
-					auto *ep{::fast_io::details::p_read_some_bytes_norm(obs, bp, bp + req_bytes, offset)};
-					return first + static_cast<::std::size_t>(ep - bp) / sizeof(Elem);
+					::std::size_t const done_b{::fast_io::details::p_read_some_bytes_n_norm(obs, bp, req_bytes, offset)};
+					if constexpr (PtrMode)
+					{
+						return ptr + (done_b / sizeof(Elem));
+					}
+					else
+					{
+						return done_b / sizeof(Elem);
+					}
 				}
 			}
 		};
@@ -843,55 +1026,22 @@ template <typename Obs, bool IsWrite, bool All, ::fast_io::details::region_value
 	}
 }
 
+template <typename Obs, bool IsWrite, bool All, ::fast_io::details::region_value_type Elem>
+[[nodiscard]] inline auto make_native_or_immediate_pos_op(
+	Obs obs, ::std::conditional_t<IsWrite, Elem const *, Elem *> first,
+	::std::conditional_t<IsWrite, Elem const *, Elem *> last, ::fast_io::intfpos_t offset) noexcept
+{
+	return make_native_or_immediate_pos_elem_op<Obs, IsWrite, All, true, Elem>(
+		obs, first, static_cast<::std::size_t>(last - first), offset, false);
+}
+
 template <typename Obs, bool IsWrite, bool All>
 [[nodiscard]] inline auto make_native_or_immediate_pos_byte_n_op(
 	Obs obs, ::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *> p,
 	::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
 {
-	async_region_error_kind const err{
-		(offset < 0 || (bytes != 0u && p == nullptr))
-			? async_region_error_kind::invalid
-			: (All && !::fast_io::details::region_pointer_add_valid(p, bytes)
-				   ? async_region_error_kind::overflow
-				   : async_region_error_kind::none)};
-	if constexpr ((IsWrite ? native_positioned_output<Obs> : native_positioned_input<Obs>))
-	{
-		return native_positioned_io_awaiter<Obs, IsWrite, All>{
-			obs, p, (err == async_region_error_kind::none ? bytes : 0u),
-			(err == async_region_error_kind::none ? offset : 0), err};
-	}
-	else
-	{
-		auto fn = [obs, offset, p, bytes, err]() mutable FAST_IO_ASYNC_THROWS {
-			if (err != async_region_error_kind::none) [[unlikely]]
-			{
-				raise_async_region_error(err);
-			}
-			if constexpr (IsWrite)
-			{
-				if constexpr (All)
-				{
-					::fast_io::details::p_write_all_bytes_n_norm(obs, p, bytes, offset);
-				}
-				else
-				{
-					return ::fast_io::details::p_write_some_bytes_n_norm(obs, p, bytes, offset);
-				}
-			}
-			else
-			{
-				if constexpr (All)
-				{
-					::fast_io::details::p_read_all_bytes_n_norm(obs, p, bytes, offset);
-				}
-				else
-				{
-					return ::fast_io::details::p_read_some_bytes_n_norm(obs, p, bytes, offset);
-				}
-			}
-		};
-		return immediate_positioned_region_awaiter<decltype(fn)>{fn};
-	}
+	return make_native_or_immediate_pos_elem_op<Obs, IsWrite, All, false, ::std::byte>(
+		obs, p, bytes, offset, All);
 }
 
 template <bool IsRegion, typename Raw>
@@ -937,7 +1087,9 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count) noexcept
 {
 	::std::size_t req_bytes{};
-	bool const mul_ok{::fast_io::details::region_checked_mul(count, sizeof(Elem), req_bytes)};
+	bool const mul_ok{::fast_io::details::region_checked_mul(count, sizeof(Elem), req_bytes) &&
+					  (PtrMode || (!All && ::std::same_as<Elem, ::std::byte>) ||
+					   ::fast_io::details::region_pointer_add_valid(ptr, count))};
 	bool const null_bad{count != 0u && ptr == nullptr};
 	::std::size_t eff_bytes{};
 	async_region_error_kind err{async_region_error_kind::none};
@@ -1006,9 +1158,9 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 			{
 				return;
 			}
-			else if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
+			else if constexpr (!PtrMode)
 			{
-				return eff_bytes;
+				return eff_bytes / sizeof(Elem);
 			}
 			else
 			{
@@ -1044,7 +1196,7 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 			}
 			else
 			{
-				return native_positioned_ptr_io_awaiter<obs_t, IsWrite, Elem>{obs, ptr, eff_bytes, abs_off, err};
+				return native_positioned_ptr_io_awaiter<obs_t, IsWrite, Elem, PtrMode>{obs, ptr, eff_bytes, abs_off, err};
 			}
 		}
 		else
@@ -1058,15 +1210,13 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 				{
 					if constexpr (IsWrite)
 					{
-						::fast_io::details::p_write_all_bytes_norm(
-							obs, reinterpret_cast<::std::byte const *>(ptr),
-							reinterpret_cast<::std::byte const *>(ptr) + eff_bytes, abs_off);
+						::fast_io::details::p_write_all_bytes_n_norm(
+							obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off);
 					}
 					else
 					{
-						::fast_io::details::p_read_all_bytes_norm(
-							obs, reinterpret_cast<::std::byte *>(ptr),
-							reinterpret_cast<::std::byte *>(ptr) + eff_bytes, abs_off);
+						::fast_io::details::p_read_all_bytes_n_norm(
+							obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off);
 					}
 					return;
 				}
@@ -1077,20 +1227,18 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 					{
 						if constexpr (IsWrite)
 						{
-							auto const *bp{reinterpret_cast<::std::byte const *>(ptr)};
-							done_b = static_cast<::std::size_t>(
-								::fast_io::details::p_write_some_bytes_norm(obs, bp, bp + eff_bytes, abs_off) - bp);
+							done_b = ::fast_io::details::p_write_some_bytes_n_norm(
+								obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off);
 						}
 						else
 						{
-							auto *bp{reinterpret_cast<::std::byte *>(ptr)};
-							done_b = static_cast<::std::size_t>(
-								::fast_io::details::p_read_some_bytes_norm(obs, bp, bp + eff_bytes, abs_off) - bp);
+							done_b = ::fast_io::details::p_read_some_bytes_n_norm(
+								obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off);
 						}
 					}
-					if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
+					if constexpr (!PtrMode)
 					{
-						return done_b;
+						return done_b / sizeof(Elem);
 					}
 					else
 					{
@@ -1142,9 +1290,9 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 							::fast_io::details::r_read_some_bytes_impl(*raw_p, offset, bp, bp + eff_bytes) - bp);
 					}
 				}
-				if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
+				if constexpr (!PtrMode)
 				{
-					return done_b;
+					return done_b / sizeof(Elem);
 				}
 				else
 				{
@@ -1318,35 +1466,6 @@ inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos
 	}
 }
 
-template <bool IsWrite, typename Obs>
-inline task<void> drive_native_pos_all_coro(
-	Obs obs, ::fast_io::intfpos_t cur_off,
-	::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *> ptr,
-	::std::size_t bytes) FAST_IO_ASYNC_THROWS
-{
-	::std::size_t done{};
-	while (done < bytes)
-	{
-		::std::size_t const step{
-			(bytes - done) > 0x7fff'ffffu ? static_cast<::std::size_t>(0x7fff'ffffu) : (bytes - done)};
-		::std::size_t const got{
-			co_await native_positioned_io_awaiter<Obs, IsWrite, false>{obs, ptr + done, step, cur_off}};
-		if (got == 0u) [[unlikely]]
-		{
-			if constexpr (IsWrite)
-			{
-				::fast_io::details::raise_region_overflow();
-			}
-			else
-			{
-				::fast_io::details::raise_region_eof();
-			}
-		}
-		done += got;
-		cur_off = ::fast_io::details::positioned_offset_add(cur_off, got);
-	}
-}
-
 template <bool IsAsync, bool IsRegion, typename Ep>
 inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 										   ::std::byte const *src, ::std::size_t bytes) FAST_IO_ASYNC_THROWS
@@ -1388,8 +1507,8 @@ inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 				}
 				if constexpr (native_positioned_output<obs_t>)
 				{
-					co_await drive_native_pos_all_coro<true>(
-						obs, static_cast<::fast_io::intfpos_t>(abs_u64), src, bytes);
+					co_await native_positioned_io_awaiter<obs_t, true, true>{
+						obs, src, bytes, static_cast<::fast_io::intfpos_t>(abs_u64)};
 					co_return;
 				}
 				else
@@ -1412,8 +1531,8 @@ inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 			using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 			if constexpr (native_positioned_output<obs_t>)
 			{
-				co_await drive_native_pos_all_coro<true>(
-					obs, static_cast<::fast_io::intfpos_t>(pos), src, bytes);
+				co_await native_positioned_io_awaiter<obs_t, true, true>{
+					obs, src, bytes, static_cast<::fast_io::intfpos_t>(pos)};
 				co_return;
 			}
 			else
@@ -1583,169 +1702,76 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 			}
 		}
 
-		// Fast path B: Single-SQE `io_uring` `IORING_OP_READV` / `IORING_OP_WRITEV` on positioned observer or file region!
-		if constexpr (!IsRegion || has_native_region_file_handle<raw_t>)
+		// Fast path B: Bounded `scatter_r{read,write}_some_bytes` on file region via native `READV` / `WRITEV`!
+		if constexpr (IsRegion && !All && has_native_region_file_handle<raw_t>)
 		{
-			auto obs{[&]() noexcept {
-				if constexpr (!IsRegion)
-				{
-					if constexpr (IsWrite)
-					{
-						return ::fast_io::details::positioned_out_normalize(target);
-					}
-					else
-					{
-						return ::fast_io::details::positioned_in_normalize(target);
-					}
-				}
-				else
-				{
-					return target.native_observer();
-				}
-			}()};
+			auto obs{target.native_observer()};
 			using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 			if constexpr (IsWrite ? native_scatter_positioned_output<obs_t> : native_scatter_positioned_input<obs_t>)
 			{
-				::fast_io::intfpos_t cur_off{};
-				if constexpr (!IsRegion)
+				::std::uint_least64_t abs_u64{};
+				if (!::fast_io::details::region_checked_add_u64(target.file_offset(), off, abs_u64) ||
+					!::fast_io::details::region_fits_intfpos(abs_u64)) [[unlikely]]
 				{
-					cur_off = static_cast<::fast_io::intfpos_t>(off);
+					::fast_io::details::raise_region_overflow();
 				}
-				else
+				auto const cur_off{static_cast<::fast_io::intfpos_t>(abs_u64)};
+				activate_scheduler<obs_t>();
+				::std::size_t const avail{region_size_define(target) - static_cast<::std::size_t>(off)};
+				::std::size_t idx{};
+				while (idx != cnt && scs[idx].len == 0u)
 				{
-					::std::uint_least64_t abs_u64{};
-					if (!::fast_io::details::region_checked_add_u64(target.file_offset(), off, abs_u64) ||
-						!::fast_io::details::region_fits_intfpos(abs_u64)) [[unlikely]]
+					++idx;
+				}
+				if (idx == cnt)
+				{
+					co_return ::fast_io::io_scatter_status_t{cnt, 0u};
+				}
+				if (avail == 0u)
+				{
+					co_return ::fast_io::io_scatter_status_t{idx, 0u};
+				}
+				if (scs[idx].len <= avail)
+				{
+					::std::size_t full_cnt{1u};
+					::std::size_t rem_avail{avail - scs[idx].len};
+					while (idx + full_cnt != cnt && full_cnt < 1024u && scs[idx + full_cnt].len <= rem_avail)
+					{
+						rem_avail -= scs[idx + full_cnt].len;
+						++full_cnt;
+					}
+					::std::uint_least64_t end_u64{};
+					if (!::fast_io::details::region_checked_add_u64(
+							static_cast<::std::uint_least64_t>(cur_off), avail - rem_avail, end_u64) ||
+						!::fast_io::details::region_fits_intfpos(end_u64)) [[unlikely]]
 					{
 						::fast_io::details::raise_region_overflow();
 					}
-					cur_off = static_cast<::fast_io::intfpos_t>(abs_u64);
-				}
-				activate_scheduler<obs_t>();
-				if constexpr (IsRegion && !All)
-				{
-					::std::size_t const avail{region_size_define(target) - static_cast<::std::size_t>(off)};
-					::std::size_t idx{};
-					while (idx != cnt && scs[idx].len == 0u)
+					auto const res{co_await native_scatter_pos_step<IsWrite>(
+						obs, scs + idx, static_cast<unsigned>(full_cnt), cur_off)};
+					if (res.error.raise != nullptr) [[unlikely]]
 					{
-						++idx;
+						res.error.raise(res.error.code);
 					}
-					if (idx == cnt)
-					{
-						co_return ::fast_io::io_scatter_status_t{cnt, 0u};
-					}
-					if (avail == 0u)
-					{
-						co_return ::fast_io::io_scatter_status_t{idx, 0u};
-					}
-					if (scs[idx].len <= avail)
-					{
-						::std::size_t full_cnt{1u};
-						::std::size_t rem_avail{avail - scs[idx].len};
-						while (idx + full_cnt != cnt && full_cnt < 1024u && scs[idx + full_cnt].len <= rem_avail)
-						{
-							rem_avail -= scs[idx + full_cnt].len;
-							++full_cnt;
-						}
-						::std::uint_least64_t end_u64{};
-						if (!::fast_io::details::region_checked_add_u64(
-								static_cast<::std::uint_least64_t>(cur_off), avail - rem_avail, end_u64) ||
-							!::fast_io::details::region_fits_intfpos(end_u64)) [[unlikely]]
-						{
-							::fast_io::details::raise_region_overflow();
-						}
-						auto const res{co_await native_scatter_pos_step<IsWrite>(
-							obs, scs + idx, static_cast<unsigned>(full_cnt), cur_off)};
-						if (res.error.raise != nullptr) [[unlikely]]
-						{
-							res.error.raise(res.error.code);
-						}
-						auto st{::fast_io::scatter_size_to_status(res.transferred, scs + idx, static_cast<unsigned>(full_cnt))};
-						st.position += idx;
-						co_return st;
-					}
-					else
-					{
-						auto *bp{[&]() noexcept {
-							if constexpr (IsWrite)
-							{
-								return static_cast<::std::byte const *>(scs[idx].base);
-							}
-							else
-							{
-								return static_cast<::std::byte *>(const_cast<void *>(scs[idx].base));
-							}
-						}()};
-						::std::size_t const got{co_await native_positioned_io_awaiter<obs_t, IsWrite, false>{
-							obs, bp, avail, cur_off}};
-						co_return ::fast_io::io_scatter_status_t{idx, got};
-					}
+					auto st{::fast_io::scatter_size_to_status(res.transferred, scs + idx, static_cast<unsigned>(full_cnt))};
+					st.position += idx;
+					co_return st;
 				}
 				else
 				{
-					::std::size_t idx{};
-					while (idx != cnt)
-					{
-						if (scs[idx].len == 0u)
+					auto *bp{[&]() noexcept {
+						if constexpr (IsWrite)
 						{
-							++idx;
-							continue;
-						}
-						::std::size_t const rem_cnt{cnt - idx};
-						unsigned const batch_cnt{static_cast<unsigned>(rem_cnt > 1024u ? 1024u : rem_cnt)};
-						auto const res{co_await native_scatter_pos_step<IsWrite>(obs, scs + idx, batch_cnt, cur_off)};
-						if (res.error.raise != nullptr) [[unlikely]]
-						{
-							res.error.raise(res.error.code);
-						}
-						if constexpr (!All)
-						{
-							auto st{::fast_io::scatter_size_to_status(res.transferred, scs + idx, batch_cnt)};
-							st.position += idx;
-							co_return st;
+							return static_cast<::std::byte const *>(scs[idx].base);
 						}
 						else
 						{
-							if (res.transferred == 0u) [[unlikely]]
-							{
-								if constexpr (IsWrite)
-								{
-									::fast_io::details::raise_region_overflow();
-								}
-								else
-								{
-									::fast_io::details::raise_region_eof();
-								}
-							}
-							auto const st{::fast_io::scatter_size_to_status(res.transferred, scs + idx, batch_cnt)};
-							cur_off = ::fast_io::details::positioned_offset_add(cur_off, res.transferred);
-							idx += st.position;
-							if (st.position_in_scatter != 0u)
-							{
-								::std::size_t const tail_len{scs[idx].len - st.position_in_scatter};
-								if constexpr (IsWrite)
-								{
-									auto const *tp{static_cast<::std::byte const *>(scs[idx].base) + st.position_in_scatter};
-									co_await drive_native_pos_all_coro<true>(obs, cur_off, tp, tail_len);
-								}
-								else
-								{
-									auto *tp{static_cast<::std::byte *>(const_cast<void *>(scs[idx].base)) + st.position_in_scatter};
-									co_await drive_native_pos_all_coro<false>(obs, cur_off, tp, tail_len);
-								}
-								cur_off = ::fast_io::details::positioned_offset_add(cur_off, tail_len);
-								++idx;
-							}
+							return static_cast<::std::byte *>(const_cast<void *>(scs[idx].base));
 						}
-					}
-					if constexpr (!All)
-					{
-						co_return ::fast_io::io_scatter_status_t{cnt, 0u};
-					}
-					else
-					{
-						co_return;
-					}
+					}()};
+					::std::size_t const got{co_await native_positioned_io_awaiter<obs_t, IsWrite, false>{
+						obs, bp, avail, cur_off}};
+					co_return ::fast_io::io_scatter_status_t{idx, got};
 				}
 			}
 		}
@@ -2241,8 +2267,8 @@ inline task<RetOffset> emit_positioned_or_region_record(
 				if constexpr (native_positioned_output<tx_obs_t>)
 				{
 					::std::uint_least64_t abs_u64{};
-					if (!async_file_region_add_u64(root.file_offset(), start_off, abs_u64) ||
-						!async_file_region_fits_intfpos(abs_u64)) [[unlikely]]
+					if (!::fast_io::details::region_checked_add_u64(root.file_offset(), start_off, abs_u64) ||
+						!::fast_io::details::region_fits_intfpos(abs_u64)) [[unlikely]]
 					{
 						::fast_io::details::raise_region_overflow();
 					}
@@ -2264,8 +2290,8 @@ inline task<RetOffset> emit_positioned_or_region_record(
 			if constexpr (native_positioned_output<obs_t>)
 			{
 				::std::uint_least64_t abs_u64{};
-				if (!async_file_region_add_u64(root.file_offset(), start_off, abs_u64) ||
-					!async_file_region_fits_intfpos(abs_u64)) [[unlikely]]
+				if (!::fast_io::details::region_checked_add_u64(root.file_offset(), start_off, abs_u64) ||
+					!::fast_io::details::region_fits_intfpos(abs_u64)) [[unlikely]]
 				{
 					::fast_io::details::raise_region_overflow();
 				}
@@ -2309,53 +2335,6 @@ inline task<RetOffset> emit_positioned_or_region_record(
 	}
 	co_await async_write_all_chunk_ep<true, IsRegion>(root, start_off, bptr, n);
 	co_return static_cast<RetOffset>(start_off + n);
-}
-
-template <bool Line, typename Char, typename... AdaptedArgs>
-FAST_IO_GNU_ALWAYS_INLINE inline void format_fused_print_record(
-	print_record<Char> &record, AdaptedArgs &&...args) FAST_IO_ASYNC_THROWS
-{
-	constexpr auto bound{inline_record_bound<Line, Char, AdaptedArgs...>()};
-	if constexpr (bound <= inline_record_capacity &&
-				  (::fast_io::details::decay::print_fixed_public_source_available<Char, AdaptedArgs>() && ...))
-	{
-		record.template spell_inline<bound>([&](Char *cursor) noexcept {
-			((cursor = emit_reserved_snapshot(cursor, args)), ...);
-			if constexpr (Line)
-			{
-				*cursor++ = ::fast_io::char_literal_v<u8'\n', Char>;
-			}
-			return cursor;
-		});
-	}
-	else if constexpr ((::fast_io::operations::decay::print_semantic_zero_cpo_bounded_ok<
-							Char, ::fast_io::details::decay::print_semantic_forwarded_arg_t<Char, AdaptedArgs>>() &&
-						...))
-	{
-		::std::size_t total{Line ? 1u : 0u};
-		(::fast_io::operations::decay::print_semantic_zero_cpo_add_bounded_arg<Char>(
-			 total, inline_record_capacity, args),
-		 ...);
-		if (total != SIZE_MAX) [[likely]]
-		{
-			record.template spell_inline<inline_record_capacity>([&](Char *cursor) noexcept {
-				return ::fast_io::operations::decay::print_semantic_emit_unchecked_run<
-					Line, Char, true, false>(cursor, static_cast<AdaptedArgs &&>(args)...);
-			});
-		}
-		else
-		{
-			typename print_record<Char>::base staging;
-			::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<AdaptedArgs &&>(args)...);
-			record.adopt(staging);
-		}
-	}
-	else
-	{
-		typename print_record<Char>::base staging;
-		::fast_io::details::print_snapshot_fields<Line>(staging, static_cast<AdaptedArgs &&>(args)...);
-		record.adopt(staging);
-	}
 }
 
 template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
@@ -2605,8 +2584,8 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 				constexpr ::std::size_t probe_cap{256u};
 				::std::size_t const want{avail < probe_cap ? avail : probe_cap};
 				::std::uint_least64_t abs_u64{};
-				if (!async_file_region_add_u64(ep.file_offset(), start_off, abs_u64) ||
-					!async_file_region_fits_intfpos(abs_u64)) [[unlikely]]
+				if (!::fast_io::details::region_checked_add_u64(ep.file_offset(), start_off, abs_u64) ||
+					!::fast_io::details::region_fits_intfpos(abs_u64)) [[unlikely]]
 				{
 					::fast_io::details::raise_region_invalid();
 				}
@@ -3319,15 +3298,273 @@ inline void pump_batch_scheduler_loop(scheduler &loop, ::std::size_t pending) no
 {
 	while (pending != 0u)
 	{
+		loop.min_completions = pending;
 		if (loop.step != nullptr) [[likely]]
 		{
 			loop.step(loop.context, loop.ready);
 		}
 		while (!loop.ready.empty())
 		{
-			(void)loop.ready.pop();
+			auto &item{loop.ready.pop()};
+			if (item.intercept != nullptr && item.intercept(item)) [[unlikely]]
+			{
+				continue;
+			}
 			--pending;
 		}
+	}
+	loop.min_completions = 0u;
+}
+
+// =========================================================================
+// Memoized Quadrant (1, 0) Concept Predicates & Shared Dispatchers
+// =========================================================================
+
+template <typename... Ts>
+concept async_only_intent = has_async_intent<Ts...> && !::fast_io::details::has_parallel_intent<Ts...>;
+
+template <typename Dev>
+concept async_only_pos_byte_in = async_only_intent<Dev> && ::fast_io::positioned_byte_input_device<unwrapped_async_t<Dev>>;
+
+template <typename Dev>
+concept async_only_pos_in = async_only_intent<Dev> && ::fast_io::positioned_input_device<unwrapped_async_t<Dev>>;
+
+template <typename Dev>
+concept async_only_pos_byte_out = async_only_intent<Dev> && ::fast_io::positioned_byte_output_device<unwrapped_async_t<Dev>>;
+
+template <typename Dev>
+concept async_only_pos_out = async_only_intent<Dev> && ::fast_io::positioned_output_device<unwrapped_async_t<Dev>>;
+
+template <typename Reg>
+concept async_only_reg_byte_in = async_only_intent<Reg> && ::fast_io::region_byte_input_device<unwrapped_async_t<Reg>>;
+
+template <typename Reg>
+concept async_only_reg_in = async_only_intent<Reg> && ::fast_io::region_input_device<unwrapped_async_t<Reg>>;
+
+template <typename Reg>
+concept async_only_reg_byte_out = async_only_intent<Reg> && ::fast_io::region_byte_output_device<unwrapped_async_t<Reg>>;
+
+template <typename Reg>
+concept async_only_reg_out = async_only_intent<Reg> && ::fast_io::region_output_device<unwrapped_async_t<Reg>>;
+
+template <typename Ep>
+concept async_stream_in_participant = ::fast_io::stream_input_device<unwrapped_async_t<Ep>>;
+
+template <typename Ep>
+concept async_stream_out_participant = ::fast_io::stream_output_device<unwrapped_async_t<Ep>>;
+
+template <typename Ep>
+concept async_pos_byte_in_participant = ::fast_io::positioned_byte_input_device<unwrapped_async_t<Ep>>;
+
+template <typename Ep>
+concept async_pos_byte_out_participant = ::fast_io::positioned_byte_output_device<unwrapped_async_t<Ep>>;
+
+template <typename Ep>
+concept async_reg_byte_in_participant = ::fast_io::region_byte_input_device<unwrapped_async_t<Ep>>;
+
+template <typename Ep>
+concept async_reg_byte_out_participant = ::fast_io::region_byte_output_device<unwrapped_async_t<Ep>>;
+
+template <bool IsWrite, bool All, bool PtrMode, ::fast_io::details::region_value_type Elem, typename Dev>
+[[nodiscard]] inline auto dispatch_async_pos_elem(
+	Dev &&dev, ::fast_io::intfpos_t offset,
+	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count, bool check_ptr) noexcept
+{
+	return wrap_async_endpoint_awaiter(
+		::fast_io::freestanding::forward<Dev>(dev),
+		[offset, ptr, count, check_ptr](auto &raw) noexcept {
+			if constexpr (IsWrite)
+			{
+				auto obs{::fast_io::details::positioned_out_normalize(raw)};
+				return make_native_or_immediate_pos_elem_op<decltype(obs), true, All, PtrMode, Elem>(
+					obs, ptr, count, offset, check_ptr);
+			}
+			else
+			{
+				auto obs{::fast_io::details::positioned_in_normalize(raw)};
+				return make_native_or_immediate_pos_elem_op<decltype(obs), false, All, PtrMode, Elem>(
+					obs, ptr, count, offset, check_ptr);
+			}
+		});
+}
+
+template <bool IsWrite, typename T>
+inline constexpr decltype(auto) positioned_dir_normalize(T &dev) noexcept
+{
+	if constexpr (IsWrite)
+	{
+		return ::fast_io::details::positioned_out_normalize(dev);
+	}
+	else
+	{
+		return ::fast_io::details::positioned_in_normalize(dev);
+	}
+}
+
+template <bool IsWrite, bool All, typename Dev>
+[[nodiscard]] inline auto dispatch_async_pos_scatter(
+	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+	::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using raw_dev_t = unwrapped_async_t<Dev>;
+	using obs_t = ::std::remove_cvref_t<decltype(positioned_dir_normalize<IsWrite>(::std::declval<raw_dev_t &>()))>;
+	if constexpr (IsWrite ? ::fast_io::async::native_scatter_positioned_output<obs_t>
+						  : ::fast_io::async::native_scatter_positioned_input<obs_t>)
+	{
+		return wrap_async_endpoint_awaiter(
+			::fast_io::freestanding::forward<Dev>(dev),
+			[offset, scatters, n](auto &raw) noexcept {
+				auto obs{positioned_dir_normalize<IsWrite>(raw)};
+				::std::size_t tot{};
+				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
+				auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
+								   ? async_region_error_kind::invalid
+								   : (!ok_sc ? async_region_error_kind::overflow
+											 : async_region_error_kind::none)};
+				return native_scatter_positioned_io_awaiter<obs_t, IsWrite, All>{
+					obs, scatters, n, tot, offset, err};
+			});
+	}
+	else
+	{
+		decltype(auto) raw{unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
+		return async_scatter_bytes_impl<IsWrite, All, false>(
+			make_capture(static_cast<decltype(raw)>(raw)),
+			static_cast<::std::uint_least64_t>(offset), scatters, n);
+	}
+}
+
+template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename Reg>
+[[nodiscard]] inline auto dispatch_async_reg_elem(
+	Reg &&reg, ::std::size_t offset,
+	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count) noexcept
+{
+	return wrap_async_endpoint_awaiter(
+		::fast_io::freestanding::forward<Reg>(reg),
+		[offset, ptr, count](auto &raw) noexcept {
+			return make_async_region_op<IsWrite, All, PtrMode, Elem>(raw, offset, ptr, count);
+		});
+}
+
+template <bool IsWrite, bool All, typename Reg>
+[[nodiscard]] inline auto dispatch_async_reg_scatter(
+	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+	::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using raw_reg_t = unwrapped_async_t<Reg>;
+	if constexpr (IsWrite ? ::fast_io::contiguous_output_region<raw_reg_t>
+						  : ::fast_io::contiguous_input_region<raw_reg_t>)
+	{
+		return wrap_async_endpoint_awaiter(
+			::fast_io::freestanding::forward<Reg>(reg),
+			[offset, scatters, n](auto &raw) noexcept {
+				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
+					if constexpr (IsWrite)
+					{
+						if constexpr (All)
+						{
+							::fast_io::operations::scatter_rwrite_all_bytes(*raw_p, offset, scatters, n);
+						}
+						else
+						{
+							return ::fast_io::operations::scatter_rwrite_some_bytes(*raw_p, offset, scatters, n);
+						}
+					}
+					else
+					{
+						if constexpr (All)
+						{
+							::fast_io::operations::scatter_rread_all_bytes(*raw_p, offset, scatters, n);
+						}
+						else
+						{
+							return ::fast_io::operations::scatter_rread_some_bytes(*raw_p, offset, scatters, n);
+						}
+					}
+				};
+				return immediate_positioned_region_awaiter<decltype(fn)>{fn};
+			});
+	}
+	else if constexpr (All && has_native_region_file_handle<raw_reg_t> &&
+					   (IsWrite
+							? ::fast_io::async::native_scatter_positioned_output<decltype(::std::declval<raw_reg_t &>().native_observer())>
+							: ::fast_io::async::native_scatter_positioned_input<decltype(::std::declval<raw_reg_t &>().native_observer())>))
+	{
+		return wrap_async_endpoint_awaiter(
+			::fast_io::freestanding::forward<Reg>(reg),
+			[offset, scatters, n](auto &raw) noexcept {
+				auto obs{raw.native_observer()};
+				using obs_t = ::std::remove_cvref_t<decltype(obs)>;
+				::std::size_t const rsize{region_size_define(raw)};
+				::std::size_t tot{};
+				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
+				::std::uint_least64_t abs_u64{};
+				bool const ok_abs{::fast_io::details::region_checked_add_u64(raw.file_offset(), offset, abs_u64) &&
+								  ::fast_io::details::region_fits_intfpos(abs_u64)};
+				auto err{async_region_error_kind::none};
+				if (n != 0u && scatters == nullptr)
+				{
+					err = async_region_error_kind::invalid;
+				}
+				else if (offset > rsize || !ok_sc || !ok_abs)
+				{
+					err = async_region_error_kind::overflow;
+				}
+				else if (!::fast_io::details::region_range_valid(rsize, offset, tot))
+				{
+					err = IsWrite ? async_region_error_kind::overflow : async_region_error_kind::eof;
+				}
+				return native_scatter_positioned_io_awaiter<obs_t, IsWrite, true>{
+					obs, scatters, n, tot, static_cast<::fast_io::intfpos_t>(abs_u64), err};
+			});
+	}
+	else
+	{
+		decltype(auto) raw{unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
+		return async_scatter_bytes_impl<IsWrite, All, true>(
+			make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n);
+	}
+}
+
+template <::fast_io::details::transmit_completion_mode Mode, typename InR, typename OutR>
+[[nodiscard]] inline auto dispatch_async_rrtransmit(
+	InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
+	::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) ri{unwrap_async_operand(::fast_io::freestanding::forward<InR>(in_r))};
+	decltype(auto) ro{unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
+	if constexpr (::fast_io::contiguous_input_region<::std::remove_cvref_t<decltype(ri)>> &&
+				  ::fast_io::contiguous_output_region<::std::remove_cvref_t<decltype(ro)>>)
+	{
+		auto fn = [in_c = make_capture(static_cast<decltype(ri)>(ri)),
+				   out_c = make_capture(static_cast<decltype(ro)>(ro)),
+				   in_offset, out_offset, bytes]() mutable FAST_IO_ASYNC_THROWS {
+			if constexpr (Mode == ::fast_io::details::transmit_completion_mode::until_eof)
+			{
+				(void)bytes;
+				return ::fast_io::io::rrtransmit(in_c.get(), in_offset, out_c.get(), out_offset);
+			}
+			else if constexpr (Mode == ::fast_io::details::transmit_completion_mode::some)
+			{
+				return ::fast_io::io::rrtransmit_some(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
+			}
+			else
+			{
+				return ::fast_io::io::rrtransmit_all(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
+			}
+		};
+		return immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
+	}
+	else
+	{
+		return async_transmit_unified_engine<
+			Mode,
+			::fast_io::details::transmit_endpoint_model::region,
+			::fast_io::details::transmit_endpoint_model::region,
+			has_async_intent<InR>,
+			has_async_intent<OutR>>(
+			make_capture(static_cast<decltype(ri)>(ri)), in_offset,
+			make_capture(static_cast<decltype(ro)>(ro)), out_offset, bytes);
 	}
 }
 
@@ -3349,13 +3586,13 @@ inline void wait_all(Jobs &&...jobs) FAST_IO_ASYNC_THROWS
 	{
 		if constexpr ((details::batchable_positioned_region_awaiter<::std::remove_cvref_t<Jobs>> && ...))
 		{
-			if (details::current_loop == nullptr && (details::can_batch_awaiter(jobs) && ...))
+			if (details::current_loop == nullptr) [[likely]]
 			{
 				auto run_batch = [](auto &...ops) FAST_IO_ASYNC_THROWS {
 					details::scheduler loop{};
 					loop.root_count = sizeof...(Jobs);
 					details::scheduler_scope scope{loop};
-					(ops.prepare_batch_scheduler(), ...);
+					((loop.step == nullptr ? (ops.prepare_batch_scheduler(), 0) : 0), ...);
 					::std::size_t pending{};
 					((ops.start_in_batch() ? (++pending, 0) : 0), ...);
 					details::pump_batch_scheduler_loop(loop, pending);
@@ -3388,41 +3625,29 @@ inline void wait_all_range(Iter first, Iter last) FAST_IO_ASYNC_THROWS
 	using job_t = ::std::remove_cvref_t<decltype(*first)>;
 	if constexpr (details::batchable_positioned_region_awaiter<job_t>)
 	{
-		if (details::current_loop == nullptr)
+		if (details::current_loop == nullptr) [[likely]]
 		{
-			bool all_direct{true};
+			details::scheduler loop{};
+			loop.root_count = count;
+			details::scheduler_scope scope{loop};
+			for (::std::size_t i{}; i != count && loop.step == nullptr; ++i)
+			{
+				first[static_cast<::std::ptrdiff_t>(i)].prepare_batch_scheduler();
+			}
+			::std::size_t pending{};
 			for (::std::size_t i{}; i != count; ++i)
 			{
-				if (!details::can_batch_awaiter(first[static_cast<::std::ptrdiff_t>(i)]))
+				if (first[static_cast<::std::ptrdiff_t>(i)].start_in_batch())
 				{
-					all_direct = false;
-					break;
+					++pending;
 				}
 			}
-			if (all_direct) [[likely]]
+			details::pump_batch_scheduler_loop(loop, pending);
+			for (::std::size_t i{}; i != count; ++i)
 			{
-				details::scheduler loop{};
-				loop.root_count = count;
-				details::scheduler_scope scope{loop};
-				for (::std::size_t i{}; i != count; ++i)
-				{
-					first[static_cast<::std::ptrdiff_t>(i)].prepare_batch_scheduler();
-				}
-				::std::size_t pending{};
-				for (::std::size_t i{}; i != count; ++i)
-				{
-					if (first[static_cast<::std::ptrdiff_t>(i)].start_in_batch())
-					{
-						++pending;
-					}
-				}
-				details::pump_batch_scheduler_loop(loop, pending);
-				for (::std::size_t i{}; i != count; ++i)
-				{
-					(void)first[static_cast<::std::ptrdiff_t>(i)].await_resume();
-				}
-				return;
+				(void)first[static_cast<::std::ptrdiff_t>(i)].await_resume();
 			}
+			return;
 		}
 	}
 	if constexpr (details::scheduler_root<job_t>)
@@ -3454,374 +3679,172 @@ namespace operations
 // Quadrant (1, 0): Async Positioned Primitive Operations (`P`)
 // =========================================================================
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
-										   ::std::byte *last) noexcept
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), false, false, ::std::byte>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, true, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
-										   ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
 {
-	auto *p{static_cast<::std::byte *>(dst)};
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, p, bytes](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_byte_n_op<decltype(obs), false, false>(
-				obs, p, bytes, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, false, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte *>(dst), bytes, false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
-										  ::std::byte *last) noexcept
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), false, true, ::std::byte>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, true, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
-										  ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
 {
-	auto *p{static_cast<::std::byte *>(dst)};
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, p, bytes](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_byte_n_op<decltype(obs), false, true>(
-				obs, p, bytes, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, false, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte *>(dst), bytes, true);
 }
 
-template <typename Dev, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
 [[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), false, false, Elem>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, true, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, false, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, dst, count, true);
+}
+
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
 [[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
 {
 	return pread_some_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, dst, bytes);
 }
 
-template <typename Dev, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
 [[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), false, true, Elem>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, true, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, false, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, dst, count, true);
+}
+
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
 [[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
 {
 	return pread_all_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, dst, bytes);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
-											::std::byte const *last) noexcept
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), true, false, ::std::byte>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, true, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
-											::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
 {
-	auto const *p{static_cast<::std::byte const *>(src)};
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, p, bytes](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_byte_n_op<decltype(obs), true, false>(
-				obs, p, bytes, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, false, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte const *>(src), bytes, false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
-										   ::std::byte const *last) noexcept
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), true, true, ::std::byte>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, true, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
-										   ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
 {
-	auto const *p{static_cast<::std::byte const *>(src)};
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, p, bytes](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_byte_n_op<decltype(obs), true, true>(
-				obs, p, bytes, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, false, ::std::byte>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte const *>(src), bytes, true);
 }
 
-template <typename Dev, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first,
-									  Elem const *last) noexcept
+template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), true, false, Elem>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, true, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
-									  ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, false, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, src, count, true);
+}
+
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
 {
 	return pwrite_some_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, src, bytes);
 }
 
-template <typename Dev, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first,
-									 Elem const *last) noexcept
+template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, first, last](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			return ::fast_io::async::details::make_native_or_immediate_pos_op<decltype(obs), true, true, Elem>(
-				obs, first, last, offset);
-		});
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, true, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
-									 ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
+[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, false, Elem>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, src, count, true);
+}
+
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
 {
 	return pwrite_all_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, src, bytes);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto
-scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
-						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto scatter_pread_some_bytes(
+	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_dev_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
-	using obs_t = ::std::remove_cvref_t<decltype(::fast_io::details::positioned_in_normalize(::std::declval<raw_dev_t &>()))>;
-	if constexpr (::fast_io::async::native_scatter_positioned_input<obs_t>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Dev>(dev),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto obs{::fast_io::details::positioned_in_normalize(raw)};
-				::std::size_t tot{};
-				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-				auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
-								   ? ::fast_io::async::details::async_region_error_kind::invalid
-								   : (!ok_sc ? ::fast_io::async::details::async_region_error_kind::overflow
-											 : ::fast_io::async::details::async_region_error_kind::none)};
-				return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, false, false>{
-					obs, scatters, n, tot, offset, err};
-			});
-	}
-	else
-	{
-		auto &raw{::fast_io::async::details::unwrap_async_operand(dev)};
-		return ::fast_io::async::details::async_scatter_bytes_impl<false, false, false>(
-			::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
-			static_cast<::std::uint_least64_t>(offset), scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_pos_scatter<false, false>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto
-scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
-						::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_pos_byte_in Dev>
+[[nodiscard]] inline auto scatter_pread_all_bytes(
+	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_dev_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
-	using obs_t = ::std::remove_cvref_t<decltype(::fast_io::details::positioned_in_normalize(::std::declval<raw_dev_t &>()))>;
-	if constexpr (::fast_io::async::native_scatter_positioned_input<obs_t>)
-	{
-		auto mk = [offset, scatters, n](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_in_normalize(raw)};
-			::std::size_t tot{};
-			bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-			auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
-							   ? ::fast_io::async::details::async_region_error_kind::invalid
-							   : (!ok_sc ? ::fast_io::async::details::async_region_error_kind::overflow
-										 : ::fast_io::async::details::async_region_error_kind::none)};
-			return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, false, true>{
-				obs, scatters, n, tot, offset, err};
-		};
-		using fast_t = decltype(::fast_io::async::details::wrap_async_endpoint_awaiter(::std::declval<Dev>(), mk));
-		if (n <= 1024u || offset < 0 || scatters == nullptr) [[likely]]
-		{
-			return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-				::fast_io::async::details::wrap_async_endpoint_awaiter(::fast_io::freestanding::forward<Dev>(dev), mk)};
-		}
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-			::fast_io::async::details::async_scatter_bytes_impl<false, true, false>(
-				::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-				static_cast<::std::uint_least64_t>(offset), scatters, n)};
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<false, true, false>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-			static_cast<::std::uint_least64_t>(offset), scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_pos_scatter<false, true>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto
-scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
-						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto scatter_pwrite_some_bytes(
+	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_dev_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
-	using obs_t = ::std::remove_cvref_t<decltype(::fast_io::details::positioned_out_normalize(::std::declval<raw_dev_t &>()))>;
-	if constexpr (::fast_io::async::native_scatter_positioned_output<obs_t>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Dev>(dev),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto obs{::fast_io::details::positioned_out_normalize(raw)};
-				::std::size_t tot{};
-				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-				auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
-								   ? ::fast_io::async::details::async_region_error_kind::invalid
-								   : (!ok_sc ? ::fast_io::async::details::async_region_error_kind::overflow
-											 : ::fast_io::async::details::async_region_error_kind::none)};
-				return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, true, false>{
-					obs, scatters, n, tot, offset, err};
-			});
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<true, false, false>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-			static_cast<::std::uint_least64_t>(offset), scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_pos_scatter<true, false>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
 }
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
-[[nodiscard]] inline auto
-scatter_pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
-						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
+[[nodiscard]] inline auto scatter_pwrite_all_bytes(
+	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_dev_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
-	using obs_t = ::std::remove_cvref_t<decltype(::fast_io::details::positioned_out_normalize(::std::declval<raw_dev_t &>()))>;
-	if constexpr (::fast_io::async::native_scatter_positioned_output<obs_t>)
-	{
-		auto mk = [offset, scatters, n](auto &raw) noexcept {
-			auto obs{::fast_io::details::positioned_out_normalize(raw)};
-			::std::size_t tot{};
-			bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-			auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
-							   ? ::fast_io::async::details::async_region_error_kind::invalid
-							   : (!ok_sc ? ::fast_io::async::details::async_region_error_kind::overflow
-										 : ::fast_io::async::details::async_region_error_kind::none)};
-			return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, true, true>{
-				obs, scatters, n, tot, offset, err};
-		};
-		using fast_t = decltype(::fast_io::async::details::wrap_async_endpoint_awaiter(::std::declval<Dev>(), mk));
-		if (n <= 1024u || offset < 0 || scatters == nullptr) [[likely]]
-		{
-			return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-				::fast_io::async::details::wrap_async_endpoint_awaiter(::fast_io::freestanding::forward<Dev>(dev), mk)};
-		}
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-			::fast_io::async::details::async_scatter_bytes_impl<true, true, false>(
-				::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-				static_cast<::std::uint_least64_t>(offset), scatters, n)};
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<true, true, false>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-			static_cast<::std::uint_least64_t>(offset), scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_pos_scatter<true, true>(
+		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
 }
 
 } // namespace operations
@@ -3830,8 +3853,7 @@ inline namespace io
 {
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
 			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>())
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
 pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -3842,8 +3864,7 @@ pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTI
 }
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
 			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>())
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
 pprintln(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -3854,8 +3875,7 @@ pprintln(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEP
 }
 
 template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Dev, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Dev, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
 			 (::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>> ||
 			  (::fast_io::details::any_itranscoder_wrapper<::fast_io::async::details::unwrapped_async_t<Dev>> &&
 			   ::fast_io::positioned_byte_input_device<decltype(::fast_io::details::region_otranscoder_root(
@@ -4057,9 +4077,7 @@ launch_async_transmit(InEp &&in_ep, ::std::uint_least64_t in_off,
 namespace operations
 {
 
-template <typename Dev>
-	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::details::has_parallel_intent<Dev> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+template <::fast_io::async::details::async_only_pos_byte_out Dev>
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
 pfill(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
@@ -4069,11 +4087,10 @@ pfill(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
 		::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, byte_count, value);
 }
 
-template <typename InDev, typename OutDev, typename Engine>
-	requires(::fast_io::async::details::has_async_intent<InDev, OutDev> &&
-			 !::fast_io::details::has_parallel_intent<InDev, OutDev> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InDev>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutDev>> &&
+template <::fast_io::async::details::async_pos_byte_in_participant InDev,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutDev,
+		  typename Engine>
+	requires(::fast_io::async::details::async_only_intent<InDev, OutDev> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::positioned_transcode_result>
 ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
@@ -4092,23 +4109,14 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 // Quadrant (1, 0): Async Bounded Region Operations (`R`)
 // =========================================================================
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
-										   ::std::byte *last) noexcept
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
+[[nodiscard]] inline auto rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<false, false, true, ::std::byte>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, true, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
 [[nodiscard]] inline auto rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
 {
 	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
@@ -4118,94 +4126,69 @@ template <typename Reg>
 		});
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
-										  ::std::byte *last) noexcept
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
+[[nodiscard]] inline auto rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<false, true, false, ::std::byte>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, true, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
 [[nodiscard]] inline auto rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, dst, bytes](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<false, true, false, ::std::byte>(
-				raw, offset, static_cast<::std::byte *>(dst), bytes);
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, false, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, static_cast<::std::byte *>(dst), bytes);
 }
 
-template <typename Reg, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
 [[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<false, false, true, Elem>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, true, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
+[[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, false, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, dst, count);
+}
+
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
 [[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
 {
 	return rread_some_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, dst, bytes);
 }
 
-template <typename Reg, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
 [[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<false, true, false, Elem>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, true, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
+[[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, false, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, dst, count);
+}
+
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
 [[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
 {
 	return rread_all_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, dst, bytes);
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
-											::std::byte const *last) noexcept
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<true, false, true, ::std::byte>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, true, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src,
-											::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
 {
 	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 		::fast_io::freestanding::forward<Reg>(reg),
@@ -4214,254 +4197,90 @@ template <typename Reg>
 		});
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
-										   ::std::byte const *last) noexcept
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<true, true, false, ::std::byte>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, true, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src,
-										   ::std::size_t bytes) noexcept
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, src, bytes](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<true, true, false, ::std::byte>(
-				raw, offset, static_cast<::std::byte const *>(src), bytes);
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, false, ::std::byte>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, static_cast<::std::byte const *>(src), bytes);
 }
 
-template <typename Reg, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
 [[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<true, false, true, Elem>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, true, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
+[[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, false, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, src, count);
+}
+
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
 [[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
 {
 	return rwrite_some_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, src, bytes);
 }
 
-template <typename Reg, ::std::integral Elem>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
 [[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) noexcept
 {
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, first, last](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_op<true, true, false, Elem>(
-				raw, offset, first, static_cast<::std::size_t>(last - first));
-		});
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, true, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
+[[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) noexcept
+{
+	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, false, Elem>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, src, count);
+}
+
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
 [[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
 {
 	return rwrite_all_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, src, bytes);
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto
-scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
-						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
+[[nodiscard]] inline auto scatter_rread_some_bytes(
+	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (::fast_io::contiguous_input_region<::fast_io::async::details::unwrapped_async_t<Reg>>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
-					return ::fast_io::operations::scatter_rread_some_bytes(*raw_p, offset, scatters, n);
-				};
-				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
-			});
-	}
-	else
-	{
-		auto &raw{::fast_io::async::details::unwrap_async_operand(reg)};
-		return ::fast_io::async::details::async_scatter_bytes_impl<false, false, true>(
-			::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)}, offset, scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_reg_scatter<false, false>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto
-scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
-						::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_reg_byte_in Reg>
+[[nodiscard]] inline auto scatter_rread_all_bytes(
+	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_reg_t = ::fast_io::async::details::unwrapped_async_t<Reg>;
-	if constexpr (::fast_io::contiguous_input_region<raw_reg_t>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
-					::fast_io::operations::scatter_rread_all_bytes(*raw_p, offset, scatters, n);
-				};
-				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
-			});
-	}
-	else if constexpr (::fast_io::async::details::has_native_region_file_handle<raw_reg_t> &&
-					   ::fast_io::async::native_scatter_positioned_input<decltype(::std::declval<raw_reg_t &>().native_observer())>)
-	{
-		auto mk = [offset, scatters, n](auto &raw) noexcept {
-			auto obs{raw.native_observer()};
-			using obs_t = ::std::remove_cvref_t<decltype(obs)>;
-			::std::size_t const rsize{region_size_define(raw)};
-			::std::size_t tot{};
-			bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-			::std::uint_least64_t abs_u64{};
-			bool const ok_abs{::fast_io::details::region_checked_add_u64(raw.file_offset(), offset, abs_u64) &&
-							  ::fast_io::details::region_fits_intfpos(abs_u64)};
-			auto err{::fast_io::async::details::async_region_error_kind::none};
-			if (n != 0u && scatters == nullptr)
-			{
-				err = ::fast_io::async::details::async_region_error_kind::invalid;
-			}
-			else if (offset > rsize || !ok_sc || !ok_abs)
-			{
-				err = ::fast_io::async::details::async_region_error_kind::overflow;
-			}
-			else if (!::fast_io::details::region_range_valid(rsize, offset, tot))
-			{
-				err = ::fast_io::async::details::async_region_error_kind::eof;
-			}
-			return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, false, true>{
-				obs, scatters, n, tot, static_cast<::fast_io::intfpos_t>(abs_u64), err};
-		};
-		using fast_t = decltype(::fast_io::async::details::wrap_async_endpoint_awaiter(::std::declval<Reg>(), mk));
-		if (n <= 1024u || scatters == nullptr) [[likely]]
-		{
-			return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-				::fast_io::async::details::wrap_async_endpoint_awaiter(::fast_io::freestanding::forward<Reg>(reg), mk)};
-		}
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-			::fast_io::async::details::async_scatter_bytes_impl<false, true, true>(
-				::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n)};
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<false, true, true>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_reg_scatter<false, true>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto
-scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
-						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto scatter_rwrite_some_bytes(
+	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (::fast_io::contiguous_output_region<::fast_io::async::details::unwrapped_async_t<Reg>>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
-					return ::fast_io::operations::scatter_rwrite_some_bytes(*raw_p, offset, scatters, n);
-				};
-				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
-			});
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<true, false, true>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_reg_scatter<true, false>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
 }
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto
-scatter_rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
-						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
+[[nodiscard]] inline auto scatter_rwrite_all_bytes(
+	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using raw_reg_t = ::fast_io::async::details::unwrapped_async_t<Reg>;
-	if constexpr (::fast_io::contiguous_output_region<raw_reg_t>)
-	{
-		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
-					::fast_io::operations::scatter_rwrite_all_bytes(*raw_p, offset, scatters, n);
-				};
-				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
-			});
-	}
-	else if constexpr (::fast_io::async::details::has_native_region_file_handle<raw_reg_t> &&
-					   ::fast_io::async::native_scatter_positioned_output<decltype(::std::declval<raw_reg_t &>().native_observer())>)
-	{
-		auto mk = [offset, scatters, n](auto &raw) noexcept {
-			auto obs{raw.native_observer()};
-			using obs_t = ::std::remove_cvref_t<decltype(obs)>;
-			::std::size_t const rsize{region_size_define(raw)};
-			::std::size_t tot{};
-			bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-			::std::uint_least64_t abs_u64{};
-			bool const ok_abs{::fast_io::details::region_checked_add_u64(raw.file_offset(), offset, abs_u64) &&
-							  ::fast_io::details::region_fits_intfpos(abs_u64)};
-			auto err{::fast_io::async::details::async_region_error_kind::none};
-			if (n != 0u && scatters == nullptr)
-			{
-				err = ::fast_io::async::details::async_region_error_kind::invalid;
-			}
-			else if (!ok_sc || !ok_abs || !::fast_io::details::region_range_valid(rsize, offset, tot))
-			{
-				err = ::fast_io::async::details::async_region_error_kind::overflow;
-			}
-			return ::fast_io::async::details::native_scatter_positioned_io_awaiter<obs_t, true, true>{
-				obs, scatters, n, tot, static_cast<::fast_io::intfpos_t>(abs_u64), err};
-		};
-		using fast_t = decltype(::fast_io::async::details::wrap_async_endpoint_awaiter(::std::declval<Reg>(), mk));
-		if (n <= 1024u || scatters == nullptr) [[likely]]
-		{
-			return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-				::fast_io::async::details::wrap_async_endpoint_awaiter(::fast_io::freestanding::forward<Reg>(reg), mk)};
-		}
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::adaptive_scatter_all_awaiter<fast_t>{
-			::fast_io::async::details::async_scatter_bytes_impl<true, true, true>(
-				::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n)};
-	}
-	else
-	{
-		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::async_scatter_bytes_impl<true, true, true>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n);
-	}
+	return ::fast_io::async::details::dispatch_async_reg_scatter<true, true>(
+		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
 }
 
 } // namespace operations
@@ -4470,8 +4289,7 @@ inline namespace io
 {
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
 			 ::fast_io::async::details::is_async_region_print_target<::fast_io::async::details::unwrapped_async_t<Reg>>())
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
 rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -4481,8 +4299,7 @@ rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THR
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
 			 ::fast_io::async::details::is_async_region_print_target<::fast_io::async::details::unwrapped_async_t<Reg>>())
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
 rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -4492,8 +4309,7 @@ rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_T
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&
-			 !::fast_io::details::has_parallel_intent<Reg, Args...> &&
+	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
 			 (::fast_io::region_input_device<::fast_io::async::details::unwrapped_async_t<Reg>> ||
 			  (::fast_io::details::any_itranscoder_wrapper<::fast_io::async::details::unwrapped_async_t<Reg>> &&
 			   ::fast_io::region_input_device<decltype(::fast_io::details::region_otranscoder_root(
@@ -4510,9 +4326,7 @@ rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THRO
 namespace operations
 {
 
-template <typename Reg>
-	requires(::fast_io::async::details::has_async_intent<Reg> && !::fast_io::details::has_parallel_intent<Reg> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
+template <::fast_io::async::details::async_only_reg_byte_out Reg>
 [[nodiscard]] inline auto
 rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
@@ -4536,11 +4350,10 @@ rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 	}
 }
 
-template <typename InReg, typename OutReg, typename Engine>
-	requires(::fast_io::async::details::has_async_intent<InReg, OutReg> &&
-			 !::fast_io::details::has_parallel_intent<InReg, OutReg> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InReg>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutReg>> &&
+template <::fast_io::async::details::async_reg_byte_in_participant InReg,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutReg,
+		  typename Engine>
+	requires(::fast_io::async::details::async_only_intent<InReg, OutReg> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline auto
 rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
@@ -4581,10 +4394,9 @@ inline namespace io
 
 // ---- 1. S -> S (`transmit_some`, `transmit_all`) ----
 
-template <typename InS, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InS, OutS> && !::fast_io::details::has_parallel_intent<InS, OutS> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InS, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 transmit_some(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4595,10 +4407,9 @@ transmit_some(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HER
 		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
 }
 
-template <typename InS, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InS, OutS> && !::fast_io::details::has_parallel_intent<InS, OutS> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InS, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 transmit_all(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4611,10 +4422,9 @@ transmit_all(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERB
 
 // ---- 2. S -> P (`sptransmit*`) ----
 
-template <typename InS, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InS, OutP> && !::fast_io::details::has_parallel_intent<InS, OutP> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 sptransmit(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4626,10 +4436,9 @@ sptransmit(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_I
 		static_cast<::std::uint_least64_t>(out_offset), 0u);
 }
 
-template <typename InS, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InS, OutP> && !::fast_io::details::has_parallel_intent<InS, OutP> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4642,10 +4451,9 @@ sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 		static_cast<::std::uint_least64_t>(out_offset), bytes);
 }
 
-template <typename InS, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InS, OutP> && !::fast_io::details::has_parallel_intent<InS, OutP> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4660,10 +4468,9 @@ sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 
 // ---- 3. S -> R (`srtransmit*`) ----
 
-template <typename InS, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InS, OutR> && !::fast_io::details::has_parallel_intent<InS, OutR> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 srtransmit(InS &&in_s, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4674,10 +4481,9 @@ srtransmit(InS &&in_s, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERB
 		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
 }
 
-template <typename InS, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InS, OutR> && !::fast_io::details::has_parallel_intent<InS, OutR> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4688,10 +4494,9 @@ srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_
 		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
 }
 
-template <typename InS, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InS, OutR> && !::fast_io::details::has_parallel_intent<InS, OutR> &&
-			 ::fast_io::stream_input_device<::fast_io::async::details::unwrapped_async_t<InS>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_stream_in_participant InS,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4704,10 +4509,9 @@ srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t
 
 // ---- 4. P -> S (`pstransmit*`) ----
 
-template <typename InP, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InP, OutS> && !::fast_io::details::has_parallel_intent<InP, OutS> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4719,20 +4523,18 @@ pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s) FAST_IO_HER
 		::fast_io::freestanding::forward<OutS>(out_s), 0u, 0u);
 }
 
-template <typename InP, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InP, OutS> && !::fast_io::details::has_parallel_intent<InP, OutS> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pstransmit(InP &&in_p, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return pstransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutS>(out_s));
 }
 
-template <typename InP, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InP, OutS> && !::fast_io::details::has_parallel_intent<InP, OutS> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
 				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4745,10 +4547,9 @@ pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
 		::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
 }
 
-template <typename InP, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InP, OutS> && !::fast_io::details::has_parallel_intent<InP, OutS> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
 			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4763,10 +4564,9 @@ pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
 
 // ---- 5. P -> P (`pptransmit*`) ----
 
-template <typename InP, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InP, OutP> && !::fast_io::details::has_parallel_intent<InP, OutP> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p,
 		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
@@ -4779,20 +4579,18 @@ pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p,
 		::fast_io::freestanding::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
 }
 
-template <typename InP, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InP, OutP> && !::fast_io::details::has_parallel_intent<InP, OutP> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pptransmit(InP &&in_p, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return pptransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutP>(out_p), 0);
 }
 
-template <typename InP, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InP, OutP> && !::fast_io::details::has_parallel_intent<InP, OutP> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4805,10 +4603,9 @@ pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast
 		::fast_io::freestanding::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
 }
 
-template <typename InP, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InP, OutP> && !::fast_io::details::has_parallel_intent<InP, OutP> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4823,10 +4620,9 @@ pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_
 
 // ---- 6. P -> R (`prtransmit*`) ----
 
-template <typename InP, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InP, OutR> && !::fast_io::details::has_parallel_intent<InP, OutR> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r,
 		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
@@ -4839,20 +4635,18 @@ prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r,
 		::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
 }
 
-template <typename InP, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InP, OutR> && !::fast_io::details::has_parallel_intent<InP, OutR> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 prtransmit(InP &&in_p, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return prtransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutR>(out_r), 0u);
 }
 
-template <typename InP, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InP, OutR> && !::fast_io::details::has_parallel_intent<InP, OutR> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
 				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4865,10 +4659,9 @@ prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std:
 		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
 }
 
-template <typename InP, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InP, OutR> && !::fast_io::details::has_parallel_intent<InP, OutR> &&
-			 ::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<InP>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_pos_byte_in_participant InP,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
 			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4883,10 +4676,9 @@ prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::
 
 // ---- 7. R -> S (`rstransmit*`) ----
 
-template <typename InR, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InR, OutS> && !::fast_io::details::has_parallel_intent<InR, OutS> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rstransmit(InR &&in_r, ::std::size_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4897,20 +4689,18 @@ rstransmit(InR &&in_r, ::std::size_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIO
 		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutS>(out_s), 0u, 0u);
 }
 
-template <typename InR, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InR, OutS> && !::fast_io::details::has_parallel_intent<InR, OutS> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rstransmit(InR &&in_r, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return rstransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutS>(out_s));
 }
 
-template <typename InR, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InR, OutS> && !::fast_io::details::has_parallel_intent<InR, OutS> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4921,10 +4711,9 @@ rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t
 		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
 }
 
-template <typename InR, typename OutS>
-	requires(::fast_io::async::details::has_async_intent<InR, OutS> && !::fast_io::details::has_parallel_intent<InR, OutS> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::stream_output_device<::fast_io::async::details::unwrapped_async_t<OutS>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_stream_out_participant OutS>
+	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -4937,10 +4726,9 @@ rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t 
 
 // ---- 8. R -> P (`rptransmit*`) ----
 
-template <typename InR, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InR, OutP> && !::fast_io::details::has_parallel_intent<InR, OutP> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rptransmit(InR &&in_r, ::std::size_t in_offset, OutP &&out_p,
 		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
@@ -4953,20 +4741,18 @@ rptransmit(InR &&in_r, ::std::size_t in_offset, OutP &&out_p,
 		static_cast<::std::uint_least64_t>(out_offset), 0u);
 }
 
-template <typename InR, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InR, OutP> && !::fast_io::details::has_parallel_intent<InR, OutP> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rptransmit(InR &&in_r, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return rptransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutP>(out_p), 0);
 }
 
-template <typename InR, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InR, OutP> && !::fast_io::details::has_parallel_intent<InR, OutP> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rptransmit_some(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4979,10 +4765,9 @@ rptransmit_some(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::in
 		static_cast<::std::uint_least64_t>(out_offset), bytes);
 }
 
-template <typename InR, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<InR, OutP> && !::fast_io::details::has_parallel_intent<InR, OutP> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
+	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
 rptransmit_all(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
 			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
@@ -4997,113 +4782,79 @@ rptransmit_all(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::int
 
 // ---- 9. R -> R (`rrtransmit*`) ----
 
-template <typename InR, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InR, OutR> && !::fast_io::details::has_parallel_intent<InR, OutR> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
 [[nodiscard]] inline auto
 rrtransmit(InR &&in_r, ::std::size_t in_offset, OutR &&out_r,
 		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) ri{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<InR>(in_r))};
-	decltype(auto) ro{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
-	if constexpr (::fast_io::contiguous_input_region<::std::remove_cvref_t<decltype(ri)>> &&
-				  ::fast_io::contiguous_output_region<::std::remove_cvref_t<decltype(ro)>>)
-	{
-		auto fn = [in_c = ::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)),
-				   out_c = ::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)),
-				   in_offset, out_offset]() mutable FAST_IO_ASYNC_THROWS {
-			return ::fast_io::io::rrtransmit(in_c.get(), in_offset, out_c.get(), out_offset);
-		};
-		return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
-	}
-	else
-	{
-		return ::fast_io::async::details::async_transmit_unified_engine<
-			::fast_io::details::transmit_completion_mode::until_eof,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::async::details::has_async_intent<InR>,
-			::fast_io::async::details::has_async_intent<OutR>>(
-			::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)), in_offset,
-			::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)), out_offset, 0u);
-	}
+	return ::fast_io::async::details::dispatch_async_rrtransmit<
+		::fast_io::details::transmit_completion_mode::until_eof>(
+		::fast_io::freestanding::forward<InR>(in_r), in_offset,
+		::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
 }
 
-template <typename InR, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InR, OutR> && !::fast_io::details::has_parallel_intent<InR, OutR> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
 [[nodiscard]] inline auto
 rrtransmit(InR &&in_r, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return rrtransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u);
 }
 
-template <typename InR, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InR, OutR> && !::fast_io::details::has_parallel_intent<InR, OutR> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
+[[nodiscard]] inline auto
+rrtransmit(InR &&in_r, OutR &&out_r, ::std::size_t out_offset) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return rrtransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset);
+}
+
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
 [[nodiscard]] inline auto
 rrtransmit_some(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
 				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) ri{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<InR>(in_r))};
-	decltype(auto) ro{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
-	if constexpr (::fast_io::contiguous_input_region<::std::remove_cvref_t<decltype(ri)>> &&
-				  ::fast_io::contiguous_output_region<::std::remove_cvref_t<decltype(ro)>>)
-	{
-		auto fn = [in_c = ::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)),
-				   out_c = ::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)),
-				   in_offset, out_offset, bytes]() mutable FAST_IO_ASYNC_THROWS {
-			return ::fast_io::io::rrtransmit_some(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
-		};
-		return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
-	}
-	else
-	{
-		return ::fast_io::async::details::async_transmit_unified_engine<
-			::fast_io::details::transmit_completion_mode::some,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::async::details::has_async_intent<InR>,
-			::fast_io::async::details::has_async_intent<OutR>>(
-			::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)), in_offset,
-			::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)), out_offset, bytes);
-	}
+	return ::fast_io::async::details::dispatch_async_rrtransmit<
+		::fast_io::details::transmit_completion_mode::some>(
+		::fast_io::freestanding::forward<InR>(in_r), in_offset,
+		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
 }
 
-template <typename InR, typename OutR>
-	requires(::fast_io::async::details::has_async_intent<InR, OutR> && !::fast_io::details::has_parallel_intent<InR, OutR> &&
-			 ::fast_io::region_byte_input_device<::fast_io::async::details::unwrapped_async_t<InR>> &&
-			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
+[[nodiscard]] inline auto
+rrtransmit_some(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return rrtransmit_some(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u, bytes);
+}
+
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
 [[nodiscard]] inline auto
 rrtransmit_all(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
 			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) ri{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<InR>(in_r))};
-	decltype(auto) ro{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
-	if constexpr (::fast_io::contiguous_input_region<::std::remove_cvref_t<decltype(ri)>> &&
-				  ::fast_io::contiguous_output_region<::std::remove_cvref_t<decltype(ro)>>)
-	{
-		auto fn = [in_c = ::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)),
-				   out_c = ::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)),
-				   in_offset, out_offset, bytes]() mutable FAST_IO_ASYNC_THROWS {
-			return ::fast_io::io::rrtransmit_all(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
-		};
-		return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
-	}
-	else
-	{
-		return ::fast_io::async::details::async_transmit_unified_engine<
-			::fast_io::details::transmit_completion_mode::all,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::async::details::has_async_intent<InR>,
-			::fast_io::async::details::has_async_intent<OutR>>(
-			::fast_io::async::details::make_capture(static_cast<decltype(ri)>(ri)), in_offset,
-			::fast_io::async::details::make_capture(static_cast<decltype(ro)>(ro)), out_offset, bytes);
-	}
+	return ::fast_io::async::details::dispatch_async_rrtransmit<
+		::fast_io::details::transmit_completion_mode::all>(
+		::fast_io::freestanding::forward<InR>(in_r), in_offset,
+		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
+}
+
+template <::fast_io::async::details::async_reg_byte_in_participant InR,
+		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
+	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
+[[nodiscard]] inline auto
+rrtransmit_all(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return rrtransmit_all(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u, bytes);
 }
 
 } // namespace io
@@ -5694,7 +5445,7 @@ template <::std::contiguous_iterator BatchIter, typename OutP>
 		}
 		co_return offset;
 	}
-	::fast_io::operations::tx::details::write_batch_scatter_span<BatchIter, 64u> span{first, last};
+	::fast_io::operations::tx::details::write_batch_scatter_span<BatchIter, 64u> span{first, count};
 	::fast_io::io_scatter_t *const iov{span.iov};
 	::std::size_t const total_bytes{span.total_bytes};
 	::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_add(offset, total_bytes)};

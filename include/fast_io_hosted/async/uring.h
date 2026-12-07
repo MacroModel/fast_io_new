@@ -35,8 +35,17 @@ class uring
 	static void *map(int descriptor, ::std::size_t size, ::std::int_least64_t offset) noexcept
 	{
 #if defined(__NR_mmap) && !defined(__NR_mmap2) && !defined(__s390__) && !defined(__s390x__)
-		auto const result{::fast_io::system_call<__NR_mmap, ::std::intptr_t>(nullptr, size, PROT_READ | PROT_WRITE,
-																			 MAP_SHARED, descriptor, static_cast<::std::uintptr_t>(offset))};
+#if defined(MAP_POPULATE)
+		auto result{::fast_io::system_call<__NR_mmap, ::std::intptr_t>(nullptr, size, PROT_READ | PROT_WRITE,
+																	   MAP_SHARED | MAP_POPULATE, descriptor, static_cast<::std::uintptr_t>(offset))};
+		if (static_cast<::std::uintptr_t>(result) >= static_cast<::std::uintptr_t>(-4095))
+#else
+		::std::intptr_t result{-1};
+#endif
+		{
+			result = ::fast_io::system_call<__NR_mmap, ::std::intptr_t>(nullptr, size, PROT_READ | PROT_WRITE,
+																		MAP_SHARED, descriptor, static_cast<::std::uintptr_t>(offset));
+		}
 		return static_cast<::std::uintptr_t>(result) >= static_cast<::std::uintptr_t>(-4095) ? nullptr : reinterpret_cast<void *>(static_cast<::std::uintptr_t>(result));
 #else
 		// libc supplies the architecture-specific mmap2 unit or legacy argument block.
@@ -364,6 +373,16 @@ public:
 			}
 			::std::atomic_ref<unsigned>(*sq_tail).store(tail, ::std::memory_order_release);
 			unsigned minimum{static_cast<unsigned>(wait)};
+			if (wait && current_loop != nullptr && current_loop->min_completions > 1u)
+			{
+				unsigned const wanted{current_loop->min_completions > in_flight
+										  ? in_flight
+										  : static_cast<unsigned>(current_loop->min_completions)};
+				if (wanted > minimum)
+				{
+					minimum = wanted;
+				}
+			}
 #if defined(FAST_IO_ASYNC_SPLICE)
 			// Wait for a whole new chain only when it is the issuer's sole possible continuation.
 			// Linux returns immediately on partial submission. Subsequent enters then wait for one CQE.

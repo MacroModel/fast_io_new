@@ -356,6 +356,11 @@ using ::fast_io::manipulators::parallel_affinity;
 using ::fast_io::manipulators::parallel_numa;
 using ::fast_io::manipulators::parallel_streaming;
 using ::fast_io::manipulators::parallel_grained;
+using ::fast_io::manipulators::basic_static_string;
+using ::fast_io::manipulators::static_argument_constant;
+using ::fast_io::manipulators::static_arg_t;
+using ::fast_io::manipulators::static_named_arg_t;
+using ::fast_io::manipulators::static_arg;
 
 namespace transactional
 {

@@ -844,14 +844,6 @@ concept compiler_constant_simple_scalar_source_shape =
 		} -> ::std::same_as<::std::true_type>;
 	};
 
-/// @brief Combines the flat-scalar shape marker with the complete source replacement contract.
-/// @details Consumers which do not need ordered fail-closed probing may use this conjunction directly. A positive result
-///          still says nothing about code-generation profitability or deletion on a particular compiler.
-template <typename char_type, typename T>
-concept compiler_constant_simple_scalar_source =
-	::fast_io::compiler_constant_simple_scalar_source_shape<char_type, T> &&
-	::fast_io::compiler_constant_pre_normalization_safe<char_type, T>;
-
 /// @brief Marks a compiler-constant source graph which owns run-time floating precision state.
 /// @details The provider promises that the source, a spelling wrapper, or an exact semantic/layout wrapper contains a
 ///          descendant with both a floating payload and a value-dependent precision payload, and that materializing the

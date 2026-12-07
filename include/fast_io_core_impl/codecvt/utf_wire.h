@@ -443,7 +443,8 @@ inline void transcode_validated_emit_bytes_define(
 		auto const available{(last - first) / static_cast<::std::ptrdiff_t>(sizeof(F))};
 		auto in_cur{cv::unicode_byte_cursor<F>(first)};
 		auto out_cur{cv::unicode_byte_cursor<T>(dst)};
-		(void)cv::unicode_convert_range<A, B, false>(
+		constexpr bool is_prevalidated_u8{sizeof(F) == 1u && sizeof(T) > 1u && A == encoding_scheme::utf};
+		(void)cv::unicode_convert_range<A, B, false, is_prevalidated_u8>(
 			in_cur, in_cur + available, out_cur, (~::std::size_t{}) >> 1u);
 	}
 }

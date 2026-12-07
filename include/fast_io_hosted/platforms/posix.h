@@ -2278,10 +2278,6 @@ struct is_trivially_copyable_or_relocatable<posix_file_factory>
 } // namespace freestanding
 } // namespace fast_io
 
-#if defined(__linux__) && (defined(__NR_sendfile) || defined(__NR_sendfile64)) && 0
-#include "linux_zerocopy.h"
-#endif
-
 #include "posix/impl.h"
 
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__) && defined(__NR_fstat) && defined(__NR_read) && defined(__NR_write)

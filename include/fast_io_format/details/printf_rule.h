@@ -119,10 +119,6 @@ template <basic_fixed_string format_literal>
 	return result.program;
 }
 
-/** Public proof that the percent rule owns a compile-time program for a literal. */
-template <basic_fixed_string format_literal>
-concept percent_format_rule = format_rule_for<format_literal, printf_fmt_t>;
-
 /** Enforces printf's exact argument domain before syntax-neutral lowering. */
 template <basic_fixed_string format_literal, typename... argument_types>
 [[nodiscard]] inline constexpr bool validate_format_argument_list(

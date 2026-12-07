@@ -100,7 +100,7 @@ constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, leaf<
 	return ::fast_io::async::materialize_at_issue;
 }
 /** @brief The output is destination-independent and the issued record copies all generated characters. */
-constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, separator>) noexcept
+[[maybe_unused]] constexpr auto async_print_reuse_define(::fast_io::io_reserve_type_t<char, separator>) noexcept
 {
 	return ::fast_io::async::materialize_at_issue;
 }

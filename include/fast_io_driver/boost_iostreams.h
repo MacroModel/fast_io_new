@@ -19,9 +19,6 @@ template <typename src_type>
 concept boost_iostreams_any_device = boost_iostreams_input_device<src_type> || boost_iostreams_output_device<src_type>;
 
 template <typename src_type>
-concept boost_iostreams_io_device = boost_iostreams_input_device<src_type> && boost_iostreams_output_device<src_type>;
-
-template <typename src_type>
 concept boost_iostreams_flushable_device = boost_iostreams_any_device<src_type> && requires(src_type &src) {
 	{ src.flush() };
 };

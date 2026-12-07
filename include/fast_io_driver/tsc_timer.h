@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include <string_view>
+#include "../fast_io.h"
+#include "../fast_io_unit/string_impl/string_view.h"
 namespace fast_io
 {
 
@@ -7,7 +9,7 @@ inline ::std::uint_least64_t current_tsc() noexcept
 {
 #if defined(_MSC_VER) && !defined(__clang__)
 	return __rdtsc();
-#elif defined(__has_builtin) 
+#elif defined(__has_builtin)
 #if __has_builtin(__builtin_ia32_rdtsc)
 	return __builtin_ia32_rdtsc();
 #endif
