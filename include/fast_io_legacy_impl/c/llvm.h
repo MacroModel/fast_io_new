@@ -132,6 +132,19 @@ inline void llvm_libc_set_buffer_curr(FILE *fpp, void *currptr) noexcept
 	fp->pos = static_cast<::std::size_t>(reinterpret_cast<char *>(currptr) - reinterpret_cast<char *>(fp->buf));
 }
 
+inline void llvm_libc_set_obuffer_curr(FILE *fpp, void *currptr) noexcept
+{
+	auto fp{reinterpret_cast<File *>(fpp)};
+	fp->prev_op = File::FileOp::WRITE;
+	fp->pos = static_cast<::std::size_t>(reinterpret_cast<char *>(currptr) - reinterpret_cast<char *>(fp->buf));
+}
+
+inline bool llvm_libc_has_dirty_output(FILE const *fpp) noexcept
+{
+	auto const *fp{reinterpret_cast<File const *>(fpp)};
+	return fp->prev_op == File::FileOp::WRITE && fp->pos != 0u;
+}
+
 inline bool llvm_libc_underflow(FILE *fpp) noexcept
 {
 	auto fp{reinterpret_cast<File *>(fpp)};
@@ -140,6 +153,7 @@ inline bool llvm_libc_underflow(FILE *fpp) noexcept
 	{
 		return false;
 	}
+	fp->prev_op = File::FileOp::READ;
 	fp->read_limit = fp->platform_read(fp, fp->buf, fp->bufsize);
 	fp->pos = 0;
 	return fp->read_limit;
@@ -153,6 +167,7 @@ inline void llvm_libc_overflow(FILE *fpp, char ch) noexcept
 	{
 		return;
 	}
+	fp->prev_op = File::FileOp::WRITE;
 	fp->platform_write(fp, fp->buf, fp->pos);
 	fp->pos = 0;
 	if (fp->bufsize)
@@ -235,7 +250,7 @@ template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
 inline void obuffer_set_curr(basic_c_io_observer_unlocked<char_type> ciob, char_type *ptr) noexcept
 {
-	::fast_io::details::llvmlibc_hack::llvm_libc_set_buffer_curr(ciob.fp, ptr);
+	::fast_io::details::llvmlibc_hack::llvm_libc_set_obuffer_curr(ciob.fp, ptr);
 }
 
 template <::std::integral char_type>
@@ -247,7 +262,7 @@ inline bool ibuffer_underflow(basic_c_io_observer_unlocked<char_type> ciob) noex
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-inline void obuffer_overflow(basic_c_io_observer_unlocked<char_type> ciob, char_type ch) noexcept
+inline void output_stream_char_put_overflow_define(basic_c_io_observer_unlocked<char_type> ciob, char_type ch) noexcept
 {
 	::fast_io::details::llvmlibc_hack::llvm_libc_overflow(ciob.fp, static_cast<char>(ch));
 }

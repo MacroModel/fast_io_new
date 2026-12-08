@@ -10,7 +10,7 @@ namespace fast_io::details::intrinsics
 template <typename T1, typename T2>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline
@@ -816,7 +816,7 @@ inline constexpr ::std::size_t mul_or_overflow_die(::std::size_t a, ::std::size_
 template <::std::signed_integral int_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool sub_underflow_naive(int_type a, int_type b, int_type &c) noexcept

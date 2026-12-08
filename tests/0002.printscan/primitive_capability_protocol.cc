@@ -62,7 +62,7 @@ struct only_scatter_pwrite_all
 
 inline void scatter_pwrite_all_bytes_overflow_define(only_scatter_pwrite_all sink,
 													 fast_io::io_scatter_t const *scatter, std::size_t count,
-													 fast_io::intfpos_t offset)
+													 fast_io::intfpos_t offset, fast_io::seekdir)
 {
 	++sink.state->calls;
 	sink.state->offset = offset;
@@ -81,7 +81,7 @@ struct only_scatter_pread_all
 
 inline void scatter_pread_all_bytes_underflow_define(only_scatter_pread_all source,
 													 fast_io::io_scatter_t const *scatter, std::size_t count,
-													 fast_io::intfpos_t offset)
+													 fast_io::intfpos_t offset, fast_io::seekdir)
 {
 	++source.state->calls;
 	source.state->offset = offset;
@@ -203,9 +203,9 @@ int main()
 	capture_state pwrite_state{};
 	capture_state pread_state{};
 	fast_io::operations::decay::pwrite_all_decay(only_scatter_pwrite_all{&pwrite_state}, wide_out.data(),
-												 wide_out.data() + wide_out.size(), 7);
+												 wide_out.data() + wide_out.size(), 7, fast_io::seekdir::beg);
 	fast_io::operations::decay::pread_all_decay(only_scatter_pread_all{&pread_state}, wide_in.data(),
-												wide_in.data() + wide_in.size(), 9);
+												wide_in.data() + wide_in.size(), 9, fast_io::seekdir::beg);
 	assert(pwrite_state.calls == 1u && pwrite_state.offset == static_cast<fast_io::intfpos_t>(7 * sizeof(wchar_t)) &&
 		   pwrite_state.elements == wide_out.size());
 	assert(pread_state.calls == 1u && pread_state.offset == static_cast<fast_io::intfpos_t>(9 * sizeof(wchar_t)) &&

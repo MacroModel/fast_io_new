@@ -42,14 +42,10 @@ inline constexpr auto transcode_process_decay(
 		ref, from_first, from_last, to_first, to_last);
 }
 
-/** @brief Selects value or borrowed transport for one normalized observer. */
 template <typename T>
 	requires ::fast_io::operations::decay::defines::has_transcode_process_define<T>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_process_decay_dispatch(
-	T &ref, ::fast_io::transcode_from_value_t<T> const *from_first,
-	::fast_io::transcode_from_value_t<T> const *from_last,
-	::fast_io::transcode_to_value_t<T> *to_first,
-	::fast_io::transcode_to_value_t<T> *to_last) noexcept([]() consteval {
+consteval bool transcode_process_decay_dispatch_is_noexcept() noexcept
+{
 	// The exception proof must discard the same transport branch as execution.
 	// A conditional operator still requires both calls to be well-formed, which
 	// would impose an unexecuted copy on a valid noncopyable borrowed observer.
@@ -70,7 +66,16 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_process_decay_dispatch
 			::std::declval<from_pointer>(), ::std::declval<to_pointer>(),
 			::std::declval<to_pointer>()));
 	}
-}())
+}
+
+/** @brief Selects value or borrowed transport for one normalized observer. */
+template <typename T>
+	requires ::fast_io::operations::decay::defines::has_transcode_process_define<T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_process_decay_dispatch(
+	T &ref, ::fast_io::transcode_from_value_t<T> const *from_first,
+	::fast_io::transcode_from_value_t<T> const *from_last,
+	::fast_io::transcode_to_value_t<T> *to_first,
+	::fast_io::transcode_to_value_t<T> *to_last) noexcept(transcode_process_decay_dispatch_is_noexcept<T>())
 {
 	if constexpr (::fast_io::operations::defines::
 					  abi_value_transcode_ref_result_object<T &>())
@@ -162,12 +167,10 @@ inline constexpr auto transcode_finish_decay(
 		ref, to_first, to_last);
 }
 
-/** @brief Selects value or borrowed transport for terminal finish. */
 template <typename T>
 	requires ::fast_io::operations::decay::defines::has_transcode_finish_define<T>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_finish_decay_dispatch(
-	T &ref, ::fast_io::transcode_to_value_t<T> *to_first,
-	::fast_io::transcode_to_value_t<T> *to_last) noexcept([]() consteval {
+consteval bool transcode_finish_decay_dispatch_is_noexcept() noexcept
+{
 	// Terminal dispatch uses the same selected-expression proof as process;
 	// the discarded value branch must not require a copy of a stable observer.
 	using to_pointer = ::fast_io::transcode_to_value_t<T> *;
@@ -184,7 +187,14 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_finish_decay_dispatch(
 			::std::declval<T &>(), ::std::declval<to_pointer>(),
 			::std::declval<to_pointer>()));
 	}
-}())
+}
+
+/** @brief Selects value or borrowed transport for terminal finish. */
+template <typename T>
+	requires ::fast_io::operations::decay::defines::has_transcode_finish_define<T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto transcode_finish_decay_dispatch(
+	T &ref, ::fast_io::transcode_to_value_t<T> *to_first,
+	::fast_io::transcode_to_value_t<T> *to_last) noexcept(transcode_finish_decay_dispatch_is_noexcept<T>())
 {
 	if constexpr (::fast_io::operations::defines::
 					  abi_value_transcode_ref_result_object<T &>())

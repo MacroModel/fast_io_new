@@ -121,20 +121,22 @@ inline constexpr ::std::size_t ibuffer_remaining_size(
 
 template <typename instmtype>
 inline constexpr typename instmtype::input_char_type *
-pread_some_cold_impl(instmtype &insm, typename instmtype::input_char_type *first,
-					 typename instmtype::input_char_type *last, ::fast_io::intfpos_t);
+pread_some_seq_bridge_impl(instmtype &insm, typename instmtype::input_char_type *first,
+						   typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+						   ::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-														 ::fast_io::intfpos_t off);
+inline constexpr ::std::byte *pread_some_bytes_seq_bridge_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+															   ::fast_io::intfpos_t off, ::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr void pread_all_cold_impl(instmtype &insm, typename instmtype::input_char_type *first,
-										  typename instmtype::input_char_type *last, ::fast_io::intfpos_t off);
+inline constexpr void pread_all_seq_bridge_impl(instmtype &insm, typename instmtype::input_char_type *first,
+												typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+												::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-												::fast_io::intfpos_t);
+inline constexpr void pread_all_bytes_seq_bridge_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+													  ::fast_io::intfpos_t off, ::fast_io::seekdir sdir);
 
 template <typename instmtype>
 inline constexpr ::std::byte *read_some_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last);
@@ -339,7 +341,8 @@ inline constexpr
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pread_some_cold_impl(insm, first, last, current_position)};
+		auto ret{::fast_io::details::pread_some_seq_bridge_impl(
+			insm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(first, ret),
 			::fast_io::seekdir::cur);
@@ -353,7 +356,8 @@ inline constexpr
 		::std::byte *const first_bytes{reinterpret_cast<::std::byte *>(first)};
 		::std::byte *const last_bytes{reinterpret_cast<::std::byte *>(last)};
 		::std::byte *read{
-			::fast_io::details::pread_some_bytes_cold_impl(insm, first_bytes, last_bytes, current_position)};
+			::fast_io::details::pread_some_bytes_seq_bridge_impl(
+				insm, first_bytes, last_bytes, current_position, ::fast_io::seekdir::beg)};
 		::std::ptrdiff_t const byte_difference{
 			::fast_io::details::input_pointer_distance(first_bytes, read)};
 		::std::size_t const complete_characters{
@@ -366,8 +370,8 @@ inline constexpr
 			::std::size_t const remaining_bytes{sizeof(char_type) - partial_bytes};
 			auto const continuation_position{
 				::fast_io::fposoffadd_nonegative(current_position, byte_difference)};
-			::fast_io::details::pread_all_bytes_cold_impl(
-				insm, read, read + remaining_bytes, continuation_position);
+			::fast_io::details::pread_all_bytes_seq_bridge_impl(
+				insm, read, read + remaining_bytes, continuation_position, ::fast_io::seekdir::beg);
 			++character_progress;
 		}
 		// Byte seek and byte-pread concepts establish one coordinate system; the pread progress invariant keeps `read`
@@ -385,6 +389,13 @@ inline constexpr
 	{
 		// Cursor-only streams can supply a short prefix without a bulk-read customization.
 		return read_some_cursor(insm, first, last);
+	}
+	else
+	{
+		static_assert(::fast_io::operations::decay::defines::readable<instmtype> ||
+						  ::fast_io::operations::decay::defines::has_ibuffer_basic_operations<instmtype>,
+					  "sequential input (read_some) requires a read provider, ibuffer cursor, or seek+pread provider");
+		return first;
 	}
 }
 
@@ -439,7 +450,8 @@ inline constexpr ::std::byte *read_some_bytes_cold_impl(instmtype &insm, ::std::
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pread_some_bytes_cold_impl(insm, first, last, current_position)};
+		auto ret{::fast_io::details::pread_some_bytes_seq_bridge_impl(
+			insm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(first, ret),
 			::fast_io::seekdir::cur);
@@ -451,7 +463,8 @@ inline constexpr ::std::byte *read_some_bytes_cold_impl(instmtype &insm, ::std::
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pread_some_bytes_cold_impl(insm, first, last, current_position)};
+		auto ret{::fast_io::details::pread_some_bytes_seq_bridge_impl(
+			insm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(first, ret),
 			::fast_io::seekdir::cur);
@@ -584,7 +597,8 @@ inline constexpr void read_all_cold_impl(instmtype &insm, typename instmtype::in
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pread_all_cold_impl(insm, first, last, current_position);
+		::fast_io::details::pread_all_seq_bridge_impl(
+			insm, first, last, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(first, last),
 			::fast_io::seekdir::cur);
@@ -596,7 +610,8 @@ inline constexpr void read_all_cold_impl(instmtype &insm, typename instmtype::in
 		auto lastbptr{reinterpret_cast<::std::byte *>(last)};
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pread_all_bytes_cold_impl(insm, firstbptr, lastbptr, current_position);
+		::fast_io::details::pread_all_bytes_seq_bridge_impl(
+			insm, firstbptr, lastbptr, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(firstbptr, lastbptr),
 			::fast_io::seekdir::cur);
@@ -729,7 +744,8 @@ inline constexpr void read_all_bytes_cold_impl(instmtype &insm, ::std::byte *fir
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pread_all_bytes_cold_impl(insm, first, last, current_position);
+		::fast_io::details::pread_all_bytes_seq_bridge_impl(
+			insm, first, last, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(first, last),
 			::fast_io::seekdir::cur);
@@ -747,7 +763,8 @@ inline constexpr void read_all_bytes_cold_impl(instmtype &insm, ::std::byte *fir
 		char_type_ptr lastcptr{reinterpret_cast<char_type_ptr>(last)};
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pread_all_cold_impl(insm, firstcptr, lastcptr, current_position);
+		::fast_io::details::pread_all_seq_bridge_impl(
+			insm, firstcptr, lastcptr, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(
 			insm, ::fast_io::details::input_pointer_distance(firstcptr, lastcptr),
 			::fast_io::seekdir::cur);

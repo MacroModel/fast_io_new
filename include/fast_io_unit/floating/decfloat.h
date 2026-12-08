@@ -166,7 +166,7 @@ inline constexpr bool scan_decfloat_binary64_like{
 template <::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_decfloat_decimal_digit(char_type ch, char8_t &digit) noexcept
@@ -196,11 +196,6 @@ template <::std::integral char_type>
 }
 
 template <typename T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr bool scan_decfloat_try_clinger(::std::uint_least64_t significand,
 															  ::std::int_least64_t exponent,
 															  bool negative, T &value) noexcept
@@ -467,7 +462,7 @@ inline constexpr void scan_decfloat_append_exact_ascii8_digits_slow(scan_decfloa
 template <typename T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_decfloat_append_exact_ascii8_digits(scan_decfloat_significand_state<T> &state,
@@ -914,11 +909,6 @@ template <::fast_io::manipulators::floating_rounding rounding, typename T>
 
 template <typename T, ::fast_io::manipulators::floating_rounding rounding =
 						  ::fast_io::manipulators::floating_rounding::nearest_to_even>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr bool scan_decfloat_compute_adjusted(::std::int_least64_t exponent,
 																   ::std::uint_least64_t significand,
 																   bool negative,
@@ -1295,7 +1285,7 @@ inline constexpr ::std::size_t scan_decfloat_bigint_limb_capacity{
 template <::std::size_t limb_capacity>
 struct scan_decfloat_bigint
 {
-	::std::uint_least64_t limb[limb_capacity];
+	::std::uint_least64_t limb[limb_capacity]{};
 	::std::size_t size{};
 };
 
@@ -1628,8 +1618,8 @@ template <::std::size_t limb_capacity>
 	}
 	auto const limb_shift{shift / 64u};
 	auto const bit_shift{shift % 64u};
-	if (in.size + limb_shift + (bit_shift != 0u) >
-		limb_capacity)
+	::std::size_t const in_sz{in.size <= limb_capacity ? in.size : limb_capacity};
+	if (limb_shift > limb_capacity || in_sz + (bit_shift != 0u) > limb_capacity - limb_shift)
 	{
 		return false;
 	}
@@ -1638,13 +1628,13 @@ template <::std::size_t limb_capacity>
 		out.limb[index] = 0u;
 	}
 	::std::uint_least64_t carry{};
-	for (::std::size_t index{}; index != in.size; ++index)
+	for (::std::size_t index{}; index != in_sz; ++index)
 	{
 		auto const word{in.limb[index]};
 		out.limb[index + limb_shift] = static_cast<::std::uint_least64_t>((word << bit_shift) | carry);
 		carry = bit_shift == 0u ? 0u : static_cast<::std::uint_least64_t>(word >> (64u - bit_shift));
 	}
-	out.size = in.size + limb_shift;
+	out.size = in_sz + limb_shift;
 	if (carry)
 	{
 		out.limb[out.size] = carry;
@@ -1673,7 +1663,7 @@ scan_decfloat_bigint_shift_right_one_inplace(scan_decfloat_bigint<limb_capacity>
 template <::std::size_t limb_capacity>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_decfloat_bigint_shift_left_inplace(scan_decfloat_bigint<limb_capacity> &value,
@@ -2044,7 +2034,7 @@ scan_decfloat_bigint_floor_log2_ratio(scan_decfloat_bigint<limb_capacity> const 
 	auto const denominator_bits{::fast_io::details::scan_decfloat_bigint_bit_width(denominator)};
 	auto exponent{static_cast<::std::int_least64_t>(numerator_bits) -
 				  static_cast<::std::int_least64_t>(denominator_bits)};
-	::fast_io::details::scan_decfloat_bigint<limb_capacity> shifted;
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> shifted{};
 	if (exponent >= 0)
 	{
 		(void)::fast_io::details::scan_decfloat_bigint_shift_left(
@@ -2320,8 +2310,8 @@ scan_decfloat_bigint_div_shifted_to_quotient(
 				.quotient_overflow = quotient_overflow};
 	}
 
-	::fast_io::details::scan_decfloat_bigint<limb_capacity> remainder;
-	::fast_io::details::scan_decfloat_bigint<limb_capacity> divisor;
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> remainder{};
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> divisor{};
 	if (binary_shift > 0)
 	{
 		if (!::fast_io::details::scan_decfloat_bigint_shift_left(
@@ -2381,7 +2371,7 @@ scan_decfloat_bigint_div_shifted_to_quotient(
 		::fast_io::details::scan_decfloat_bigint_bit_width(remainder)};
 	auto const divisor_bits{
 		::fast_io::details::scan_decfloat_bigint_bit_width(divisor)};
-	::fast_io::details::scan_decfloat_bigint<limb_capacity> aligned_divisor;
+	::fast_io::details::scan_decfloat_bigint<limb_capacity> aligned_divisor{};
 	if (remainder_bits >= divisor_bits && divisor_bits != 0u)
 	{
 		auto quotient_bit{remainder_bits - divisor_bits};
@@ -3465,11 +3455,6 @@ scan_decfloat_ascii8_has_nonzero_digit(::std::uint_least64_t val) noexcept
 }
 
 template <::std::size_t vec_size, ::std::integral char_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *
 scan_decfloat_skip_after_exact_limit_simd(char_type const *first, char_type const *last,
 										  bool &tail_nonzero) noexcept
@@ -3594,11 +3579,6 @@ template <::std::size_t N, ::std::integral Char>
 #endif
 
 template <::std::size_t vec_size, ::std::integral char_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *
 scan_decfloat_skip_after_exact_limit_padding_simd(
 	char_type const *first, char_type const *last, bool &tail_nonzero,
@@ -3693,7 +3673,7 @@ scan_decfloat_skip_after_exact_limit_padding_simd(
 template <typename T, ::std::integral char_type, bool prefer_digit_pairs = false>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type const *scan_decfloat_skip_after_exact_limit_run(
@@ -3771,7 +3751,7 @@ inline constexpr char_type const *scan_decfloat_skip_after_exact_limit_run(
 template <typename T, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type const *
@@ -3957,7 +3937,7 @@ inline constexpr void scan_decfloat_append_eight_digits(scan_decfloat_significan
 template <typename T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_decfloat_append_eight_ascii_digits(scan_decfloat_significand_state<T> &state,
@@ -4010,11 +3990,6 @@ inline constexpr void scan_decfloat_append_eight_ascii_digits(scan_decfloat_sign
 }
 
 template <typename T, ::std::integral char_type, bool prefer_digit_pairs = false>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *
 scan_decfloat_digits(char_type const *first, char_type const *last, bool after_decimal,
 					 scan_decfloat_significand_state<T> &state) noexcept
@@ -4097,11 +4072,6 @@ scan_decfloat_digits(char_type const *first, char_type const *last, bool after_d
 }
 
 template <typename T, ::std::integral char_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *
 scan_decfloat_digits_padding(
 	char_type const *first, char_type const *last, bool after_decimal,
@@ -4297,7 +4267,7 @@ inline constexpr Char const *scan_decfloat_digits_padding(Char const *first, Cha
 template <::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
@@ -4802,7 +4772,7 @@ scan_decfloat_assign_precision(T &value, bool negative, scan_decfloat_precision_
  * The integer-only path allows eight digits and handles ties explicitly.
  */
 template <typename T>
-FAST_IO_GNU_ALWAYS_INLINE inline void scan_decfloat_assign_short_fraction(
+inline void scan_decfloat_assign_short_fraction(
 	T &value, ::std::uint_least32_t magnitude, bool negative, unsigned fractional) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<T>;
@@ -4875,7 +4845,7 @@ template <typename T, ::fast_io::manipulators::floating_rounding rounding =
 						  ::fast_io::manipulators::floating_rounding::nearest_to_even>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr ::fast_io::parse_code
@@ -5021,11 +4991,6 @@ enum class scan_decfloat_short_completion : unsigned char
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T,
 		  scan_decfloat_short_completion completion = scan_decfloat_short_completion::contiguous>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr scan_decfloat_fast_result<char_type>
 scan_decfloat_contiguous_short_define_impl(char_type const *first,
 										   char_type const *end,
@@ -5450,7 +5415,7 @@ scan_decfloat_contiguous_short_define_impl(char_type const *first,
  * incomplete exponents remain owned by the general lexer.
  */
 template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
-FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline scan_decfloat_fast_result<Char>
+[[nodiscard]] inline scan_decfloat_fast_result<Char>
 scan_decfloat_try_short_ascii(Char const *first, Char const *end, bool negative, T &value) noexcept
 {
 	using word = ::std::uint_least64_t;
@@ -5615,7 +5580,7 @@ inline constexpr signed char scan_decfloat_align_right_shuf_table[32]{
  */
 #if !defined(__OPTIMIZE_SIZE__)
 template <bool allow_eof, ::std::integral Char, ::fast_io::manipulators::scalar_flags flags, typename T>
-FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline scan_decfloat_fast_result<Char>
+[[nodiscard]] inline scan_decfloat_fast_result<Char>
 scan_decfloat_try_delimited_simd_swar(Char const *first, Char const *end, bool negative, T &value) noexcept
 {
 	constexpr auto dot{::fast_io::char_literal_v < flags.comma ? u8',' : u8'.', Char > };
@@ -6519,11 +6484,6 @@ template <::std::integral char_type,
 		  ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T,
 		  bool use_precision = false>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_decfloat_contiguous_padding_define_impl(
 	char_type const *begin, char_type const *end, T &value,
@@ -6663,11 +6623,6 @@ scan_decfloat_contiguous_padding_define_impl(
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  scan_decfloat_supported_floating_point T, bool use_precision = false, bool try_short = true>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_decfloat_contiguous_define_impl(char_type const *begin, char_type const *end, T &value,
 									 ::std::size_t precision = 0) noexcept
@@ -6798,7 +6753,7 @@ template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags
 		  scan_decfloat_supported_floating_point T, bool use_precision = false>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::parse_result<char_type const *>
@@ -6903,7 +6858,7 @@ template <::std::integral char_type,
 		  bool use_precision = false>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::parse_result<char_type const *>
@@ -7975,7 +7930,7 @@ template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags f
 
 /** @brief Resolves a short terminal or chunk-resident ASCII decimal without constructing a scan state. */
 template <bool terminal_span, ::std::integral Char, manipulators::scalar_flags flags, typename T>
-FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix(
+[[nodiscard]] inline constexpr Char const *scan_decfloat_resident_prefix(
 	Char const *begin, Char const *end, T &target) noexcept
 {
 #if !defined(__OPTIMIZE_SIZE__)
@@ -8091,14 +8046,9 @@ FAST_IO_GNU_ALWAYS_INLINE [[nodiscard]] inline constexpr Char const *scan_decflo
 template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags, details::scan_decfloat_supported_floating_point T>
 	requires(flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
 			 sizeof(Char) == sizeof(char8_t) && details::is_ascii<Char>)
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr parse_result<Char const *> scan_context_current_chunk_define(
-		io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
-		manipulators::scalar_manip_t<flags, T &> target) noexcept
+inline constexpr parse_result<Char const *> scan_context_current_chunk_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
+	manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
 	if (auto const next{details::scan_decfloat_resident_prefix<false, Char, flags>(begin, end, target.reference)})
 	{
@@ -8122,14 +8072,9 @@ inline constexpr ::std::true_type scan_context_current_chunk_result_in_range(
 template <::std::integral Char, manipulators::scalar_flags flags, details::scan_decfloat_supported_floating_point T>
 	requires(flags.floating != manipulators::floating_format::hexfloat && sizeof(Char) == 1 && details::is_ascii<Char> &&
 			 (details::iec559_traits<T>::mbits == 23u || details::iec559_traits<T>::mbits == 52u))
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr Char const *scan_context_try_terminal_define(
-		io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
-		manipulators::scalar_manip_t<flags, T &> target) noexcept
+inline constexpr Char const *scan_context_try_terminal_define(
+	io_reserve_type_t<Char, manipulators::scalar_manip_t<flags, T &>>, Char const *begin, Char const *end,
+	manipulators::scalar_manip_t<flags, T &> target) noexcept
 {
 	return details::scan_decfloat_resident_prefix<true, Char, flags>(begin, end, target.reference);
 }

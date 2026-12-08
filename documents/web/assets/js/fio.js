@@ -24,6 +24,7 @@
   const state = {
     lang: 'en',
     theme: document.documentElement.getAttribute('data-theme') || 'light',
+    part: 'guide',
     page: null,
     anchor: null,
     mounted: [],
@@ -285,6 +286,10 @@
     rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>',
     tree: '<circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M12 7.5V12m0 0-6 4.5M12 12l6 4.5"/>',
     stream: '<path d="M3 7h13M3 12h18M3 17h10"/><path d="m17 4 3 3-3 3"/>',
+    positioned: '<path d="M3 12h18M8 5v14M16 5v14"/><circle cx="12" cy="12" r="2"/>',
+    region: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
+    ops: '<path d="m13 2-9 12h7l-1 8 9-12h-7l1-8z"/>',
+    indicators: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/><path d="M16 3l3 3M5 3L2 6"/>',
     grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
     async: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -312,16 +317,46 @@
   };
 
   /* -------------------------------------------------------------- sidebar */
+  function applyPartVisibility() {
+    const nav = $('#nav');
+    if (!nav) return;
+    $$('.nav-part-btn', nav).forEach((b) => {
+      const on = b.dataset.part === state.part;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    $$('.nav-sec', nav).forEach((s) => {
+      s.hidden = (s.dataset.part || 'guide') !== state.part;
+    });
+  }
+  function setPart(part, save) {
+    part = part === 'dev' ? 'dev' : 'guide';
+    state.part = part;
+    if (save) { try { localStorage.setItem('fio.part', part); } catch (e) {} }
+    applyPartVisibility();
+  }
+  FIO.setPart = setPart;
+
   function renderNav() {
     const nav = $('#nav');
     let collapsed = {};
     try { collapsed = JSON.parse(localStorage.getItem('fio.nav') || '{}'); } catch (e) {}
-    nav.innerHTML = (FIO.manifest || []).map((sec) => {
+    const switcher = '<div class="nav-parts" role="tablist" aria-label="Documentation part">' +
+      '<button type="button" role="tab" class="nav-part-btn" data-part="guide">' + esc(FIO.t('part.guide')) + '</button>' +
+      '<button type="button" role="tab" class="nav-part-btn" data-part="dev">' + esc(FIO.t('part.dev')) + '</button>' +
+      '</div>';
+    nav.innerHTML = switcher + (FIO.manifest || []).map((sec) => {
       const isCol = collapsed[sec.id] && !sec.pages.some((p) => p.id === state.page);
-      return '<div class="nav-sec' + (isCol ? ' collapsed' : '') + (sec.layer ? ' layer-' + sec.layer : '') + '" data-sec="' + sec.id + '">' +
+      const secPart = sec.part || 'guide';
+      return '<div class="nav-sec' + (isCol ? ' collapsed' : '') + (sec.layer ? ' layer-' + sec.layer : '') + '" data-sec="' + sec.id + '" data-part="' + secPart + '">' +
         '<button class="nav-sec-head" type="button" aria-expanded="' + !isCol + '"><span class="ico">' + svgIco(sec.icon) + '</span><span>' + esc(FIO.tr(sec.title)) + '</span>' + ICON.chev + '</button>' +
         '<ul>' + sec.pages.map((p) => '<li><a href="#/' + p.id + '" data-page="' + p.id + '">' + esc(FIO.tr(p.title)) + '</a></li>').join('') + '</ul></div>';
     }).join('');
+    $$('.nav-part-btn', nav).forEach((b) => b.addEventListener('click', () => {
+      setPart(b.dataset.part, true);
+      const sb = $('#sidebar');
+      if (sb) sb.scrollTop = 0;
+    }));
     $$('.nav-sec-head', nav).forEach((b) => b.addEventListener('click', () => {
       const s = b.parentElement;
       s.classList.toggle('collapsed');
@@ -329,6 +364,7 @@
       collapsed[s.dataset.sec] = s.classList.contains('collapsed');
       try { localStorage.setItem('fio.nav', JSON.stringify(collapsed)); } catch (e) {}
     }));
+    applyPartVisibility();
     const foot = $('#sidebar-foot');
     const lean = FIO.data.lean;
     const bench = FIO.data.bench;
@@ -336,6 +372,10 @@
       (bench && bench.commit ? '<br>' + esc(FIO.t('commit')) + ' <code>' + esc(String(bench.commit).slice(0, 8)) + '</code>' : '');
   }
   function markNav() {
+    const f = findPage(state.page);
+    if (f && f.sec.part && state.page !== 'overview' && f.sec.part !== state.part) {
+      setPart(f.sec.part, true);
+    }
     $$('#nav a').forEach((a) => {
       const on = a.dataset.page === state.page;
       a.classList.toggle('active', on);
@@ -441,7 +481,11 @@
     const doc = $('#doc');
     doc.classList.toggle('home', id === 'overview');
     const secTitle = f ? FIO.tr(f.sec.title) : '';
-    $('#crumbs').innerHTML = f ? '<a href="#/overview">fast_io</a><span class="sep">/</span><span>' + esc(secTitle) + '</span>' : '';
+    const partId = (f && f.sec.part) || 'guide';
+    const partHome = partId === 'dev' ? 'cdp-intro' : 'quickstart';
+    $('#crumbs').innerHTML = f
+      ? '<a href="#/overview">fast_io</a><span class="sep">/</span><a href="#/' + partHome + '">' + esc(FIO.t('part.' + partId)) + '</a><span class="sep">/</span><span>' + esc(secTitle) + '</span>'
+      : '';
     const body = $('#doc-body');
     if (!def) {
       $('#doc-title').textContent = f ? FIO.tr(f.page.title) : id;
@@ -452,7 +496,8 @@
       $('#doc-title').textContent = def.title || (f ? FIO.tr(f.page.title) : id);
       $('#doc-lead').innerHTML = def.lead || '';
       const meta = [];
-      if (f && f.sec.layer) meta.push('<span class="badge layer-badge layer-' + f.sec.layer + '">' + esc(FIO.t('layer.' + f.sec.layer)) + '</span>');
+      const activeLayer = f && (f.page.layer || f.sec.layer);
+      if (activeLayer) meta.push('<span class="badge layer-badge layer-' + activeLayer + '">' + esc(FIO.t('layer.' + activeLayer)) + '</span>');
       if (def.badges) for (const b of def.badges) meta.push('<span class="badge ' + esc(b.kind || '') + '">' + esc(b.text) + '</span>');
       if (def.readingMinutes || def.html) {
         const n = def.readingMinutes || Math.max(1, Math.round(textLen(def.html) / (/zh|ja/.test(state.lang) ? 500 : 1100)));
@@ -595,7 +640,9 @@
   }
 
   function buildPager(id) {
-    const all = flatPages();
+    const f = findPage(id);
+    const part = f && f.sec.part;
+    const all = flatPages().filter((x) => !part || x.sec.part === part);
     const i = all.findIndex((x) => x.page.id === id);
     const prev = all[i - 1];
     const next = all[i + 1];
@@ -724,11 +771,11 @@
     q = norm(q.trim());
     let items;
     if (!q) {
-      items = flatPages().slice(0, 12).map((x) => ({ page: x.page.id, title: FIO.tr(x.page.title), sec: FIO.tr(x.sec.title), snip: '' }));
+      items = flatPages().slice(0, 12).map((x) => ({ page: x.page.id, part: x.sec.part || 'guide', title: FIO.tr(x.page.title), sec: FIO.tr(x.sec.title), snip: '' }));
     } else {
       const terms = q.split(/\s+/).filter(Boolean);
       const scored = [];
-      const pool = idx.length ? idx : flatPages().map((x) => ({ page: x.page.id, title: FIO.tr(x.page.title), text: '' }));
+      const pool = idx.length ? idx : flatPages().map((x) => ({ page: x.page.id, part: x.sec.part || 'guide', title: FIO.tr(x.page.title), text: '' }));
       for (const e of pool) {
         const T = norm(e.title + ' ' + (e.heading || ''));
         const B = norm(e.text || '');
@@ -745,7 +792,8 @@
         const pos = B.indexOf(terms[0]);
         const snip = pos >= 0 ? (pos > 40 ? '…' : '') + (e.text || '').slice(Math.max(0, pos - 40), pos + 110) : (e.text || '').slice(0, 140);
         const f = findPage(e.page);
-        scored.push({ sc, page: e.page, anchor: e.anchor, title: e.heading ? e.heading : e.title, sec: (f ? FIO.tr(f.page.title) : '') , snip });
+        const part = e.part || (f && f.sec.part) || 'guide';
+        scored.push({ sc, page: e.page, part, anchor: e.anchor, title: e.heading ? e.heading : e.title, sec: (f ? FIO.tr(f.page.title) : '') , snip });
       }
       scored.sort((a, b) => b.sc - a.sc);
       items = scored.slice(0, 40);
@@ -761,7 +809,7 @@
       }
       return h;
     };
-    res.innerHTML = items.map((it, i) => '<li><a href="#/' + it.page + (it.anchor ? '/' + it.anchor : '') + '"' + (i === 0 ? ' class="sel"' : '') + '><span class="r-path">' + esc(it.sec) + '</span><div class="r-title">' + mark(it.title) + '</div>' + (it.snip ? '<span class="r-snip">' + mark(it.snip) + '</span>' : '') + '</a></li>').join('');
+    res.innerHTML = items.map((it, i) => '<li><a href="#/' + it.page + (it.anchor ? '/' + it.anchor : '') + '"' + (i === 0 ? ' class="sel"' : '') + '><span class="r-path"><span class="r-part r-part-' + esc(it.part || 'guide') + '">' + esc(FIO.t('part.' + (it.part || 'guide'))) + '</span><span class="sep">·</span><span>' + esc(it.sec) + '</span></span><div class="r-title">' + mark(it.title) + '</div>' + (it.snip ? '<span class="r-snip">' + mark(it.snip) + '</span>' : '') + '</a></li>').join('');
     $$('a', res).forEach((a) => a.addEventListener('click', closeModals));
   }
   function closeModals() { $$('.modal').forEach((m) => (m.hidden = true)); }
@@ -779,6 +827,7 @@
   /* ---------------------------------------------------------------- start */
   FIO.start = function () {
     state.lang = detectLang();
+    try { const sp = localStorage.getItem('fio.part'); if (sp === 'guide' || sp === 'dev') state.part = sp; } catch (e) {}
     renderChrome();
     $('#theme-btn').addEventListener('click', () => setTheme(state.theme === 'dark' ? 'light' : 'dark'));
     $('#lang-btn').addEventListener('click', (e) => {

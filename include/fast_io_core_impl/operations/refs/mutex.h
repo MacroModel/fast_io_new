@@ -61,7 +61,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 /// The locked observer has a stable lifetime for the calling operation; it may be caller-owned or a normalized value.
@@ -83,7 +83,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) input_stream_mutex_ref_decay(T &t)
@@ -102,7 +102,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_io_stream_mutex_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) io_stream_mutex_ref_decay(T &t)
@@ -114,7 +114,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_output_or_io_stream_unlocked_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) output_stream_unlocked_ref_decay(T &t)
@@ -133,7 +133,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_input_or_io_stream_unlocked_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) input_stream_unlocked_ref_decay(T &t)
@@ -152,7 +152,7 @@ template <typename T>
 	requires(::fast_io::operations::decay::defines::has_io_stream_unlocked_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) io_stream_unlocked_ref_decay(T &t)
@@ -338,9 +338,8 @@ inline consteval bool has_complete_input_stream_mutex_protocol_chain() noexcept
 	{
 		// Runtime binds this result with `decltype(auto)`. Removing only its reference reproduces the cv-qualified
 		// template argument used by the next recursive dispatcher instead of probing a mutable surrogate.
-		using unlocked_type = ::std::remove_reference_t<decltype(
-			::fast_io::operations::decay::input_stream_unlocked_ref_decay(
-				::std::declval<execution_type &>()))>;
+		using unlocked_type = ::std::remove_reference_t<decltype(::fast_io::operations::decay::input_stream_unlocked_ref_decay(
+			::std::declval<execution_type &>()))>;
 		if constexpr (!::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<
 						  unlocked_type>)
 		{
@@ -374,9 +373,8 @@ inline consteval bool has_complete_output_stream_mutex_protocol_chain() noexcept
 	else
 	{
 		// Preserve the constness of the named unlocked result exactly as output execution does at this edge.
-		using unlocked_type = ::std::remove_reference_t<decltype(
-			::fast_io::operations::decay::output_stream_unlocked_ref_decay(
-				::std::declval<execution_type &>()))>;
+		using unlocked_type = ::std::remove_reference_t<decltype(::fast_io::operations::decay::output_stream_unlocked_ref_decay(
+			::std::declval<execution_type &>()))>;
 		if constexpr (!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<
 						  unlocked_type>)
 		{
@@ -411,9 +409,8 @@ inline consteval bool has_complete_io_stream_mutex_protocol_chain() noexcept
 	else
 	{
 		// Joint recursion has the same named-result rule; both directional capabilities belong to this exact cv type.
-		using unlocked_type = ::std::remove_reference_t<decltype(
-			::fast_io::operations::decay::io_stream_unlocked_ref_decay(
-				::std::declval<execution_type &>()))>;
+		using unlocked_type = ::std::remove_reference_t<decltype(::fast_io::operations::decay::io_stream_unlocked_ref_decay(
+			::std::declval<execution_type &>()))>;
 		if constexpr (!::fast_io::operations::decay::defines::has_io_stream_mutex_ref_define<unlocked_type>)
 		{
 			return true;

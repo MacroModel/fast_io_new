@@ -307,21 +307,25 @@ static_assert(::fast_io::region_io_device<fioreg_t> && !::fast_io::contiguous_io
 
 // fmt::pprint & fmt::rprint positive & negative SFINAE contracts
 template <typename D>
-concept can_fmt_pprint_c = requires(D &d) { ::fast_io::fmt::pprint<"x={}">(d, 0, 42); };
+concept can_fmt_pprint_c = requires(D &d) { ::fast_io::fmt::pprint<"x={}">(d, ::fast_io::mnp::beg(0), 42); };
 template <typename D>
-concept can_fmt_wpprint = requires(D &d) { ::fast_io::fmt::wpprint<L"x={}">(d, 0, 42); };
+concept can_fmt_pprint_def_cur = requires(D &d) { ::fast_io::fmt::pprint<"x={}">(d, 42); };
+template <typename D>
+concept can_fmt_wpprint = requires(D &d) { ::fast_io::fmt::wpprint<L"x={}">(d, ::fast_io::mnp::beg(0), 42); };
 template <typename R>
-concept can_fmt_rprint_c = requires(R &r) { ::fast_io::fmt::rprint<"x={}">(r, 0u, 42); };
+concept can_fmt_rprint_c = requires(R &r) { ::fast_io::fmt::rprint<"x={}">(r, ::fast_io::mnp::beg(0u), 42); };
 template <typename R>
-concept can_fmt_wrprint = requires(R &r) { ::fast_io::fmt::wrprint<L"x={}">(r, 0u, 42); };
+concept can_fmt_rprint_no_pos = requires(R &r) { ::fast_io::fmt::rprint<"x={}">(r, 42); };
 template <typename R>
-concept can_fmt_u16rprint = requires(R &r) { ::fast_io::fmt::u16rprint<u"x={}">(r, 0u, 42); };
+concept can_fmt_wrprint = requires(R &r) { ::fast_io::fmt::wrprint<L"x={}">(r, ::fast_io::mnp::beg(0u), 42); };
+template <typename R>
+concept can_fmt_u16rprint = requires(R &r) { ::fast_io::fmt::u16rprint<u"x={}">(r, ::fast_io::mnp::beg(0u), 42); };
 
-static_assert(can_fmt_pprint_c<pfile_t> && !can_fmt_wpprint<pfile_t>);
+static_assert(can_fmt_pprint_c<pfile_t> && can_fmt_pprint_def_cur<pfile_t> && !can_fmt_wpprint<pfile_t>);
 static_assert(can_fmt_wpprint<wpfile_t> && !can_fmt_pprint_c<wpfile_t>);
 static_assert(!can_fmt_pprint_c<obuf_t> && !can_fmt_pprint_c<ibfile_t> && !can_fmt_pprint_c<oreg_t> && !can_fmt_pprint_c<rwriter_t> && !can_fmt_pprint_c<foreg_t>);
 
-static_assert(can_fmt_rprint_c<oreg_t> && !can_fmt_wrprint<oreg_t>);
+static_assert(can_fmt_rprint_c<oreg_t> && !can_fmt_rprint_no_pos<oreg_t> && !can_fmt_wrprint<oreg_t>);
 static_assert(can_fmt_wrprint<woreg_t> && !can_fmt_rprint_c<woreg_t>);
 // Untyped ::std::byte regions accept ALL character domains!
 static_assert(can_fmt_rprint_c<boreg_t> && can_fmt_wrprint<boreg_t> && can_fmt_u16rprint<boreg_t>);
@@ -332,13 +336,13 @@ static_assert(!can_fmt_rprint_c<pfile_t> && !can_fmt_rprint_c<obuf_t> && !can_fm
 
 // Runtime format array traps MUST be rejected via dependent SFINAE
 template <typename D, typename Arr>
-concept can_runtime_arr_pprint = requires(D &pf, Arr const &arr) { ::fast_io::fmt::pprint(pf, 0, arr, 1); };
+concept can_runtime_arr_pprint = requires(D &pf, Arr const &arr) { ::fast_io::fmt::pprint(pf, ::fast_io::mnp::beg(0), arr, 1); };
 template <typename R, typename Arr>
-concept can_runtime_arr_rprint = requires(R &rg, Arr const &arr) { ::fast_io::fmt::rprint(rg, 0u, arr, 1); };
+concept can_runtime_arr_rprint = requires(R &rg, Arr const &arr) { ::fast_io::fmt::rprint(rg, ::fast_io::mnp::beg(0u), arr, 1); };
 template <typename D, typename Arr>
-concept can_runtime_arr_pprintf = requires(D &pf, Arr const &arr) { ::fast_io::fmt::pprintf(pf, 0, arr, 1); };
+concept can_runtime_arr_pprintf = requires(D &pf, Arr const &arr) { ::fast_io::fmt::pprintf(pf, ::fast_io::mnp::beg(0), arr, 1); };
 template <typename R, typename Arr>
-concept can_runtime_arr_rprintf = requires(R &rg, Arr const &arr) { ::fast_io::fmt::rprintf(rg, 0u, arr, 1); };
+concept can_runtime_arr_rprintf = requires(R &rg, Arr const &arr) { ::fast_io::fmt::rprintf(rg, ::fast_io::mnp::beg(0u), arr, 1); };
 
 static_assert(!can_runtime_arr_pprint<pfile_t, char[5]>);
 static_assert(!can_runtime_arr_rprint<oreg_t, char[5]>);
@@ -349,19 +353,19 @@ static_assert(!can_runtime_arr_rprintf<oreg_t, char[5]>);
 // ============================================================================
 // 2. CONSTEVAL COMPILE-TIME EVALUATION OF fmt::rprint, fmt::rprintf, rfill, rscan
 // ============================================================================
-consteval bool verify_consteval_fmt_rprint()
+consteval bool verify_consteval_fmt_rprint() FAST_IO_TEST_THROWS
 {
 	char storage[64]{};
 	::fast_io::oregion_view reg{storage, 64u};
-	(void)::fast_io::operations::rfill(reg, 0u, 4u, ::std::byte{'@'});
+	(void)::fast_io::operations::rfill(reg, ::fast_io::mnp::beg(0u), 4u, ::std::byte{'@'});
 	::std::size_t off{::fast_io::fmt::rprint<"{1}-{0:#06x}:{key:*>{w}}">(
-		reg, 4u, 0x2au, "hdr", ::fast_io::fmt::arg<"key">(7), ::fast_io::fmt::arg<"w">(4))};
+		reg, ::fast_io::mnp::beg(4u), 0x2au, "hdr", ::fast_io::fmt::arg<"key">(7), ::fast_io::fmt::arg<"w">(4))};
 	// "hdr-0x002a:***7" -> 3 + 1 + 6 + 1 + 4 = 15 bytes -> off == 19
 	if (off != 19u)
 	{
 		return false;
 	}
-	off = ::fast_io::fmt::rprintf<"|%04X|%.2f">(reg, off, 0xbeefu, 3.5);
+	off = ::fast_io::fmt::rprintf<"|%04X|%.2f">(reg, ::fast_io::mnp::beg(off), 0xbeefu, 3.5);
 	// "|BEEF|3.50" -> 10 bytes -> off == 29
 	if (off != 29u)
 	{
@@ -380,39 +384,39 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 	{
 		::std::byte raw[256]{};
 		::fast_io::byte_oregion_view breg{raw, 256u};
-		auto const n_c{::fast_io::fmt::rprint<"A{}">(breg, 0u, 12)};
-		auto const n_cf{::fast_io::fmt::rprintf<"-%02d">(breg, n_c, 3)};
+		auto const n_c{::fast_io::fmt::rprint<"A{}">(breg, ::fast_io::mnp::beg(0u), 12)};
+		auto const n_cf{::fast_io::fmt::rprintf<"-%02d">(breg, ::fast_io::mnp::beg(n_c), 3)};
 		require_true(n_cf == 6u && ::std::memcmp(raw, "A12-03", 6u) == 0, "char rprint/rprintf on byte_oregion_view");
 
 		wchar_t wbuf[32]{};
 		::fast_io::woregion_view wreg{wbuf, 32u};
-		auto const wb1{::fast_io::fmt::wrprint<L"W={}">(wreg, 0u, 99)};
-		auto const wb2{::fast_io::fmt::wrprintf<L"|%03d">(wreg, wb1, 7)};
+		auto const wb1{::fast_io::fmt::wrprint<L"W={}">(wreg, ::fast_io::mnp::beg(0u), 99)};
+		auto const wb2{::fast_io::fmt::wrprintf<L"|%03d">(wreg, ::fast_io::mnp::beg(wb1), 7)};
 		require_true(wb2 == 8u * sizeof(wchar_t) && ::std::wstring_view{wbuf, 8u} == L"W=99|007", "wchar_t wrprint/wrprintf");
 
 		char8_t u8buf[32]{};
 		::fast_io::u8oregion_view u8reg{u8buf, 32u};
-		auto const u8b1{::fast_io::fmt::u8rprint<u8"U8:{:#x}">(u8reg, 0u, 0xffu)};
-		auto const u8b2{::fast_io::fmt::u8rprintf<u8"/%u">(u8reg, u8b1, 5u)};
+		auto const u8b1{::fast_io::fmt::u8rprint<u8"U8:{:#x}">(u8reg, ::fast_io::mnp::beg(0u), 0xffu)};
+		auto const u8b2{::fast_io::fmt::u8rprintf<u8"/%u">(u8reg, ::fast_io::mnp::beg(u8b1), 5u)};
 		require_true(u8b2 == 9u && ::std::u8string_view{u8buf, 9u} == u8"U8:0xff/5", "char8_t u8rprint/u8rprintf");
 
 		char16_t u16buf[32]{};
 		::fast_io::u16oregion_view u16reg{u16buf, 32u};
-		auto const u16b1{::fast_io::fmt::u16rprint<u"K={}">(u16reg, 0u, 42)};
-		auto const u16b2{::fast_io::fmt::u16rprintf<u"+%d">(u16reg, u16b1, 8)};
+		auto const u16b1{::fast_io::fmt::u16rprint<u"K={}">(u16reg, ::fast_io::mnp::beg(0u), 42)};
+		auto const u16b2{::fast_io::fmt::u16rprintf<u"+%d">(u16reg, ::fast_io::mnp::beg(u16b1), 8)};
 		require_true(u16b2 == 6u * sizeof(char16_t) && ::std::u16string_view{u16buf, 6u} == u"K=42+8", "char16_t u16rprint/u16rprintf");
 
 		// Also test u16rprint on untyped byte_oregion_view at BOTH aligned (16) and unaligned (17) offsets!
-		auto const u16_al{::fast_io::fmt::u16rprint<u"XY{}">(breg, 16u, 7)};
+		auto const u16_al{::fast_io::fmt::u16rprint<u"XY{}">(breg, ::fast_io::mnp::beg(16u), 7)};
 		require_true(u16_al == 16u + 3u * sizeof(char16_t), "u16rprint aligned byte_oregion_view");
-		auto const u16_unal{::fast_io::fmt::u16rprint<u"XY{}">(breg, 33u, 7)};
+		auto const u16_unal{::fast_io::fmt::u16rprint<u"XY{}">(breg, ::fast_io::mnp::beg(33u), 7)};
 		require_true(u16_unal == 33u + 3u * sizeof(char16_t), "u16rprint unaligned byte_oregion_view");
 		require_true(::std::memcmp(raw + 16u, raw + 33u, 6u) == 0, "u16rprint aligned == unaligned bytes");
 
 		char32_t u32buf[32]{};
 		::fast_io::u32oregion_view u32reg{u32buf, 32u};
-		auto const u32b1{::fast_io::fmt::u32rprint<U"Z={}">(u32reg, 0u, 321)};
-		auto const u32b2{::fast_io::fmt::u32rprintf<U"-%X">(u32reg, u32b1, 0xau)};
+		auto const u32b1{::fast_io::fmt::u32rprint<U"Z={}">(u32reg, ::fast_io::mnp::beg(0u), 321)};
+		auto const u32b2{::fast_io::fmt::u32rprintf<U"-%X">(u32reg, ::fast_io::mnp::beg(u32b1), 0xau)};
 		require_true(u32b2 == 7u * sizeof(char32_t) && ::std::u32string_view{u32buf, 7u} == U"Z=321-A", "char32_t u32rprint/u32rprintf");
 	}
 
@@ -425,7 +429,7 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 		bool caught{};
 		try
 		{
-			(void)::fast_io::fmt::rprint<"hdr:{:*>{}}">(small_reg, 0u, 9999, 20);
+			(void)::fast_io::fmt::rprint<"hdr:{:*>{}}">(small_reg, ::fast_io::mnp::beg(0u), 9999, 20);
 		}
 #if defined(__HERBCEPTIONS__)
 		catch throws(::std::error)
@@ -453,15 +457,15 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 
 	// 3C. Positioned (`P`) fmt::pprint / fmt::pprintf across char/wchar_t/char8_t/char16_t/char32_t + cursor preservation!
 	{
-		constexpr char const fname[]{".tmp/spr_fmt_pos_domains.bin"};
+		constexpr char const fname[]{"spr_fmt_pos_domains.bin"};
 		{
 			::fast_io::posix_file pf{fname, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 			::fast_io::io::print(pf, "STREAM_HEAD!"); // advances stream cursor to 12
 			auto const cur_before{::fast_io::operations::io_stream_seek_bytes(pf, 0, ::fast_io::seekdir::cur)};
 			require_true(cur_before == 12, "stream cursor initially 12");
 
-			auto p1{::fast_io::fmt::pprint<"POS:{:#06x}">(pf, 64, 0x4du)};
-			p1 = ::fast_io::fmt::pprintf<"|%s:%d\n">(pf, p1, "ok", 77);
+			auto p1{::fast_io::fmt::pprint<"POS:{:#06x}">(pf, ::fast_io::mnp::beg(64), 0x4du)};
+			p1 = ::fast_io::fmt::pprintf<"|%s:%d\n">(pf, ::fast_io::mnp::beg(p1), "ok", 77);
 			require_true(p1 == 64 + 17, "fmt::pprint + fmt::pprintf offset");
 
 			// Observers in other character domains over the SAME fd:
@@ -470,14 +474,14 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 			::fast_io::u16posix_io_observer u16obs{pf.native_handle()};
 			::fast_io::u32posix_io_observer u32obs{pf.native_handle()};
 
-			auto const wp{::fast_io::fmt::wpprint<L"W{}+">(wobs, 128, 5)};
-			(void)::fast_io::fmt::wpprintf<L"%d">(wobs, wp, 6);
-			auto const u8p{::fast_io::fmt::u8pprint<u8"U8={}">(u8obs, 192, 88)};
-			(void)::fast_io::fmt::u8pprintf<u8"!">(u8obs, u8p);
-			auto const u16p{::fast_io::fmt::u16pprint<u"S16:{:#x}">(u16obs, 256, 0x1au)};
-			(void)::fast_io::fmt::u16pprintf<u".">(u16obs, u16p);
-			auto const u32p{::fast_io::fmt::u32pprint<U"S32={}">(u32obs, 320, 9)};
-			(void)::fast_io::fmt::u32pprintf<U"#">(u32obs, u32p);
+			auto const wp{::fast_io::fmt::wpprint<L"W{}+">(wobs, ::fast_io::mnp::beg(128), 5)};
+			(void)::fast_io::fmt::wpprintf<L"%d">(wobs, ::fast_io::mnp::beg(wp), 6);
+			auto const u8p{::fast_io::fmt::u8pprint<u8"U8={}">(u8obs, ::fast_io::mnp::beg(192), 88)};
+			(void)::fast_io::fmt::u8pprintf<u8"!">(u8obs, ::fast_io::mnp::beg(u8p));
+			auto const u16p{::fast_io::fmt::u16pprint<u"S16:{:#x}">(u16obs, ::fast_io::mnp::beg(256), 0x1au)};
+			(void)::fast_io::fmt::u16pprintf<u".">(u16obs, ::fast_io::mnp::beg(u16p));
+			auto const u32p{::fast_io::fmt::u32pprint<U"S32={}">(u32obs, ::fast_io::mnp::beg(320), 9)};
+			(void)::fast_io::fmt::u32pprintf<U"#">(u32obs, ::fast_io::mnp::beg(u32p));
 
 			auto const cur_after{::fast_io::operations::io_stream_seek_bytes(pf, 0, ::fast_io::seekdir::cur)};
 			require_true(cur_after == 12, "Positioned fmt::pprint* MUST NOT mutate underlying stream cursor!");
@@ -486,11 +490,11 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 			::fast_io::fmt::print<"TAIL:{}\n">(pf, 99);
 
 			char check_s[19]{};
-			::fast_io::operations::pread_all_bytes(pf, 0, reinterpret_cast<::std::byte *>(check_s), reinterpret_cast<::std::byte *>(check_s) + 19);
+			::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(0), reinterpret_cast<::std::byte *>(check_s), reinterpret_cast<::std::byte *>(check_s) + 19);
 			require_true(::std::string_view{check_s, 19u} == "STREAM_HEAD!TAIL:99", "Stream write continued at preserved cursor 12");
 
 			char check_p[17]{};
-			::fast_io::operations::pread_all_bytes(pf, 64, reinterpret_cast<::std::byte *>(check_p), reinterpret_cast<::std::byte *>(check_p) + 17);
+			::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(64), reinterpret_cast<::std::byte *>(check_p), reinterpret_cast<::std::byte *>(check_p) + 17);
 			require_true(::std::string_view{check_p, 17u} == "POS:0x004d|ok:77\n", "Positioned payload verified at offset 64");
 		}
 #if defined(__linux__) || defined(__unix__) || defined(__APPLE__)
@@ -505,7 +509,7 @@ void test_all_char_domains_and_bounds() FAST_IO_TEST_THROWS
 void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 {
 	::fast_io::parallel::work_stealing_pool pool{4u};
-	constexpr char const pos_path[]{".tmp/spr_fmt_4q_pos.bin"};
+	constexpr char const pos_path[]{"spr_fmt_4q_pos.bin"};
 
 	// 4A. Stream (`S`): Q(0,0), Q(0,1), Q(1,0), Q(1,1) (both async(parallel) & parallel(async)) + absorbable_sink
 	{
@@ -581,13 +585,13 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			::fast_io::intfpos_t poff{};
 			if (q == 0)
 			{
-				roff = ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(reg, 8u, q, pkt, 42);
-				poff = ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(pf, pbase, q, pkt, 42);
+				roff = ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(reg, ::fast_io::mnp::beg(8u), q, pkt, 42);
+				poff = ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(pf, ::fast_io::mnp::beg(pbase), q, pkt, 42);
 			}
 			else if (q == 1)
 			{
-				roff = ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(::fast_io::mnp::parallel(pool, reg), 8u, q, pkt, 42);
-				poff = ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(::fast_io::mnp::parallel(pool, pf), pbase, q, pkt, 42);
+				roff = ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(::fast_io::mnp::parallel(pool, reg), ::fast_io::mnp::beg(8u), q, pkt, 42);
+				poff = ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(::fast_io::mnp::parallel(pool, pf), ::fast_io::mnp::beg(pbase), q, pkt, 42);
 			}
 			else if (q == 2)
 			{
@@ -595,9 +599,9 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 				// to verify coroutine-frame temporary ownership under ASan!
 				([&]() FAST_IO_TEST_THROWS -> ::fast_io::async::task<void> {
 					auto rt{::fast_io::fmt::rprint<"Q={}|{}|{}">(
-						::fast_io::mnp::async(reg), 8u, q, pkt, ::std::string{"000042"})};
+						::fast_io::mnp::async(reg), ::fast_io::mnp::beg(8u), q, pkt, ::std::string{"000042"})};
 					auto pt{::fast_io::fmt::pprint<"Q={}|{}|{}">(
-						::fast_io::mnp::async(pf), pbase, q, pkt, ::std::string{"000042"})};
+						::fast_io::mnp::async(pf), ::fast_io::mnp::beg(pbase), q, pkt, ::std::string{"000042"})};
 					roff = co_await ::std::move(rt);
 					poff = co_await ::std::move(pt);
 				}())
@@ -607,9 +611,9 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			{
 				([&]() FAST_IO_TEST_THROWS -> ::fast_io::async::task<void> {
 					roff = co_await ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(
-						::fast_io::mnp::async(::fast_io::mnp::parallel(pool, reg)), 8u, q, pkt, 42);
+						::fast_io::mnp::async(::fast_io::mnp::parallel(pool, reg)), ::fast_io::mnp::beg(8u), q, pkt, 42);
 					poff = co_await ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(
-						::fast_io::mnp::async(::fast_io::mnp::parallel(pool, pf)), pbase, q, pkt, 42);
+						::fast_io::mnp::async(::fast_io::mnp::parallel(pool, pf)), ::fast_io::mnp::beg(pbase), q, pkt, 42);
 				}())
 					.get();
 			}
@@ -617,9 +621,9 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			{
 				([&]() FAST_IO_TEST_THROWS -> ::fast_io::async::task<void> {
 					roff = co_await ::fast_io::fmt::rprint<"Q={}|{}|{:06d}">(
-						::fast_io::mnp::parallel(pool, ::fast_io::mnp::async(reg)), 8u, q, pkt, 42);
+						::fast_io::mnp::parallel(pool, ::fast_io::mnp::async(reg)), ::fast_io::mnp::beg(8u), q, pkt, 42);
 					poff = co_await ::fast_io::fmt::pprint<"Q={}|{}|{:06d}">(
-						::fast_io::mnp::parallel(pool, ::fast_io::mnp::async(pf)), pbase, q, pkt, 42);
+						::fast_io::mnp::parallel(pool, ::fast_io::mnp::async(pf)), ::fast_io::mnp::beg(pbase), q, pkt, 42);
 				}())
 					.get();
 			}
@@ -629,7 +633,7 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			require_true(poff == pbase + static_cast<::fast_io::intfpos_t>(expected.size()), "pprint 4-quadrant length");
 
 			char pcheck[64]{};
-			::fast_io::operations::pread_all_bytes(pf, pbase, reinterpret_cast<::std::byte *>(pcheck), reinterpret_cast<::std::byte *>(pcheck) + expected.size());
+			::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(pbase), reinterpret_cast<::std::byte *>(pcheck), reinterpret_cast<::std::byte *>(pcheck) + expected.size());
 			require_true(::std::string_view{pcheck, expected.size()} == expected, "pprint 4-quadrant content");
 
 			// Scan back using rscan & pscan with scan_pack + scan_cond + custom telemetry_packet!
@@ -639,11 +643,11 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			int rq{-1}, rtail{-1};
 			int pq{-1}, ptail{-1};
 			(void)::fast_io::io::rscan(
-				ireg, 8u,
+				ireg, ::fast_io::mnp::beg(8u),
 				::fast_io::mnp::scan_pack("Q=", rq, "|", ::fast_io::parameter<telemetry_packet &>{parsed_r}, "|"),
 				::fast_io::mnp::scan_cond(true, ::fast_io::mnp::dec_get<false, true>(rtail), ::fast_io::io_null));
 			(void)::fast_io::io::pscan(
-				pf, pbase,
+				pf, ::fast_io::mnp::beg(pbase),
 				::fast_io::mnp::scan_pack("Q=", pq, "|", ::fast_io::parameter<telemetry_packet &>{parsed_p}, "|"),
 				::fast_io::mnp::scan_cond(true, ::fast_io::mnp::dec_get<false, true>(ptail), ::fast_io::io_null));
 			require_true(rq == q && parsed_r == pkt && rtail == 42, "rscan custom packet + scan_pack + scan_cond");
@@ -658,10 +662,10 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			::fast_io::intfpos_t poff{};
 			([&]() FAST_IO_TEST_THROWS -> ::fast_io::async::task<void> {
 				roff = co_await ::fast_io::fmt::rprint<"tag=<{}>!">(
-					::fast_io::mnp::async(reg), 0u,
+					::fast_io::mnp::async(reg), ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::async(async_tag_producer{"ASYNC_PROD_OK"}));
 				poff = co_await ::fast_io::fmt::pprint<"tag=<{}>!">(
-					::fast_io::mnp::async(pf), 2048,
+					::fast_io::mnp::async(pf), ::fast_io::mnp::beg(2048),
 					::fast_io::mnp::async(async_tag_producer{"ASYNC_PROD_OK"}));
 			}())
 				.get();
@@ -701,29 +705,29 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			::std::size_t wire_end{};
 			if (q == 0)
 			{
-				wire_end = ::fast_io::fmt::rprint<"PKT {} HEX={:#x}\n">(enc_stack, 16u, src_pkt, 0xdeadbeefu);
+				wire_end = ::fast_io::fmt::rprint<"PKT {} HEX={:#x}\n">(enc_stack, ::fast_io::mnp::beg(16u), src_pkt, 0xdeadbeefu);
 			}
 			else if (q == 1)
 			{
 				wire_end = ::fast_io::fmt::rprint<"PKT {} HEX={:#x}\n">(
-					::fast_io::mnp::parallel(pool, enc_stack), 16u, src_pkt, 0xdeadbeefu);
+					::fast_io::mnp::parallel(pool, enc_stack), ::fast_io::mnp::beg(16u), src_pkt, 0xdeadbeefu);
 			}
 			else if (q == 2)
 			{
 				wire_end = ::fast_io::fmt::rprint<"PKT {} HEX={:#x}\n">(
-							   ::fast_io::mnp::async(enc_stack), 16u, src_pkt, 0xdeadbeefu)
+							   ::fast_io::mnp::async(enc_stack), ::fast_io::mnp::beg(16u), src_pkt, 0xdeadbeefu)
 							   .get();
 			}
 			else
 			{
 				wire_end = ::fast_io::fmt::rprint<"PKT {} HEX={:#x}\n">(
-							   ::fast_io::mnp::async(::fast_io::mnp::parallel(pool, enc_stack)), 16u, src_pkt, 0xdeadbeefu)
+							   ::fast_io::mnp::async(::fast_io::mnp::parallel(pool, enc_stack)), ::fast_io::mnp::beg(16u), src_pkt, 0xdeadbeefu)
 							   .get();
 			}
 			require_true(wire_end > 16u, "2-stage stacked region otranscoder emitted bytes");
 
 			// Decode back via 2-stage input stack on Subregion: wire -> Base64-decode -> AES-CTR -> plaintext!
-			auto sub_in{reg.subregion(16u, wire_end - 16u)};
+			auto sub_in{reg.subregion(::fast_io::mnp::beg(16u), wire_end - 16u)};
 			auto dec_stack{::fast_io::make_itranscoder<char>(
 				sub_in,
 				::fast_io::transcoders::base64_decode{},
@@ -734,21 +738,21 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			if (q == 0)
 			{
 				(void)::fast_io::io::rscan(
-					dec_stack, 0u,
+					dec_stack, ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::scan_pack("PKT ", ::fast_io::parameter<telemetry_packet &>{dst_pkt}, " HEX="),
 					::fast_io::mnp::hex0x_get(hex_val));
 			}
 			else if (q == 1)
 			{
 				(void)::fast_io::io::rscan(
-					::fast_io::mnp::parallel(pool, dec_stack), 0u,
+					::fast_io::mnp::parallel(pool, dec_stack), ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::scan_pack("PKT ", ::fast_io::parameter<telemetry_packet &>{dst_pkt}, " HEX="),
 					::fast_io::mnp::hex0x_get(hex_val));
 			}
 			else if (q == 2)
 			{
 				(void)::fast_io::io::rscan(
-					::fast_io::mnp::async(dec_stack), 0u,
+					::fast_io::mnp::async(dec_stack), ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::scan_pack("PKT ", ::fast_io::parameter<telemetry_packet &>{dst_pkt}, " HEX="),
 					::fast_io::mnp::hex0x_get(hex_val))
 					.get();
@@ -756,7 +760,7 @@ void test_four_quadrants_transcoders_and_manipulators() FAST_IO_TEST_THROWS
 			else
 			{
 				(void)::fast_io::io::rscan(
-					::fast_io::mnp::async(::fast_io::mnp::parallel(pool, dec_stack)), 0u,
+					::fast_io::mnp::async(::fast_io::mnp::parallel(pool, dec_stack)), ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::scan_pack("PKT ", ::fast_io::parameter<telemetry_packet &>{dst_pkt}, " HEX="),
 					::fast_io::mnp::hex0x_get(hex_val))
 					.get();
@@ -775,7 +779,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 
 	// 5A. Empty 0-byte file through native_file_loader & allocation_file_loader (Step 1 UBSan fix!)
 	{
-		constexpr char const empty_path[]{".tmp/spr_fmt_empty0.dat"};
+		constexpr char const empty_path[]{"spr_fmt_empty0.dat"};
 		{
 			::fast_io::posix_file ef{empty_path, ::fast_io::open_mode::out | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 		}
@@ -783,10 +787,10 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			::fast_io::native_file_loader nfl{empty_path};
 			require_true(nfl.empty() && nfl.size() == 0u, "0-byte native_file_loader empty");
 			require_true(::fast_io::region_input_data(nfl) == nullptr, "0-byte native_file_loader region_input_data == nullptr");
-			auto sub0{::fast_io::operations::subregion(nfl, 0u, 0u)};
+			auto sub0{::fast_io::operations::subregion(nfl, ::fast_io::mnp::beg(0u), 0u)};
 			require_true(sub0.empty() && sub0.data() == nullptr, "0-byte native_file_loader subregion(0,0) safe");
 			::std::byte tmp[4]{};
-			require_true(::fast_io::operations::rread_some_bytes(nfl, 0u, tmp, 4u) == 0u, "0-byte rread_some_bytes == 0");
+			require_true(::fast_io::operations::rread_some_bytes(nfl, ::fast_io::mnp::beg(0u), tmp, 4u) == 0u, "0-byte rread_some_bytes == 0");
 			char sbuf[16]{};
 			::fast_io::obuffer_view sob{sbuf, sbuf + 16u};
 			::fast_io::fmt::print<"<{}>">(sob, nfl);
@@ -794,7 +798,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 
 			::fast_io::allocation_file_loader afl{empty_path};
 			require_true(afl.empty() && afl.size() == 0u, "0-byte allocation_file_loader empty");
-			auto asub0{::fast_io::operations::subregion(afl, 0u, 0u)};
+			auto asub0{::fast_io::operations::subregion(afl, ::fast_io::mnp::beg(0u), 0u)};
 			require_true(asub0.empty(), "0-byte allocation_file_loader subregion(0,0) safe");
 		}
 #if defined(__linux__) || defined(__unix__) || defined(__APPLE__)
@@ -808,20 +812,20 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 	//  -> allocation_region_file_writer (disjoint subregion binary index + Base64 rtranscode)
 	//  -> allocation_file_loader verification!
 	{
-		constexpr char const log_path[]{".tmp/spr_fmt_telemetry.log"};
-		constexpr char const idx_path[]{".tmp/spr_fmt_telemetry.idx"};
+		constexpr char const log_path[]{"spr_fmt_telemetry.log"};
+		constexpr char const idx_path[]{"spr_fmt_telemetry.idx"};
 		constexpr ::std::size_t record_count{2048u};
 		::std::size_t committed_log_bytes{};
 
 		// Stage 1: Emit 2048 formatted telemetry lines into over-reserved native_region_file_writer
 		{
 			::fast_io::native_region_file_writer writer{log_path, 256u * 1024u};
-			::std::size_t off{::fast_io::fmt::rprint<"#FAST_IO_TELEMETRY_V1 count={}\n">(writer, 0u, record_count)};
+			::std::size_t off{::fast_io::fmt::rprint<"#FAST_IO_TELEMETRY_V1 count={}\n">(writer, ::fast_io::mnp::beg(0u), record_count)};
 			off = ::fast_io::io::rprint(
-				::fast_io::mnp::parallel(pool, writer), off,
+				::fast_io::mnp::parallel(pool, writer), ::fast_io::mnp::beg(off),
 				::fast_io::mnp::parallel_records<char>(
 					record_count, 64u,
-					[](::fast_io::basic_obuffer_view<char> &v, ::std::size_t i) {
+					[](::fast_io::basic_obuffer_view<char> &v, ::std::size_t i) FAST_IO_TEST_THROWS {
 						::fast_io::fmt::print<"{:06d} {} {:#010x}\n">(
 							v, static_cast<unsigned>(i),
 							telemetry_packet{static_cast<::std::uint_least32_t>(i * 3u + 1u),
@@ -851,9 +855,9 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 
 			::std::atomic<::std::size_t> total_parsed{0u};
 			(void)::fast_io::io::rscan(
-				::fast_io::mnp::parallel(pool, loader), body_off,
+				::fast_io::mnp::parallel(pool, loader), ::fast_io::mnp::beg(body_off),
 				::fast_io::mnp::parallel_lines_ordered(
-					[&](auto shard, ::std::size_t) {
+					[&](auto shard, ::std::size_t) FAST_IO_TEST_THROWS {
 						::std::uint_least64_t shard_sum{};
 						char const *p{reinterpret_cast<char const *>(shard.data())};
 						char const *const e{p + shard.size()};
@@ -869,7 +873,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 								telemetry_packet pkt{};
 								unsigned hexv{};
 								(void)::fast_io::io::rscan(
-									line_reg, 0u, ::fast_io::mnp::dec_get<false, true>(idx),
+									line_reg, ::fast_io::mnp::beg(0u), ::fast_io::mnp::dec_get<false, true>(idx),
 									pkt,
 									::fast_io::mnp::hex0x_get<false, true>(hexv));
 								require_true(pkt.node_id == idx * 3u + 1u && hexv == 0x100000u + idx, "parallel_lines_ordered line integrity");
@@ -889,7 +893,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			// Stage 3: Build binary + formatted summary index in allocation_region_file_writer + /dev/null discard check
 			{
 				::fast_io::native_region_file_writer null_writer{"/dev/null", 4096u};
-				auto const noff{::fast_io::fmt::rprint<"discard={}\n">(null_writer, 0u, total_parsed.load())};
+				auto const noff{::fast_io::fmt::rprint<"discard={}\n">(null_writer, ::fast_io::mnp::beg(0u), total_parsed.load())};
 				::fast_io::operations::commit(null_writer, noff);
 				null_writer.close();
 			}
@@ -901,17 +905,17 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			}
 
 			::fast_io::allocation_region_file_writer idx_writer{idx_path, 8192u};
-			auto hdr_sub{idx_writer.subregion(0u, 64u)};
-			auto b64_sub{idx_writer.subregion(64u, 4096u)};
+			auto hdr_sub{idx_writer.subregion(::fast_io::mnp::beg(0u), 64u)};
+			auto b64_sub{idx_writer.subregion(::fast_io::mnp::beg(64u), 4096u)};
 			auto const hdr_end{::fast_io::fmt::rprint<"IDX1:{:08x}:{:016x}\n">(
-				hdr_sub, 0u, static_cast<unsigned>(record_count), grand_sum)};
+				hdr_sub, ::fast_io::mnp::beg(0u), static_cast<unsigned>(record_count), grand_sum)};
 			require_true(hdr_end == 31u, "subregion fmt::rprint exact header length");
 			// Write binary little-endian 64-bit grand_sum at offset 32 of hdr_sub
-			auto const bin_end{::fast_io::io::rprint(hdr_sub, 32u, ::fast_io::mnp::le_put<64>(grand_sum))};
+			auto const bin_end{::fast_io::io::rprint(hdr_sub, ::fast_io::mnp::beg(32u), ::fast_io::mnp::le_put<64>(grand_sum))};
 			require_true(bin_end == 40u, "subregion le_put<64> exact 8 bytes");
 			// Transcode first 120 bytes of loader into b64_sub via rtranscode
 			auto const tr_res{::fast_io::operations::rtranscode(
-				loader, 0u, 120u, b64_sub, 0u, ::fast_io::transcoders::base64_encode{})};
+				loader, ::fast_io::mnp::beg(0u), 120u, b64_sub, ::fast_io::mnp::beg(0u), ::fast_io::transcoders::base64_encode{})};
 			require_true(tr_res.out_written == 160u, "Base64 rtranscode 120 -> 160 bytes");
 			::fast_io::operations::commit(idx_writer, 64u + tr_res.out_written);
 			idx_writer.close();
@@ -921,7 +925,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			char decoded120[120]{};
 			::fast_io::oregion_view dec_reg{decoded120, 120u};
 			auto const dec_res{::fast_io::operations::rtranscode(
-				idx_loader, 64u, 160u, dec_reg, 0u, ::fast_io::transcoders::base64_decode{})};
+				idx_loader, ::fast_io::mnp::beg(64u), 160u, dec_reg, ::fast_io::mnp::beg(0u), ::fast_io::transcoders::base64_decode{})};
 			require_true(dec_res.out_written == 120u && ::std::memcmp(decoded120, loader.data(), 120u) == 0,
 						 "allocation_file_loader Base64 rtranscode roundtrip");
 		}
@@ -933,28 +937,28 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 
 	// 5C. Non-contiguous file_ioregion (`operations::establish_file_region` + parallel disjoint subregion fmt::rprint!)
 	{
-		constexpr char const freg_path[]{".tmp/spr_fmt_fileregion.bin"};
+		constexpr char const freg_path[]{"spr_fmt_fileregion.bin"};
 		{
 			::fast_io::posix_file pf{freg_path, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
-			auto freg{::fast_io::operations::establish_file_region(pf, 0u, 4096u)};
+			auto freg{::fast_io::operations::establish_file_region(pf, ::fast_io::mnp::beg(0u), 4096u)};
 			constexpr ::std::size_t slots{16u};
 			::fast_io::operations::parallel_for(
 				pool, ::fast_io::parallel::blocked_range<::std::size_t>{0u, slots, 1u},
-				[&](::fast_io::parallel::blocked_range<::std::size_t> rng) {
+				[&](::fast_io::parallel::blocked_range<::std::size_t> rng) FAST_IO_TEST_THROWS {
 					for (::std::size_t s{rng.begin()}; s != rng.end(); ++s)
 					{
-						auto slot_reg{freg.subregion(s * 256u, 256u)};
+						auto slot_reg{freg.subregion(::fast_io::mnp::beg(s * 256u), 256u)};
 						auto const end_o{::fast_io::fmt::rprint<"SLOT[{:02d}]={:#010x}\n">(
-							slot_reg, 0u, static_cast<unsigned>(s), static_cast<unsigned>(0xabc000u + s))};
+							slot_reg, ::fast_io::mnp::beg(0u), static_cast<unsigned>(s), static_cast<unsigned>(0xabc000u + s))};
 						require_true(end_o == 20u, "file_ioregion parallel slot fmt::rprint");
 					}
 				});
 			for (::std::size_t s{}; s != slots; ++s)
 			{
-				auto slot_in{::fast_io::operations::iregion(pf, s * 256u, 20u)};
+				auto slot_in{::fast_io::operations::iregion(pf, ::fast_io::mnp::beg(s * 256u), 20u)};
 				unsigned parsed_s{}, parsed_v{};
 				(void)::fast_io::io::rscan(
-					slot_in, 0u,
+					slot_in, ::fast_io::mnp::beg(0u),
 					::fast_io::mnp::scan_pack("SLOT[", ::fast_io::mnp::dec_get<false, true>(parsed_s), "]="),
 					::fast_io::mnp::hex0x_get<false, true>(parsed_v));
 				require_true(parsed_s == s && parsed_v == 0xabc000u + s, "file_iregion rscan verification");
@@ -976,7 +980,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 		{
 			::fast_io::oregion_view ev{exact_b64, 8u};
 			auto b64{::fast_io::make_otranscoder<char>(ev, ::fast_io::transcoders::base64_encode{})};
-			auto const n_ok{::fast_io::fmt::rprint<"abcde">(b64, 0u)}; // 5 raw -> 8 Base64 ("YWJjZGU=")
+			auto const n_ok{::fast_io::fmt::rprint<"abcde">(b64, ::fast_io::mnp::beg(0u))}; // 5 raw -> 8 Base64 ("YWJjZGU=")
 			require_true(n_ok == 8u && ::std::string_view{exact_b64, 8u} == "YWJjZGU=",
 						 "1-stage contiguous Base64 rprint exact-fit 8B");
 		}
@@ -988,7 +992,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 #if defined(__HERBCEPTIONS__)
 			try
 			{
-				(void)::fast_io::fmt::rprint<"abcde">(b64, 0u);
+				(void)::fast_io::fmt::rprint<"abcde">(b64, ::fast_io::mnp::beg(0u));
 			}
 			catch throws(::std::error)
 			{
@@ -997,7 +1001,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 #elif defined(__cpp_exceptions)
 			try
 			{
-				(void)::fast_io::fmt::rprint<"abcde">(b64, 0u);
+				(void)::fast_io::fmt::rprint<"abcde">(b64, ::fast_io::mnp::beg(0u));
 			}
 			catch (::fast_io::error)
 			{
@@ -1015,7 +1019,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 		}
 
 		// (2) Dynamic `wait_all_range` + `io_uring` `pscan` >256B straddle fallback without dirtying targets
-		constexpr char const straddle_path[]{".tmp/spr_fmt_straddle.bin"};
+		constexpr char const straddle_path[]{"spr_fmt_straddle.bin"};
 		{
 			::fast_io::posix_file pf{straddle_path, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 			::std::vector<::fast_io::async::task<::fast_io::intfpos_t>> write_batch;
@@ -1023,7 +1027,7 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			for (::std::size_t i{}; i != 16u; ++i)
 			{
 				write_batch.push_back(::fast_io::fmt::pprint<"{:016x} 0x{:08x}\n">(
-					::fast_io::mnp::async(pf), static_cast<::fast_io::intfpos_t>(i * 64u),
+					::fast_io::mnp::async(pf), ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(i * 64u)),
 					0x12340000ULL + i, static_cast<unsigned>(0x9900u + i)));
 			}
 			::fast_io::async::wait_all_range(write_batch.data(), write_batch.data() + write_batch.size());
@@ -1031,9 +1035,9 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			::std::array<::std::uint_least64_t, 16u> got_a{};
 			::std::array<unsigned, 16u> got_b{};
 			auto read_one = [](::fast_io::posix_file &f, ::std::uint_least64_t &a, unsigned &b,
-							   ::std::size_t idx) -> ::fast_io::async::task<void> {
+							   ::std::size_t idx) FAST_IO_TEST_THROWS -> ::fast_io::async::task<void> {
 				(void)(co_await ::fast_io::io::pscan(
-					::fast_io::mnp::async(f), static_cast<::fast_io::intfpos_t>(idx * 64u),
+					::fast_io::mnp::async(f), ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(idx * 64u)),
 					::fast_io::mnp::hex_get<false, true>(a), ::fast_io::mnp::hex0x_get<false, true>(b)));
 			};
 			::std::vector<::fast_io::async::task<void>> read_batch;
@@ -1052,10 +1056,10 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			// Straddle record at offset 2048: 250 leading spaces + "0xdeadbeef 0xcafebabe\n" (straddles byte 256!)
 			::std::string long_rec(250u, ' ');
 			long_rec += "0xdeadbeef 0xcafebabe\n";
-			::fast_io::operations::pwrite_all(pf, 2048, long_rec.data(), long_rec.data() + long_rec.size());
+			::fast_io::operations::pwrite_all(pf, ::fast_io::mnp::beg(2048), long_rec.data(), long_rec.data() + long_rec.size());
 			unsigned s1{0x11111111u}, s2{0x22222222u};
 			(void)::fast_io::io::pscan(
-				::fast_io::mnp::async(pf), 2048,
+				::fast_io::mnp::async(pf), ::fast_io::mnp::beg(2048),
 				::fast_io::mnp::hex0x_get(s1), ::fast_io::mnp::hex0x_get(s2))
 				.get();
 			require_true(s1 == 0xdeadbeefu && s2 == 0xcafebabeu,
@@ -1066,8 +1070,8 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 #endif
 
 		// (3) Multi-threaded L2-tiled `ptranscode` with non-multiple-of-3 length (131074 bytes -> '=' padding)
-		constexpr char const ptc_in[]{".tmp/spr_fmt_ptc_in.bin"};
-		constexpr char const ptc_out[]{".tmp/spr_fmt_ptc_out.bin"};
+		constexpr char const ptc_in[]{"spr_fmt_ptc_in.bin"};
+		constexpr char const ptc_out[]{"spr_fmt_ptc_out.bin"};
 		{
 			constexpr ::std::size_t n_in{131074u}; // 131074 % 3 == 2 -> '=' tail padding!
 			::std::vector<char> raw_src(n_in);
@@ -1077,16 +1081,16 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 			}
 			::fast_io::posix_file f_in{ptc_in, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 			::fast_io::posix_file f_out{ptc_out, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
-			::fast_io::operations::pwrite_all(f_in, 0, raw_src.data(), raw_src.data() + n_in);
+			::fast_io::operations::pwrite_all(f_in, ::fast_io::mnp::beg(0), raw_src.data(), raw_src.data() + n_in);
 			auto const enc_r{::fast_io::operations::ptranscode(
-				::fast_io::mnp::parallel(pool, f_in), 0, n_in, f_out, 0, ::fast_io::transcoders::base64_encode{})};
+				::fast_io::mnp::parallel(pool, f_in), ::fast_io::mnp::beg(0), n_in, f_out, ::fast_io::mnp::beg(0), ::fast_io::transcoders::base64_encode{})};
 			require_true(enc_r.in_consumed == n_in && enc_r.out_written == ((n_in + 2u) / 3u) * 4u,
 						 "MT L2-tiled ptranscode non-aligned Base64 encode length");
 			::std::vector<char> dec_dst(n_in);
 			::fast_io::oregion_view dec_v{dec_dst.data(), n_in};
 			::fast_io::native_file_loader enc_loader{ptc_out};
 			auto const dec_r{::fast_io::operations::rtranscode(
-				enc_loader, 0u, enc_r.out_written, dec_v, 0u, ::fast_io::transcoders::base64_decode{})};
+				enc_loader, ::fast_io::mnp::beg(0u), enc_r.out_written, dec_v, ::fast_io::mnp::beg(0u), ::fast_io::transcoders::base64_decode{})};
 			require_true(dec_r.out_written == n_in && ::std::memcmp(dec_dst.data(), raw_src.data(), n_in) == 0,
 						 "MT L2-tiled ptranscode Base64 roundtrip exact match");
 		}
@@ -1100,12 +1104,22 @@ void test_real_file_loaders_and_region_writers() FAST_IO_TEST_THROWS
 } // namespace
 
 int main()
-#if defined(__HERBCEPTIONS__)
-	throws
-#endif
 {
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		test_all_char_domains_and_bounds();
+		test_four_quadrants_transcoders_and_manipulators();
+		test_real_file_loaders_and_region_writers();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
 	test_all_char_domains_and_bounds();
 	test_four_quadrants_transcoders_and_manipulators();
 	test_real_file_loaders_and_region_writers();
+#endif
 	return 0;
 }

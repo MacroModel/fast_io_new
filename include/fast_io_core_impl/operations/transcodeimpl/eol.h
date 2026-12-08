@@ -513,7 +513,7 @@ private:
 	 * pair extends the limit by one when the destination originally bounded it.
 	 */
 	template <bool Accelerate, bool Packed = false>
-	FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::fast_io::basic_transcode_process_result<char_type, char_type>
+	inline constexpr ::fast_io::basic_transcode_process_result<char_type, char_type>
 	process_impl(char_type const *from_first, char_type const *from_last,
 				 char_type *to_first, char_type *to_last) noexcept
 	{

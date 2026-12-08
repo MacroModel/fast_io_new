@@ -245,7 +245,7 @@ inline constexpr bool inplace_to_direct_source_values_safe(T &target, Args &...a
 template <::std::integral char_type, typename state, typename T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool inplace_to_decay_context_consume(state &s, T &t, char_type const *first,
@@ -314,7 +314,7 @@ inline constexpr void inplace_to_decay_context_finish(state &s, T &t) FAST_IO_HE
 template <::std::integral char_type, typename state, typename T, typename Arg1, typename... Args>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 /// @brief Materializes and scans exactly one printable argument before deciding whether another argument is needed.
@@ -357,7 +357,7 @@ inplace_to_decay_context_impl(basic_dynamic_output_buffer_ref<basic_dynamic_outp
 template <::std::integral char_type, typename state, typename T, typename Arg1, typename... Args>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void inplace_to_decay_buffer_scatter_context_impl(state &s, T &t, Arg1 &arg, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -383,7 +383,7 @@ inline constexpr void inplace_to_decay_buffer_scatter_context_impl(state &s, T &
 template <::std::integral char_type, typename state, typename T, typename Arg1, typename... Args>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void inplace_to_decay_buffer_context_impl(char_type *buffer, state &s, T &t, Arg1 &arg, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -560,11 +560,6 @@ inline constexpr char_type *inplace_to_reusable_heap_buffer_ensure(
 ///          remains in its original left-to-right position.
 template <::std::size_t scratch_capacity, ::std::size_t heap_initial_capacity, ::std::integral char_type,
 		  typename state, typename T, typename Arg>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr bool inplace_to_decay_bounded_buffer_context_one(
 	char_type *scratch, ::fast_io::details::local_operator_new_array_ptr<char_type> &heap_buffer,
 	state &s, T &t, Arg &arg) FAST_IO_HERBCEPTIONS_THROWS
@@ -2206,6 +2201,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 			::fast_io::io_scan_forward<char_type>(
 				::fast_io::io_scan_alias(value)),
 			args...);
+		::fast_io::details::ensure_herb_sret_relocatable(value);
 		return value;
 	}
 }
@@ -2643,7 +2639,16 @@ inline constexpr T basic_to_decay(Args... args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (sizeof...(Args) == 0)
 	{
-		return T();
+		if constexpr (::std::is_scalar_v<T>)
+		{
+			return T();
+		}
+		else
+		{
+			T v{};
+			::fast_io::details::ensure_herb_sret_relocatable(v);
+			return v;
+		}
 	}
 	else
 	{
@@ -2666,8 +2671,10 @@ inline constexpr T basic_to_decay(Args... args) FAST_IO_HERBCEPTIONS_THROWS
 				::fast_io::c_space_free_fragment_constructible_scan_target<char_type, T> &&
 				(::fast_io::c_space_free_print_fragment<char_type, Args> && ...))
 			{
-				return ::fast_io::details::decay::basic_general_concat_phase1_decay_ref_impl<
-					false, char_type, T>(args...);
+				auto v{::fast_io::details::decay::basic_general_concat_phase1_decay_ref_impl<
+					false, char_type, T>(args...)};
+				::fast_io::details::ensure_herb_sret_relocatable(v);
+				return v;
 			}
 			// Scalar targets are value-initialized so a scanner can safely assign only the fields required by its protocol.
 			else if constexpr (::std::is_scalar_v<T>)
@@ -2682,6 +2689,7 @@ inline constexpr T basic_to_decay(Args... args) FAST_IO_HERBCEPTIONS_THROWS
 				T v;
 				basic_inplace_to_decay_borrowed<char_type>(
 					::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)), args...);
+				::fast_io::details::ensure_herb_sret_relocatable(v);
 				return v;
 			}
 		}
@@ -2754,6 +2762,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 							T v;
 							::fast_io::details::inplace_to_apply_empty_active_spelling<char_type>(
 								::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)));
+							::fast_io::details::ensure_herb_sret_relocatable(v);
 							return v;
 						}
 					}
@@ -2762,8 +2771,10 @@ FAST_IO_GNU_ALWAYS_INLINE
 						::fast_io::c_space_free_fragment_constructible_scan_target<char_type, T> &&
 						(::fast_io::c_space_free_print_fragment<char_type, ::std::remove_cvref_t<decltype(active_sources)>> && ...))
 					{
-						return ::fast_io::details::decay::basic_general_concat_phase1_decay_ref_impl<
-							false, char_type, T>(active_sources...);
+						auto v{::fast_io::details::decay::basic_general_concat_phase1_decay_ref_impl<
+							false, char_type, T>(active_sources...)};
+						::fast_io::details::ensure_herb_sret_relocatable(v);
+						return v;
 					}
 					else if constexpr (::std::is_scalar_v<T>)
 					{
@@ -2777,6 +2788,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 						T v;
 						::fast_io::basic_inplace_to_decay_borrowed<char_type>(
 							::fast_io::io_scan_forward<char_type>(::fast_io::io_scan_alias(v)), active_sources...);
+						::fast_io::details::ensure_herb_sret_relocatable(v);
 						return v;
 					}
 				};

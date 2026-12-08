@@ -7,9 +7,9 @@
 #else
 #define FAST_IO_DETAIL_SHA256_ALIGN_COUNT 32
 #endif
-#define FAST_IO_DETAIL_SHA256_JOIN(left, right) \
+#define FAST_IO_DETAIL_SHA256_JOIN(left, right)                              \
 	__builtin_ia32_palignr128(static_cast<simd_vector<long long, 2>>(right), \
-		static_cast<simd_vector<long long, 2>>(left), FAST_IO_DETAIL_SHA256_ALIGN_COUNT)
+							  static_cast<simd_vector<long long, 2>>(left), FAST_IO_DETAIL_SHA256_ALIGN_COUNT)
 #else
 #define FAST_IO_DETAIL_SHA256_JOIN(left, right) __builtin_shufflevector((left).value, (right).value, 1, 2, 3, 4)
 #endif
@@ -18,6 +18,11 @@
 [[__gnu__::__target__("ssse3,sha")]]
 #elif __has_cpp_attribute(__gnu__::__flatten__)
 [[__gnu__::__flatten__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
 #endif
 inline void sha256_runtime_routine(::std::uint_least32_t *__restrict state, ::std::byte const *__restrict block,
 								   ::std::byte const *__restrict blocks_last) noexcept

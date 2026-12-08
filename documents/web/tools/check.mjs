@@ -32,10 +32,14 @@ const run = (rel) => {
 run('pages/manifest.js');
 const manifest = ctx.FIO.manifest || [];
 const ids = [];
-for (const s of manifest) for (const p of s.pages) {
-  if (ids.includes(p.id)) err('duplicate page id ' + p.id);
-  ids.push(p.id);
-  for (const l of LANGS) if (!p.title[l]) err('manifest title missing ' + l + ' for ' + p.id);
+for (const s of manifest) {
+  if (s.part !== 'guide' && s.part !== 'dev') err('manifest section missing valid part (guide|dev): ' + s.id);
+  for (const l of LANGS) if (!s.title || !s.title[l]) err('manifest section title missing ' + l + ' for ' + s.id);
+  for (const p of s.pages) {
+    if (ids.includes(p.id)) err('duplicate page id ' + p.id);
+    ids.push(p.id);
+    for (const l of LANGS) if (!p.title[l]) err('manifest title missing ' + l + ' for ' + p.id);
+  }
 }
 
 /* data files */

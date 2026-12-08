@@ -698,12 +698,27 @@ namespace parallel
 {
 /*
  * ============================================================================
- * 4-LEVEL ORTHOGONAL PARALLEL SCHEDULER CONCEPT LATTICE (CDP)
- *   Level 0: `parallel_scheduler<S>`            — pointer-converged range execution
- *   Level 1a: `deterministic_serial_scheduler<S>`— compile-time 1T witness (0 atomics, 1-pass algorithms)
- *   Level 1b: `work_stealing_scheduler<S>`       — lock-free Chase-Lev submit + work-helping wait barrier
- *   Level 2: `locality_affinity_scheduler<S>`   — CCX/NUMA topology + hot-cache `parallel_affinity_partitioner`
+ * STRUCTURED FORMAL PROOF: PARALLEL SCHEDULER & TRANSCODER LATTICE (L_par, <=)
  * ============================================================================
+ * 1. Positive-Atom Subsumption Hasse Diagrams (`C1 < C2` under ISO C++20):
+ *    (a) Scheduler & Topology Lattice:
+ *                    parallel::scheduler (== parallel::backend)    cache_topology_provider
+ *                         /                       \                     /             \
+ *    deterministic_serial_scheduler     work_stealing_scheduler        /     numa_allocator_device
+ *                                                  \                  /
+ *                                              locality_affinity_scheduler
+ *
+ *    (b) Parallel Transcoder & Sink Absorption Lattice:
+ *        `exact_two_pass_transcoder<E>` < `boundary_synchronizable_transcoder<E>`
+ *        `parallel::absorbable_sink<S, Out>` < `parallel::scheduler<S>`
+ *        `parallel::transcode_absorbable_sink<S, E, Out>` < `parallel::scheduler<S>`
+ *        `parallel::transcode_absorbable_sink<S, E, Out>` < `region_block_transcoder<E>`
+ *
+ * 2. Zero-Overhead Single-Thread Collapse Law (Theorem 18):
+ *    `inline_serial_scheduler` simultaneously models `deterministic_serial_scheduler`
+ *    and `locality_affinity_scheduler`, enabling compile-time 1-pass single-thread
+ *    collapse with 0 atomics and 0 heap allocations while remaining substitutable for
+ *    any Level 0–2 scheduler concept.
  */
 
 /** @brief Level 0 Concept: Pointer-converging data-parallel scheduler. */
@@ -2161,14 +2176,20 @@ concept transcode_absorbable_sink =
 
 } // namespace parallel
 
+namespace details
+{
+template <typename T>
+inline constexpr bool is_simd_sortable_scalar_v =
+	(!::std::is_const_v<T> && !::std::is_volatile_v<T>) &&
+	((::std::integral<T> && !::std::same_as<T, bool> && (sizeof(T) == 1u || sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u)) ||
+	 (::std::floating_point<T> && (sizeof(T) == 4u || sizeof(T) == 8u) && ::std::numeric_limits<T>::is_iec559));
+} // namespace details
+
 /**
  * @brief Concept: Scalar numeric value supporting order-preserving bijection for multi-ISA SIMD `vqsort` & `simd_timsort`.
  */
 template <typename T>
-concept simd_sortable_value =
-	(!::std::is_const_v<T> && !::std::is_volatile_v<T>) &&
-	((::std::integral<T> && !::std::same_as<T, bool> && (sizeof(T) == 1u || sizeof(T) == 2u || sizeof(T) == 4u || sizeof(T) == 8u)) ||
-	 (::std::floating_point<T> && (sizeof(T) == 4u || sizeof(T) == 8u) && ::std::numeric_limits<T>::is_iec559));
+concept simd_sortable_value = ::fast_io::details::is_simd_sortable_scalar_v<T>;
 
 namespace parallel
 {

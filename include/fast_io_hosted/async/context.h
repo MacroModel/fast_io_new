@@ -313,11 +313,6 @@ public:
 		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
 	}
 
-	bool submit(nt_positioned_request &request) noexcept
-	{
-		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());
-	}
-
 	bool submit(nt_socket_request &request) noexcept
 	{
 		return nt.push(request, current_loop->standalone_root && current_loop->ready.empty());

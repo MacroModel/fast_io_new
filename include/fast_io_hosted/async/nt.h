@@ -4,7 +4,16 @@ namespace fast_io::async::details
 {
 
 /** @brief Raises an NT completion status through the selected C++ error channel. */
-[[noreturn]] inline void raise_nt_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_nt_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws static_cast<::std::nt_errc>(status);

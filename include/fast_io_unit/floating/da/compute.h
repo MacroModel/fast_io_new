@@ -98,7 +98,7 @@ passes the implicit-bit significand with a zero stored mantissa.  Every branch
 below is one of the two grid-membership tests or the fine-grid construction
 proved above; no presentation policy is mixed into this arithmetic.
 */
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_irregular(
+[[nodiscard]] FAST_IO_GNU_NOINLINE inline constexpr conversion_result compute_irregular(
 	::std::uint_least64_t binary_significand, ::std::int_least32_t binary_exponent) noexcept
 {
 	constexpr ::std::uint_least8_t extra_shift{exponent_shift_cache::extra_shift};
@@ -840,7 +840,7 @@ template <::fast_io::manipulators::floating_rounding rounding>
 }
 
 template <::fast_io::manipulators::floating_rounding rounding>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_irregular_policy(
+[[nodiscard]] FAST_IO_GNU_NOINLINE inline constexpr conversion_result compute_irregular_policy(
 	::std::uint_least64_t binary_significand, ::std::int_least32_t binary_exponent, bool negative) noexcept
 {
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
@@ -880,7 +880,7 @@ template <::fast_io::manipulators::floating_rounding rounding>
 }
 
 template <::fast_io::manipulators::floating_rounding rounding>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_binary32_policy(
+[[nodiscard]] inline constexpr conversion_result compute_binary32_policy(
 	::std::uint_least32_t binary_significand, ::std::uint_least32_t raw_exponent, bool negative) noexcept
 {
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
@@ -929,7 +929,7 @@ template <::fast_io::manipulators::floating_rounding rounding>
 }
 
 template <::fast_io::manipulators::floating_rounding rounding>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr conversion_result compute_binary64_policy(
+[[nodiscard]] inline constexpr conversion_result compute_binary64_policy(
 	::std::uint_least64_t binary_significand, ::std::uint_least32_t raw_exponent, bool negative) noexcept
 {
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even)
@@ -976,7 +976,7 @@ template <::fast_io::manipulators::floating_rounding rounding>
 }
 
 template <typename flt, typename mantissa_type>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool try_compute_directed(
+[[nodiscard]] inline constexpr bool try_compute_directed(
 	mantissa_type raw_mantissa, ::std::int_least32_t raw_exponent,
 	bool right_closed, conversion_result &out) noexcept
 {
@@ -1444,7 +1444,7 @@ template <::std::size_t digits, bool subnormal_supported = false>
 // both request the same 34-digit coefficient; trimming and radix placement
 // occur only after this proof succeeds.  Keeping this helper separate preserves
 // the established P20-P33 assembly and proof domain.
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result
+[[nodiscard]] inline constexpr binary64_scientific_wide_precision_result
 compute_binary64_scientific_p34_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent) noexcept
@@ -1653,7 +1653,7 @@ compute_binary64_p38_local_ambiguity_bound(
 // domain: 10^39 exceeds u128. Decimal powers are generated per specialization
 // rather than stored in another table.
 template <::std::size_t digits>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr binary64_scientific_wide_precision_result
+[[nodiscard]] inline constexpr binary64_scientific_wide_precision_result
 compute_binary64_scientific_p35_p38_precision(
 	::std::uint_least64_t binary_significand,
 	::std::uint_least32_t raw_exponent) noexcept

@@ -99,6 +99,14 @@ inline constexpr void string_heap_dilate_uncheck(::fast_io::containers::details:
 }
 
 template <typename allocator_type, ::std::integral chtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
 inline constexpr void string_push_back_heap_grow_twice(::fast_io::containers::details::string_internal<chtype> &imp) noexcept
 {
 

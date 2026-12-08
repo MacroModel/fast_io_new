@@ -104,8 +104,8 @@ void positional_and_pair()
 	constexpr fast_io::intfpos_t position{(fast_io::intfpos_t{1} << 32) + 7};
 	char input[]{'q', 'w', 'e'}, output[3]{};
 	fast_io::io_scatter_t write[]{{input, 0}, {input, 3}}, read[]{{output, 0}, {output, 3}};
-	auto w{fast_io::details::posix_scatter_pwrite_bytes_impl(fd, write, 2, position)};
-	auto r{fast_io::details::posix_scatter_pread_bytes_impl(fd, read, 2, position)};
+	auto w{fast_io::details::posix_scatter_pwrite_bytes_impl(fd, write, 2, position, fast_io::seekdir::beg)};
+	auto r{fast_io::details::posix_scatter_pread_bytes_impl(fd, read, 2, position, fast_io::seekdir::beg)};
 	check(w.position == 2 && r.position == 2 && __builtin_memcmp(input, output, 3) == 0);
 	check(::lseek(fd, 0, SEEK_CUR) == 0 && fast_io::file_size(file) == static_cast<std::size_t>(position + 3));
 	// Start at the populated suffix so a sparse-file regression never copies four GiB.

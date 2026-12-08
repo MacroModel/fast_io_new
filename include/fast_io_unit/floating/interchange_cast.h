@@ -107,7 +107,8 @@ inline constexpr int cast_decimal_compare(Digits const &source, unsigned char co
 	{
 		return lhs < rhs ? -1 : 1;
 	}
-	auto const n{source.size < size ? source.size : size};
+	auto const src_sz{source.size <= sizeof(source.digits) ? source.size : sizeof(source.digits)};
+	auto const n{src_sz < size ? src_sz : size};
 	for (::std::size_t i{}; i != n; ++i)
 	{
 		if (source.digits[i] != digits[i])
@@ -115,7 +116,7 @@ inline constexpr int cast_decimal_compare(Digits const &source, unsigned char co
 			return source.digits[i] < digits[i] ? -1 : 1;
 		}
 	}
-	for (auto i{n}; i < source.size; ++i)
+	for (auto i{n}; i < src_sz; ++i)
 	{
 		if (source.digits[i])
 		{
@@ -235,10 +236,17 @@ inline constexpr To cast_finite_decimal(Digits const &source, bool negative, boo
 	decimal_round(out, keep, sticky, decimal_rounding::nearest_to_even,
 				  subnormal_keep < static_cast<int>(layout::precision));
 	int preferred{integer_quantum ? 0 : layout::maximum_quantum};
-	while (preferred < out.exponent && out.size < layout::precision)
+	if (preferred < out.exponent && out.size < layout::precision)
 	{
-		out.digits[out.size++] = 0u;
-		--out.exponent;
+		::std::size_t const max_room{layout::precision - out.size};
+		::std::size_t const exp_diff{static_cast<::std::size_t>(out.exponent - preferred)};
+		::std::size_t const pad_zeros{exp_diff < max_room ? exp_diff : max_room};
+		for (::std::size_t k{}; k != pad_zeros; ++k)
+		{
+			out.digits[out.size + k] = 0u;
+		}
+		out.size += pad_zeros;
+		out.exponent -= static_cast<int>(pad_zeros);
 	}
 	if (layout::maximum_quantum < out.exponent)
 	{
@@ -426,7 +434,7 @@ inline constexpr To cast_decimal_to_binary(decimal_components<width> const &valu
 		// IBM long double has one binary64 diagnostic. Its low component
 		// does not extend the payload as it extends a finite significand.
 		using U = ::std::conditional_t<fp_floating_point_is_ibm_double_double<To>,
-			::std::uint_least64_t, typename iec559_traits<To>::mantissa_type>;
+									   ::std::uint_least64_t, typename iec559_traits<To>::mantissa_type>;
 		U payload{};
 		for (::std::size_t i{}; i != value.size; ++i)
 		{
@@ -438,7 +446,7 @@ inline constexpr To cast_decimal_to_binary(decimal_components<width> const &valu
 		{
 			To out{};
 			fp_assign_ibm_double_double_components(out,
-				cast_binary_special<double>(payload, infinity, value.negative), 0.0);
+												   cast_binary_special<double>(payload, infinity, value.negative), 0.0);
 			return out;
 		}
 		else

@@ -78,11 +78,14 @@ Rules:
 | `<table>` | auto-styled; wrap wide tables in `<div class="table-wrap">` |
 | `<details><summary>…</summary>…</details>` | collapsible |
 | `<figure class="diagram">…inline SVG…<figcaption>` | static diagram (use CSS vars for colors) |
-| `<div class="api"><script type="text/x-code" data-lang="cpp">signature</script><div class="api-body">…</div></div>` | API reference entry |
-| `<span class="badge">`, `badge ok|warn|err|info` | tags |
+| `<div class="api"><script type="text/x-code" data-lang="cpp">signature</script><div class="api-body">…</div></div>` | API reference entry; inside `.api-body`, use `<table class="params">` for parameters, `<div class="returns">`, `<div class="throws">` |
+| `<span class="badge">`, `badge ok|warn|err|info`, `badge layer-stream|positioned|region|async|parallel|tx` | tags |
+| `<div class="grid-3"><div class="card layer-card stream|positioned|region|async|parallel|tx">` | layer summary cards |
 | `<kbd>` | keys |
 | `<dl class="defs"><dt>term</dt><dd>…</dd></dl>` | definition list |
 | `<div class="fio-widget" data-widget="NAME" data-config='JSON'>` | interactive widget |
+
+Widgets planned: `spr-matrix`, `async-anim`, `parallel-anim`, `tx-anim`, `combo-anim`, `concept-network`, `concept-tree`, `decay-flow`, `print-dispatch`, `memory-anim`, `lean-browser`, `bench-chart`, `api-index`. Interactive animation widgets load `assets/js/anim-kit.js` (`FIO.anim`).
 
 ## Widgets
 

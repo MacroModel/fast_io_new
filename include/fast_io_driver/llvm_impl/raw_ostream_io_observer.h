@@ -127,7 +127,7 @@ inline void obuffer_set_curr(basic_general_raw_ostream_io_observer<char_type, T>
 }
 
 template <::std::integral char_type, typename T>
-inline void obuffer_overflow(basic_general_raw_ostream_io_observer<char_type, T> osiob, char_type ch) noexcept
+inline void output_stream_char_put_overflow_define(basic_general_raw_ostream_io_observer<char_type, T> osiob, char_type ch) noexcept
 {
 	::fast_io::llvm::details::llvm_raw_ostream_overflow(osiob.os, static_cast<char>(ch));
 }

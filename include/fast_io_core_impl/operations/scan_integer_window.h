@@ -337,7 +337,7 @@ inline constexpr auto resident_decimal_eight_parser{nullptr};
  * remain available to the state machine, including when the input ends immediately after a digit.
  */
 template <typename Input>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool try_scan_resident_unsigned(Input &in, unsigned &target) noexcept
+inline constexpr bool try_scan_resident_unsigned(Input &in, unsigned &target) noexcept
 {
 	auto *p{ibuffer_curr(in)};
 	auto const last{ibuffer_end(in)};

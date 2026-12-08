@@ -104,7 +104,7 @@ concept has_input_or_io_stream_add_deco_filter_define =
 ///          expression exists.  Rvalue callability alone is not an ownership proof (`const P&` is also callable), so a
 ///          persistent CPO must still decay its own storage.  `p` is never copied merely to cross this helper.
 template <typename T, typename P>
-		requires(::fast_io::operations::decay::defines::has_output_or_io_stream_add_deco_filter_define<T, P>)
+	requires(::fast_io::operations::decay::defines::has_output_or_io_stream_add_deco_filter_define<T, P>)
 inline constexpr void output_stream_add_deco_filter_decay(T &t, P &&p)
 {
 	if constexpr (!::std::same_as<::std::remove_cvref_t<P>, ::fast_io::decorators::no_op_decorators>)
@@ -135,7 +135,7 @@ inline constexpr void output_stream_add_deco_filter_decay(T &t, P &&p)
 }
 
 template <typename T, typename P>
-		requires(::fast_io::operations::decay::defines::has_input_or_io_stream_add_deco_filter_define<T, P>)
+	requires(::fast_io::operations::decay::defines::has_input_or_io_stream_add_deco_filter_define<T, P>)
 inline constexpr void input_stream_add_deco_filter_decay(T &t, P &&p)
 {
 	if constexpr (!::std::same_as<::std::remove_cvref_t<P>, ::fast_io::decorators::no_op_decorators>)
@@ -166,7 +166,7 @@ inline constexpr void input_stream_add_deco_filter_decay(T &t, P &&p)
 }
 
 template <typename T, typename P>
-		requires(::fast_io::operations::decay::defines::io_stream_add_deco_filter_argument<T, P>)
+	requires(::fast_io::operations::decay::defines::io_stream_add_deco_filter_argument<T, P>)
 inline constexpr void io_stream_add_deco_filter_decay(T &t, P &&p)
 {
 	if constexpr (!::std::same_as<::std::remove_cvref_t<P>, ::fast_io::decorators::no_op_decorators>)
@@ -187,21 +187,21 @@ inline constexpr void io_stream_add_deco_filter_decay(T &t, P &&p)
 ///          internal fallback owns another copy; a public by-value entry can therefore move its sole local owner into a
 ///          persistent CPO, and transcode composition can prove the same expression it executes.
 template <typename T, typename... Args>
-		requires(::fast_io::operations::decay::defines::has_output_or_io_stream_add_deco_filter_define<T, Args> && ...)
+	requires(::fast_io::operations::decay::defines::has_output_or_io_stream_add_deco_filter_define<T, Args> && ...)
 inline constexpr void add_output_decos_decay(T &t, Args &&...args)
 {
 	(output_stream_add_deco_filter_decay(t, ::fast_io::freestanding::forward<Args>(args)), ...);
 }
 
 template <typename T, typename... Args>
-		requires(::fast_io::operations::decay::defines::has_input_or_io_stream_add_deco_filter_define<T, Args> && ...)
+	requires(::fast_io::operations::decay::defines::has_input_or_io_stream_add_deco_filter_define<T, Args> && ...)
 inline constexpr void add_input_decos_decay(T &t, Args &&...args)
 {
 	(input_stream_add_deco_filter_decay(t, ::fast_io::freestanding::forward<Args>(args)), ...);
 }
 
 template <typename T, typename... Args>
-		requires(::fast_io::operations::decay::defines::io_stream_add_deco_filter_argument<T, Args> && ...)
+	requires(::fast_io::operations::decay::defines::io_stream_add_deco_filter_argument<T, Args> && ...)
 inline constexpr void add_io_decos_decay(T &t, Args &&...args)
 {
 	(io_stream_add_deco_filter_decay(t, ::fast_io::freestanding::forward<Args>(args)), ...);
@@ -266,7 +266,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_input_or_io_stream_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) input_stream_deco_filter_ref(T &&t)
@@ -301,7 +301,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_output_or_io_stream_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) output_stream_deco_filter_ref(T &&t)
@@ -336,7 +336,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_io_stream_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) io_stream_deco_filter_ref(T &&t)
@@ -423,10 +423,10 @@ inline consteval bool has_add_io_decos() noexcept
 } // namespace defines
 
 template <typename T, typename... Args>
-		requires(::fast_io::operations::defines::has_add_output_decos<T, Args...>())
+	requires(::fast_io::operations::defines::has_add_output_decos<T, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void add_output_decos(T &&t, Args... args)
@@ -437,10 +437,10 @@ inline constexpr void add_output_decos(T &&t, Args... args)
 }
 
 template <typename T, typename... Args>
-		requires(::fast_io::operations::defines::has_add_input_decos<T, Args...>())
+	requires(::fast_io::operations::defines::has_add_input_decos<T, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void add_input_decos(T &&t, Args... args)
@@ -451,10 +451,10 @@ inline constexpr void add_input_decos(T &&t, Args... args)
 }
 
 template <typename T, typename... Args>
-		requires(::fast_io::operations::defines::has_add_io_decos<T, Args...>())
+	requires(::fast_io::operations::defines::has_add_io_decos<T, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void add_io_decos(T &&t, Args... args)

@@ -1593,19 +1593,43 @@ public:
 		return ptr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](Pos pos, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(off, cnt);
+		return subregion(pos, cnt);
+	}
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](Pos pos, ::std::size_t cnt) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return subregion(pos, cnt);
 	}
 #endif
-	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(Pos pos, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return byte_ioregion_view{ptr, len}.subregion(off, cnt);
+		return byte_ioregion_view{ptr, len}.subregion(pos, cnt);
 	}
-	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t off, ::std::size_t cnt) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, Anchor, ::std::size_t)
+		FAST_IO_DELETED_REASON("cache_aligned_numa_buffer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, ::std::size_t, Anchor)
+		FAST_IO_DELETED_REASON("cache_aligned_numa_buffer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(Pos pos, ::std::size_t cnt) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return byte_iregion_view{ptr, len}.subregion(off, cnt);
+		return byte_iregion_view{ptr, len}.subregion(pos, cnt);
 	}
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("cache_aligned_numa_buffer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("cache_aligned_numa_buffer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr void subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("cache_aligned_numa_buffer::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 
 	inline ~cache_aligned_numa_buffer()
 	{
@@ -1712,15 +1736,17 @@ inline constexpr region_cache_policy region_cache_policy_define(io_reserve_type_
 }
 
 inline constexpr byte_ioregion_view
-region_subregion_define(cache_aligned_numa_buffer &b, ::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(cache_aligned_numa_buffer &b, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+						::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return b.subregion(off, cnt);
+	return b.subregion(::fast_io::fpos(off, sdir), cnt);
 }
 
 inline constexpr byte_iregion_view
-region_subregion_define(cache_aligned_numa_buffer const &b, ::std::size_t off, ::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(cache_aligned_numa_buffer const &b, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+						::std::size_t cnt) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return b.subregion(off, cnt);
+	return b.subregion(::fast_io::fpos(off, sdir), cnt);
 }
 
 } // namespace fast_io

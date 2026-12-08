@@ -47,7 +47,7 @@ inline void posix_fd_sync_impl(int fd, ::fast_io::tx::durability_mode dm) FAST_I
 			{
 				continue;
 			}
-			::fast_io::linux_system_call_throw_error(r);
+			::fast_io::linux_system_call_raise_error(r);
 			return;
 		}
 #endif
@@ -56,7 +56,7 @@ inline void posix_fd_sync_impl(int fd, ::fast_io::tx::durability_mode dm) FAST_I
 		{
 			continue;
 		}
-		::fast_io::linux_system_call_throw_error(r);
+		::fast_io::linux_system_call_raise_error(r);
 		return;
 	}
 #elif defined(__APPLE__)
@@ -80,7 +80,7 @@ inline void posix_fd_sync_impl(int fd, ::fast_io::tx::durability_mode dm) FAST_I
 	}
 	if (::fast_io::noexcept_call(::fsync, fd) != 0)
 	{
-		::fast_io::throw_posix_error();
+		::fast_io::raise_posix_error();
 	}
 #else
 	if (dm == ::fast_io::tx::durability_mode::data_only)
@@ -88,25 +88,23 @@ inline void posix_fd_sync_impl(int fd, ::fast_io::tx::durability_mode dm) FAST_I
 #if defined(_POSIX_SYNCHRONIZED_IO) && _POSIX_SYNCHRONIZED_IO > 0 && !defined(__OpenBSD__)
 		if (::fast_io::noexcept_call(::fdatasync, fd) != 0)
 		{
-			::fast_io::throw_posix_error();
+			::fast_io::raise_posix_error();
 		}
 		return;
 #endif
 	}
 	if (::fast_io::noexcept_call(::fsync, fd) != 0)
 	{
-		::fast_io::throw_posix_error();
+		::fast_io::raise_posix_error();
 	}
 #endif
 }
 
-inline void posix_fd_sync_range_impl(int fd, ::fast_io::intfpos_t off, ::std::size_t bytes,
+inline void posix_fd_sync_range_impl(int fd, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t bytes,
 									 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	off = ::fast_io::details::posix_resolve_positioned_offset(fd, off, sdir);
+	(void)::fast_io::details::positioned_offset_add(off, bytes);
 	if (dm == ::fast_io::tx::durability_mode::none || bytes == 0u)
 	{
 		return;
@@ -128,7 +126,7 @@ inline void posix_fd_sync_range_impl(int fd, ::fast_io::intfpos_t off, ::std::si
 			}
 			if (r != -ENOSYS && r != -EINVAL)
 			{
-				::fast_io::linux_system_call_throw_error(r);
+				::fast_io::linux_system_call_raise_error(r);
 			}
 			break;
 		}
@@ -173,20 +171,17 @@ inline void posix_fd_sync_range_impl(int fd, ::fast_io::intfpos_t off, ::std::si
 }
 
 inline void posix_fd_pwrite_with_flags(
-	int fd, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	int fd, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
 	::fast_io::tx::durability_mode dm, bool require_atomic) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	off = ::fast_io::details::posix_resolve_positioned_offset(fd, off, sdir);
 	::std::size_t const total{static_cast<::std::size_t>(last - first)};
 	(void)::fast_io::details::positioned_offset_add(off, total);
 	if (total == 0u)
 	{
 		if (require_atomic) [[unlikely]]
 		{
-			::fast_io::throw_posix_error(EINVAL);
+			::fast_io::raise_posix_error(EINVAL);
 		}
 		posix_fd_sync_impl(fd, dm);
 		return;
@@ -208,10 +203,10 @@ inline void posix_fd_pwrite_with_flags(
 				{
 					continue;
 				}
-				::fast_io::linux_system_call_throw_error(r);
+				::fast_io::linux_system_call_raise_error(r);
 				if (static_cast<::std::size_t>(r) != total) [[unlikely]]
 				{
-					::fast_io::throw_posix_error(EIO);
+					::fast_io::raise_posix_error(EIO);
 				}
 				return;
 			}
@@ -236,10 +231,10 @@ inline void posix_fd_pwrite_with_flags(
 					pwritev2_supported = false;
 					break;
 				}
-				::fast_io::linux_system_call_throw_error(r);
+				::fast_io::linux_system_call_raise_error(r);
 				if (r == 0) [[unlikely]]
 				{
-					::fast_io::throw_posix_error(ENOSPC);
+					::fast_io::raise_posix_error(ENOSPC);
 				}
 				cur += static_cast<::std::size_t>(r);
 				rem -= static_cast<::std::size_t>(r);
@@ -262,20 +257,20 @@ inline void posix_fd_pwrite_with_flags(
 	if (require_atomic) [[unlikely]]
 	{
 #if defined(EOPNOTSUPP)
-		::fast_io::throw_posix_error(EOPNOTSUPP);
+		::fast_io::raise_posix_error(EOPNOTSUPP);
 #else
-		::fast_io::throw_posix_error(EINVAL);
+		::fast_io::raise_posix_error(EINVAL);
 #endif
 	}
 
 	::std::byte const *cur{first};
 	while (cur != last)
 	{
-		auto const *nxt{::fast_io::details::posix_pwrite_bytes_impl(fd, cur, last, off)};
+		auto const *nxt{::fast_io::details::posix_pwrite_bytes_impl(fd, cur, last, off, ::fast_io::seekdir::beg)};
 		::std::size_t const step{static_cast<::std::size_t>(nxt - cur)};
 		if (step == 0u) [[unlikely]]
 		{
-			::fast_io::throw_posix_error(ENOSPC);
+			::fast_io::raise_posix_error(ENOSPC);
 		}
 		cur = nxt;
 		off += static_cast<::fast_io::intfpos_t>(step);
@@ -284,13 +279,10 @@ inline void posix_fd_pwrite_with_flags(
 }
 
 inline void posix_fd_scatter_atomic_pwrite(
-	int fd, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off,
+	int fd, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
 	::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	off = ::fast_io::details::posix_resolve_positioned_offset(fd, off, sdir);
 	::std::size_t total{};
 	if (!::fast_io::details::region_checked_scatter_total(scs, n, 1u, total)) [[unlikely]]
 	{
@@ -307,10 +299,10 @@ inline void posix_fd_scatter_atomic_pwrite(
 		{
 			continue;
 		}
-		::fast_io::linux_system_call_throw_error(r);
+		::fast_io::linux_system_call_raise_error(r);
 		if (static_cast<::std::size_t>(r) != total) [[unlikely]]
 		{
-			::fast_io::throw_posix_error(EIO);
+			::fast_io::raise_posix_error(EIO);
 		}
 		return;
 	}
@@ -318,21 +310,18 @@ inline void posix_fd_scatter_atomic_pwrite(
 	(void)fd;
 	(void)dm;
 #if defined(EOPNOTSUPP)
-	::fast_io::throw_posix_error(EOPNOTSUPP);
+	::fast_io::raise_posix_error(EOPNOTSUPP);
 #else
-	::fast_io::throw_posix_error(EINVAL);
+	::fast_io::raise_posix_error(EINVAL);
 #endif
 #endif
 }
 
 inline void posix_fd_scatter_durable_pwrite(
-	int fd, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off,
+	int fd, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
 	::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	off = ::fast_io::details::posix_resolve_positioned_offset(fd, off, sdir);
 	::std::size_t total{};
 	if (!::fast_io::details::region_checked_scatter_total(scs, n, 1u, total)) [[unlikely]]
 	{
@@ -362,7 +351,7 @@ inline void posix_fd_scatter_durable_pwrite(
 			}
 			if (r < 0 && r != -ENOSYS && r != -EOPNOTSUPP)
 			{
-				::fast_io::linux_system_call_throw_error(r);
+				::fast_io::linux_system_call_raise_error(r);
 			}
 			if (r > 0)
 			{
@@ -379,7 +368,8 @@ inline void posix_fd_scatter_durable_pwrite(
 					auto const *f{static_cast<::std::byte const *>(scs[i].base) + skip};
 					auto const *l{static_cast<::std::byte const *>(scs[i].base) + scs[i].len};
 					skip = 0u;
-					posix_fd_pwrite_with_flags(fd, f, l, cur_off, ::fast_io::tx::durability_mode::none, false);
+					posix_fd_pwrite_with_flags(
+						fd, f, l, cur_off, ::fast_io::seekdir::beg, ::fast_io::tx::durability_mode::none, false);
 					cur_off += static_cast<::fast_io::intfpos_t>(l - f);
 				}
 				posix_fd_sync_impl(fd, dm);
@@ -395,7 +385,8 @@ inline void posix_fd_scatter_durable_pwrite(
 		if (scs[i].len != 0u)
 		{
 			auto const *f{static_cast<::std::byte const *>(scs[i].base)};
-			posix_fd_pwrite_with_flags(fd, f, f + scs[i].len, cur_off, ::fast_io::tx::durability_mode::none, false);
+			posix_fd_pwrite_with_flags(
+				fd, f, f + scs[i].len, cur_off, ::fast_io::seekdir::beg, ::fast_io::tx::durability_mode::none, false);
 			cur_off += static_cast<::fast_io::intfpos_t>(scs[i].len);
 		}
 	}
@@ -422,33 +413,33 @@ atomic_write_granularity_define(basic_posix_family_io_observer<family, ch_type> 
 template <posix_family family, ::std::integral ch_type>
 inline void atomic_pwrite_all_bytes_define(
 	basic_posix_family_io_observer<family, ch_type> piob, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	details::tx_os::posix_fd_pwrite_with_flags(piob.fd, first, last, off, dm, true);
+	details::tx_os::posix_fd_pwrite_with_flags(piob.fd, first, last, off, sdir, dm, true);
 }
 
 template <posix_family family, ::std::integral ch_type>
 inline void scatter_atomic_pwrite_all_bytes_define(
 	basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	details::tx_os::posix_fd_scatter_atomic_pwrite(piob.fd, scs, n, off, dm);
+	details::tx_os::posix_fd_scatter_atomic_pwrite(piob.fd, scs, n, off, sdir, dm);
 }
 
 template <posix_family family, ::std::integral ch_type>
 inline void durable_pwrite_all_bytes_define(
 	basic_posix_family_io_observer<family, ch_type> piob, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	details::tx_os::posix_fd_pwrite_with_flags(piob.fd, first, last, off, dm, false);
+	details::tx_os::posix_fd_pwrite_with_flags(piob.fd, first, last, off, sdir, dm, false);
 }
 
 template <posix_family family, ::std::integral ch_type>
 inline void durable_scatter_pwrite_all_bytes_define(
 	basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	details::tx_os::posix_fd_scatter_durable_pwrite(piob.fd, scs, n, off, dm);
+	details::tx_os::posix_fd_scatter_durable_pwrite(piob.fd, scs, n, off, sdir, dm);
 }
 
 template <posix_family family, ::std::integral ch_type>
@@ -460,9 +451,10 @@ inline void device_sync_define(basic_posix_family_io_observer<family, ch_type> p
 
 template <posix_family family, ::std::integral ch_type>
 inline void device_sync_range_define(basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::intfpos_t off,
-									 ::std::size_t bytes, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+									 ::fast_io::seekdir sdir, ::std::size_t bytes,
+									 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	details::tx_os::posix_fd_sync_range_impl(piob.fd, off, bytes, dm);
+	details::tx_os::posix_fd_sync_range_impl(piob.fd, off, sdir, bytes, dm);
 }
 
 #endif
@@ -504,12 +496,13 @@ inline void device_sync_define(basic_nt_family_io_observer<family, ch_type> ntio
 
 template <nt_family family, ::std::integral ch_type>
 inline void device_sync_range_define(basic_nt_family_io_observer<family, ch_type> ntiob, ::fast_io::intfpos_t off,
-									 ::std::size_t bytes, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+									 ::fast_io::seekdir sdir, ::std::size_t bytes,
+									 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	auto const resolved{static_cast<::fast_io::intfpos_t>(
+		::fast_io::win32::nt::details::nt_resolve_positioned_offset_impl<family == nt_family::zw>(
+			ntiob.handle, off, sdir))};
+	(void)::fast_io::details::positioned_offset_add(resolved, bytes);
 	if (bytes != 0u)
 	{
 		device_sync_define(ntiob, dm);
@@ -519,18 +512,35 @@ inline void device_sync_range_define(basic_nt_family_io_observer<family, ch_type
 template <nt_family family, ::std::integral ch_type>
 inline void durable_pwrite_all_bytes_define(
 	basic_nt_family_io_observer<family, ch_type> ntiob, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::p_write_all_bytes_norm(ntiob, first, last, off);
+	::fast_io::operations::decay::pwrite_all_bytes_decay_dispatch(ntiob, first, last, off, sdir);
+	device_sync_define(ntiob, dm);
+}
+
+template <nt_family family, ::std::integral ch_type>
+inline void durable_scatter_pwrite_all_bytes_define(
+	basic_nt_family_io_observer<family, ch_type> ntiob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_dispatch(ntiob, scs, n, off, sdir);
 	device_sync_define(ntiob, dm);
 }
 
 template <nt_family family, ::std::integral ch_type>
 inline void atomic_pwrite_all_bytes_define(
 	basic_nt_family_io_observer<family, ch_type>, ::std::byte const *, ::std::byte const *,
-	::fast_io::intfpos_t, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t, ::fast_io::seekdir, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
 {
-	throw_nt_error(0xC00000BBu); // STATUS_NOT_SUPPORTED
+	raise_nt_error(0xC00000BBu); // STATUS_NOT_SUPPORTED
+}
+
+template <nt_family family, ::std::integral ch_type>
+inline void scatter_atomic_pwrite_all_bytes_define(
+	basic_nt_family_io_observer<family, ch_type>, ::fast_io::io_scatter_t const *, ::std::size_t,
+	::fast_io::intfpos_t, ::fast_io::seekdir, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
+{
+	raise_nt_error(0xC00000BBu); // STATUS_NOT_SUPPORTED
 }
 
 template <win32_family family, ::std::integral ch_type>
@@ -563,12 +573,12 @@ inline void device_sync_define(basic_win32_family_io_observer<family, ch_type> w
 
 template <win32_family family, ::std::integral ch_type>
 inline void device_sync_range_define(basic_win32_family_io_observer<family, ch_type> wiob, ::fast_io::intfpos_t off,
-									 ::std::size_t bytes, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+									 ::fast_io::seekdir sdir, ::std::size_t bytes,
+									 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	auto const resolved{static_cast<::fast_io::intfpos_t>(
+		::fast_io::win32::nt::details::nt_resolve_positioned_offset_impl<false>(wiob.handle, off, sdir))};
+	(void)::fast_io::details::positioned_offset_add(resolved, bytes);
 	if (bytes != 0u)
 	{
 		device_sync_define(wiob, dm);
@@ -578,19 +588,92 @@ inline void device_sync_range_define(basic_win32_family_io_observer<family, ch_t
 template <win32_family family, ::std::integral ch_type>
 inline void durable_pwrite_all_bytes_define(
 	basic_win32_family_io_observer<family, ch_type> wiob, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::p_write_all_bytes_norm(wiob, first, last, off);
+	::fast_io::operations::decay::pwrite_all_bytes_decay_dispatch(wiob, first, last, off, sdir);
+	device_sync_define(wiob, dm);
+}
+
+template <win32_family family, ::std::integral ch_type>
+inline void durable_scatter_pwrite_all_bytes_define(
+	basic_win32_family_io_observer<family, ch_type> wiob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_dispatch(wiob, scs, n, off, sdir);
 	device_sync_define(wiob, dm);
 }
 
 template <win32_family family, ::std::integral ch_type>
 inline void atomic_pwrite_all_bytes_define(
 	basic_win32_family_io_observer<family, ch_type>, ::std::byte const *, ::std::byte const *,
-	::fast_io::intfpos_t, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t, ::fast_io::seekdir, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
 {
-	throw_win32_error(50u); // ERROR_NOT_SUPPORTED
+	raise_win32_error(50u); // ERROR_NOT_SUPPORTED
 }
+
+template <win32_family family, ::std::integral ch_type>
+inline void scatter_atomic_pwrite_all_bytes_define(
+	basic_win32_family_io_observer<family, ch_type>, ::fast_io::io_scatter_t const *, ::std::size_t,
+	::fast_io::intfpos_t, ::fast_io::seekdir, ::fast_io::tx::durability_mode) FAST_IO_HERBCEPTIONS_THROWS
+{
+	raise_win32_error(50u); // ERROR_NOT_SUPPORTED
+}
+
+#if defined(_WIN32) && !defined(__CYGWIN__)
+template <posix_family family, ::std::integral ch_type>
+[[nodiscard]] inline ::fast_io::tx::atomic_write_granularity
+atomic_write_granularity_define(basic_posix_family_io_observer<family, ch_type> piob) noexcept
+{
+	return atomic_write_granularity_define(static_cast<basic_win32_io_observer<ch_type>>(piob));
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void device_sync_define(basic_posix_family_io_observer<family, ch_type> piob,
+							   ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	device_sync_define(static_cast<basic_win32_io_observer<ch_type>>(piob), dm);
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void device_sync_range_define(basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::intfpos_t off,
+									 ::fast_io::seekdir sdir, ::std::size_t bytes,
+									 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	device_sync_range_define(static_cast<basic_win32_io_observer<ch_type>>(piob), off, sdir, bytes, dm);
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void durable_pwrite_all_bytes_define(
+	basic_posix_family_io_observer<family, ch_type> piob, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	durable_pwrite_all_bytes_define(static_cast<basic_win32_io_observer<ch_type>>(piob), first, last, off, sdir, dm);
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void durable_scatter_pwrite_all_bytes_define(
+	basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	durable_scatter_pwrite_all_bytes_define(static_cast<basic_win32_io_observer<ch_type>>(piob), scs, n, off, sdir, dm);
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void atomic_pwrite_all_bytes_define(
+	basic_posix_family_io_observer<family, ch_type> piob, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	atomic_pwrite_all_bytes_define(static_cast<basic_win32_io_observer<ch_type>>(piob), first, last, off, sdir, dm);
+}
+
+template <posix_family family, ::std::integral ch_type>
+inline void scatter_atomic_pwrite_all_bytes_define(
+	basic_posix_family_io_observer<family, ch_type> piob, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	scatter_atomic_pwrite_all_bytes_define(static_cast<basic_win32_io_observer<ch_type>>(piob), scs, n, off, sdir, dm);
+}
+#endif
 
 #endif
 
@@ -608,14 +691,15 @@ atomic_write_granularity_define(basic_file_region<Obs, Readable, true> const &re
 
 template <typename Obs, bool Readable>
 inline void atomic_rwrite_all_bytes_define(
-	basic_file_region<Obs, Readable, true> &reg, ::std::size_t off, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+	basic_file_region<Obs, Readable, true> &reg, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+	::std::byte const *first, ::std::byte const *last, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
 	requires ::fast_io::tx::atomic_positioned_output_device<Obs>
 {
+	::std::size_t const resolved_off{::fast_io::details::resolve_region_raw_offset(reg.size(), off, sdir)};
 	::std::size_t const len{static_cast<::std::size_t>(last - first)};
-	::fast_io::intfpos_t const abs_off{reg.translate_offset_checked(off, len)};
+	::fast_io::intfpos_t const abs_off{reg.translate_offset_checked(resolved_off, len)};
 	auto obs{reg.native_observer()};
-	atomic_pwrite_all_bytes_define(obs, first, last, abs_off, dm);
+	atomic_pwrite_all_bytes_define(obs, first, last, abs_off, ::fast_io::seekdir::beg, dm);
 }
 
 template <typename Obs, bool Readable>
@@ -626,7 +710,8 @@ inline void device_sync_define(basic_file_region<Obs, Readable, true> &reg,
 	auto obs{reg.native_observer()};
 	if constexpr (::fast_io::tx::range_durable_device<Obs>)
 	{
-		device_sync_range_define(obs, static_cast<::fast_io::intfpos_t>(reg.file_offset()), reg.size(), dm);
+		device_sync_range_define(
+			obs, static_cast<::fast_io::intfpos_t>(reg.file_offset()), ::fast_io::seekdir::beg, reg.size(), dm);
 	}
 	else
 	{
@@ -654,13 +739,50 @@ inline void device_sync_define(posix_region_file_writer &w, ::fast_io::tx::durab
 #if defined(MS_SYNC)
 		if (::fast_io::noexcept_call(::msync, w.data(), w.size(), MS_SYNC) != 0)
 		{
-			::fast_io::throw_posix_error();
+			::fast_io::raise_posix_error();
 		}
 #endif
 	}
 	if (w.native_handle() != -1)
 	{
 		details::tx_os::posix_fd_sync_impl(w.native_handle(), dm);
+	}
+}
+#endif
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+template <nt_family family>
+inline void device_sync_define(nt_family_region_file_writer<family> &w,
+							   ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if (dm == ::fast_io::tx::durability_mode::none)
+	{
+		return;
+	}
+	if (dm == ::fast_io::tx::durability_mode::pmem_persist)
+	{
+		if (w.data() != nullptr && w.size() != 0u)
+		{
+			::fast_io::details::tx_isa::isa_persist_memory(w.data(), w.size());
+		}
+		return;
+	}
+	if (w.data() != nullptr && w.size() != 0u)
+	{
+		void *base{w.data()};
+		::std::size_t region_sz{w.size()};
+		::fast_io::win32::nt::io_status_block isb{};
+		auto const st{::fast_io::win32::nt::nt_flush_virtual_memory<family == nt_family::zw>(
+			reinterpret_cast<void *>(static_cast<::std::ptrdiff_t>(-1)),
+			__builtin_addressof(base), __builtin_addressof(region_sz), __builtin_addressof(isb))};
+		if (st != 0u) [[unlikely]]
+		{
+			raise_nt_error(st);
+		}
+	}
+	if (w.native_handle() != nullptr)
+	{
+		device_sync_define(basic_nt_family_io_observer<family, char>{w.native_handle()}, dm);
 	}
 }
 #endif
@@ -674,12 +796,44 @@ template <typename RegionWriter>
 			 || ::std::same_as<RegionWriter, nt_region_file_writer> ||
 			 ::std::same_as<RegionWriter, zw_region_file_writer>
 #endif
-	)
-inline void region_persist_define(RegionWriter &w, ::std::size_t off, ::std::size_t len) noexcept
+			 )
+inline void region_persist_define(
+	RegionWriter &w, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len) noexcept
 {
-	if (w.data() != nullptr && off <= w.size() && len <= w.size() - off)
+	if (w.data() == nullptr)
 	{
-		::fast_io::details::tx_isa::isa_persist_memory(w.data() + off, len);
+		return;
+	}
+	::std::size_t const rsize{w.size()};
+	::std::size_t resolved_off{};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		if (off < 0 || static_cast<::std::uintmax_t>(off) > static_cast<::std::uintmax_t>(rsize))
+		{
+			return;
+		}
+		resolved_off = static_cast<::std::size_t>(off);
+	}
+	else if (sdir == ::fast_io::seekdir::end)
+	{
+		if (off > 0)
+		{
+			return;
+		}
+		::std::uintmax_t const back{off == 0 ? 0u : static_cast<::std::uintmax_t>(-(off + 1)) + 1u};
+		if (back > static_cast<::std::uintmax_t>(rsize))
+		{
+			return;
+		}
+		resolved_off = rsize - static_cast<::std::size_t>(back);
+	}
+	else
+	{
+		return;
+	}
+	if (len <= rsize - resolved_off)
+	{
+		::fast_io::details::tx_isa::isa_persist_memory(w.data() + resolved_off, len);
 	}
 }
 

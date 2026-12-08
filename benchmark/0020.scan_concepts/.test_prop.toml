@@ -1,0 +1,2 @@
+["padding_ordinary_abi_probe.cc"] # Manual cross-target scan padding ABI lowering probe with no standalone main function.
+ignore = true

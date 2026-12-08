@@ -520,28 +520,65 @@ inline ::fast_io::intfpos_t bio_io_seekbytes_impl(BIO *bio, ::fast_io::intfpos_t
 	return ::fast_io::operations::decay::io_stream_seek_bytes_decay(::fast_io::posix_io_observer{fd}, offset, s);
 }
 
-inline ::std::byte *bio_pread_impl(BIO *bio, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t offset)
+inline ::std::byte *bio_pread_impl(BIO *bio, ::std::byte *first, ::std::byte *last,
+								   ::fast_io::intfpos_t offset,
+								   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto fd{bio_to_fd(bio)};
 	if (fd == -1)
 	{
-		throw_posix_error(EINVAL);
+		raise_posix_error(EINVAL);
 	}
 	::fast_io::posix_io_observer piob{fd};
-	return ::fast_io::operations::decay::pread_some_bytes_decay_dispatch(piob, first, last, offset);
+	return ::fast_io::operations::decay::pread_some_bytes_decay_dispatch(
+		piob, first, last, offset, sdir);
 }
 
 inline ::std::byte const *bio_pwrite_impl(BIO *bio, ::std::byte const *first, ::std::byte const *last,
-										  ::fast_io::intfpos_t offset)
+										  ::fast_io::intfpos_t offset,
+										  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto fd{bio_to_fd(bio)};
 	if (fd == -1)
 	{
-		throw_posix_error(EINVAL);
+		raise_posix_error(EINVAL);
 	}
 	::fast_io::posix_io_observer piob{fd};
-	return ::fast_io::operations::decay::pwrite_some_bytes_decay_dispatch(piob, first, last, offset);
+	return ::fast_io::operations::decay::pwrite_some_bytes_decay_dispatch(
+		piob, first, last, offset, sdir);
 }
+
+template <::std::integral ch_type>
+struct nonmutating_stream_offset_traits<::fast_io::basic_bio_io_observer<ch_type>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline bool
+	try_query_cur_bytes(::fast_io::basic_bio_io_observer<ch_type> iob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		auto fd{bio_to_fd(iob.bio)};
+		if (fd == -1)
+		{
+			return false;
+		}
+		::fast_io::posix_io_observer piob{fd};
+		return ::fast_io::details::try_query_nonmutating_cur_bytes<false>(piob, out);
+	}
+
+	[[nodiscard]] static inline bool
+	try_query_end_bytes(::fast_io::basic_bio_io_observer<ch_type> iob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		auto fd{bio_to_fd(iob.bio)};
+		if (fd == -1)
+		{
+			return false;
+		}
+		::fast_io::posix_io_observer piob{fd};
+		return ::fast_io::details::try_query_nonmutating_end_bytes<false>(piob, out);
+	}
+};
 
 } // namespace details
 
@@ -554,17 +591,20 @@ inline ::fast_io::intfpos_t io_stream_seek_bytes_define(basic_bio_io_observer<ch
 
 template <::std::integral ch_type>
 inline ::std::byte *pread_some_bytes_underflow_define(basic_bio_io_observer<ch_type> iob, ::std::byte *first,
-													  ::std::byte *last, ::fast_io::intfpos_t offset)
+													  ::std::byte *last,
+													  ::fast_io::intfpos_t offset,
+													  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::bio_pread_impl(iob.bio, first, last, offset);
+	return ::fast_io::details::bio_pread_impl(iob.bio, first, last, offset, sdir);
 }
 
 template <::std::integral ch_type>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(basic_bio_io_observer<ch_type> iob,
 															::std::byte const *first, ::std::byte const *last,
-															::fast_io::intfpos_t offset)
+															::fast_io::intfpos_t offset,
+															::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::bio_pwrite_impl(iob.bio, first, last, offset);
+	return ::fast_io::details::bio_pwrite_impl(iob.bio, first, last, offset, sdir);
 }
 
 #if 0

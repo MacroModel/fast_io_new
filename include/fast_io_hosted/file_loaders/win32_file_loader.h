@@ -845,6 +845,22 @@ public:
 	{
 		win32::details::win32_unload_address(storage.address_begin, storage.file_mapping_size, storage.anonymous_mapping_size);
 	}
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr padded_iregion_view
+	subregion(Pos byte_pos, ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return padded_iregion_view{data(), size(), padding_size()}.subregion(byte_pos, byte_length);
+	}
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("win32_family_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("win32_family_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr padded_iregion_view subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("win32_family_file_loader::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 };
 
 template <win32_family family>
@@ -891,10 +907,10 @@ inline constexpr char const *region_input_data_define(win32_family_file_loader<f
 
 template <win32_family family>
 inline constexpr padded_iregion_view
-region_subregion_define(win32_family_file_loader<family> const &load, ::std::size_t byte_offset,
-						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(win32_family_file_loader<family> const &load, ::fast_io::intfpos_t byte_off,
+						::fast_io::seekdir sdir, ::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
+	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 using win32_file_loader_9xa = win32_family_file_loader<win32_family::ansi_9x>;

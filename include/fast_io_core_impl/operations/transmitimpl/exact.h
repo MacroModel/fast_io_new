@@ -72,7 +72,7 @@ inline constexpr void transmit_exact_stack_block(
  */
 template <bool Bytes, typename Output, typename Input, typename Transfer,
 		  typename StackPolicy = ::fast_io::details::default_print_stack_policy>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_staged_loop(
+inline constexpr void transmit_exact_staged_loop(
 	Output &out, Input &in, ::fast_io::uintfpos_t count, Transfer transfer)
 {
 	using Unit = ::std::conditional_t<Bytes, ::std::byte, typename Input::input_char_type>;
@@ -357,7 +357,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool transmit_finish_fixed_window_miss(
  */
 template <bool Bytes, typename Output, typename Input>
 	requires(Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_main_impl(Output &out, Input &in, ::fast_io::uintfpos_t count)
+inline constexpr void transmit_exact_main_impl(Output &out, Input &in, ::fast_io::uintfpos_t count)
 {
 	auto const status{transmit_exact_preflight<Bytes>(out, in, count)};
 	if (status == transmit_terminal_window_result::complete) [[likely]]
@@ -488,7 +488,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void transmit_exact_checked_staged(
 /** @brief Executes the same exact-transfer schedule with native checked failures. */
 template <bool Bytes, typename Output, typename Input>
 	requires(Bytes || sizeof(typename Output::output_char_type) == sizeof(typename Input::input_char_type))
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void transmit_exact_checked_impl(
+inline constexpr void transmit_exact_checked_impl(
 	Output &out, Input &in, ::fast_io::uintfpos_t count) throws
 {
 	auto const status{transmit_exact_preflight<Bytes>(out, in, count)};

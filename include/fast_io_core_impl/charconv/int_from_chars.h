@@ -90,11 +90,6 @@ template <::std::size_t base, ::fast_io::details::my_integral T,
 		  ::fast_io::details::character char_type>
 	requires(2u <= base && base <= 36u &&
 			 !::std::same_as<::std::remove_cv_t<T>, bool>)
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::basic_from_chars_result<char_type>
 from_chars_integral_fixed_base(char_type const *first, char_type const *last, T &value) noexcept
 {
@@ -461,11 +456,6 @@ template <unsigned base, ::fast_io::details::my_integral T,
 		  ::fast_io::details::character char_type>
 	requires(11u <= base && base <= 15u &&
 			 !::std::same_as<::std::remove_cv_t<T>, bool>)
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::basic_from_chars_result<char_type>
 from_chars_integral_gcc_literal_mid_base_compact(char_type const *first,
 												 char_type const *last,
@@ -755,7 +745,7 @@ template <::fast_io::details::my_integral T, ::fast_io::details::character char_
 	requires(!::std::same_as<::std::remove_cv_t<T>, bool>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_from_chars_result<char_type>
@@ -845,7 +835,7 @@ template <::fast_io::details::my_integral T, ::fast_io::details::character char_
 	requires(!::std::same_as<::std::remove_cv_t<T>, bool>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_from_chars_result<char_type>

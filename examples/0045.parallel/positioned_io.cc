@@ -14,9 +14,9 @@ int main()
 	std::array<std::byte, 4 * source.size()> destination{};
 	fast_io::byte_oregion_view out{destination.data(), destination.size()};
 
-	::fast_io::operations::rwrite_all(out, 0, source.data(), source.size());
-	::fast_io::operations::rwrite_all(mnp::async(out), source.size(), source.data(), source.size()).get();
-	::fast_io::operations::rwrite_all(mnp::parallel(pool, out), 2 * source.size(), source.data(), source.size());
-	::fast_io::operations::rwrite_all(mnp::async(mnp::parallel(pool, out)), 3 * source.size(), source.data(), source.size()).get();
+	::fast_io::operations::rwrite_all(out, mnp::beg(0u), source.data(), source.size());
+	::fast_io::operations::rwrite_all(mnp::async(out), mnp::beg(source.size()), source.data(), source.size()).get();
+	::fast_io::operations::rwrite_all(mnp::parallel(pool, out), mnp::beg(2 * source.size()), source.data(), source.size());
+	::fast_io::operations::rwrite_all(mnp::async(mnp::parallel(pool, out)), mnp::beg(3 * source.size()), source.data(), source.size()).get();
 	return !std::ranges::all_of(destination, [](std::byte b) { return b == std::byte{0x2a}; });
 }

@@ -1337,8 +1337,8 @@ struct measure_static_format_component
 			return 1u;
 		}
 		else if constexpr (::fast_io::details::decay::
-								   print_semantic_precise_size_ok<
-									   char_type, forwarded_expression>::value)
+							   print_semantic_precise_size_ok<
+								   char_type, forwarded_expression>::value)
 		{
 			return ::fast_io::operations::decay::
 				print_semantic_precise_size_arg<char_type>(value);
@@ -1400,8 +1400,8 @@ struct emit_static_format_component
 			return output + 1u;
 		}
 		else if constexpr (::fast_io::details::decay::
-								   print_semantic_precise_size_ok<
-									   char_type, forwarded_expression>::value)
+							   print_semantic_precise_size_ok<
+								   char_type, forwarded_expression>::value)
 		{
 			return ::fast_io::operations::decay::
 				print_semantic_emit_unchecked_run<false, char_type>(
@@ -1424,7 +1424,7 @@ struct static_replacement_render_result
 	// never forms a null pointer or an unrepresentable std::array extent.
 	static inline constexpr ::std::size_t capacity{
 		bound != SIZE_MAX && bound <= static_format_output_code_unit_limit &&
-			bound != 0u
+				bound != 0u
 			? bound
 			: 1u};
 	::std::array<char_type, capacity> storage{};
@@ -1875,9 +1875,9 @@ template <auto format_literal, replacement_field field, typename grammar_type,
 		return false;
 	}
 	else if constexpr (!static_format_direct_provider_frontend_safe<
-						  typename static_format_argument_descriptor<
-							  format_literal, field.argument,
-							  argument_types...>::value_reference>)
+						   typename static_format_argument_descriptor<
+							   format_literal, field.argument,
+							   argument_types...>::value_reference>)
 	{
 		// Fail before compiled_static_replacement_provider instantiation; the
 		// ordinary lowered IO operation preserves the exact formatting contract.
@@ -2131,7 +2131,7 @@ struct compiled_static_replacement_provider
 
 	static inline constexpr ::std::size_t size{calculate_size()};
 	static_assert(size != SIZE_MAX,
-		"fast_io format: a static replacement emitted an extent inconsistent with its proof");
+				  "fast_io format: a static replacement emitted an extent inconsistent with its proof");
 
 	// The user CPO has already run in `render`, where the immediate function owns
 	// its array. This provider operation is deliberately constexpr: core can pass
@@ -2269,7 +2269,7 @@ template <auto format_literal, typename grammar_tag,
 template <auto format_literal, typename grammar_tag,
 		  typename callback_type, typename argument_pack,
 		  ::std::size_t... operation_index>
-requires(sizeof...(operation_index) <= 8u)
+	requires(sizeof...(operation_index) <= 8u)
 // A small compiled program must stay in the public source frame: that is where
 // `__builtin_constant_p` can still observe literal scalar fields.  GCC 15's
 // two-operation brace probe otherwise retained an outlined lowering call after
@@ -2293,7 +2293,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 template <auto format_literal, typename grammar_tag,
 		  typename callback_type, typename argument_pack,
 		  ::std::size_t... operation_index>
-requires(8u < sizeof...(operation_index))
+	requires(8u < sizeof...(operation_index))
 // Clang 21--23 require all three operation-pack bridge links to remain visible:
 // on a 64-field record the complete bridge saves 2,592 bytes and about 4--6%
 // direct-output time, while removing this link alone returns to the ordinary
@@ -2329,9 +2329,8 @@ inline constexpr decltype(auto) lower_static_format_program_impl(
 
 template <auto format_literal, typename grammar_tag,
 		  typename callback_type, typename... argument_types>
-requires(
-	::fast_io::fmt::details::checked_program<format_literal, grammar_tag>
-		.operation_count <= 8u)
+	requires(
+		::fast_io::fmt::details::checked_program<format_literal, grammar_tag>.operation_count <= 8u)
 // Keep the small syntax dispatcher in the caller for the same reason as its
 // operation-pack leaf above.  This wrapper performs no formatting decision: it
 // validates the grammar, creates the indexed argument view, and immediately
@@ -2340,20 +2339,20 @@ requires(
 	defined(__clang__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr decltype(auto) lower_format_program_dispatch(
-	callback_type &&callback, argument_types &...arguments) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr decltype(auto) lower_format_program_dispatch(
+		callback_type &&callback, argument_types &...arguments) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr bool has_argument_list_validation{
 		::fast_io::fmt::details::format_argument_list_validation_adl::
 			expression<format_literal, grammar_tag, argument_types...>};
 	if constexpr (
 		::std::same_as<::std::remove_cvref_t<grammar_tag>,
-			::fast_io::fmt::brace_fmt_t> ||
+					   ::fast_io::fmt::brace_fmt_t> ||
 		::std::same_as<::std::remove_cvref_t<grammar_tag>,
-			::fast_io::fmt::printf_fmt_t>)
+					   ::fast_io::fmt::printf_fmt_t>)
 	{
 		static_assert(has_argument_list_validation,
-			"fast_io format: a built-in grammar is missing its exact argument-domain validator");
+					  "fast_io format: a built-in grammar is missing its exact argument-domain validator");
 	}
 	if constexpr (has_argument_list_validation)
 	{
@@ -2369,7 +2368,7 @@ inline constexpr decltype(auto) lower_format_program_dispatch(
 		auto indexed_arguments{make_indexed_argument_pack(arguments...)};
 		constexpr auto operation_count{
 			::fast_io::fmt::details::checked_program<format_literal,
-											 grammar_tag>
+													 grammar_tag>
 				.operation_count};
 		return lower_format_program_impl<format_literal, grammar_tag>(
 			::std::forward<callback_type>(callback), indexed_arguments,
@@ -2389,8 +2388,7 @@ inline constexpr decltype(auto) lower_format_program_dispatch(
 	{
 		auto indexed_arguments{make_indexed_argument_pack(arguments...)};
 		constexpr auto operation_count{
-			::fast_io::fmt::details::checked_program<format_literal, grammar_tag>
-				.operation_count};
+			::fast_io::fmt::details::checked_program<format_literal, grammar_tag>.operation_count};
 		return lower_static_format_program_impl<format_literal, grammar_tag>(
 			::std::forward<callback_type>(callback), indexed_arguments,
 			::std::make_index_sequence<operation_count>{});
@@ -2399,9 +2397,8 @@ inline constexpr decltype(auto) lower_format_program_dispatch(
 
 template <auto format_literal, typename grammar_tag,
 		  typename callback_type, typename... argument_types>
-requires(
-	8u < ::fast_io::fmt::details::checked_program<format_literal, grammar_tag>
-			  .operation_count)
+	requires(
+		8u < ::fast_io::fmt::details::checked_program<format_literal, grammar_tag>.operation_count)
 // This dispatcher and the public entry below form the profitable GCC 13 bridge
 // when the pack-expansion implementation itself remains ordinary: the audited
 // 64-field direct record falls from about 519 ns to 414 ns.  GCC 14 is a direct
@@ -2413,20 +2410,20 @@ requires(
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr decltype(auto) lower_format_program_dispatch(
-	callback_type &&callback, argument_types &...arguments) FAST_IO_HERBCEPTIONS_THROWS
+	inline constexpr decltype(auto) lower_format_program_dispatch(
+		callback_type &&callback, argument_types &...arguments) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr bool has_argument_list_validation{
 		::fast_io::fmt::details::format_argument_list_validation_adl::
 			expression<format_literal, grammar_tag, argument_types...>};
 	if constexpr (
 		::std::same_as<::std::remove_cvref_t<grammar_tag>,
-			::fast_io::fmt::brace_fmt_t> ||
+					   ::fast_io::fmt::brace_fmt_t> ||
 		::std::same_as<::std::remove_cvref_t<grammar_tag>,
-			::fast_io::fmt::printf_fmt_t>)
+					   ::fast_io::fmt::printf_fmt_t>)
 	{
 		static_assert(has_argument_list_validation,
-			"fast_io format: a built-in grammar is missing its exact argument-domain validator");
+					  "fast_io format: a built-in grammar is missing its exact argument-domain validator");
 	}
 	if constexpr (has_argument_list_validation)
 	{
@@ -2483,7 +2480,16 @@ inline constexpr decltype(auto) lower_format_program_dispatch(
  * legacy exceptions disabled follows the synchronous fast_io termination policy at this boundary.
  * The coroutine facades call the deterministic dispatcher and consume the error in the task instead.
  */
-[[noreturn]] inline void raise_synchronous_format_error([[maybe_unused]] ::std::error &failure)
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_synchronous_format_error([[maybe_unused]] ::std::error &failure)
 {
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 	failure.throw_legacy_exception();
@@ -2504,9 +2510,8 @@ inline constexpr decltype(auto) lower_format_program_dispatch(
  */
 template <auto format_literal, typename grammar_tag, typename callback_type,
 		  typename... argument_types>
-requires(
-	::fast_io::fmt::details::checked_program<format_literal, grammar_tag>
-		.operation_count <= 8u)
+	requires(
+		::fast_io::fmt::details::checked_program<format_literal, grammar_tag>.operation_count <= 8u)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	defined(__clang__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -2519,9 +2524,9 @@ FAST_IO_GNU_ALWAYS_INLINE
 	try
 	{
 #endif
-	return ::fast_io::fmt::details::lower_format_program_dispatch<
-		format_literal, grammar_tag>(
-		::std::forward<callback_type>(callback), arguments...);
+		return ::fast_io::fmt::details::lower_format_program_dispatch<
+			format_literal, grammar_tag>(
+			::std::forward<callback_type>(callback), arguments...);
 #if defined(__HERBCEPTIONS__)
 	}
 	catch throws(::std::error failure)
@@ -2533,9 +2538,8 @@ FAST_IO_GNU_ALWAYS_INLINE
 
 template <auto format_literal, typename grammar_tag, typename callback_type,
 		  typename... argument_types>
-requires(
-	8u < ::fast_io::fmt::details::checked_program<format_literal, grammar_tag>
-			  .operation_count)
+	requires(
+		8u < ::fast_io::fmt::details::checked_program<format_literal, grammar_tag>.operation_count)
 #if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 13) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
@@ -2548,9 +2552,9 @@ FAST_IO_GNU_ALWAYS_INLINE
 	try
 	{
 #endif
-	return ::fast_io::fmt::details::lower_format_program_dispatch<
-		format_literal, grammar_tag>(
-		::std::forward<callback_type>(callback), arguments...);
+		return ::fast_io::fmt::details::lower_format_program_dispatch<
+			format_literal, grammar_tag>(
+			::std::forward<callback_type>(callback), arguments...);
 #if defined(__HERBCEPTIONS__)
 	}
 	catch throws(::std::error failure)

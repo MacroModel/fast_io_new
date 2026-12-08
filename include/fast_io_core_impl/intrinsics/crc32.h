@@ -234,6 +234,8 @@ template <crc32_option opt, ::std::size_t ZeroBytes>
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && \
 	defined(__CHAR_BIT__) && __CHAR_BIT__ == 8
 
+#if !(defined(__GNUC__) && !defined(__clang__) && defined(__cpp_modules)) || (defined(__PCLMUL__) && defined(__SSE2__))
+#define FAST_IO_INTRINSICS_HAS_PCLMUL 1
 using crc32_x86_block [[gnu::vector_size(16)]] = long long;
 
 template <typename Block>
@@ -245,7 +247,11 @@ template <typename Block>
 }
 
 template <crc32_option option, unsigned bytes>
-[[nodiscard]] __attribute__((__target__("pclmul,sse2"))) inline crc32_x86_block
+[[nodiscard]]
+#if !defined(__PCLMUL__) || !defined(__SSE2__)
+__attribute__((__target__("pclmul,sse2")))
+#endif
+inline crc32_x86_block
 crc32_fold_x86_128(crc32_x86_block current) noexcept
 {
 	constexpr crc32_x86_block powers{
@@ -256,7 +262,11 @@ crc32_fold_x86_128(crc32_x86_block current) noexcept
 }
 
 template <crc32_option option>
-[[nodiscard]] __attribute__((__target__("pclmul,sse2"))) inline ::std::uint_least32_t
+[[nodiscard]]
+#if !defined(__PCLMUL__) || !defined(__SSE2__)
+__attribute__((__target__("pclmul,sse2")))
+#endif
+inline ::std::uint_least32_t
 crc32_reduce_x86_128(crc32_x86_block block) noexcept
 {
 	constexpr crc32_x86_block powers{
@@ -285,7 +295,11 @@ crc32_reduce_x86_128(crc32_x86_block block) noexcept
 }
 
 template <crc32_option option>
-[[nodiscard]] __attribute__((__target__("pclmul,sse2"))) inline ::std::uint_least32_t
+[[nodiscard]]
+#if !defined(__PCLMUL__) || !defined(__SSE2__)
+__attribute__((__target__("pclmul,sse2")))
+#endif
+inline ::std::uint_least32_t
 crc32_fold_blocks_pclmul(::std::uint_least32_t crc, ::std::byte const *first, ::std::size_t size) noexcept
 {
 	crc32_x86_block current;
@@ -319,12 +333,17 @@ crc32_fold_blocks_pclmul(::std::uint_least32_t crc, ::std::byte const *first, ::
 	return crc32_reduce_x86_128<option>(current);
 }
 
-#if FAST_IO_HAS_BUILTIN(__builtin_ia32_pclmulqdq256) || FAST_IO_HAS_BUILTIN(__builtin_ia32_vpclmulqdq_v4di)
+#if (FAST_IO_HAS_BUILTIN(__builtin_ia32_pclmulqdq256) || FAST_IO_HAS_BUILTIN(__builtin_ia32_vpclmulqdq_v4di)) && \
+	(!(defined(__GNUC__) && !defined(__clang__) && defined(__cpp_modules)) || (defined(__AVX2__) && defined(__VPCLMULQDQ__)))
 #define FAST_IO_INTRINSICS_HAS_VPCLMUL 1
 using crc32_x86_wide_block [[gnu::vector_size(32)]] = long long;
 
 template <crc32_option option, unsigned bytes>
-[[nodiscard]] __attribute__((__target__("avx2,vpclmulqdq,pclmul"))) inline crc32_x86_wide_block
+[[nodiscard]]
+#if !defined(__AVX2__) || !defined(__VPCLMULQDQ__) || !defined(__PCLMUL__)
+__attribute__((__target__("avx2,vpclmulqdq,pclmul")))
+#endif
+inline crc32_x86_wide_block
 crc32_fold_x86_256(crc32_x86_wide_block current) noexcept
 {
 	constexpr auto lo{crc32_reflected_power<option>(8u * bytes + 31u)};
@@ -340,7 +359,11 @@ crc32_fold_x86_256(crc32_x86_wide_block current) noexcept
 }
 
 template <crc32_option option>
-[[nodiscard]] __attribute__((__target__("avx2,vpclmulqdq,pclmul"))) inline ::std::uint_least32_t
+[[nodiscard]]
+#if !defined(__AVX2__) || !defined(__VPCLMULQDQ__) || !defined(__PCLMUL__)
+__attribute__((__target__("avx2,vpclmulqdq,pclmul")))
+#endif
+inline ::std::uint_least32_t
 crc32_fold_blocks_vpclmul(::std::uint_least32_t crc, ::std::byte const *first, ::std::size_t size) noexcept
 {
 	if (size < 128u)
@@ -378,8 +401,55 @@ crc32_fold_blocks_vpclmul(::std::uint_least32_t crc, ::std::byte const *first, :
 	return crc32_reduce_x86_128<option>(current);
 }
 #endif
+#endif
 
-[[nodiscard]] __attribute__((__target__("sse4.2"))) inline ::std::uint_least32_t
+#if defined(__x86_64__)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least64_t
+x86_crc32c_u64(::std::uint_least64_t crc, ::std::uint_least64_t val) noexcept
+{
+#if defined(__SSE4_2__)
+	return __builtin_ia32_crc32di(crc, val);
+#else
+	__asm__("crc32q %1, %0" : "+r"(crc) : "rm"(val));
+	return crc;
+#endif
+}
+#endif
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least32_t
+x86_crc32c_u32(::std::uint_least32_t crc, ::std::uint_least32_t val) noexcept
+{
+#if defined(__SSE4_2__)
+	return __builtin_ia32_crc32si(crc, val);
+#else
+	__asm__("crc32l %1, %0" : "+r"(crc) : "rm"(val));
+	return crc;
+#endif
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least32_t
+x86_crc32c_u16(::std::uint_least32_t crc, ::std::uint_least16_t val) noexcept
+{
+#if defined(__SSE4_2__)
+	return __builtin_ia32_crc32hi(crc, val);
+#else
+	__asm__("crc32w %1, %0" : "+r"(crc) : "rm"(val));
+	return crc;
+#endif
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least32_t
+x86_crc32c_u8(::std::uint_least32_t crc, unsigned char val) noexcept
+{
+#if defined(__SSE4_2__)
+	return __builtin_ia32_crc32qi(crc, val);
+#else
+	__asm__("crc32b %1, %0" : "+r"(crc) : "qm"(val));
+	return crc;
+#endif
+}
+
+[[nodiscard]] inline ::std::uint_least32_t
 crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::size_t len) noexcept
 {
 #if defined(__x86_64__)
@@ -393,9 +463,9 @@ crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::si
 			__builtin_memcpy(&w0, p + i * 8u, 8u);
 			__builtin_memcpy(&w1, p + 64u + i * 8u, 8u);
 			__builtin_memcpy(&w2, p + 128u + i * 8u, 8u);
-			c0 = __builtin_ia32_crc32di(c0, w0);
-			c1 = __builtin_ia32_crc32di(c1, w1);
-			c2 = __builtin_ia32_crc32di(c2, w2);
+			c0 = x86_crc32c_u64(c0, w0);
+			c1 = x86_crc32c_u64(c1, w1);
+			c2 = x86_crc32c_u64(c2, w2);
 		}
 		c64 = crc32_shift_zeros<crc32_option::crc32c, 64u>(
 				  crc32_shift_zeros<crc32_option::crc32c, 64u>(static_cast<::std::uint_least32_t>(c0)) ^
@@ -408,7 +478,7 @@ crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::si
 	{
 		::std::uint_least64_t w{};
 		__builtin_memcpy(&w, p, 8u);
-		c64 = __builtin_ia32_crc32di(c64, w);
+		c64 = x86_crc32c_u64(c64, w);
 		p += 8u;
 		len -= 8u;
 	}
@@ -417,7 +487,7 @@ crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::si
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(&w4, p, 4u);
-		crc = __builtin_ia32_crc32si(crc, w4);
+		crc = x86_crc32c_u32(crc, w4);
 		p += 4u;
 		len -= 4u;
 	}
@@ -426,7 +496,7 @@ crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::si
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(&w4, p, 4u);
-		crc = __builtin_ia32_crc32si(crc, w4);
+		crc = x86_crc32c_u32(crc, w4);
 		p += 4u;
 		len -= 4u;
 	}
@@ -435,13 +505,13 @@ crc32c_x86_sse42_tail(::std::uint_least32_t crc, ::std::byte const *p, ::std::si
 	{
 		::std::uint_least16_t w2{};
 		__builtin_memcpy(&w2, p, 2u);
-		crc = __builtin_ia32_crc32hi(crc, w2);
+		crc = x86_crc32c_u16(crc, w2);
 		p += 2u;
 		len -= 2u;
 	}
 	if (len != 0u)
 	{
-		crc = __builtin_ia32_crc32qi(crc, static_cast<unsigned char>(*p));
+		crc = x86_crc32c_u8(crc, static_cast<unsigned char>(*p));
 	}
 	return crc;
 }
@@ -583,6 +653,7 @@ crc32_x86_runtime(::std::uint_least32_t crc, ::std::byte const *p, ::std::size_t
 		}
 	}
 #endif
+#if defined(FAST_IO_INTRINSICS_HAS_PCLMUL)
 	if (lvl == x86_crc_isa_level::pclmul)
 	{
 		if (len >= fold_min)
@@ -601,9 +672,10 @@ crc32_x86_runtime(::std::uint_least32_t crc, ::std::byte const *p, ::std::size_t
 			return crc32_sw_update<opt>(crc, p, len);
 		}
 	}
+#endif
 	if constexpr (opt == crc32_option::crc32c)
 	{
-		if (lvl == x86_crc_isa_level::sse42)
+		if (lvl >= x86_crc_isa_level::sse42)
 		{
 			return crc32c_x86_sse42_tail(crc, p, len);
 		}
@@ -611,6 +683,13 @@ crc32_x86_runtime(::std::uint_least32_t crc, ::std::byte const *p, ::std::size_t
 	return crc32_sw_update<opt>(crc, p, len);
 #endif
 }
+
+#if defined(FAST_IO_INTRINSICS_HAS_VPCLMUL)
+#undef FAST_IO_INTRINSICS_HAS_VPCLMUL
+#endif
+#if defined(FAST_IO_INTRINSICS_HAS_PCLMUL)
+#undef FAST_IO_INTRINSICS_HAS_PCLMUL
+#endif
 
 // ============================================================================
 // AArch64 Hardware Acceleration (3-Way ILP `CRC32X` / `CRC32CX` + `AT_HWCAP`)

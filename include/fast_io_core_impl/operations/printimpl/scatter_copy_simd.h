@@ -20,7 +20,7 @@ namespace fast_io::details::decay
 template <::std::size_t vector_bytes, ::std::integral value_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline value_type *put_area_scatter_copy_simd_impl(

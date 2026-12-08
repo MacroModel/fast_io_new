@@ -390,11 +390,6 @@ template <::fast_io::chars_format format,
 		  ::fast_io::manipulators::floating_rounding rounding,
 		  ::fast_io::details::scan_decfloat_supported_floating_point T,
 		  ::fast_io::details::character char_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>
 from_chars_floating_fixed(
 	char_type const *first, char_type const *last, T &value) noexcept
@@ -462,7 +457,7 @@ from_chars_floating_fixed(
 /*
 Rounding is the leading template parameter so callers may write
 
-    fast_io::from_chars<floating_rounding::toward_zero>(first, last, value);
+	fast_io::from_chars<floating_rounding::toward_zero>(first, last, value);
 
 The default overload remains source-compatible with std::from_chars.
 */
@@ -473,7 +468,7 @@ template <
 	::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr ::fast_io::basic_from_chars_result<char_type>

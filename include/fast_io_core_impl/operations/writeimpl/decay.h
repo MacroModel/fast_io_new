@@ -87,15 +87,14 @@ inline constexpr void write_all_decay(
  *  The signature follows the selected call even when the compiler supports both exception ABIs.
  */
 template <typename Ref, typename Unit = typename Ref::output_char_type>
-concept has_checked_write_all = requires(Ref &ref, Unit const *p)
-{
+concept has_checked_write_all = requires(Ref &ref, Unit const *p) {
 	{ write_all_checked_define(ref, p, p) } -> ::std::same_as<void>;
 };
 
 /** @brief Allows a direct checked call on an observer whose caller retains the finish boundary. */
 template <typename Output, typename Unit = typename ::std::remove_cvref_t<Output>::output_char_type>
 concept borrowed_checked_writer = has_checked_write_all<::std::remove_reference_t<Output>, Unit> &&
-	(!::fast_io::temporary_output_finish_enabled<::std::remove_cvref_t<Output>>);
+								  (!::fast_io::temporary_output_finish_enabled<::std::remove_cvref_t<Output>>);
 
 /** @brief Reads the exception specification of the selected typed write without evaluating it. */
 template <typename Ref, typename Unit = typename Ref::output_char_type>
@@ -109,9 +108,13 @@ inline constexpr bool checked_write_all_throws = throws((write_all_checked_defin
 template <typename Output, typename Unit>
 inline constexpr bool borrowed_checked_write_throws = [] {
 	if constexpr (borrowed_checked_writer<Output, Unit>)
+	{
 		return checked_write_all_throws<::std::remove_reference_t<Output>, Unit>;
+	}
 	else
+	{
 		return false;
+	}
 }();
 
 /** @brief Writes scatter segments in order with the exception specification of the selected range writer.
@@ -345,9 +348,21 @@ inline constexpr typename write_decay_stream_t<outstmtype>::output_char_type con
 pwrite_some_decay_borrowed(outstmtype &outsm,
 						   typename write_decay_stream_t<outstmtype>::output_char_type const *first,
 						   typename write_decay_stream_t<outstmtype>::output_char_type const *last,
-						   ::fast_io::intfpos_t off)
+						   ::fast_io::intfpos_t off,
+						   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::pwrite_some_impl(outsm, first, last, off);
+	return ::fast_io::details::pwrite_some_impl(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr typename write_decay_stream_t<outstmtype>::output_char_type const *
+pwrite_some_decay_borrowed(outstmtype &outsm,
+						   typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+						   typename write_decay_stream_t<outstmtype>::output_char_type const *last,
+						   Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::pwrite_some_impl(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
@@ -355,9 +370,21 @@ inline constexpr typename write_decay_stream_t<outstmtype>::output_char_type con
 pwrite_some_decay(outstmtype outsm,
 				  typename write_decay_stream_t<outstmtype>::output_char_type const *first,
 				  typename write_decay_stream_t<outstmtype>::output_char_type const *last,
-				  ::fast_io::intfpos_t off)
+				  ::fast_io::intfpos_t off,
+				  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::pwrite_some_decay_borrowed(outsm, first, last, off);
+	return ::fast_io::operations::decay::pwrite_some_decay_borrowed(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr typename write_decay_stream_t<outstmtype>::output_char_type const *
+pwrite_some_decay(outstmtype outsm,
+				  typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+				  typename write_decay_stream_t<outstmtype>::output_char_type const *last,
+				  Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pwrite_some_decay_borrowed(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
@@ -365,227 +392,443 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr typename write_decay_stream_t<outstmt
 pwrite_some_decay_dispatch(outstmtype &outsm,
 						   typename write_decay_stream_t<outstmtype>::output_char_type const *first,
 						   typename write_decay_stream_t<outstmtype>::output_char_type const *last,
-						   ::fast_io::intfpos_t off)
+						   ::fast_io::intfpos_t off,
+						   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		return ::fast_io::operations::decay::pwrite_some_decay(outsm, first, last, off);
+		return ::fast_io::operations::decay::pwrite_some_decay(outsm, first, last, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::pwrite_some_decay_borrowed(outsm, first, last, off);
+		return ::fast_io::operations::decay::pwrite_some_decay_borrowed(outsm, first, last, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr typename write_decay_stream_t<outstmtype>::output_char_type const *
+pwrite_some_decay_dispatch(outstmtype &outsm,
+						   typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+						   typename write_decay_stream_t<outstmtype>::output_char_type const *last,
+						   Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pwrite_some_decay_dispatch(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void pwrite_all_decay_borrowed(
 	outstmtype &outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
-	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off)
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::pwrite_all_impl(outsm, first, last, off);
+	::fast_io::details::pwrite_all_impl(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pwrite_all_decay_borrowed(
+	outstmtype &outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::pwrite_all_impl(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void pwrite_all_decay(
 	outstmtype outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
-	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off)
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::pwrite_all_decay_borrowed(outsm, first, last, off);
+	::fast_io::operations::decay::pwrite_all_decay_borrowed(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pwrite_all_decay(
+	outstmtype outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pwrite_all_decay_borrowed(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pwrite_all_decay_dispatch(
 	outstmtype &outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
-	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off)
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		::fast_io::operations::decay::pwrite_all_decay(outsm, first, last, off);
+		::fast_io::operations::decay::pwrite_all_decay(outsm, first, last, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::pwrite_all_decay_borrowed(outsm, first, last, off);
+		::fast_io::operations::decay::pwrite_all_decay_borrowed(outsm, first, last, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pwrite_all_decay_dispatch(
+	outstmtype &outsm, typename write_decay_stream_t<outstmtype>::output_char_type const *first,
+	typename write_decay_stream_t<outstmtype>::output_char_type const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pwrite_all_decay_dispatch(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr ::std::byte const *pwrite_some_bytes_decay_borrowed(
-	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::pwrite_some_bytes_impl(outsm, first, last, off);
+	return ::fast_io::details::pwrite_some_bytes_impl(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr ::std::byte const *pwrite_some_bytes_decay_borrowed(
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::pwrite_some_bytes_impl(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr ::std::byte const *pwrite_some_bytes_decay(
-	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::pwrite_some_bytes_decay_borrowed(outsm, first, last, off);
+	return ::fast_io::operations::decay::pwrite_some_bytes_decay_borrowed(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr ::std::byte const *pwrite_some_bytes_decay(
+	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pwrite_some_bytes_decay_borrowed(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::byte const *pwrite_some_bytes_decay_dispatch(
-	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		return ::fast_io::operations::decay::pwrite_some_bytes_decay(outsm, first, last, off);
+		return ::fast_io::operations::decay::pwrite_some_bytes_decay(outsm, first, last, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::pwrite_some_bytes_decay_borrowed(outsm, first, last, off);
+		return ::fast_io::operations::decay::pwrite_some_bytes_decay_borrowed(outsm, first, last, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::byte const *pwrite_some_bytes_decay_dispatch(
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pwrite_some_bytes_decay_dispatch(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void pwrite_all_bytes_decay_borrowed(
-	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::pwrite_all_bytes_impl(outsm, first, last, off);
+	::fast_io::details::pwrite_all_bytes_impl(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pwrite_all_bytes_decay_borrowed(
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::pwrite_all_bytes_impl(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void pwrite_all_bytes_decay(
-	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::pwrite_all_bytes_decay_borrowed(outsm, first, last, off);
+	::fast_io::operations::decay::pwrite_all_bytes_decay_borrowed(outsm, first, last, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pwrite_all_bytes_decay(
+	outstmtype outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pwrite_all_bytes_decay_borrowed(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pwrite_all_bytes_decay_dispatch(
-	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		::fast_io::operations::decay::pwrite_all_bytes_decay(outsm, first, last, off);
+		::fast_io::operations::decay::pwrite_all_bytes_decay(outsm, first, last, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::pwrite_all_bytes_decay_borrowed(outsm, first, last, off);
+		::fast_io::operations::decay::pwrite_all_bytes_decay_borrowed(outsm, first, last, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pwrite_all_bytes_decay_dispatch(
+	outstmtype &outsm, ::std::byte const *first, ::std::byte const *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pwrite_all_bytes_decay_dispatch(outsm, first, last, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr io_scatter_status_t scatter_pwrite_some_decay_borrowed(
 	outstmtype &outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::scatter_pwrite_some_impl(outsm, pscatters, n, off);
+	return ::fast_io::details::scatter_pwrite_some_impl(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pwrite_some_decay_borrowed(
+	outstmtype &outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::scatter_pwrite_some_impl(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr io_scatter_status_t scatter_pwrite_some_decay(
 	outstmtype outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::scatter_pwrite_some_decay_borrowed(outsm, pscatters, n, off);
+	return ::fast_io::operations::decay::scatter_pwrite_some_decay_borrowed(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pwrite_some_decay(
+	outstmtype outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pwrite_some_decay_borrowed(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pwrite_some_decay_dispatch(
 	outstmtype &outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		return ::fast_io::operations::decay::scatter_pwrite_some_decay(outsm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pwrite_some_decay(outsm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::scatter_pwrite_some_decay_borrowed(outsm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pwrite_some_decay_borrowed(outsm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pwrite_some_decay_dispatch(
+	outstmtype &outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pwrite_some_decay_dispatch(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay_borrowed(
-	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatters, n, off);
+	return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay_borrowed(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay(
-	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_borrowed(outsm, pscatters, n, off);
+	return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay(
+	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay_dispatch(
-	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay(outsm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay(outsm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_borrowed(outsm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_decay_dispatch(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_dispatch(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void scatter_pwrite_all_decay_borrowed(
 	outstmtype &outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::scatter_pwrite_all_impl(outsm, pscatters, n, off);
+	::fast_io::details::scatter_pwrite_all_impl(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pwrite_all_decay_borrowed(
+	outstmtype &outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::scatter_pwrite_all_impl(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void scatter_pwrite_all_decay(
 	outstmtype outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::scatter_pwrite_all_decay_borrowed(outsm, pscatters, n, off);
+	::fast_io::operations::decay::scatter_pwrite_all_decay_borrowed(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pwrite_all_decay(
+	outstmtype outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pwrite_all_decay_borrowed(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pwrite_all_decay_dispatch(
 	outstmtype &outsm,
 	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		::fast_io::operations::decay::scatter_pwrite_all_decay(outsm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pwrite_all_decay(outsm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::scatter_pwrite_all_decay_borrowed(outsm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pwrite_all_decay_borrowed(outsm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pwrite_all_decay_dispatch(
+	outstmtype &outsm,
+	basic_io_scatter_t<typename write_decay_stream_t<outstmtype>::output_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pwrite_all_decay_dispatch(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void scatter_pwrite_all_bytes_decay_borrowed(
-	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, pscatters, n, off);
+	::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pwrite_all_bytes_decay_borrowed(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 inline constexpr void scatter_pwrite_all_bytes_decay(
-	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_borrowed(outsm, pscatters, n, off);
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pwrite_all_bytes_decay(
+	outstmtype outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pwrite_all_bytes_decay_dispatch(
-	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_output_stream_ref_result<outstmtype &>)
 	{
-		::fast_io::operations::decay::scatter_pwrite_all_bytes_decay(outsm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pwrite_all_bytes_decay(outsm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_borrowed(outsm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_borrowed(outsm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename outstmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pwrite_all_bytes_decay_dispatch(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_dispatch(outsm, pscatters, n, off, sdir);
 }
 
 template <typename outstmtype>
@@ -598,7 +841,7 @@ inline constexpr void char_put_decay_borrowed(
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void char_put_decay(

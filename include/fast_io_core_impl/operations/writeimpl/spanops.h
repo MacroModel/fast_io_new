@@ -19,7 +19,7 @@ namespace fast_io::operations
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::containers::span<char_type const> write_some_span(outstmtype &&outstm, ::fast_io::containers::span<char_type const> sp)
@@ -35,7 +35,7 @@ inline constexpr ::fast_io::containers::span<char_type const> write_some_span(ou
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void write_all_span(outstmtype &&outstm, ::fast_io::containers::span<char_type const> sp)
@@ -55,7 +55,7 @@ inline constexpr void write_all_span(outstmtype &&outstm, ::fast_io::containers:
 template <typename outstmtype, ::std::integral legacy_char_type = char>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::containers::span<::std::byte const> write_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte const> sp)
@@ -71,7 +71,7 @@ inline constexpr ::fast_io::containers::span<::std::byte const> write_some_bytes
 template <typename outstmtype, ::std::integral legacy_char_type = char>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void write_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte const> sp)
@@ -130,124 +130,144 @@ inline constexpr void scatter_write_all_span(
 	::fast_io::operations::scatter_write_all(::std::forward<outstmtype>(outstm), sp.data(), sp.size());
 }
 
-/** @brief Partially writes a typed span at an explicit output offset. */
-template <typename outstmtype, ::std::integral char_type>
+/** @brief Partially writes a typed span at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::fast_io::containers::span<char_type const> pwrite_some_span(outstmtype &&outstm, ::fast_io::containers::span<char_type const> sp, ::fast_io::intfpos_t off)
+inline constexpr ::fast_io::containers::span<char_type const> pwrite_some_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<char_type const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto first{sp.data()};
 	auto last{first + sp.size()};
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::containers::span<char_type const>(
-			first, ::fast_io::details::pwrite_some_impl(outsm, first, last, off));
-	});
+	return ::fast_io::containers::span<char_type const>(
+		first, ::fast_io::operations::pwrite_some(::std::forward<outstmtype>(outstm), pos, first, last));
 }
 
-/** @brief Writes a complete typed span at an explicit output offset. */
-template <typename outstmtype, ::std::integral char_type>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos, ::std::integral char_type>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pwrite_some_span(outstmtype &&, BadPos, ::fast_io::containers::span<char_type const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Writes a complete typed span at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pwrite_all_span(outstmtype &&outstm, ::fast_io::containers::span<char_type const> sp, ::fast_io::intfpos_t off)
+inline constexpr void pwrite_all_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<char_type const> sp) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto first{sp.data()};
+	::fast_io::operations::pwrite_all(::std::forward<outstmtype>(outstm), pos, first, first + sp.size());
+}
+
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos, ::std::integral char_type>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pwrite_all_span(outstmtype &&, BadPos, ::fast_io::containers::span<char_type const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Partially writes a byte span at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral legacy_char_type = char,
+		  ::fast_io::positioned_coordinate Pos>
+#if __has_cpp_attribute(__gnu__::__always_inline__)
+[[__gnu__::__always_inline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
+[[msvc::forceinline]]
+#endif
+inline constexpr ::fast_io::containers::span<::std::byte const> pwrite_some_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::std::byte const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto first{sp.data()};
 	auto last{first + sp.size()};
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::pwrite_all_impl(outsm, first, last, off);
-	});
+	return ::fast_io::containers::span<::std::byte const>(
+		first, ::fast_io::operations::pwrite_some_bytes(::std::forward<outstmtype>(outstm), pos, first, last));
 }
 
-/** @brief Partially writes a byte span at an explicit output offset. */
-template <typename outstmtype, ::std::integral legacy_char_type = char>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral legacy_char_type = char, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pwrite_some_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::std::byte const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Writes a complete byte span at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral legacy_char_type = char,
+		  ::fast_io::positioned_coordinate Pos>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::fast_io::containers::span<::std::byte const> pwrite_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte const> sp, ::fast_io::intfpos_t off)
+inline constexpr void pwrite_all_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::std::byte const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto first{sp.data()};
-	auto last{first + sp.size()};
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::containers::span<::std::byte const>(
-			first, ::fast_io::details::pwrite_some_bytes_impl(outsm, first, last, off));
-	});
+	::fast_io::operations::pwrite_all_bytes(::std::forward<outstmtype>(outstm), pos, first, first + sp.size());
 }
 
-/** @brief Writes a complete byte span at an explicit output offset. */
-template <typename outstmtype, ::std::integral legacy_char_type = char>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
-inline constexpr void pwrite_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral legacy_char_type = char, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pwrite_all_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::std::byte const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Partially writes byte-scatter spans at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
-	auto first{sp.data()};
-	auto last{first + sp.size()};
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::pwrite_all_bytes_impl(outsm, first, last, off);
-	});
+	return ::fast_io::operations::scatter_pwrite_some_bytes(::std::forward<outstmtype>(outstm), pos, sp.data(), sp.size());
 }
 
-/** @brief Partially writes byte-scatter spans at an explicit offset. */
-template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_some_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::fast_io::io_scatter_t const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_some_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Writes all byte-scatter spans at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pwrite_all_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, sp.data(), sp.size(), off);
-	});
+	::fast_io::operations::scatter_pwrite_all_bytes(::std::forward<outstmtype>(outstm), pos, sp.data(), sp.size());
 }
 
-/** @brief Writes all byte-scatter spans at an explicit output offset. */
-template <typename outstmtype>
-inline constexpr void scatter_pwrite_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp, ::fast_io::intfpos_t off)
-{
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, sp.data(), sp.size(), off);
-	});
-}
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_all_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::fast_io::io_scatter_t const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_all_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
 
-/** @brief Partially writes typed-scatter spans at an explicit offset. */
-template <typename outstmtype>
+/** @brief Partially writes typed-scatter spans at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 inline constexpr io_scatter_status_t scatter_pwrite_some_span(
-	outstmtype &&outstm,
+	outstmtype &&outstm, Pos pos,
 	::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<
 		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const>
-		sp,
-	::fast_io::intfpos_t off)
+		sp) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_some_impl(outsm, sp.data(), sp.size(), off);
-	});
+	return ::fast_io::operations::scatter_pwrite_some(::std::forward<outstmtype>(outstm), pos, sp.data(), sp.size());
 }
 
-/** @brief Writes all typed-scatter spans at an explicit output offset. */
-template <typename outstmtype>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_some_span(
+	outstmtype &&outstm, BadPos,
+	::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<
+		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_some_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Writes all typed-scatter spans at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 inline constexpr void scatter_pwrite_all_span(
-	outstmtype &&outstm,
+	outstmtype &&outstm, Pos pos,
 	::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<
 		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const>
-		sp,
-	::fast_io::intfpos_t off)
+		sp) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::scatter_pwrite_all_impl(outsm, sp.data(), sp.size(), off);
-	});
+	::fast_io::operations::scatter_pwrite_all(::std::forward<outstmtype>(outstm), pos, sp.data(), sp.size());
 }
+
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_all_span(
+	outstmtype &&outstm, BadPos,
+	::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<
+		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_all_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
 
 } // namespace fast_io::operations

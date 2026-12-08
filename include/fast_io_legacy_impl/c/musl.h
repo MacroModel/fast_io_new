@@ -60,7 +60,7 @@ struct fp_model
 	unsigned char *wbase;
 	size_t (*read)(FILE *, unsigned char *, size_t);
 	size_t (*readx)(FILE *, unsigned char *, size_t);
-	size_t (*write)(FILE *, const unsigned char *, size_t);
+	size_t (*write)(FILE *, unsigned char const *, size_t);
 	off_t (*seek)(FILE *, off_t, int);
 	unsigned char *buf;
 	size_t buf_size;
@@ -74,7 +74,7 @@ struct fp_model
 	int pipe_pid;
 	long lockcount;
 	int mode;
-	volatile int lock;
+	int volatile lock;
 	int lbf;
 	void *cookie;
 	off_t off;
@@ -310,7 +310,7 @@ namespace details
 extern int libc_overflow(_IO_FILE *, int) noexcept __asm__("__overflow");
 }
 
-inline void obuffer_overflow(c_io_observer_unlocked cio, char ch)
+inline void output_stream_char_put_overflow_define(c_io_observer_unlocked cio, char ch)
 {
 	if (details::libc_overflow(cio.fp, static_cast<int>(static_cast<unsigned char>(ch))) == EOF) [[unlikely]]
 	{
@@ -318,7 +318,7 @@ inline void obuffer_overflow(c_io_observer_unlocked cio, char ch)
 	}
 }
 
-inline void obuffer_overflow(u8c_io_observer_unlocked cio, char8_t ch)
+inline void output_stream_char_put_overflow_define(u8c_io_observer_unlocked cio, char8_t ch)
 {
 	if (details::libc_overflow(cio.fp, static_cast<int>(static_cast<unsigned char>(ch))) == EOF) [[unlikely]]
 	{

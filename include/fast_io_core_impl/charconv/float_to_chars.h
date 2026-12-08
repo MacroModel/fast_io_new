@@ -160,8 +160,8 @@ to_chars_floating_flags() noexcept
 		numeric carrier.
 		*/
 		flags.floating = shortest_general
-			? ::fast_io::manipulators::floating_format::decimal
-			: ::fast_io::manipulators::floating_format::general;
+							 ? ::fast_io::manipulators::floating_format::decimal
+							 : ::fast_io::manipulators::floating_format::general;
 	}
 	return flags;
 }
@@ -219,11 +219,6 @@ to_chars_floating_precision_flags() noexcept
 }
 
 template <::fast_io::details::character char_type, typename printable>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>
 to_chars_floating_emit(char_type *first, char_type *last,
 					   printable const &value) noexcept
@@ -231,8 +226,7 @@ to_chars_floating_emit(char_type *first, char_type *last,
 	using printable_type = ::std::remove_cvref_t<printable>;
 	constexpr auto tag{::fast_io::io_reserve_type<char_type, printable_type>};
 	auto const capacity{static_cast<::std::size_t>(last - first)};
-	auto const reserve_size{[&]() constexpr noexcept
-	{
+	auto const reserve_size{[&]() constexpr noexcept {
 		if constexpr (requires { print_reserve_size(tag); })
 		{
 			/*
@@ -291,7 +285,7 @@ template <::fast_io::chars_format format,
 		  ::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>
@@ -344,7 +338,7 @@ template <::fast_io::chars_format format,
 		  ::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>
@@ -497,7 +491,7 @@ to_chars_floating_is_integer(T value) noexcept
 	using floating_type = ::std::remove_cv_t<T>;
 	return ::fast_io::details::to_chars_floating_fields_are_integer<
 		floating_type>(
-			::fast_io::details::to_chars_floating_capture_fields(value));
+		::fast_io::details::to_chars_floating_capture_fields(value));
 }
 
 template <typename floating_type>
@@ -525,7 +519,7 @@ to_chars_floating_fields_fixed_cannot_win_shortest(
 	and the maximum exponent digit count.  A positive normal value with unbiased
 	binary exponent E satisfies x>=2^E.  Since
 
-	    2^10 = 1024 > 1000 = 10^3,
+		2^10 = 1024 > 1000 = 10^3,
 
 	raising both sides to C/3 gives 2^(10C/3)>10^C.  Therefore
 	E>=ceil(10C/3) implies x>10^C, so its exact fixed integer needs at least
@@ -573,7 +567,7 @@ to_chars_floating_fields_require_exact_fixed_arbitration(
 		fixed_loss_exponent <= exponent_mask - bias);
 	auto const unbiased_exponent{
 		static_cast<::std::uint_least32_t>(fields.exponent) - bias};
-#if defined(__APPLE__) &&                                             \
+#if defined(__APPLE__) && \
 	(defined(__aarch64__) || defined(__arm64__)) && defined(__clang__)
 	if constexpr (trait::mbits == 23u && trait::ebits == 8u)
 	{
@@ -589,12 +583,12 @@ to_chars_floating_fields_require_exact_fixed_arbitration(
 		/*
 		For an exponent in the only interval where exact fixed can win,
 
-		    x = u * 2^(E-mbits),  u = 2^mbits + mantissa.
+			x = u * 2^(E-mbits),  u = 2^mbits + mantissa.
 
 		Writing u=odd*2^v gives
 
-		    x in Z  iff  E-mbits+v >= 0
-		            iff  E+v >= mbits.
+			x in Z  iff  E-mbits+v >= 0
+					iff  E+v >= mbits.
 
 		complete_significand is nonzero, so countr_zero is defined and equals
 		that exact 2-adic valuation v.  The unsigned exponent interval rejects
@@ -611,7 +605,7 @@ to_chars_floating_fields_require_exact_fixed_arbitration(
 		into the roughly twice-as-frequent exponent superset.
 		*/
 		return (unbiased_exponent < fixed_loss_exponent) &
-			(trait::mbits <= adjusted_exponent);
+			   (trait::mbits <= adjusted_exponent);
 	}
 #endif
 	if (fixed_loss_exponent <= unbiased_exponent)
@@ -626,7 +620,7 @@ to_chars_floating_fields_require_exact_fixed_arbitration(
 		spellings need no exact-integer arbitration (signed zero is already
 		exact).  Consequently only the narrow unbiased interval
 
-		    0 <= E < fixed_loss_exponent
+			0 <= E < fixed_loss_exponent
 
 		reaches the divisibility test.  On a uniformly distributed binary32
 		or binary64 encoding this changes the common classification from two
@@ -680,8 +674,7 @@ using to_chars_floating_small_integer =
 		::fast_io::details::to_chars_floating_small_integer_type>;
 
 template <typename carrier, typename floating_type>
-[[nodiscard]] inline constexpr
-	::fast_io::details::basic_to_chars_floating_small_integer<carrier>
+[[nodiscard]] inline constexpr ::fast_io::details::basic_to_chars_floating_small_integer<carrier>
 to_chars_floating_make_small_integer_from_fields_as(
 	::fast_io::details::punning_result<floating_type> fields) noexcept
 {
@@ -749,7 +742,7 @@ to_chars_floating_make_small_integer_from_fields_as(
 	}
 	auto const negative{static_cast<bool>(fields.sign)};
 	::std::size_t digits{};
-#if defined(__APPLE__) &&                                             \
+#if defined(__APPLE__) && \
 	(defined(__aarch64__) || defined(__arm64__)) && defined(__clang__)
 	if constexpr (
 		trait::mbits == 23u && trait::ebits == 8u &&
@@ -808,8 +801,7 @@ to_chars_floating_make_small_integer_from_fields_as(
 }
 
 template <typename floating_type>
-[[nodiscard]] inline constexpr
-	::fast_io::details::to_chars_floating_small_integer
+[[nodiscard]] inline constexpr ::fast_io::details::to_chars_floating_small_integer
 to_chars_floating_make_small_integer_from_fields(
 	::fast_io::details::punning_result<floating_type> fields) noexcept
 {
@@ -820,8 +812,7 @@ to_chars_floating_make_small_integer_from_fields(
 }
 
 template <::fast_io::details::my_floating_point T>
-[[nodiscard]] inline constexpr
-	::fast_io::details::to_chars_floating_small_integer
+[[nodiscard]] inline constexpr ::fast_io::details::to_chars_floating_small_integer
 to_chars_floating_make_small_integer(T value) noexcept
 {
 	using floating_type = ::std::remove_cv_t<T>;
@@ -882,7 +873,7 @@ to_chars_floating_exact_integer_known_size(
 			::fast_io::char_literal_add<char>(magnitude);
 		return {first + 1u, {}};
 	}
-#if !(defined(__APPLE__) &&                                         \
+#if !(defined(__APPLE__) && \
 	  (defined(__aarch64__) || defined(__arm64__)) && defined(__clang__))
 	if constexpr (
 		sizeof(carrier) <= sizeof(::std::uint_least64_t))
@@ -926,7 +917,8 @@ template <typename floating_type>
 to_chars_floating_exact_fixed_must_win_before_da(
 	::fast_io::details::punning_result<floating_type> fields,
 	::fast_io::details::basic_to_chars_floating_small_integer<
-		::std::uint_least64_t> exact_integer) noexcept
+		::std::uint_least64_t>
+		exact_integer) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
 	static_assert(
@@ -1058,7 +1050,8 @@ template <typename floating_type>
 to_chars_floating_exact_fixed_wins_residual_midpoint(
 	::fast_io::details::punning_result<floating_type> fields,
 	::fast_io::details::basic_to_chars_floating_small_integer<
-		::std::uint_least64_t> exact_integer) noexcept
+		::std::uint_least64_t>
+		exact_integer) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
 	constexpr auto bias{static_cast<::std::int_least32_t>(
@@ -1077,7 +1070,7 @@ to_chars_floating_exact_fixed_wins_residual_midpoint(
 		/*
 		A selected-grid midpoint can exist only for
 
-		    mbits+7 <= E <= mbits+19.
+			mbits+7 <= E <= mbits+19.
 
 		Below that interval the spacing exponent s=E-mbits is too small to
 		contain the factor 2^6 of 10^6 at half a ULP.  Above it the half-ULP
@@ -1112,8 +1105,8 @@ to_chars_floating_exact_fixed_wins_residual_midpoint(
 	and sign symmetry covers both formats' negative half.
 	*/
 	return distance == midpoint_radius &&
-		(fields.mantissa &
-		 static_cast<typename trait::mantissa_type>(1u)) != 0u;
+		   (fields.mantissa &
+			static_cast<typename trait::mantissa_type>(1u)) != 0u;
 }
 
 template <::fast_io::details::my_floating_point T>
@@ -1128,7 +1121,8 @@ to_chars_floating_standard_shortest_da_ascii_integer_candidate_residual(
 	::fast_io::details::punning_result<::std::remove_cv_t<T>>
 		fields,
 	::fast_io::details::basic_to_chars_floating_small_integer<
-		::std::uint_least64_t> exact_integer64) noexcept
+		::std::uint_least64_t>
+		exact_integer64) noexcept
 {
 	using floating_type = ::std::remove_cv_t<T>;
 	/*
@@ -1248,7 +1242,7 @@ to_chars_floating_standard_shortest_da_ascii_integer_candidate_residual(
 				floating_type, false, false,
 				::fast_io::manipulators::floating_format::decimal,
 				false>(
-					destination, finalized.m10, finalized.e10);
+				destination, finalized.m10, finalized.e10);
 	}
 	/*
 	A is strictly shorter than Z, so distance is not consulted.  Retaining the
@@ -1290,8 +1284,8 @@ to_chars_floating_standard_shortest_da_ascii_proved_ordinary(
 			flags.comma, flags.floating, flags.rounding,
 			flags.nan_show_sign, flags.nan_show_type,
 			flags.json_float, floating_type>(
-				first, fields.mantissa, fields.exponent,
-				fields.sign),
+			first, fields.mantissa, fields.exponent,
+			fields.sign),
 		{}};
 }
 
@@ -1307,7 +1301,8 @@ to_chars_floating_standard_shortest_da_ascii_binary32_residual(
 	::fast_io::details::punning_result<::std::remove_cv_t<T>>
 		fields,
 	::fast_io::details::basic_to_chars_floating_small_integer<
-		::std::uint_least64_t> exact_integer) noexcept
+		::std::uint_least64_t>
+		exact_integer) noexcept
 {
 	using floating_type = ::std::remove_cv_t<T>;
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
@@ -1365,11 +1360,6 @@ to_chars_floating_standard_shortest_da_ascii_binary32_residual(
 }
 
 template <::fast_io::details::my_floating_point T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr ::fast_io::basic_to_chars_result<char>
 to_chars_floating_standard_shortest_da_ascii_integer_candidate(
 	char *first, char *last,
@@ -1415,7 +1405,7 @@ to_chars_floating_standard_shortest_da_ascii_integer_candidate(
 			return ::fast_io::details::
 				to_chars_floating_standard_shortest_da_ascii_binary32_residual<
 					floating_type>(
-						first, fields, exact_integer64);
+					first, fields, exact_integer64);
 		}
 	}
 	/*
@@ -1428,10 +1418,10 @@ to_chars_floating_standard_shortest_da_ascii_integer_candidate(
 	return ::fast_io::details::
 		to_chars_floating_standard_shortest_da_ascii_integer_candidate_residual<
 			floating_type>(
-				first, last, fields, exact_integer64);
+			first, last, fields, exact_integer64);
 }
 
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12 &&         \
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12 && \
 	(defined(__x86_64__) || defined(_M_X64))
 template <::fast_io::details::my_floating_point T>
 #if __has_cpp_attribute(__gnu__::__noinline__)
@@ -1463,8 +1453,8 @@ to_chars_floating_standard_shortest_da_ascii_gcc12_noncandidate(
 			flags.comma, flags.floating, flags.rounding,
 			flags.nan_show_sign, flags.nan_show_type,
 			flags.json_float, floating_type>(
-				first, fields.mantissa, fields.exponent,
-				fields.sign),
+			first, fields.mantissa, fields.exponent,
+			fields.sign),
 		{}};
 }
 #endif
@@ -1477,8 +1467,8 @@ remains forced-inline.  This is only a placement decision: both forms receive
 the same value, flags, and full-reserve precondition and return the same result.
 */
 template <::fast_io::details::my_floating_point T>
-#if !(defined(__clang__) &&                                                \
-	  (defined(__x86_64__) || defined(_M_X64))) &&                         \
+#if !(defined(__clang__) &&                        \
+	  (defined(__x86_64__) || defined(_M_X64))) && \
 	__has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
 #elif !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
@@ -1500,7 +1490,7 @@ to_chars_floating_standard_shortest_da_ascii(
 				nearest_to_even>()};
 	auto const fields{
 		::fast_io::details::to_chars_floating_capture_fields(value)};
-#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) && \
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__) &&                         \
 	defined(__SSE4_1__) && defined(__SSSE3__) && (defined(__GNUC__) || defined(__clang__)) && \
 	!defined(__OPTIMIZE_SIZE__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))
 	if constexpr (trait::mbits == 23u)
@@ -1508,12 +1498,14 @@ to_chars_floating_standard_shortest_da_ascii(
 		if (fields.exponent - 118u <= 24u && fields.mantissa)
 		{
 			return {::fast_io::details::da::print_ascii_binary32_shortest_fixed<false, false, false>(
-				first, fields.mantissa, fields.exponent, fields.sign != 0u), {}};
+						first, fields.mantissa, fields.exponent, fields.sign != 0u),
+					{}};
 		}
 		if (!fields.exponent && fields.mantissa)
 		{
 			return {::fast_io::details::print_rsvflt_binary32_subnormal_shortest<flags, floating_type>(
-				first, fields.mantissa, fields.sign != 0u), {}};
+						first, fields.mantissa, fields.sign != 0u),
+					{}};
 		}
 	}
 #endif
@@ -1522,7 +1514,7 @@ to_chars_floating_standard_shortest_da_ascii(
 			to_chars_floating_fields_require_exact_fixed_arbitration<
 				floating_type>(fields))
 	{
-#if defined(__APPLE__) &&                                             \
+#if defined(__APPLE__) && \
 	(defined(__aarch64__) || defined(__arm64__)) && defined(__clang__)
 		if constexpr (trait::mbits == 23u && trait::ebits == 8u)
 		{
@@ -1576,7 +1568,7 @@ to_chars_floating_standard_shortest_da_ascii(
 				return {
 					::fast_io::details::da::print_ascii_shortest<
 						floating_type, scientific_flags>(
-							destination, converted),
+						destination, converted),
 					{}};
 			}
 			return ::fast_io::details::
@@ -1599,8 +1591,8 @@ to_chars_floating_standard_shortest_da_ascii(
 				flags.comma, flags.floating, flags.rounding,
 				flags.nan_show_sign, flags.nan_show_type,
 				flags.json_float, floating_type>(
-					first, fields.mantissa, fields.exponent,
-					fields.sign),
+				first, fields.mantissa, fields.exponent,
+				fields.sign),
 			{}};
 	}
 
@@ -1639,7 +1631,7 @@ to_chars_floating_standard_fixed(
 	{
 		return ::fast_io::details::to_chars_floating_precision_fixed<
 			::fast_io::chars_format::fixed, rounding>(
-				first, last, value, 0u);
+			first, last, value, 0u);
 	}
 	return ::fast_io::details::to_chars_floating_fixed<
 		::fast_io::chars_format::fixed, rounding>(first, last, value);
@@ -1666,7 +1658,7 @@ to_chars_floating_standard_shortest(
 			*/
 			return ::fast_io::details::to_chars_floating_fixed<
 				::fast_io::chars_format::general, rounding, true>(
-					first, last, value);
+				first, last, value);
 		}
 		/*
 		For an integral x, let D be the number of digits in its exact fixed
@@ -1748,7 +1740,7 @@ to_chars_floating_standard_shortest(
 				return ::fast_io::details::
 					to_chars_floating_precision_fixed<
 						::fast_io::chars_format::fixed, rounding>(
-							first, last, value, 0u);
+						first, last, value, 0u);
 			}
 		}
 	}
@@ -1759,7 +1751,7 @@ to_chars_floating_standard_shortest(
 	*/
 	return ::fast_io::details::to_chars_floating_fixed<
 		::fast_io::chars_format::general, rounding, true>(
-			first, last, value);
+		first, last, value);
 }
 
 /**
@@ -1794,10 +1786,10 @@ inline constexpr ::fast_io::basic_to_chars_result<Char> to_chars_floating_subnor
 	constexpr auto bias{static_cast<::std::int_least32_t>(
 		(::std::uint_least32_t{1u} << (trait::ebits - 1u)) - 1u)};
 	auto const exponent{1 - bias - static_cast<::std::int_least32_t>(trait::mbits) +
-		static_cast<::std::int_least32_t>(highest)};
+						static_cast<::std::int_least32_t>(highest)};
 	auto const size{1u + static_cast<unsigned>(negative) +
-		(fractional_digits ? 1u + fractional_digits : 0u) +
-		floating_precise_hex_exponent_size(exponent)};
+					(fractional_digits ? 1u + fractional_digits : 0u) +
+					floating_precise_hex_exponent_size(exponent)};
 	if (static_cast<::std::size_t>(last - first) < size)
 	{
 		return {last, ::fast_io::charconv_errc::value_too_large};
@@ -1919,7 +1911,7 @@ template <
 	::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>
@@ -1950,7 +1942,7 @@ to_chars(char_type *first, char_type *last, T value) noexcept
 		case ::fast_io::manipulators::floating_rounding::toward_zero:
 			return ::fast_io::to_chars<
 				::fast_io::manipulators::floating_rounding::toward_zero>(
-					first, last, value);
+				first, last, value);
 		default:
 			/*
 			FE_TONEAREST and every unsupported environment encoding map to
@@ -1995,9 +1987,8 @@ to_chars(char_type *first, char_type *last, T value) noexcept
 					::fast_io::details::to_chars_floating_flags<
 						::fast_io::chars_format::general, true,
 						rounding>()};
-				using source_type = decltype(
-					::fast_io::details::make_floating_scalar_manip<
-						shortest_flags>(value));
+				using source_type = decltype(::fast_io::details::make_floating_scalar_manip<
+											 shortest_flags>(value));
 				constexpr auto source_tag{
 					::fast_io::io_reserve_type<char_type, source_type>};
 				constexpr auto reserve_size{
@@ -2012,7 +2003,7 @@ to_chars(char_type *first, char_type *last, T value) noexcept
 					renderer and exact-integer winner without a preliminary
 					size pass.
 					*/
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12 &&         \
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 12 && \
 	(defined(__x86_64__) || defined(_M_X64))
 					auto const fields{
 						::fast_io::details::
@@ -2026,7 +2017,7 @@ to_chars(char_type *first, char_type *last, T value) noexcept
 						the combined wrapper is used here.  The field
 						classifier is the proved exact conjunction
 
-						    integer && !fixed_cannot_win.
+							integer && !fixed_cannot_win.
 
 						Therefore its true arm may enter the identical
 						integer-candidate continuation directly.  Its false
@@ -2072,7 +2063,7 @@ template <
 	::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>
@@ -2141,14 +2132,14 @@ to_chars(char_type *first, char_type *last, T value,
 		{
 			return ::fast_io::details::
 				to_chars_floating_standard_fixed<rounding>(
-				first, last, value);
+					first, last, value);
 		}
 		if (__builtin_constant_p(format) &&
 			format == ::fast_io::chars_format::hex)
 		{
 			return ::fast_io::details::
 				to_chars_floating_standard_hex<rounding>(
-				first, last, value);
+					first, last, value);
 		}
 #endif
 		switch (format)
@@ -2169,11 +2160,11 @@ to_chars(char_type *first, char_type *last, T value,
 		case ::fast_io::chars_format::fixed:
 			return ::fast_io::details::
 				to_chars_floating_standard_fixed<rounding>(
-				first, last, value);
+					first, last, value);
 		case ::fast_io::chars_format::hex:
 			return ::fast_io::details::
 				to_chars_floating_standard_hex<rounding>(
-				first, last, value);
+					first, last, value);
 		default:
 			/*
 			No valid grammar corresponds to another bit pattern.  Returning
@@ -2191,7 +2182,7 @@ template <
 	::fast_io::details::character char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::basic_to_chars_result<char_type>

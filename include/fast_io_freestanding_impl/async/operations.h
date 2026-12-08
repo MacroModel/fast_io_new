@@ -146,7 +146,16 @@ concept transfer_pair = input_device<operand_type<I>> && output_device<operand_t
 						(sizeof(typename input_ref_type<I>::input_char_type) == sizeof(typename output_ref_type<O>::output_char_type));
 
 /** @brief Diagnoses a malformed progress report from a byte-completion provider. */
-[[noreturn]] inline void raise_invalid_progress(::std::uint_least32_t) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_invalid_progress(::std::uint_least32_t) FAST_IO_ASYNC_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws ::std::parse_errc::invalid;
@@ -156,7 +165,16 @@ concept transfer_pair = input_device<operand_type<I>> && output_device<operand_t
 }
 
 /** @brief Reports physical EOF partway through one typed input element. */
-[[noreturn]] inline void raise_truncated_element(::std::uint_least32_t) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_truncated_element(::std::uint_least32_t) FAST_IO_ASYNC_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws ::std::parse_errc::end_of_file;
@@ -1177,7 +1195,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void commit_reserved_snapshots(Ref &o
 
 /** @brief Lets a bounded record format directly into an exclusively reserved put area at the consuming await. */
 template <bool Line, typename O, typename... Args>
-FAST_IO_GNU_ALWAYS_INLINE inline auto make_reserved_print(O &&device, Args &&...args)
+inline auto make_reserved_print(O &&device, Args &&...args)
 {
 	using Ref = normalized_output<O>;
 	using Char = typename output_ref_type<O>::output_char_type;
@@ -1356,7 +1374,7 @@ inline task<void> printed_during_issue()
 
 /** @brief Selects the existing print planner before a native submission or inside an opaque stream operation. */
 template <bool Line, typename Char, typename... AdaptedArgs>
-FAST_IO_GNU_ALWAYS_INLINE inline void format_fused_print_record(
+inline void format_fused_print_record(
 	print_record<Char> &record, AdaptedArgs &&...args) FAST_IO_ASYNC_THROWS
 {
 	if constexpr (::fast_io::operations::decay::print_static_provider_slice_available<
@@ -1589,7 +1607,7 @@ struct resident_scan_pack
 /** @brief Scans a marked input through its original normalized scanner and buffering protocols. */
 template <::fast_io::async::details::marked_device I, typename... Args>
 	requires ::fast_io::io::input_device<::fast_io::async::details::operand_type<I>>
-FAST_IO_GNU_ALWAYS_INLINE inline auto make_scan(I &&input, Args &&...args)
+inline auto make_scan(I &&input, Args &&...args)
 {
 	using namespace ::fast_io::async::details;
 	using Path = typename ::std::remove_cvref_t<I>::layer_path;

@@ -155,9 +155,6 @@ struct
 			return ::fast_io::details::generic_simd_self_create_op_impl(*this, [](T v) noexcept { return ~v; });
 		}
 	}
-#if __has_cpp_attribute(msvc::forceinline)
-	[[msvc::forceinline]]
-#endif
 	inline constexpr void swap_endian() noexcept
 		requires(::std::integral<value_type> && (N * sizeof(T) == 16 || N * sizeof(T) == 32))
 	{

@@ -6,6 +6,12 @@
 
 #include <fast_io_core.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_TEST_THROWS throws
+#else
+#define FAST_IO_TEST_THROWS
+#endif
+
 namespace write_observer_single_owner
 {
 
@@ -55,7 +61,7 @@ inline char const *write_some_overflow_define(immovable_observer &observer, char
 }
 
 inline char const *pwrite_some_overflow_define(immovable_observer &observer, char const *first,
-											   char const *last, ::fast_io::intfpos_t) noexcept
+											   char const *last, ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	++observer.state->pwrite_calls;
 	return first == last ? last : first + 1;
@@ -149,9 +155,7 @@ static_assert(!::std::is_move_constructible_v<immovable_observer>);
 static_assert(!::std::is_copy_constructible_v<locked_observer>);
 static_assert(!::std::is_move_constructible_v<locked_observer>);
 
-} // namespace write_observer_single_owner
-
-int main()
+inline void run_test() FAST_IO_TEST_THROWS
 {
 	using namespace write_observer_single_owner;
 
@@ -165,53 +169,53 @@ int main()
 
 	// Every public call must perform exactly one normalization regardless of how many fallback chunks it emits. The
 	// immovable result proves that all scalar, byte, scatter, positional, range, and span edges borrow that one owner.
-	auto once = [&](auto &&operation) {
+	auto once = [&](auto &&operation) FAST_IO_TEST_THROWS {
 		auto const before{state.normalizations};
 		operation();
 		assert(state.normalizations == before + 1u);
 	};
 
-	once([&] { (void)::fast_io::operations::write_some(output, text, text + 4); });
-	once([&] { ::fast_io::operations::write_all(output, text, text + 4); });
-	once([&] { (void)::fast_io::operations::write_some_bytes(output, bytes_first, bytes_last); });
-	once([&] { ::fast_io::operations::write_all_bytes(output, bytes_first, bytes_last); });
-	once([&] { (void)::fast_io::operations::scatter_write_some(output, typed_scatters, 2u); });
-	once([&] { ::fast_io::operations::scatter_write_all(output, typed_scatters, 2u); });
-	once([&] { (void)::fast_io::operations::scatter_write_some_bytes(output, byte_scatters, 2u); });
-	once([&] { ::fast_io::operations::scatter_write_all_bytes(output, byte_scatters, 2u); });
-	once([&] { (void)::fast_io::operations::pwrite_some(output, text, text + 4, 7); });
-	once([&] { ::fast_io::operations::pwrite_all(output, text, text + 4, 7); });
-	once([&] { (void)::fast_io::operations::pwrite_some_bytes(output, bytes_first, bytes_last, 7); });
-	once([&] { ::fast_io::operations::pwrite_all_bytes(output, bytes_first, bytes_last, 7); });
-	once([&] { (void)::fast_io::operations::scatter_pwrite_some(output, typed_scatters, 2u, 7); });
-	once([&] { ::fast_io::operations::scatter_pwrite_all(output, typed_scatters, 2u, 7); });
-	once([&] { (void)::fast_io::operations::scatter_pwrite_some_bytes(output, byte_scatters, 2u, 7); });
-	once([&] { ::fast_io::operations::scatter_pwrite_all_bytes(output, byte_scatters, 2u, 7); });
-	once([&] { ::fast_io::operations::char_put(output, 'x'); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::write_some(output, text, text + 4); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all(output, text, text + 4); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::write_some_bytes(output, bytes_first, bytes_last); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all_bytes(output, bytes_first, bytes_last); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_write_some(output, typed_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_write_all(output, typed_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_write_some_bytes(output, byte_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_write_all_bytes(output, byte_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::pwrite_some(output, ::fast_io::mnp::beg(7), text, text + 4); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::pwrite_all(output, ::fast_io::mnp::beg(7), text, text + 4); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::pwrite_some_bytes(output, ::fast_io::mnp::beg(7), bytes_first, bytes_last); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::pwrite_all_bytes(output, ::fast_io::mnp::beg(7), bytes_first, bytes_last); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_pwrite_some(output, ::fast_io::mnp::beg(7), typed_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_pwrite_all(output, ::fast_io::mnp::beg(7), typed_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_pwrite_some_bytes(output, ::fast_io::mnp::beg(7), byte_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_pwrite_all_bytes(output, ::fast_io::mnp::beg(7), byte_scatters, 2u); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::char_put(output, 'x'); });
 
 	::std::list<char> noncontiguous_range{'r', 'a', 'n', 'g', 'e'};
-	once([&] { ::fast_io::operations::write_all_range(output, noncontiguous_range); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all_range(output, noncontiguous_range); });
 
 	::fast_io::containers::span<char const> text_span{text, 4u};
 	::fast_io::containers::span<::std::byte const> byte_span{bytes_first, sizeof(text)};
 	::fast_io::containers::span<::fast_io::basic_io_scatter_t<char> const> typed_scatter_span{typed_scatters, 2u};
 	::fast_io::containers::span<::fast_io::io_scatter_t const> byte_scatter_span{byte_scatters, 2u};
-	once([&] { (void)::fast_io::operations::write_some_span(output, text_span); });
-	once([&] { ::fast_io::operations::write_all_span(output, text_span); });
-	once([&] { (void)::fast_io::operations::write_some_bytes_span(output, byte_span); });
-	once([&] { ::fast_io::operations::write_all_bytes_span(output, byte_span); });
-	once([&] { (void)::fast_io::operations::scatter_write_some_span(output, typed_scatter_span); });
-	once([&] { ::fast_io::operations::scatter_write_all_span(output, typed_scatter_span); });
-	once([&] { (void)::fast_io::operations::scatter_write_some_bytes_span(output, byte_scatter_span); });
-	once([&] { ::fast_io::operations::scatter_write_all_bytes_span(output, byte_scatter_span); });
-	once([&] { (void)::fast_io::operations::pwrite_some_span(output, text_span, 11); });
-	once([&] { ::fast_io::operations::pwrite_all_span(output, text_span, 11); });
-	once([&] { (void)::fast_io::operations::pwrite_some_bytes_span(output, byte_span, 11); });
-	once([&] { ::fast_io::operations::pwrite_all_bytes_span(output, byte_span, 11); });
-	once([&] { (void)::fast_io::operations::scatter_pwrite_some_span(output, typed_scatter_span, 11); });
-	once([&] { ::fast_io::operations::scatter_pwrite_all_span(output, typed_scatter_span, 11); });
-	once([&] { (void)::fast_io::operations::scatter_pwrite_some_bytes_span(output, byte_scatter_span, 11); });
-	once([&] { ::fast_io::operations::scatter_pwrite_all_bytes_span(output, byte_scatter_span, 11); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::write_some_span(output, text_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all_span(output, text_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::write_some_bytes_span(output, byte_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all_bytes_span(output, byte_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_write_some_span(output, typed_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_write_all_span(output, typed_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_write_some_bytes_span(output, byte_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_write_all_bytes_span(output, byte_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::pwrite_some_span(output, ::fast_io::mnp::beg(11), text_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::pwrite_all_span(output, ::fast_io::mnp::beg(11), text_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::pwrite_some_bytes_span(output, ::fast_io::mnp::beg(11), byte_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::pwrite_all_bytes_span(output, ::fast_io::mnp::beg(11), byte_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_pwrite_some_span(output, ::fast_io::mnp::beg(11), typed_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_pwrite_all_span(output, ::fast_io::mnp::beg(11), typed_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { (void)::fast_io::operations::scatter_pwrite_some_bytes_span(output, ::fast_io::mnp::beg(11), byte_scatter_span); });
+	once([&]() FAST_IO_TEST_THROWS { ::fast_io::operations::scatter_pwrite_all_bytes_span(output, ::fast_io::mnp::beg(11), byte_scatter_span); });
 
 	// Non-trivial lvalue observers are intentionally outside the ABI-direct value class. Their reference identity must
 	// survive both normalization and primitive dispatch without invoking the user-visible copy constructor.
@@ -232,4 +236,22 @@ int main()
 	assert(locked_state.write_calls == 4u);
 	assert(locked_state.locks == 1u && locked_state.unlocks == 1u);
 	assert(!locked_state.locked);
+}
+
+} // namespace write_observer_single_owner
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		write_observer_single_owner::run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	write_observer_single_owner::run_test();
+#endif
 }

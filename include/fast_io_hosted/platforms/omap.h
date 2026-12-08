@@ -85,12 +85,6 @@ inline constexpr char_type *obuffer_end(basic_omemory_map<char_type> &bomp) noex
 }
 
 template <::std::integral char_type>
-inline constexpr void obuffer_overflow(basic_omemory_map<char_type> &, char_type) noexcept
-{
-	fast_terminate();
-}
-
-template <::std::integral char_type>
 inline constexpr void obuffer_set_curr(basic_omemory_map<char_type> &bomp, char_type *ptr) noexcept
 {
 	bomp.curr_ptr = ptr;
@@ -121,7 +115,7 @@ inline constexpr void obuffer_set_curr(basic_omemory_map_ref<char_type> bomp, ch
 }
 
 template <::std::integral char_type>
-inline constexpr void obuffer_overflow(basic_omemory_map_ref<char_type>, char_type) noexcept
+inline constexpr void output_stream_char_put_overflow_define(basic_omemory_map_ref<char_type>, char_type) noexcept
 {
 	fast_terminate();
 }

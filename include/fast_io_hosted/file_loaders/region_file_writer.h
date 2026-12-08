@@ -45,7 +45,7 @@ private:
 #endif
 		if (p == nullptr) [[unlikely]]
 		{
-			throw_posix_error(ENOMEM);
+			raise_posix_error(ENOMEM);
 		}
 		return static_cast<::std::byte *>(p);
 	}
@@ -195,17 +195,21 @@ public:
 		return buf[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
-	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(cur_size, pos)};
 		if (!details::region_range_valid(cur_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
@@ -213,14 +217,37 @@ public:
 		return {buf == nullptr ? nullptr : buf + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, Anchor, ::std::size_t)
+		FAST_IO_DELETED_REASON("allocation_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, ::std::size_t, Anchor)
+		FAST_IO_DELETED_REASON("allocation_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(cur_size, pos)};
 		if (!details::region_range_valid(cur_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
 		return {buf == nullptr ? nullptr : buf + offset, count};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("allocation_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("allocation_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr void subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("allocation_region_file_writer::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 
 	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
@@ -454,13 +481,13 @@ inline posix_region_mapping_state posix_create_region_mapping(
 			}
 			if (!opts.allow_anonymous_fallback)
 			{
-				throw_posix_error();
+				raise_posix_error();
 			}
 		}
 	}
 	else if (!opts.allow_anonymous_fallback)
 	{
-		throw_posix_error(ENODEV);
+		raise_posix_error(ENODEV);
 	}
 
 	int anon_flags{MAP_PRIVATE};
@@ -509,7 +536,12 @@ private:
 	details::posix_region_mapping_state state{};
 
 	template <bool ThrowOnError>
-	void finish_impl(bool force_async_unmap) noexcept(!ThrowOnError)
+	void finish_impl(bool force_async_unmap)
+#if defined(__HERBCEPTIONS__)
+		throws(ThrowOnError)
+#else
+		noexcept(!ThrowOnError)
+#endif
 	{
 		auto cur{state};
 		state = {};
@@ -557,7 +589,7 @@ private:
 								details::sys_munmap_nothrow(cur.addr, cur.mapped_size);
 							}
 							details::sys_close(cur.fd);
-							throw_posix_error(err);
+							raise_posix_error(err);
 						}
 						else
 						{
@@ -765,17 +797,21 @@ public:
 		return state.addr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
-	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(state.logical_size, pos)};
 		if (!details::region_range_valid(state.logical_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
@@ -783,14 +819,37 @@ public:
 		return {state.addr == nullptr ? nullptr : state.addr + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, Anchor, ::std::size_t)
+		FAST_IO_DELETED_REASON("posix_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, ::std::size_t, Anchor)
+		FAST_IO_DELETED_REASON("posix_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(state.logical_size, pos)};
 		if (!details::region_range_valid(state.logical_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
 		return {state.addr == nullptr ? nullptr : state.addr + offset, count};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("posix_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("posix_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr void subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("posix_region_file_writer::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 
 	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
@@ -921,7 +980,7 @@ private:
 			__builtin_addressof(max_sz), page_rw, sec_commit, handle)};
 		if (status)
 		{
-			throw_nt_error(status);
+			raise_nt_error(status);
 		}
 		::fast_io::basic_nt_family_file<family, char> sec_guard{section};
 		void *view_base{};
@@ -932,7 +991,7 @@ private:
 			static_cast<::fast_io::win32::nt::section_inherit>(2), 0u, page_rw);
 		if (status)
 		{
-			throw_nt_error(status);
+			raise_nt_error(status);
 		}
 		addr = static_cast<::std::byte *>(view_base);
 		logical_size = reserve_bytes;
@@ -943,7 +1002,12 @@ private:
 	}
 
 	template <bool ThrowOnError>
-	void finish_nt_impl(bool force_async_unmap) noexcept(!ThrowOnError)
+	void finish_nt_impl(bool force_async_unmap)
+#if defined(__HERBCEPTIONS__)
+		throws(ThrowOnError)
+#else
+		noexcept(!ThrowOnError)
+#endif
 	{
 		auto *cur_addr{addr};
 		auto const cur_log{logical_size};
@@ -969,7 +1033,7 @@ private:
 					{
 						::fast_io::win32::nt::nt_unmap_view_of_section<family == ::fast_io::nt_family::zw>(
 							::fast_io::win32::nt::details::nt_file_loader_current_process(), cur_addr);
-						throw_nt_error(st);
+						raise_nt_error(st);
 					}
 				}
 				else
@@ -1013,7 +1077,7 @@ private:
 			{
 				if (st != 0u) [[unlikely]]
 				{
-					throw_nt_error(st);
+					raise_nt_error(st);
 				}
 			}
 			else
@@ -1101,6 +1165,10 @@ public:
 	{
 		return addr;
 	}
+	inline constexpr void *native_handle() const noexcept
+	{
+		return file_handle;
+	}
 	inline constexpr ::std::size_t size() const noexcept
 	{
 		return logical_size;
@@ -1131,17 +1199,21 @@ public:
 		return addr[idx];
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	[[nodiscard]] inline constexpr byte_ioregion_view operator[](::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view operator[](Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
-	[[nodiscard]] inline constexpr byte_iregion_view operator[](::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view operator[](Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		return subregion(offset, count);
+		return subregion(pos, count);
 	}
 #endif
-	[[nodiscard]] inline constexpr byte_ioregion_view subregion(::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_ioregion_view subregion(Pos pos, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(logical_size, pos)};
 		if (!details::region_range_valid(logical_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
@@ -1149,14 +1221,37 @@ public:
 		return {addr == nullptr ? nullptr : addr + offset, count};
 	}
 
-	[[nodiscard]] inline constexpr byte_iregion_view subregion(::std::size_t offset, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, Anchor, ::std::size_t)
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_ioregion_view subregion(Off, ::std::size_t, Anchor)
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr byte_iregion_view subregion(Pos pos, ::std::size_t count) const FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(logical_size, pos)};
 		if (!details::region_range_valid(logical_size, offset, count)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
 		return {addr == nullptr ? nullptr : addr + offset, count};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr byte_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr void subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("nt_family_region_file_writer::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 
 	[[nodiscard]] inline constexpr byte_ioregion_view subregion_unchecked(::std::size_t offset, ::std::size_t count) noexcept
 	{
@@ -1250,17 +1345,19 @@ inline constexpr ::std::size_t region_size_define(W const &w) noexcept
 template <typename W>
 	requires details::is_region_file_writer_v<W>
 inline constexpr byte_ioregion_view
-region_subregion_define(W &w, ::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(W &w, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+						::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return w.subregion(offset, count);
+	return w.subregion(::fast_io::fpos(off, sdir), count);
 }
 
 template <typename W>
 	requires details::is_region_file_writer_v<W>
 inline constexpr byte_iregion_view
-region_subregion_define(W const &w, ::std::size_t offset, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(W const &w, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+						::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return w.subregion(offset, count);
+	return w.subregion(::fast_io::fpos(off, sdir), count);
 }
 
 template <typename W>

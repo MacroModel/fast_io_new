@@ -101,6 +101,11 @@ inline constexpr void write_all_typical_case(optstmtype &optstm,
 }
 
 template <::std::integral char_type, typename allocator_type, ::std::size_t buffer_size, typename optstmtype>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
 inline constexpr char_type const *write_some_overflow_impl(optstmtype &optstm,
 														   basic_io_buffer_pointers<char_type> &pointers,
 														   char_type const *first, char_type const *last)
@@ -150,6 +155,11 @@ inline constexpr void write_all_nullptr_case(optstmtype &optstm, basic_io_buffer
 }
 
 template <::std::integral char_type, typename allocator_type, ::std::size_t buffer_size, typename optstmtype>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
 inline constexpr void write_all_overflow_impl(optstmtype &optstm, basic_io_buffer_pointers<char_type> &pointers,
 											  char_type const *first, char_type const *last)
 {
@@ -181,6 +191,11 @@ inline constexpr void output_stream_buffer_flush_impl(optstmtype &optstm, basic_
 }
 
 template <::std::integral char_type, typename allocator_type, ::std::size_t buffer_size, typename optstmtype>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
 inline constexpr void obuffer_minimum_size_flush_prepare_impl(optstmtype &optstm,
 															  basic_io_buffer_pointers<char_type> &pointers)
 {
@@ -231,6 +246,87 @@ inline constexpr void write_all_overflow_define(basic_io_buffer_ref<io_buffer_ty
 }
 
 
+namespace details::io_buffer
+{
+
+template <typename io_buffer_type>
+inline constexpr void io_buffer_flush_dirty_output_before_positioned_io(
+	basic_io_buffer_ref<io_buffer_type> iobref) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr ((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out)
+	{
+		if (iobref.iobptr->output_buffer.buffer_begin != iobref.iobptr->output_buffer.buffer_curr)
+		{
+			decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+			::fast_io::details::io_buffer::output_stream_buffer_flush_impl<typename io_buffer_type::output_char_type>(
+				outref, iobref.iobptr->output_buffer);
+		}
+	}
+}
+
+template <typename io_buffer_type>
+[[nodiscard]] inline constexpr ::fast_io::intfpos_t
+io_buffer_adjust_positioned_cur_byte_offset(basic_io_buffer_ref<io_buffer_type> iobref,
+											::fast_io::intfpos_t off,
+											::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	if constexpr ((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in)
+	{
+		if (sdir == ::fast_io::seekdir::cur)
+		{
+			auto const rem_elems{iobref.iobptr->input_buffer.buffer_end - iobref.iobptr->input_buffer.buffer_curr};
+			if (rem_elems != 0)
+			{
+				auto const rem_bytes{
+					::fast_io::details::checked_positioned_scale_unit<typename io_buffer_type::input_char_type>(
+						rem_elems)};
+				off = ::fast_io::details::checked_positioned_sub_relative_delta(off, rem_bytes);
+			}
+		}
+	}
+	return off;
+}
+
+template <typename target_char_type, typename io_buffer_type>
+[[nodiscard]] inline constexpr ::fast_io::intfpos_t
+io_buffer_adjust_positioned_cur_elem_offset(basic_io_buffer_ref<io_buffer_type> iobref,
+											::fast_io::intfpos_t off,
+											::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	if constexpr ((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in)
+	{
+		if (sdir == ::fast_io::seekdir::cur)
+		{
+			auto const rem_elems{iobref.iobptr->input_buffer.buffer_end - iobref.iobptr->input_buffer.buffer_curr};
+			if (rem_elems != 0)
+			{
+				if constexpr (sizeof(typename io_buffer_type::input_char_type) == sizeof(target_char_type))
+				{
+					off = ::fast_io::details::checked_positioned_sub_relative_delta(
+						off, static_cast<::fast_io::intfpos_t>(rem_elems));
+				}
+				else
+				{
+					auto const rem_bytes{
+						::fast_io::details::checked_positioned_scale_unit<typename io_buffer_type::input_char_type>(
+							rem_elems)};
+					constexpr ::fast_io::intfpos_t unit_sz{static_cast<::fast_io::intfpos_t>(sizeof(target_char_type))};
+					if ((rem_bytes % unit_sz) != 0)
+					{
+						::fast_io::details::raise_region_invalid();
+					}
+					off = ::fast_io::details::checked_positioned_sub_relative_delta(off, rem_bytes / unit_sz);
+				}
+			}
+		}
+	}
+	return off;
+}
+
+} // namespace details::io_buffer
+
 template <typename io_buffer_type>
 	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
 			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
@@ -241,10 +337,14 @@ inline constexpr typename io_buffer_type::output_char_type const *
 pwrite_some_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 							typename io_buffer_type::output_char_type const *first,
 							typename io_buffer_type::output_char_type const *last,
-							::fast_io::intfpos_t off)
+							::fast_io::intfpos_t off,
+							::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_elem_offset<
+		typename io_buffer_type::output_char_type>(iobref, off, sdir);
 	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
-	return ::fast_io::operations::decay::pwrite_some_decay_dispatch(outref, first, last, off);
+	return ::fast_io::operations::decay::pwrite_some_decay_dispatch(outref, first, last, off, sdir);
 }
 
 template <typename io_buffer_type>
@@ -256,10 +356,88 @@ template <typename io_buffer_type>
 inline constexpr void pwrite_all_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
 												 typename io_buffer_type::output_char_type const *first,
 												 typename io_buffer_type::output_char_type const *last,
-												 ::fast_io::intfpos_t off)
+												 ::fast_io::intfpos_t off,
+												 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_elem_offset<
+		typename io_buffer_type::output_char_type>(iobref, off, sdir);
 	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
-	::fast_io::operations::decay::pwrite_all_decay_dispatch(outref, first, last, off);
+	::fast_io::operations::decay::pwrite_all_decay_dispatch(outref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr ::std::byte const *
+pwrite_some_bytes_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+								  ::std::byte const *first,
+								  ::std::byte const *last,
+								  ::fast_io::intfpos_t off,
+								  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	return ::fast_io::operations::decay::pwrite_some_bytes_decay_dispatch(outref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr void pwrite_all_bytes_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+													   ::std::byte const *first,
+													   ::std::byte const *last,
+													   ::fast_io::intfpos_t off,
+													   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	::fast_io::operations::decay::pwrite_all_bytes_decay_dispatch(outref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr ::fast_io::io_scatter_status_t
+scatter_pwrite_some_bytes_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+										  ::fast_io::io_scatter_t const *pscatters,
+										  ::std::size_t n,
+										  ::fast_io::intfpos_t off,
+										  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_dispatch(outref, pscatters, n, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_pwritable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr void scatter_pwrite_all_bytes_overflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+															   ::fast_io::io_scatter_t const *pscatters,
+															   ::std::size_t n,
+															   ::fast_io::intfpos_t off,
+															   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	::fast_io::operations::decay::scatter_pwrite_all_bytes_decay_dispatch(outref, pscatters, n, off, sdir);
 }
 
 template <typename io_buffer_type>
@@ -405,6 +583,115 @@ inline constexpr void print_single_pass_bounded_put_area_refresh(
 	basic_io_buffer_ref<io_buffer_type> iobref)
 {
 	obuffer_minimum_size_flush_prepare_define(iobref);
+}
+
+namespace details::io_buffer
+{
+
+template <typename io_buffer_type>
+using io_buffer_inner_out_obs_t = ::std::remove_cvref_t<
+	decltype(::fast_io::operations::output_stream_ref(::std::declval<typename io_buffer_type::handle_type &>()))>;
+
+} // namespace details::io_buffer
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::durable_sync_device<::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void device_sync_define(basic_io_buffer_ref<io_buffer_type> iobref,
+										 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	device_sync_define(outref, dm);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::range_durable_device<::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void device_sync_range_define(basic_io_buffer_ref<io_buffer_type> iobref,
+											   ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+											   ::std::size_t bytes,
+											   ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	device_sync_range_define(outref, off, sdir, bytes, dm);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 requires(::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type> const &cu) {
+				 { atomic_write_granularity_define(cu) } noexcept -> ::std::same_as<::fast_io::tx::atomic_write_granularity>;
+			 })
+[[nodiscard]] inline constexpr ::fast_io::tx::atomic_write_granularity
+atomic_write_granularity_define(basic_io_buffer_ref<io_buffer_type> iobref) noexcept
+{
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	return atomic_write_granularity_define(outref);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::atomic_positioned_output_device<
+				 ::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void atomic_pwrite_all_bytes_define(
+	basic_io_buffer_ref<io_buffer_type> iobref, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	atomic_pwrite_all_bytes_define(outref, first, last, off, sdir, dm);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::vectored_atomic_positioned_output_device<
+				 ::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void scatter_atomic_pwrite_all_bytes_define(
+	basic_io_buffer_ref<io_buffer_type> iobref, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	scatter_atomic_pwrite_all_bytes_define(outref, scs, n, off, sdir, dm);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::fused_durable_positioned_output_device<
+				 ::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void durable_pwrite_all_bytes_define(
+	basic_io_buffer_ref<io_buffer_type> iobref, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	durable_pwrite_all_bytes_define(outref, first, last, off, sdir, dm);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::out) == buffer_mode::out &&
+			 ::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::tx::vectored_fused_durable_positioned_output_device<
+				 ::fast_io::details::io_buffer::io_buffer_inner_out_obs_t<io_buffer_type>>)
+inline constexpr void durable_scatter_pwrite_all_bytes_define(
+	basic_io_buffer_ref<io_buffer_type> iobref, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) outref = ::fast_io::operations::output_stream_ref(iobref.iobptr->handle);
+	durable_scatter_pwrite_all_bytes_define(outref, scs, n, off, sdir, dm);
 }
 
 } // namespace fast_io

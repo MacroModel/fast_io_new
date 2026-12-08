@@ -65,7 +65,7 @@ inline constexpr wide_byte_pwrite_sink output_stream_ref_define(wide_byte_pwrite
 }
 
 inline void pwrite_all_bytes_overflow_define(wide_byte_pwrite_sink sink, std::byte const *first,
-											 std::byte const *last, fast_io::intfpos_t offset)
+											 std::byte const *last, fast_io::intfpos_t offset, fast_io::seekdir)
 {
 	sink.state->offsets.push_back(offset);
 	sink.state->byte_sizes.push_back(static_cast<std::size_t>(last - first));
@@ -77,7 +77,7 @@ inline constexpr character_pwrite_some_sink output_stream_ref_define(character_p
 }
 
 inline char const *pwrite_some_overflow_define(character_pwrite_some_sink sink, char const *first,
-											   char const *last, fast_io::intfpos_t offset)
+											   char const *last, fast_io::intfpos_t offset, fast_io::seekdir)
 {
 	std::string data(first, last);
 	sink.state->output.append(data);
@@ -131,7 +131,7 @@ inline void scatter_write_all_bytes_overflow_define(direct_scatter_sink sink,
 
 inline void scatter_pwrite_all_bytes_overflow_define(direct_scatter_sink sink,
 													 fast_io::io_scatter_t const *scatters, std::size_t count,
-													 fast_io::intfpos_t offset)
+													 fast_io::intfpos_t offset, fast_io::seekdir)
 {
 	record_call(sink, primitive_kind::bytes_pwrite_all, scatters, count, offset);
 }
@@ -233,9 +233,10 @@ inline void assert_single_lock(lock_state const &state)
 	assert(!state.locked);
 }
 
-} // namespace
-
-int main()
+inline void run_test()
+#if defined(__HERBCEPTIONS__)
+	throws
+#endif
 {
 	static_assert(fast_io::scatter_write_maximum_count_stream<char, direct_scatter_sink>);
 	static_assert(fast_io::details::scatter_write_maximum_count_or_unlimited<char, direct_scatter_sink>() == 4u);
@@ -262,8 +263,8 @@ int main()
 	assert(empty_byte_some.position == 0u);
 	assert(empty_byte_some.position_in_scatter == 0u);
 	fast_io::operations::scatter_write_all_bytes(sink, nullptr, 0u);
-	fast_io::operations::scatter_pwrite_all(sink, nullptr, 0u, 19);
-	fast_io::operations::scatter_pwrite_all_bytes(sink, nullptr, 0u, 19);
+	fast_io::operations::scatter_pwrite_all(sink, fast_io::mnp::beg(19), nullptr, 0u);
+	fast_io::operations::scatter_pwrite_all_bytes(sink, fast_io::mnp::beg(19), nullptr, 0u);
 	assert(state.calls.empty());
 
 	auto const character_some{
@@ -290,28 +291,28 @@ int main()
 	constexpr fast_io::intfpos_t positioned_offset{37};
 	state = {};
 	auto const character_some_via_all{
-		fast_io::operations::scatter_pwrite_some(sink, character_scatters.data(), character_scatters.size(),
-												 positioned_offset)};
+		fast_io::operations::scatter_pwrite_some(sink, fast_io::mnp::beg(positioned_offset), character_scatters.data(),
+												 character_scatters.size())};
 	assert(character_some_via_all.position == character_scatters.size());
 	assert(character_some_via_all.position_in_scatter == 0u);
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
-	fast_io::operations::scatter_pwrite_all(sink, character_scatters.data(), character_scatters.size(),
-											positioned_offset);
+	fast_io::operations::scatter_pwrite_all(sink, fast_io::mnp::beg(positioned_offset), character_scatters.data(),
+											character_scatters.size());
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
 	auto const bytes_some_via_all{
-		fast_io::operations::scatter_pwrite_some_bytes(sink, byte_scatters.data(), byte_scatters.size(),
-													   positioned_offset)};
+		fast_io::operations::scatter_pwrite_some_bytes(sink, fast_io::mnp::beg(positioned_offset), byte_scatters.data(),
+													   byte_scatters.size())};
 	assert(bytes_some_via_all.position == byte_scatters.size());
 	assert(bytes_some_via_all.position_in_scatter == 0u);
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
-	fast_io::operations::scatter_pwrite_all_bytes(sink, byte_scatters.data(), byte_scatters.size(),
-												  positioned_offset);
+	fast_io::operations::scatter_pwrite_all_bytes(sink, fast_io::mnp::beg(positioned_offset), byte_scatters.data(),
+												  byte_scatters.size());
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 
 	state = {};
@@ -319,7 +320,7 @@ int main()
 	std::array<fast_io::basic_io_scatter_t<char>, 3u> leaf_scatters{
 		character_scatters[0], character_scatters[1], character_scatters[2]};
 	auto const character_leaf_some{fast_io::operations::scatter_pwrite_some(
-		some_sink, leaf_scatters.data(), leaf_scatters.size(), positioned_offset)};
+		some_sink, fast_io::mnp::beg(positioned_offset), leaf_scatters.data(), leaf_scatters.size())};
 	assert(character_leaf_some.position == leaf_scatters.size());
 	assert(character_leaf_some.position_in_scatter == 0u);
 	assert(state.output == "012");
@@ -341,7 +342,7 @@ int main()
 		fast_io::basic_io_scatter_t<char16_t>{wide_source + 2u, 1u}};
 	wide_byte_pwrite_state wide_state;
 	wide_byte_pwrite_sink wide_sink{&wide_state};
-	fast_io::operations::scatter_pwrite_all(wide_sink, wide_scatters.data(), wide_scatters.size(), 37);
+	fast_io::operations::scatter_pwrite_all(wide_sink, fast_io::mnp::beg(37), wide_scatters.data(), wide_scatters.size());
 	assert((wide_state.offsets == std::vector<fast_io::intfpos_t>{74, 78}));
 	assert((wide_state.byte_sizes == std::vector<std::size_t>{4u, 2u}));
 
@@ -354,8 +355,26 @@ int main()
 
 	state = {};
 	lock = {};
-	fast_io::operations::scatter_pwrite_all_bytes(locked_sink, byte_scatters.data(), byte_scatters.size(),
-												  positioned_offset);
+	fast_io::operations::scatter_pwrite_all_bytes(locked_sink, fast_io::mnp::beg(positioned_offset), byte_scatters.data(),
+												  byte_scatters.size());
 	assert_positioned_split_calls(state, primitive_kind::bytes_pwrite_all, positioned_offset);
 	assert_single_lock(lock);
+}
+
+} // namespace
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	run_test();
+#endif
 }

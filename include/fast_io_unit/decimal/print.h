@@ -346,11 +346,6 @@ struct decimal_divmod128_result
 
 template <::fast_io::manipulators::scalar_flags flags, ::std::integral Char, ::fast_io::details::my_unsigned_integral U>
 [[nodiscard]]
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr Char *
 decimal_write_shortest_carrier(Char *out, bool negative, U m10, int e10) noexcept
 {
@@ -478,9 +473,6 @@ ASCII bytes in one `__uint128_t` register pair `raw16`. Right-shifting `raw16` b
 	plus `out[epos] = radix` eliminate `my_copy_n` and radix-position branching.
 */
 template <::fast_io::manipulators::scalar_flags flags>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline char *
 decimal_write_shortest_u64_da_bt(char *out, bool negative, ::std::uint_least64_t m10, int e10) noexcept
 {

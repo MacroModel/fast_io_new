@@ -26,14 +26,16 @@ template <typename instmtype>
 [[__gnu__::__cold__]]
 #endif
 inline constexpr io_scatter_status_t scatter_pread_some_bytes_cold_impl(instmtype &insm, io_scatter_t const *pscatters,
-																		::std::size_t n, ::fast_io::intfpos_t off);
+																		::std::size_t n, ::fast_io::intfpos_t off,
+																		::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS;
 
 template <typename instmtype>
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
 inline constexpr void scatter_pread_all_bytes_cold_impl(instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n,
-														::fast_io::intfpos_t off);
+														::fast_io::intfpos_t off,
+														::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS;
 
 template <typename instmtype>
 #if __has_cpp_attribute(__gnu__::__cold__)
@@ -42,7 +44,8 @@ template <typename instmtype>
 inline constexpr void
 scatter_pread_all_cold_impl(instmtype &insm,
 							basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters, ::std::size_t n,
-							::fast_io::intfpos_t off);
+							::fast_io::intfpos_t off,
+							::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS;
 
 /// @brief Reads typed scatter data through byte-positional primitives while preserving an exact byte origin.
 /// @details The caller proves byte-pread capability and supplies a byte-valued origin. When that origin comes from byte
@@ -60,22 +63,21 @@ template <typename instmtype>
 #elif __has_cpp_attribute(msvc::noinline)
 [[msvc::noinline]]
 #endif
-inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_cold_impl(
+inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_herb_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset)
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
 	if constexpr (sizeof(char_type) == 1u)
 	{
-		// Some semantics permit returning a bounded descriptor prefix. Materializing that prefix retains one native
-		// byte-scatter request without violating effective type or requiring any status-unit translation.
 		constexpr ::std::size_t capacity{::fast_io::details::scatter_read_byte_conversion_stack_capacity};
 		::std::size_t const count{n < capacity ? n : capacity};
 		::fast_io::io_scatter_t converted[capacity];
 		::fast_io::details::scatter_read_materialize_byte_descriptors(converted, pscatters, count);
 		return ::fast_io::details::scatter_pread_some_bytes_cold_impl(
-			insm, converted, count, byte_offset);
+			insm, converted, count, byte_offset, sdir);
 	}
+	::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, byte_offset, sdir);
 	for (::std::size_t i{}; i != n; ++i)
 	{
 		auto [base_typed_const, length] = pscatters[i];
@@ -86,7 +88,7 @@ inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_col
 		::std::byte *const base{reinterpret_cast<::std::byte *>(range.first)};
 		::std::byte *const end{reinterpret_cast<::std::byte *>(range.last)};
 		::std::byte *read{
-			::fast_io::details::pread_some_bytes_impl(insm, base, end, byte_offset)};
+			::fast_io::details::pread_some_bytes_impl(insm, base, end, byte_offset, sdir)};
 		::std::ptrdiff_t const byte_difference{
 			::fast_io::details::input_pointer_distance(base, read)};
 		byte_offset = ::fast_io::fposoffadd_nonegative(byte_offset, byte_difference);
@@ -101,7 +103,7 @@ inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_col
 				insm, read,
 				::fast_io::details::input_pointer_advance(
 					read, remaining_bytes),
-				byte_offset);
+				byte_offset, sdir);
 			byte_offset = ::fast_io::fposoffadd_nonegative(byte_offset, remaining_bytes);
 			++typed_progress;
 		}
@@ -113,11 +115,6 @@ inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_col
 	return {n, 0u};
 }
 
-/// @brief Completes typed scatter input through byte-positional primitives at an exact byte offset.
-/// @details Each all-operation initializes its entire byte range. Checked length multiplication and saturating offset
-///          addition prove that consecutive descriptor ranges are adjacent in the source and remain within the
-///          library's positional domain, without assuming that the first byte belongs to an aligned character index.
-///          Noinline prevents the fixed conversion array from growing hot seek-synthesis frames.
 template <typename instmtype>
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
@@ -127,22 +124,48 @@ template <typename instmtype>
 #elif __has_cpp_attribute(msvc::noinline)
 [[msvc::noinline]]
 #endif
-inline constexpr void scatter_pread_all_typed_at_byte_offset_cold_impl(
+inline constexpr void scatter_pread_all_typed_at_byte_offset_herb_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset)
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr ::std::size_t capacity{::fast_io::details::scatter_read_byte_conversion_stack_capacity};
 	::fast_io::io_scatter_t converted[capacity];
+	if (n > capacity)
+	{
+		::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, byte_offset, sdir);
+	}
 	while (n != 0u)
 	{
 		::std::size_t const count{n < capacity ? n : capacity};
 		::fast_io::details::scatter_read_materialize_byte_descriptors(converted, pscatters, count);
 		::fast_io::details::scatter_pread_all_bytes_cold_impl(
-			insm, converted, count, byte_offset);
+			insm, converted, count, byte_offset, sdir);
 		byte_offset = ::fast_io::fposoffadd_scatters(byte_offset, converted, {count, 0u});
 		pscatters += count;
 		n -= count;
 	}
+}
+
+template <typename instmtype>
+inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_seq_bridge_impl(
+	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir)
+{
+	return ::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		return scatter_pread_some_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, byte_offset, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr void scatter_pread_all_typed_at_byte_offset_seq_bridge_impl(
+	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir)
+{
+	::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		scatter_pread_all_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, byte_offset, sdir);
+	});
 }
 
 template <typename instmtype>
@@ -151,24 +174,52 @@ template <typename instmtype>
 #endif
 inline constexpr io_scatter_status_t
 scatter_pread_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-							 ::std::size_t n, ::fast_io::intfpos_t off)
+							 ::std::size_t n, ::fast_io::intfpos_t off,
+							 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	auto const scale_byte_off = [&]() FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+		return sizeof(char_type) == 1u ? off : ::fast_io::details::checked_positioned_scale_unit<char_type>(off);
+	};
 	if constexpr (sizeof(char_type) == 1u &&
 				  (::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype> ||
 				   ::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>))
 	{
-		return ::fast_io::details::scatter_pread_some_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		return ::fast_io::details::scatter_pread_some_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, scale_byte_off(), sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>)
 	{
-		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, scale_byte_off(), sdir);
 		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
+		if (n > 1u && sdir != ::fast_io::seekdir::beg)
+		{
+			::fast_io::intfpos_t base_bytes{};
+			if ((sdir == ::fast_io::seekdir::cur && ::fast_io::details::try_query_nonmutating_cur_bytes<false>(insm, base_bytes)) ||
+				(sdir == ::fast_io::seekdir::end && ::fast_io::details::try_query_nonmutating_end_bytes<false>(insm, base_bytes)))
+			{
+				::fast_io::intfpos_t const abs_bytes{::fast_io::details::checked_positioned_add_delta(
+					base_bytes, ::fast_io::details::checked_positioned_scale_unit<char_type>(off))};
+				if constexpr (sizeof(char_type) != 1u)
+				{
+					if ((static_cast<::fast_io::uintfpos_t>(abs_bytes) % sizeof(char_type)) != 0u) [[unlikely]]
+					{
+						::fast_io::details::raise_region_invalid();
+					}
+					off = static_cast<::fast_io::intfpos_t>(static_cast<::fast_io::uintfpos_t>(abs_bytes) / sizeof(char_type));
+				}
+				else
+				{
+					off = abs_bytes;
+				}
+				sdir = ::fast_io::seekdir::beg;
+			}
+		}
 		for (::std::size_t i{}; i != n; ++i)
 		{
 			auto [basec, len] = pscatters[i];
@@ -176,7 +227,7 @@ scatter_pread_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmt
 			auto const range{
 				::fast_io::details::scatter_to_input_scalar_range(base, len)};
 			char_type *it{::fast_io::details::pread_some_impl(
-				insm, range.first, range.last, off)};
+				insm, range.first, range.last, off, sdir)};
 			if (it != range.last)
 			{
 				return {i, ::fast_io::details::input_pointer_range_size(
@@ -188,42 +239,39 @@ scatter_pread_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmt
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
-		::fast_io::details::scatter_pread_all_cold_impl(insm, pscatters, n, off);
+		::fast_io::details::scatter_pread_all_cold_impl(insm, pscatters, n, off, sdir);
 		return {n, 0};
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
 	{
-		// The capability branch proves a byte-positional input family. Convert the typed origin once, then retain byte
-		// coordinates through all descriptor and partial-character progress accounting.
-		return ::fast_io::details::scatter_pread_some_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		return ::fast_io::details::scatter_pread_some_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, scale_byte_off(), sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		auto status{::fast_io::details::scatter_read_some_cold_impl(insm, pscatters, n)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return status;
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
-			insm, ::fast_io::details::scatter_fpos_mul<char_type>(off), ::fast_io::seekdir::beg);
-		auto status{::fast_io::details::scatter_read_some_cold_impl(insm, pscatters, n)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return status;
+		static_assert(::fast_io::operations::decay::defines::preadable<instmtype>,
+					  "positioned scatter input (scatter_pread_some) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
+		return {};
 	}
 }
 
 template <typename instmtype>
 inline constexpr io_scatter_status_t
-scatter_pread_some_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-						::std::size_t n, ::fast_io::intfpos_t off)
+scatter_pread_some_seq_bridge_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
+								   ::std::size_t n, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
 {
+	return ::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		return scatter_pread_some_cold_impl(insm, pscatters, n, off, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr io_scatter_status_t
+scatter_pread_some_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
+						::std::size_t n, ::fast_io::intfpos_t off,
+						::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if (n == 0u)
 	{
 		return {};
@@ -235,7 +283,7 @@ scatter_pread_some_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::scatter_pread_some_impl(unlocked, pscatters, n, off);
+			return ::fast_io::details::scatter_pread_some_impl(unlocked, pscatters, n, off, sdir);
 		}
 		else
 		{
@@ -246,7 +294,7 @@ scatter_pread_some_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::
 	}
 	else
 	{
-		return ::fast_io::details::scatter_pread_some_cold_impl(insm, pscatters, n, off);
+		return ::fast_io::details::scatter_pread_some_cold_impl(insm, pscatters, n, off, sdir);
 	}
 }
 
@@ -256,31 +304,46 @@ template <typename instmtype>
 #endif
 inline constexpr void
 scatter_pread_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-							::std::size_t n, ::fast_io::intfpos_t off)
+							::std::size_t n, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	auto const scale_byte_off = [&]() FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+		return sizeof(char_type) == 1u ? off : ::fast_io::details::checked_positioned_scale_unit<char_type>(off);
+	};
 	if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype> ||
 				  (sizeof(char_type) == 1u &&
 				   ::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype>))
 	{
-		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, scale_byte_off(), sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
+	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype> ||
+					   ::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
-		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
+		if (n > 1u && sdir != ::fast_io::seekdir::beg)
 		{
-			auto [basec, len] = *i;
-			auto *base{const_cast<typename instmtype::input_char_type *>(basec)};
-			auto const range{
-				::fast_io::details::scatter_to_input_scalar_range(base, len)};
-			::fast_io::details::pread_all_impl(
-				insm, range.first, range.last, off);
-			off = ::fast_io::fposoffadd_nonegative(off, len);
+			::fast_io::intfpos_t base_bytes{};
+			if ((sdir == ::fast_io::seekdir::cur && ::fast_io::details::try_query_nonmutating_cur_bytes<false>(insm, base_bytes)) ||
+				(sdir == ::fast_io::seekdir::end && ::fast_io::details::try_query_nonmutating_end_bytes<false>(insm, base_bytes)))
+			{
+				::fast_io::intfpos_t const abs_bytes{::fast_io::details::checked_positioned_add_delta(
+					base_bytes, ::fast_io::details::checked_positioned_scale_unit<char_type>(off))};
+				if constexpr (sizeof(char_type) != 1u)
+				{
+					if ((static_cast<::fast_io::uintfpos_t>(abs_bytes) % sizeof(char_type)) != 0u) [[unlikely]]
+					{
+						::fast_io::details::raise_region_invalid();
+					}
+					off = static_cast<::fast_io::intfpos_t>(static_cast<::fast_io::uintfpos_t>(abs_bytes) / sizeof(char_type));
+				}
+				else
+				{
+					off = abs_bytes;
+				}
+				sdir = ::fast_io::seekdir::beg;
+			}
 		}
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
-	{
 		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
 		{
 			auto [basec, len] = *i;
@@ -288,42 +351,39 @@ scatter_pread_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 			auto const range{
 				::fast_io::details::scatter_to_input_scalar_range(base, len)};
 			::fast_io::details::pread_all_impl(
-				insm, range.first, range.last, off);
+				insm, range.first, range.last, off, sdir);
 			off = ::fast_io::fposoffadd_nonegative(off, len);
 		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
 	{
-		// All-read completion proves each byte range initialized. The helper keeps the converted origin and every
-		// following descriptor extent in bytes, so no unit-changing reinterpretation participates in offset arithmetic.
-		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, ::fast_io::details::scatter_fpos_mul<char_type>(off));
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_herb_impl(
+			insm, pscatters, n, scale_byte_off(), sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::scatter_read_all_cold_impl(insm, pscatters, n);
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
+		static_assert(::fast_io::operations::decay::defines::preadable<instmtype>,
+					  "positioned scatter input (scatter_pread_all) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
-			insm, ::fast_io::details::scatter_fpos_mul<typename instmtype::input_char_type>(off),
-			::fast_io::seekdir::beg);
-		::fast_io::details::scatter_read_all_cold_impl(insm, pscatters, n);
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-	}
+}
+
+template <typename instmtype>
+inline constexpr void
+scatter_pread_all_seq_bridge_impl(instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
+								  ::std::size_t n, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
+{
+	::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		scatter_pread_all_cold_impl(insm, pscatters, n, off, sdir);
+	});
 }
 
 template <typename instmtype>
 inline constexpr void scatter_pread_all_impl(instmtype &insm,
 											 basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-											 ::std::size_t n, ::fast_io::intfpos_t off)
+											 ::std::size_t n, ::fast_io::intfpos_t off,
+											 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if (n == 0u)
 	{
 		return;
@@ -335,7 +395,7 @@ inline constexpr void scatter_pread_all_impl(instmtype &insm,
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::scatter_pread_all_impl(unlocked, pscatters, n, off);
+			return ::fast_io::details::scatter_pread_all_impl(unlocked, pscatters, n, off, sdir);
 		}
 		else
 		{
@@ -346,7 +406,7 @@ inline constexpr void scatter_pread_all_impl(instmtype &insm,
 	}
 	else
 	{
-		return ::fast_io::details::scatter_pread_all_cold_impl(insm, pscatters, n, off);
+		return ::fast_io::details::scatter_pread_all_cold_impl(insm, pscatters, n, off, sdir);
 	}
 }
 

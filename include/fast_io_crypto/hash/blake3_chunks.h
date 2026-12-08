@@ -150,6 +150,11 @@ template <bool Secret, ::std::size_t lanes = blake3_parallel_chunks>
 	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
 [[gnu::flatten]]
 #endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
 inline void blake3_hash_chunks(::std::byte const *input, blake3_cv const &key, ::std::uint64_t counter,
 							   ::std::uint32_t flags, blake3_cv *out, ::std::size_t count) noexcept
 {

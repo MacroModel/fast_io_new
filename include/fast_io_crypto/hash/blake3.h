@@ -4,6 +4,8 @@
 #include "word_io.h"
 #include "blake_round.h"
 #include "blake_vector.h"
+#include "../../fast_io_dsal/impl/misc/push_warnings.h"
+#include "../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::details
 {
@@ -1016,7 +1018,57 @@ struct basic_blake3_xof_source
 	details::basic_blake3_context<Mode> const *ctx_ptr{};
 	::std::size_t total_bytes{};
 	::std::uint_least64_t base_offset{};
+
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr basic_blake3_xof_source
+	subregion(Pos pos, ::std::size_t len) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		::std::size_t const off{::fast_io::details::resolve_region_offset(total_bytes, pos)};
+		if (!::fast_io::details::region_range_valid(total_bytes, off, len)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		return {ctx_ptr, len, base_offset + static_cast<::std::uint_least64_t>(off)};
+	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_blake3_xof_source subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("basic_blake3_xof_source::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_blake3_xof_source subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("basic_blake3_xof_source::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr basic_blake3_xof_source subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("basic_blake3_xof_source::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 };
+
+namespace details
+{
+
+template <blake3_mode Mode>
+struct nonmutating_stream_offset_traits<::fast_io::basic_blake3_xof_source<Mode>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(::fast_io::basic_blake3_xof_source<Mode> const &, ::fast_io::intfpos_t &) noexcept
+	{
+		return false;
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(::fast_io::basic_blake3_xof_source<Mode> const &s,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::details::resolve_positioned_beg_raw(s.total_bytes);
+		return true;
+	}
+};
+
+} // namespace details
 
 template <details::blake3_mode Mode>
 [[nodiscard]] inline constexpr ::std::size_t
@@ -1051,9 +1103,10 @@ region_size_define(basic_blake3_xof_source<Mode> const &s) noexcept
 
 template <details::blake3_mode Mode>
 [[nodiscard]] inline constexpr basic_blake3_xof_source<Mode>
-region_subregion_define(basic_blake3_xof_source<Mode> const &s, ::std::size_t offset,
+region_subregion_define(basic_blake3_xof_source<Mode> const &s, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
 						::std::size_t len) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
 {
+	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(s.total_bytes, off, sdir)};
 	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len)) [[unlikely]]
 	{
 		::fast_io::details::raise_region_overflow();
@@ -1063,13 +1116,11 @@ region_subregion_define(basic_blake3_xof_source<Mode> const &s, ::std::size_t of
 
 template <details::blake3_mode Mode>
 [[nodiscard]] inline constexpr ::std::byte *
-region_read_some_bytes_define(basic_blake3_xof_source<Mode> const &s, ::std::size_t offset,
-							  ::std::byte *first, ::std::byte *last) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
+region_read_some_bytes_define(basic_blake3_xof_source<Mode> const &s, ::fast_io::intfpos_t off,
+							  ::fast_io::seekdir sdir, ::std::byte *first,
+							  ::std::byte *last) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
 {
-	if (offset > s.total_bytes) [[unlikely]]
-	{
-		::fast_io::details::raise_region_overflow();
-	}
+	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(s.total_bytes, off, sdir)};
 	::std::size_t const req{static_cast<::std::size_t>(last - first)};
 	::std::size_t const avail{s.total_bytes - offset};
 	::std::size_t const n{req < avail ? req : avail};
@@ -1080,12 +1131,35 @@ region_read_some_bytes_define(basic_blake3_xof_source<Mode> const &s, ::std::siz
 	return first + (s.ctx_ptr != nullptr ? n : 0u);
 }
 
+#undef FAST_IO_DETAIL_BLAKE3_HERB_THROWS
+
 template <details::blake3_mode Mode>
 [[nodiscard]] inline constexpr ::std::byte *
 pread_some_bytes_underflow_define(basic_blake3_xof_source<Mode> const &s, ::std::byte *first,
-								  ::std::byte *last, ::fast_io::intfpos_t off) noexcept
+								  ::std::byte *last, ::fast_io::intfpos_t off,
+								  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0 || s.ctx_ptr == nullptr)
+	if (sdir == ::fast_io::seekdir::end)
+	{
+		off = ::fast_io::details::checked_positioned_add_delta(
+			::fast_io::details::resolve_positioned_beg_raw(s.total_bytes), off);
+		if (off < 0) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+	}
+	else if (sdir == ::fast_io::seekdir::beg)
+	{
+		if (off < 0) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+	}
+	else
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (s.ctx_ptr == nullptr)
 	{
 		return first;
 	}
@@ -1122,3 +1196,6 @@ blake3_xof(::fast_io::details::basic_blake3_context<Mode> const &finalized_ctx,
 #undef FAST_IO_DETAIL_BLAKE3_AVX2_PAIR
 
 #undef FAST_IO_DETAIL_BLAKE3_AVX2_EIGHT
+
+#include "../../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../fast_io_dsal/impl/misc/pop_warnings.h"

@@ -84,7 +84,7 @@ static_assert(::std::same_as<
 // 2. Consteval Compile-Time Verification (`crc32c`, `write_batch`, `atomic_record`)
 // ============================================================================
 
-consteval bool verify_consteval_transactional()
+consteval bool verify_consteval_transactional() FAST_IO_TX_TEST_THROWS
 {
 	::std::byte vec[9]{
 		::std::byte{'1'}, ::std::byte{'2'}, ::std::byte{'3'},
@@ -119,7 +119,7 @@ consteval bool verify_consteval_transactional()
 	char reg_storage[32]{};
 	::fast_io::oregion_view reg{reg_storage, 32u};
 	::std::size_t const off{::fast_io::fmt::rprint<"TX={}">(
-		::fast_io::mnp::tx::atomic_record(reg), 0u, 2026)};
+		::fast_io::mnp::tx::atomic_record(reg), ::fast_io::mnp::beg(0u), 2026)};
 	if (off != 7u || reg_storage[0] != 'T' || reg_storage[6] != '6')
 	{
 		return false;
@@ -186,7 +186,7 @@ inline constexpr ::fast_io::io_type_t<fallible_two_step_state>
 // 4. Runtime Tests
 // ============================================================================
 
-void test_isa_crc32c_and_persist()
+void test_isa_crc32c_and_persist() FAST_IO_TX_TEST_THROWS
 {
 	// Reference software Castagnoli CRC32C check across all tail alignments:
 	auto sw_crc32c = [](::std::byte const *p, ::std::size_t n) noexcept -> ::std::uint_least32_t {
@@ -233,14 +233,14 @@ void test_isa_crc32c_and_persist()
 	::fast_io::operations::tx::persist_memory(pmem_arena, sizeof(pmem_arena));
 
 	::fast_io::byte_oregion_view breg{pmem_arena, sizeof(pmem_arena)};
-	::fast_io::operations::tx::persist_region(breg, 64u, 128u);
+	::fast_io::operations::tx::persist_region(breg, ::fast_io::mnp::beg(64u), 128u);
 	auto const end_p{::fast_io::fmt::rprint<"PMEM_REC={}">(
-		::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(breg)), 0u, 777u)};
+		::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(breg)), ::fast_io::mnp::beg(0u), 777u)};
 	check_true(end_p == 12u, "PMEM atomic_record + persist rprint length mismatch");
 	check_true(::std::memcmp(pmem_arena, "PMEM_REC=777", 12u) == 0, "PMEM content mismatch");
 }
 
-void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
+void test_layer1_atomic_record_all_or_nothing(char const *dir_path) FAST_IO_TX_TEST_THROWS
 {
 	// 1. Contiguous Region (`oregion_view`): Zero-Copy Bounded Path + 1-Byte Overflow Zero-Mutation
 	{
@@ -250,7 +250,7 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 
 		// Exact 16-byte fit succeeds:
 		::std::size_t const ok_off{::fast_io::fmt::rprint<"0123456789ABCDEF">(
-			::fast_io::mnp::tx::atomic_record(reg), 0u)};
+			::fast_io::mnp::tx::atomic_record(reg), ::fast_io::mnp::beg(0u))};
 		check_true(ok_off == 16u && ::std::memcmp(arena, "0123456789ABCDEF", 16u) == 0,
 				   "Exact-fit atomic_record rprint failed");
 
@@ -261,10 +261,10 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 		{
 			// 17 bytes into 16-byte region: MUST NOT dirty a single '#' byte!
 			(void)::fast_io::fmt::rprint<"0123456789ABCDEF_">(
-				::fast_io::mnp::tx::atomic_record(reg), 0u);
+				::fast_io::mnp::tx::atomic_record(reg), ::fast_io::mnp::beg(0u));
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			caught_ovf = true;
 		}
@@ -285,10 +285,10 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 		try
 		{
 			(void)::fast_io::io::rprint(
-				::fast_io::mnp::tx::atomic_record(reg), 4u, fallible_two_step_record{true});
+				::fast_io::mnp::tx::atomic_record(reg), ::fast_io::mnp::beg(4u), fallible_two_step_record{true});
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			caught_mid = true;
 		}
@@ -305,7 +305,7 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 		}
 #endif
 		::std::size_t const dyn_ok{::fast_io::io::rprint(
-			::fast_io::mnp::tx::atomic_record(reg), 2u, fallible_two_step_record{false})};
+			::fast_io::mnp::tx::atomic_record(reg), ::fast_io::mnp::beg(2u), fallible_two_step_record{false})};
 		check_true(dyn_ok == 14u && ::std::memcmp(arena + 2, "DIRTY:COMMIT", 12u) == 0,
 				   "fallible_two_step_record success path mismatch");
 	}
@@ -339,7 +339,7 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 			::fast_io::io::print(tx_obv, "THIS_STRING_EXCEEDS_REMAINING_13_BYTES");
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			caught_obv = true;
 		}
@@ -380,10 +380,10 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 		{
 			// 30 raw bytes -> 40 base64 bytes > 32B region!
 			(void)::fast_io::fmt::rprint<"012345678901234567890123456789">(
-				::fast_io::mnp::tx::atomic_record(enc_chain), 0u);
+				::fast_io::mnp::tx::atomic_record(enc_chain), ::fast_io::mnp::beg(0u));
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			caught_tc = true;
 		}
@@ -401,7 +401,7 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 #endif
 
 		::std::size_t const enc_end{::fast_io::fmt::rprint<"WAL:{}:OK">(
-			::fast_io::mnp::tx::atomic_record(enc_chain), 0u, 123)};
+			::fast_io::mnp::tx::atomic_record(enc_chain), ::fast_io::mnp::beg(0u), 123)};
 		check_true(enc_end == 16u, "2-stage transcoder atomic_record valid write length mismatch");
 	}
 
@@ -413,18 +413,18 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 										   ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 		::std::byte init_bytes[32];
 		::std::memset(init_bytes, 0x40, sizeof(init_bytes));
-		::fast_io::operations::pwrite_all_bytes(pf, 0, init_bytes, init_bytes + sizeof(init_bytes));
+		::fast_io::operations::pwrite_all_bytes(pf, ::fast_io::mnp::beg(0), init_bytes, init_bytes + sizeof(init_bytes));
 
-		auto freg{::fast_io::operations::establish_file_region(pf, 8u, 16u)};
+		auto freg{::fast_io::operations::establish_file_region(pf, ::fast_io::mnp::beg(8u), 16u)};
 #if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
 		bool caught_freg{};
 		try
 		{
 			(void)::fast_io::fmt::rprint<"TOO_LONG_FOR_16B_FILE_REGION">(
-				::fast_io::mnp::tx::atomic_record(freg), 0u);
+				::fast_io::mnp::tx::atomic_record(freg), ::fast_io::mnp::beg(0u));
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			caught_freg = true;
 		}
@@ -436,18 +436,18 @@ void test_layer1_atomic_record_all_or_nothing(char const *dir_path)
 #endif
 		check_true(caught_freg, "file_oregion atomic_record overflow must throw");
 		::std::byte check_buf[32]{};
-		::fast_io::operations::pread_all_bytes(pf, 0, check_buf, check_buf + sizeof(check_buf));
+		::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(0), check_buf, check_buf + sizeof(check_buf));
 		for (auto b : check_buf)
 		{
 			check_true(b == ::std::byte{0x40}, "file_oregion atomic_record wrote partial prefix to file on overflow!");
 		}
 #endif
-		auto const fend{::fast_io::fmt::rprint<"FREG_OK!">(::fast_io::mnp::tx::atomic_record(freg), 0u)};
+		auto const fend{::fast_io::fmt::rprint<"FREG_OK!">(::fast_io::mnp::tx::atomic_record(freg), ::fast_io::mnp::beg(0u))};
 		check_true(fend == 8u, "file_oregion atomic_record write size mismatch");
 	}
 }
 
-void test_layer2_torn_safe_and_limits(char const *dir_path)
+void test_layer2_torn_safe_and_limits(char const *dir_path) FAST_IO_TX_TEST_THROWS
 {
 	::fast_io::tx::atomic_write_granularity const mock_lim{4096u, 65536u, 16384u, 4096u, 16u, true};
 	check_true(mock_lim.supports_range(0, 4096u), "4KiB @ 0 must be valid untorn range");
@@ -464,7 +464,7 @@ void test_layer2_torn_safe_and_limits(char const *dir_path)
 	alignas(64)::std::byte block64[64];
 	::std::memset(block64, 0x7B, sizeof(block64));
 	::fast_io::operations::tx::atomic_rwrite_all_bytes(
-		reg, 64u, block64, sizeof(block64), ::fast_io::tx::durability_mode::pmem_persist);
+		reg, ::fast_io::mnp::beg(64u), block64, sizeof(block64), ::fast_io::tx::durability_mode::pmem_persist);
 	check_true(::std::memcmp(page + 64u, block64, 64u) == 0, "Aligned 64B atomic_rwrite_all_bytes failed");
 
 #if defined(__HERBCEPTIONS__) || defined(__cpp_exceptions) || defined(_CPPUNWIND)
@@ -472,10 +472,10 @@ void test_layer2_torn_safe_and_limits(char const *dir_path)
 	try
 	{
 		// 64B @ offset 32 violates natural 64B alignment -> must fail without modifying page[32..64)!
-		::fast_io::operations::tx::atomic_rwrite_all_bytes(reg, 32u, block64, sizeof(block64));
+		::fast_io::operations::tx::atomic_rwrite_all_bytes(reg, ::fast_io::mnp::beg(32u), block64, sizeof(block64));
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws(...)
+	catch throws(::std::error)
 	{
 		caught_unaligned = true;
 	}
@@ -502,10 +502,10 @@ void test_layer2_torn_safe_and_limits(char const *dir_path)
 		bool rejected{};
 		try
 		{
-			::fast_io::operations::tx::atomic_pwrite_all_bytes(pf, 0, block64, sizeof(block64));
+			::fast_io::operations::tx::atomic_pwrite_all_bytes(pf, ::fast_io::mnp::beg(0), block64, sizeof(block64));
 		}
 #if defined(__HERBCEPTIONS__)
-		catch throws(...)
+		catch throws(::std::error)
 		{
 			rejected = true;
 		}
@@ -520,7 +520,7 @@ void test_layer2_torn_safe_and_limits(char const *dir_path)
 	}
 }
 
-void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
+void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path) FAST_IO_TX_TEST_THROWS
 {
 	::std::string wal_path{dir_path};
 	wal_path += "/tx_l4_wal.log";
@@ -542,7 +542,7 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 		::fast_io::io::print(::fast_io::mnp::tx::atomic_record(wb), "META:", fallible_two_step_record{true});
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws(...)
+	catch throws(::std::error)
 	{
 		batch_rb_caught = true;
 	}
@@ -566,12 +566,12 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 
 	// Synchronous `pcommit_batch` with fused `durability_mode::data_only` (`pwritev2 RWF_DSYNC`!):
 	::fast_io::intfpos_t const next_off{::fast_io::operations::tx::pcommit_batch(
-		wb, pf, 0, ::fast_io::tx::durability_mode::data_only)};
+		wb, pf, ::fast_io::mnp::beg(0), ::fast_io::tx::durability_mode::data_only)};
 	check_true(static_cast<::std::size_t>(next_off) == wb.frame_size(), "pcommit_batch next_off mismatch");
 
 	// Read back from disk and verify hardware CRC32C frame + single-bit corruption detection!
 	::std::vector<::std::byte> disk_frame(wb.frame_size());
-	::fast_io::operations::pread_all_bytes(pf, 0, disk_frame.data(), disk_frame.size());
+	::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(0), disk_frame.data(), disk_frame.size());
 	check_true(::fast_io::operations::tx::verify_batch_frame(disk_frame.data(), disk_frame.size()),
 			   "Committed WAL frame failed CRC32C verification!");
 
@@ -602,29 +602,29 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 	}
 
 	using async_batch_op_t = decltype(::fast_io::operations::tx::pcommit_batch(
-		batches[0], ::fast_io::mnp::async(pf), offsets[0], ::fast_io::tx::durability_mode::data_only));
+		batches[0], ::fast_io::mnp::async(pf), ::fast_io::mnp::beg(offsets[0]), ::fast_io::tx::durability_mode::data_only));
 	::std::vector<async_batch_op_t> commit_ops;
 	commit_ops.reserve(qd);
 	for (::std::size_t i{}; i != qd; ++i)
 	{
 		commit_ops.push_back(::fast_io::operations::tx::pcommit_batch(
-			batches[i], ::fast_io::mnp::async(pf), offsets[i], ::fast_io::tx::durability_mode::data_only));
+			batches[i], ::fast_io::mnp::async(pf), ::fast_io::mnp::beg(offsets[i]), ::fast_io::tx::durability_mode::data_only));
 	}
 	::fast_io::async::wait_all_range(commit_ops.data(), commit_ops.data() + commit_ops.size());
 
 	for (::std::size_t i{}; i != qd; ++i)
 	{
 		::std::vector<::std::byte> verify_buf(batches[i].frame_size());
-		::fast_io::operations::pread_all_bytes(pf, offsets[i], verify_buf.data(), verify_buf.size());
+		::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(offsets[i]), verify_buf.data(), verify_buf.size());
 		check_true(::fast_io::operations::tx::verify_batch_frame(verify_buf.data(), verify_buf.size()),
 				   "Async QD=16 io_uring pcommit_batch frame verification failed!");
 	}
 
 	// Test Vectored Group-Commit `pcommit_batches` (Sync `pwritev2` & Async `io_uring` `IORING_OP_WRITEV`)!
 	auto const grp_sync_end{::fast_io::operations::tx::pcommit_batches(
-		batches, batches + qd, pf, cur_off, ::fast_io::tx::durability_mode::data_only)};
+		batches, batches + qd, pf, ::fast_io::mnp::beg(cur_off), ::fast_io::tx::durability_mode::data_only)};
 	auto const grp_async_end{::fast_io::operations::tx::pcommit_batches(
-								 batches, batches + qd, ::fast_io::mnp::async(pf), grp_sync_end,
+								 batches, batches + qd, ::fast_io::mnp::async(pf), ::fast_io::mnp::beg(grp_sync_end),
 								 ::fast_io::tx::durability_mode::data_only)
 								 .get()};
 	{
@@ -632,7 +632,7 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 		for (::std::size_t i{}; i != qd; ++i)
 		{
 			::std::vector<::std::byte> verify_buf(batches[i].frame_size());
-			::fast_io::operations::pread_all_bytes(pf, chk_pos, verify_buf.data(), verify_buf.size());
+			::fast_io::operations::pread_all_bytes(pf, ::fast_io::mnp::beg(chk_pos), verify_buf.data(), verify_buf.size());
 			check_true(::fast_io::operations::tx::verify_batch_frame(verify_buf.data(), verify_buf.size()),
 					   "Async IORING_OP_WRITEV pcommit_batches group-commit frame verification failed!");
 			chk_pos += static_cast<::fast_io::intfpos_t>(batches[i].frame_size());
@@ -644,16 +644,16 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 	// Test BOTH decorator orders (`mnp::async(mnp::tx::dsync(pf))` AND `mnp::tx::dsync(mnp::async(pf))`)
 	// plus `IORING_OP_FSYNC` (`sync_data`) and `IORING_OP_SYNC_FILE_RANGE` (`sync_range`)!
 	auto const p1{::fast_io::fmt::pprint<"A_ORDER\n">(
-					  ::fast_io::mnp::async(::fast_io::mnp::tx::dsync(pf)), cur_off)
+					  ::fast_io::mnp::async(::fast_io::mnp::tx::dsync(pf)), ::fast_io::mnp::beg(cur_off))
 					  .get()};
 	auto const p2{::fast_io::fmt::pprint<"B_ORDER\n">(
-					  ::fast_io::mnp::tx::dsync(::fast_io::mnp::async(pf)), p1)
+					  ::fast_io::mnp::tx::dsync(::fast_io::mnp::async(pf)), ::fast_io::mnp::beg(p1))
 					  .get()};
 	check_true(p2 == cur_off + 16, "Commuting async+dsync pprint offset mismatch");
 
 	::fast_io::async::wait_all(
 		::fast_io::operations::tx::sync_range(
-			::fast_io::mnp::async(pf), cur_off, 16u, ::fast_io::tx::durability_mode::data_only),
+			::fast_io::mnp::async(pf), ::fast_io::mnp::beg(cur_off), 16u, ::fast_io::tx::durability_mode::data_only),
 		::fast_io::operations::tx::sync_data(::fast_io::mnp::async(pf)),
 		::fast_io::operations::tx::sync_all(::fast_io::mnp::async(pf)));
 
@@ -665,8 +665,8 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 
 	auto const par_end{::fast_io::io::rprint(
 		::fast_io::mnp::tx::atomic_record(::fast_io::mnp::parallel(pool, par_reg)),
-		0u,
-		::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) {
+		::fast_io::mnp::beg(0u),
+		::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) FAST_IO_TX_TEST_THROWS {
 			::fast_io::fmt::print<"{},">(sink, v);
 		}))};
 	check_true(par_end == 24u && ::std::string_view{par_arena, 24u} == "10,20,30,40,50,60,70,80,",
@@ -680,13 +680,13 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 	{
 		(void)::fast_io::io::rprint(
 			::fast_io::mnp::parallel(pool, ::fast_io::mnp::tx::atomic_record(tiny_par_reg)),
-			0u,
-			::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) {
+			::fast_io::mnp::beg(0u),
+			::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) FAST_IO_TX_TEST_THROWS {
 				::fast_io::fmt::print<"{},">(sink, v);
 			}));
 	}
 #if defined(__HERBCEPTIONS__)
-	catch throws(...)
+	catch throws(::std::error)
 	{
 		par_ovf = true;
 	}
@@ -706,8 +706,8 @@ void test_layer3_and_layer4_wal_batch_sync_async_parallel(char const *dir_path)
 	// Quadrant (1, 1): `mnp::tx::dsync(mnp::parallel(pool, mnp::async(pf)))`
 	auto const q11_end{::fast_io::io::pprint(
 						   ::fast_io::mnp::tx::dsync(::fast_io::mnp::parallel(pool, ::fast_io::mnp::async(pf))),
-						   p2,
-						   ::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) {
+						   ::fast_io::mnp::beg(p2),
+						   ::fast_io::mnp::parallel_range(items, 16u, [](auto &sink, int v) FAST_IO_TX_TEST_THROWS {
 							   ::fast_io::fmt::print<"[{}]">(sink, v);
 						   }))
 						   .get()};
@@ -721,10 +721,24 @@ int main()
 	char const *env_tmp{::std::getenv("TMPDIR")};
 	char const *base_dir{(env_tmp != nullptr && env_tmp[0] != '\0') ? env_tmp : "."};
 
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		test_isa_crc32c_and_persist();
+		test_layer1_atomic_record_all_or_nothing(base_dir);
+		test_layer2_torn_safe_and_limits(base_dir);
+		test_layer3_and_layer4_wal_batch_sync_async_parallel(base_dir);
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
 	test_isa_crc32c_and_persist();
 	test_layer1_atomic_record_all_or_nothing(base_dir);
 	test_layer2_torn_safe_and_limits(base_dir);
 	test_layer3_and_layer4_wal_batch_sync_async_parallel(base_dir);
+#endif
 
 	::fast_io::io::print("transactional_storage_full_matrix: ALL TESTS PASSED\n");
 	return 0;

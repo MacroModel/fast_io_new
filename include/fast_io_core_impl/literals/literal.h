@@ -6,7 +6,7 @@ namespace fast_io
 template <::std::integral ch_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ch_type char_literal(char8_t ch) noexcept
@@ -60,7 +60,7 @@ inline constexpr ch_type const *null_terminated_c_str_v{::fast_io::null_terminat
 template <::std::integral ch_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ch_type arithmetic_char_literal(char8_t ch) noexcept
@@ -119,10 +119,10 @@ inline constexpr char_type char_literal_add(T offs) noexcept
 	non-native-endian layouts retain the original arithmetic fast path.
 	*/
 	if constexpr (!::fast_io::details::is_ascii<char_type> &&
-		(::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>) &&
-		!::fast_io::details::is_classic_ebcdic<char_type> &&
-		!(::std::same_as<char_type, wchar_t> &&
-		  ::fast_io::details::wide_is_none_execution_endian))
+				  (::std::same_as<char_type, char> || ::std::same_as<char_type, wchar_t>) &&
+				  !::fast_io::details::is_classic_ebcdic<char_type> &&
+				  !(::std::same_as<char_type, wchar_t> &&
+					::fast_io::details::wide_is_none_execution_endian))
 	{
 		return ::fast_io::char_literal<char_type>(static_cast<char8_t>(
 			static_cast<::fast_io::details::my_make_unsigned_t<T>>(ch) +

@@ -5,6 +5,12 @@
 
 #include <fast_io_core.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_TEST_THROWS throws
+#else
+#define FAST_IO_TEST_THROWS
+#endif
+
 namespace positional_empty_range_contract
 {
 
@@ -102,7 +108,7 @@ inline constexpr ::std::true_type abi_value_transport_force_direct(
 
 inline ::std::byte *pread_some_bytes_underflow_define(
 	byte_io_ref stream, ::std::byte *first, ::std::byte *last,
-	::fast_io::intfpos_t offset) noexcept
+	::fast_io::intfpos_t offset, ::fast_io::seekdir) noexcept
 {
 	record_range(*stream.state, first, last, offset);
 	for (auto current{first}; current != last; ++current)
@@ -114,7 +120,7 @@ inline ::std::byte *pread_some_bytes_underflow_define(
 
 inline ::std::byte const *pwrite_some_bytes_overflow_define(
 	byte_io_ref stream, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t offset) noexcept
+	::fast_io::intfpos_t offset, ::fast_io::seekdir) noexcept
 {
 	record_range(*stream.state, first, last, offset);
 	return last;
@@ -274,7 +280,7 @@ inline void require_one_null_call(
 	require(call.size == 0u && call.offset == offset);
 }
 
-inline void test_scalar_matrix()
+inline void test_scalar_matrix() FAST_IO_TEST_THROWS
 {
 	operation_state state{};
 	byte_io_ref stream{__builtin_addressof(state)};
@@ -286,32 +292,32 @@ inline void test_scalar_matrix()
 
 	reset(state);
 	require(::fast_io::operations::pread_some(
-				stream, typed_input, typed_input, offset) == typed_input);
+				stream, ::fast_io::mnp::beg(offset), typed_input, typed_input) == typed_input);
 	require_one_null_call(state, offset);
 	reset(state);
-	::fast_io::operations::pread_all(stream, typed_input, typed_input, offset);
+	::fast_io::operations::pread_all(stream, ::fast_io::mnp::beg(offset), typed_input, typed_input);
 	require_one_null_call(state, offset);
 	reset(state);
 	require(::fast_io::operations::pread_some_bytes(
-				stream, byte_input, byte_input, offset) == byte_input);
+				stream, ::fast_io::mnp::beg(offset), byte_input, byte_input) == byte_input);
 	require_one_null_call(state, offset);
 	reset(state);
-	::fast_io::operations::pread_all_bytes(stream, byte_input, byte_input, offset);
+	::fast_io::operations::pread_all_bytes(stream, ::fast_io::mnp::beg(offset), byte_input, byte_input);
 	require_one_null_call(state, offset);
 
 	reset(state);
 	require(::fast_io::operations::pwrite_some(
-				stream, typed_output, typed_output, offset) == typed_output);
+				stream, ::fast_io::mnp::beg(offset), typed_output, typed_output) == typed_output);
 	require_one_null_call(state, offset);
 	reset(state);
-	::fast_io::operations::pwrite_all(stream, typed_output, typed_output, offset);
+	::fast_io::operations::pwrite_all(stream, ::fast_io::mnp::beg(offset), typed_output, typed_output);
 	require_one_null_call(state, offset);
 	reset(state);
 	require(::fast_io::operations::pwrite_some_bytes(
-				stream, byte_output, byte_output, offset) == byte_output);
+				stream, ::fast_io::mnp::beg(offset), byte_output, byte_output) == byte_output);
 	require_one_null_call(state, offset);
 	reset(state);
-	::fast_io::operations::pwrite_all_bytes(stream, byte_output, byte_output, offset);
+	::fast_io::operations::pwrite_all_bytes(stream, ::fast_io::mnp::beg(offset), byte_output, byte_output);
 	require_one_null_call(state, offset);
 }
 
@@ -338,7 +344,7 @@ inline void require_scatter_trace(
 	require(state.calls[4].first == state.calls[4].last);
 }
 
-inline void test_scatter_matrix()
+inline void test_scatter_matrix() FAST_IO_TEST_THROWS
 {
 	operation_state state{};
 	byte_io_ref stream{__builtin_addressof(state)};
@@ -349,46 +355,46 @@ inline void test_scatter_matrix()
 
 	reset(state);
 	auto status{::fast_io::operations::scatter_pread_some(
-		stream, typed.data(), typed.size(), offset)};
+		stream, ::fast_io::mnp::beg(offset), typed.data(), typed.size())};
 	require(status.position == typed.size() && status.position_in_scatter == 0u);
 	require_scatter_trace(state, payload + 1u, offset);
 	reset(state);
 	::fast_io::operations::scatter_pread_all(
-		stream, typed.data(), typed.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), typed.data(), typed.size());
 	require_scatter_trace(state, payload + 1u, offset);
 
 	reset(state);
 	status = ::fast_io::operations::scatter_pread_some_bytes(
-		stream, bytes.data(), bytes.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), bytes.data(), bytes.size());
 	require(status.position == bytes.size() && status.position_in_scatter == 0u);
 	require_scatter_trace(state, payload + 1u, offset);
 	reset(state);
 	::fast_io::operations::scatter_pread_all_bytes(
-		stream, bytes.data(), bytes.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), bytes.data(), bytes.size());
 	require_scatter_trace(state, payload + 1u, offset);
 
 	reset(state);
 	status = ::fast_io::operations::scatter_pwrite_some(
-		stream, typed.data(), typed.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), typed.data(), typed.size());
 	require(status.position == typed.size() && status.position_in_scatter == 0u);
 	require_scatter_trace(state, payload + 1u, offset);
 	reset(state);
 	::fast_io::operations::scatter_pwrite_all(
-		stream, typed.data(), typed.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), typed.data(), typed.size());
 	require_scatter_trace(state, payload + 1u, offset);
 
 	reset(state);
 	status = ::fast_io::operations::scatter_pwrite_some_bytes(
-		stream, bytes.data(), bytes.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), bytes.data(), bytes.size());
 	require(status.position == bytes.size() && status.position_in_scatter == 0u);
 	require_scatter_trace(state, payload + 1u, offset);
 	reset(state);
 	::fast_io::operations::scatter_pwrite_all_bytes(
-		stream, bytes.data(), bytes.size(), offset);
+		stream, ::fast_io::mnp::beg(offset), bytes.data(), bytes.size());
 	require_scatter_trace(state, payload + 1u, offset);
 }
 
-inline void test_mutex_observability()
+inline void test_mutex_observability() FAST_IO_TEST_THROWS
 {
 	operation_state state{};
 	locked_io_ref stream{__builtin_addressof(state)};
@@ -398,65 +404,92 @@ inline void test_mutex_observability()
 
 	reset(state);
 	state.require_lock = true;
-	::fast_io::operations::pread_all(stream, input, input, offset);
+	::fast_io::operations::pread_all(stream, ::fast_io::mnp::beg(offset), input, input);
 	require_one_null_call(state, offset);
 	require(!state.locked && state.lock_calls == 1u && state.unlock_calls == 1u);
 
 	reset(state);
 	state.require_lock = true;
-	::fast_io::operations::pwrite_all(stream, output, output, offset);
+	::fast_io::operations::pwrite_all(stream, ::fast_io::mnp::beg(offset), output, output);
 	require_one_null_call(state, offset);
 	require(!state.locked && state.lock_calls == 1u && state.unlock_calls == 1u);
 }
 
 template <bool byte_mode>
-inline void test_seek_fallback_pair()
+inline void test_seek_fallback_pair() FAST_IO_TEST_THROWS
 {
+	using ref_t = seek_io_ref<byte_mode>;
+	static_assert(::fast_io::operations::decay::defines::readable<ref_t>);
+	static_assert(::fast_io::operations::decay::defines::writable<ref_t>);
+	static_assert(!::fast_io::operations::decay::defines::preadable<ref_t>);
+	static_assert(!::fast_io::operations::decay::defines::pwritable<ref_t>);
+	static_assert(!::fast_io::operations::decay::defines::bytes_preadable<ref_t>);
+	static_assert(!::fast_io::operations::decay::defines::bytes_pwritable<ref_t>);
+
 	operation_state state{};
-	seek_io_ref<byte_mode> stream{__builtin_addressof(state)};
+	ref_t stream{__builtin_addressof(state)};
 	constexpr ::fast_io::intfpos_t original{19};
 	constexpr ::fast_io::intfpos_t requested{113};
 	reset(state, original);
 	if constexpr (byte_mode)
 	{
+		require(::fast_io::operations::input_stream_seek_bytes(
+					stream, requested, ::fast_io::seekdir::beg) == requested);
 		::std::byte *input{};
-		require(::fast_io::operations::pread_some_bytes(
-					stream, input, input, requested) == input);
+		require(::fast_io::operations::read_some_bytes(stream, input, input) == input);
 	}
 	else
 	{
+		require(::fast_io::operations::input_stream_seek(
+					stream, requested, ::fast_io::seekdir::beg) == requested);
 		char *input{};
-		require(::fast_io::operations::pread_some(
-					stream, input, input, requested) == input);
+		require(::fast_io::operations::read_some(stream, input, input) == input);
 	}
 	require_one_null_call(state, requested);
-	require(state.seek_calls == 3u && state.current == original);
+	require(state.seek_calls == 1u && state.current == requested);
 
 	reset(state, original);
 	if constexpr (byte_mode)
 	{
+		require(::fast_io::operations::output_stream_seek_bytes(
+					stream, requested, ::fast_io::seekdir::beg) == requested);
 		::std::byte const *output{};
-		::fast_io::operations::pwrite_all_bytes(
-			stream, output, output, requested);
+		::fast_io::operations::write_all_bytes(stream, output, output);
 	}
 	else
 	{
+		require(::fast_io::operations::output_stream_seek(
+					stream, requested, ::fast_io::seekdir::beg) == requested);
 		char const *output{};
-		::fast_io::operations::pwrite_all(
-			stream, output, output, requested);
+		::fast_io::operations::write_all(stream, output, output);
 	}
 	require_one_null_call(state, requested);
-	require(state.seek_calls == 3u && state.current == original);
+	require(state.seek_calls == 1u && state.current == requested);
+}
+
+inline void run_test() FAST_IO_TEST_THROWS
+{
+	test_scalar_matrix();
+	test_scatter_matrix();
+	test_mutex_observability();
+	test_seek_fallback_pair<false>();
+	test_seek_fallback_pair<true>();
 }
 
 } // namespace positional_empty_range_contract
 
 int main()
 {
-	using namespace positional_empty_range_contract;
-	test_scalar_matrix();
-	test_scatter_matrix();
-	test_mutex_observability();
-	test_seek_fallback_pair<false>();
-	test_seek_fallback_pair<true>();
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		positional_empty_range_contract::run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	positional_empty_range_contract::run_test();
+#endif
 }

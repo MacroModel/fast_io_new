@@ -13,6 +13,62 @@ namespace fast_io
 namespace details
 {
 
+/// @brief Executes one positioned byte-scatter `some` request through typed positional output with bounded stack storage.
+template <typename outstmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_via_typed_cold_impl(
+	outstmtype &outsm, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n,
+	::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using char_type = typename outstmtype::output_char_type;
+	static_assert(sizeof(char_type) == 1u);
+	constexpr ::std::size_t capacity{::fast_io::details::scatter_byte_conversion_stack_capacity};
+	::std::size_t const count{n < capacity ? n : capacity};
+	::fast_io::basic_io_scatter_t<char_type> converted[capacity];
+	::fast_io::details::scatter_materialize_one_byte_typed_descriptors(converted, pscatters, count);
+	return ::fast_io::details::scatter_pwrite_some_cold_impl(outsm, converted, count, offset, sdir);
+}
+
+/// @brief Completes positioned byte-scatter output through typed positional chunks while preserving one-byte coordinates.
+template <typename outstmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void scatter_pwrite_all_bytes_via_typed_cold_impl(
+	outstmtype &outsm, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n,
+	::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using char_type = typename outstmtype::output_char_type;
+	static_assert(sizeof(char_type) == 1u);
+	constexpr ::std::size_t capacity{::fast_io::details::scatter_byte_conversion_stack_capacity};
+	::fast_io::basic_io_scatter_t<char_type> converted[capacity];
+	if (n > capacity)
+	{
+		::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, offset, sdir);
+	}
+	while (n != 0u)
+	{
+		::std::size_t const count{n < capacity ? n : capacity};
+		::fast_io::details::scatter_materialize_one_byte_typed_descriptors(converted, pscatters, count);
+		::fast_io::details::scatter_pwrite_all_cold_impl(outsm, converted, count, offset, sdir);
+		offset = ::fast_io::fposoffadd_scatters(offset, converted, {count, 0u});
+		pscatters += count;
+		n -= count;
+	}
+}
+
 // Byte-scatter scalarization is a semantic decomposition, not permission to discard empty descriptors. The shared
 // output-range normalizer supplies a stable anchor for `{nullptr,0}`, after which equality-safe progress mapping proves
 // that the explicit byte offset is unchanged. Every nonempty descriptor retains its original address and array bounds.
@@ -21,21 +77,14 @@ template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
-inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscatters,
-														 ::std::size_t n, ::fast_io::intfpos_t off);
-
-template <typename outstmtype>
-#if __has_cpp_attribute(__gnu__::__cold__)
-[[__gnu__::__cold__]]
-#endif
 inline constexpr io_scatter_status_t
-scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, intfpos_t off)
+scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, intfpos_t off,
+									::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename outstmtype::output_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_bytes_overflow_define<outstmtype>)
 	{
-		// A positional some-operation remains a single bounded backend attempt. The status is intentionally relative to
-		// the admitted prefix, while off continues to denote the first byte of that prefix.
 		::std::size_t const count{
 			::fast_io::details::scatter_write_maximum_count_clamp<char_type, outstmtype>(n)};
 		if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<outstmtype>)
@@ -51,7 +100,7 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 						return {1u, 0u};
 					}
 					::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
-					auto const *written{::fast_io::details::pwrite_some_bytes_impl(outsm, base, base + len, off)};
+					auto const *written{::fast_io::details::pwrite_some_bytes_impl(outsm, base, base + len, off, sdir)};
 					::std::size_t const sz{static_cast<::std::size_t>(written - base)};
 					return sz == len ? io_scatter_status_t{1u, 0u} : io_scatter_status_t{0u, sz};
 				}
@@ -66,13 +115,13 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 					alignas(64)::std::byte stack_buf[vec_coal];
 					::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, count, stack_buf);
 					auto const *written{
-						::fast_io::details::pwrite_some_bytes_impl(outsm, stack_buf, stack_buf + total, off)};
+						::fast_io::details::pwrite_some_bytes_impl(outsm, stack_buf, stack_buf + total, off, sdir)};
 					return ::fast_io::scatter_size_to_status(
 						static_cast<::std::size_t>(written - stack_buf), pscatters, count);
 				}
 			}
 		}
-		return scatter_pwrite_some_bytes_overflow_define(outsm, pscatters, count, off);
+		return scatter_pwrite_some_bytes_overflow_define(outsm, pscatters, count, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<outstmtype>)
 	{
@@ -105,20 +154,22 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 						return {coalesced_n, 0u};
 					}
 					auto const *written{
-						::fast_io::details::pwrite_some_bytes_impl(outsm, stack_buf, stack_buf + used, off)};
+						::fast_io::details::pwrite_some_bytes_impl(outsm, stack_buf, stack_buf + used, off, sdir)};
 					return ::fast_io::scatter_size_to_status(
 						static_cast<::std::size_t>(written - stack_buf), pscatters, coalesced_n);
 				}
 			}
 		}
-		// Advance the positional offset only after a descriptor has completed. If descriptor i is short, {i, sz}
-		// represents all progress and the all-operation will compute the retry offset from that status.
+		if (n > 1u)
+		{
+			::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, off, sdir);
+		}
 		for (::std::size_t i{}; i != n; ++i)
 		{
 			auto [baseb, len] = pscatters[i];
 			::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
 			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			auto written{::fast_io::details::pwrite_some_bytes_impl(outsm, range.first, range.last, off)};
+			auto written{::fast_io::details::pwrite_some_bytes_impl(outsm, range.first, range.last, off, sdir)};
 			::std::ptrdiff_t const dfsz{
 				::fast_io::details::output_pointer_distance(
 					range.first, written)};
@@ -135,64 +186,40 @@ scatter_pwrite_some_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscat
 						   outstmtype> ||
 					   ::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outstmtype>)
 	{
-		::fast_io::details::scatter_pwrite_all_bytes_cold_impl(outsm, pscatters, n, off);
+		::fast_io::details::scatter_pwrite_all_bytes_cold_impl(outsm, pscatters, n, off, sdir);
 		return {n, 0};
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
+					   ::fast_io::operations::decay::defines::has_any_of_pwrite_operations<outstmtype>)
 	{
-		for (::std::size_t i{}; i != n; ++i)
-		{
-			auto [baseb, len] = pscatters[i];
-			auto const *base{static_cast<char_type const *>(baseb)};
-			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			auto written{::fast_io::details::pwrite_some_impl(outsm, range.first, range.last, off)};
-			::std::ptrdiff_t const dfsz{
-				::fast_io::details::output_pointer_distance(range.first, written)};
-			::std::size_t const sz{static_cast<::std::size_t>(dfsz)};
-			if (sz != len)
-			{
-				return {i, sz};
-			}
-			off = ::fast_io::fposoffadd_nonegative(off, dfsz);
-		}
-		return {n, 0};
+		return ::fast_io::details::scatter_pwrite_some_bytes_via_typed_cold_impl(outsm, pscatters, n, off, sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
-					   (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<
-							outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<
-							outstmtype>))
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::scatter_write_some_bytes_cold_impl(outsm, pscatters, n)};
-		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
-					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::scatter_write_some_bytes_cold_impl(outsm, pscatters, n)};
-		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
+		static_assert(::fast_io::operations::decay::defines::bytes_pwritable<outstmtype>,
+					  "positioned byte-scatter output (scatter_pwrite_some_bytes) requires a non-cursor-mutating pwrite_*_define provider; seek+write fallback is forbidden");
+		return {};
 	}
 }
 
 template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_impl(outstmtype &outsm, io_scatter_t const *pscatters,
-																	::std::size_t n, ::fast_io::intfpos_t off)
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_seq_bridge_impl(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir)
 {
+	return ::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		return scatter_pwrite_some_bytes_cold_impl(outsm, pscatters, n, off, sdir);
+	});
+}
+
+template <typename outstmtype>
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_impl(outstmtype &outsm, io_scatter_t const *pscatters,
+																	::std::size_t n, ::fast_io::intfpos_t off,
+																	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if (n == 0u)
 	{
-		// The empty byte prefix is complete; do not flush or forward a zero-iovec positional request.
 		return {};
 	}
 	if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outstmtype>)
@@ -202,7 +229,7 @@ inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_impl(outstmtype &
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::output_stream_mutex_ref_decay(outsm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::output_stream_unlocked_ref_decay(outsm);
-			return ::fast_io::details::scatter_pwrite_some_bytes_impl(unlocked, pscatters, n, off);
+			return ::fast_io::details::scatter_pwrite_some_bytes_impl(unlocked, pscatters, n, off, sdir);
 		}
 		else
 		{
@@ -217,7 +244,7 @@ inline constexpr io_scatter_status_t scatter_pwrite_some_bytes_impl(outstmtype &
 		{
 			::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(outsm);
 		}
-		return ::fast_io::details::scatter_pwrite_some_bytes_cold_impl(outsm, pscatters, n, off);
+		return ::fast_io::details::scatter_pwrite_some_bytes_cold_impl(outsm, pscatters, n, off, sdir);
 	}
 }
 
@@ -226,9 +253,11 @@ template <typename outstmtype>
 [[__gnu__::__cold__]]
 #endif
 inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_scatter_t const *pscatters,
-														 ::std::size_t n, ::fast_io::intfpos_t off)
+														 ::std::size_t n, ::fast_io::intfpos_t off,
+														 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename outstmtype::output_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outstmtype> ||
 				  ::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<outstmtype>)
 	{
@@ -241,7 +270,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 				if (len != 0u)
 				{
 					::std::byte const *base{reinterpret_cast<::std::byte const *>(baseb)};
-					::fast_io::details::pwrite_all_bytes_impl(outsm, base, base + len, off);
+					::fast_io::details::pwrite_all_bytes_impl(outsm, base, base + len, off, sdir);
 				}
 				return;
 			}
@@ -253,7 +282,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 				{
 					alignas(64)::std::byte stack_buf[vec_coal];
 					::fast_io::details::scatter_copy_nonempty_to_bytes(pscatters, n, stack_buf);
-					::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + total, off);
+					::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + total, off, sdir);
 				}
 				return;
 			}
@@ -263,34 +292,40 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 	{
 		constexpr ::std::size_t maximum{
 			::fast_io::details::scatter_write_maximum_count_or_unlimited<char_type, outstmtype>()};
-		// Split only between descriptors, after a batch has been completed in full. Advancing off by the sum of that
-		// batch proves positional equivalence to one unbounded pwritev. SIZE_MAX makes this loop a no-op; every finite
-		// policy value is nonzero, so subtracting maximum guarantees forward progress.
+		if (maximum < n)
+		{
+			::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, off, sdir);
+		}
 		while (maximum < n)
 		{
-			scatter_pwrite_all_bytes_overflow_define(outsm, pscatters, maximum, off);
+			scatter_pwrite_all_bytes_overflow_define(outsm, pscatters, maximum, off, sdir);
 			off = ::fast_io::fposoffadd_scatters(off, pscatters, {maximum, 0u});
 			pscatters += maximum;
 			n -= maximum;
 		}
-		scatter_pwrite_all_bytes_overflow_define(outsm, pscatters, n, off);
+		scatter_pwrite_all_bytes_overflow_define(outsm, pscatters, n, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<outstmtype>)
 	{
+		if (n > 1u)
+		{
+			::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, off, sdir);
+		}
 		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
 		{
 			auto [basep, len] = *i;
 			::std::byte const *base{reinterpret_cast<::std::byte const *>(basep)};
 			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			::fast_io::details::pwrite_all_bytes_impl(outsm, range.first, range.last, off);
+			::fast_io::details::pwrite_all_bytes_impl(outsm, range.first, range.last, off, sdir);
 			off = ::fast_io::fposoffadd_nonegative(off, len);
 		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pwrite_some_bytes_overflow_define<outstmtype>)
 	{
+		::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, off, sdir);
 		for (;;)
 		{
-			auto ret{::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatters, n, off)};
+			auto ret{::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, pscatters, n, off, sdir)};
 			::std::size_t retpos{ret.position};
 			if (retpos == n)
 			{
@@ -308,7 +343,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 					outsm,
 					::fast_io::details::output_pointer_advance(
 						range.first, pisc),
-					range.last, off);
+					range.last, off, sdir);
 				off = ::fast_io::fposoffadd_nonegative(off, pi.len - pisc);
 				++retpos;
 			}
@@ -318,6 +353,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<outstmtype>)
 	{
+		::fast_io::details::pin_positioned_offset_for_multistep<true>(outsm, off, sdir);
 		constexpr ::std::size_t run_coal{::fast_io::details::scatter_scalar_run_coalesce_bytes_of<outstmtype>()};
 		if constexpr (run_coal != 0u)
 		{
@@ -336,19 +372,19 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 					{
 						if (used != 0u)
 						{
-							::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off);
+							::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off, sdir);
 							off = ::fast_io::fposoffadd_nonegative(off, used);
 							used = 0u;
 						}
 						::std::byte const *base{reinterpret_cast<::std::byte const *>(basep)};
-						::fast_io::details::pwrite_all_bytes_impl(outsm, base, base + len, off);
+						::fast_io::details::pwrite_all_bytes_impl(outsm, base, base + len, off, sdir);
 						off = ::fast_io::fposoffadd_nonegative(off, len);
 					}
 					else
 					{
 						if (len > run_coal - used)
 						{
-							::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off);
+							::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off, sdir);
 							off = ::fast_io::fposoffadd_nonegative(off, used);
 							used = 0u;
 						}
@@ -359,7 +395,7 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 				}
 				if (used != 0u)
 				{
-					::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off);
+					::fast_io::details::pwrite_all_bytes_impl(outsm, stack_buf, stack_buf + used, off, sdir);
 				}
 				return;
 			}
@@ -369,55 +405,40 @@ inline constexpr void scatter_pwrite_all_bytes_cold_impl(outstmtype &outsm, io_s
 			auto [basep, len] = *i;
 			::std::byte const *base{reinterpret_cast<::std::byte const *>(basep)};
 			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			::fast_io::details::pwrite_all_bytes_impl(outsm, range.first, range.last, off);
+			::fast_io::details::pwrite_all_bytes_impl(outsm, range.first, range.last, off, sdir);
 			off = ::fast_io::fposoffadd_nonegative(off, len);
 		}
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
-					   (::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
+					   ::fast_io::operations::decay::defines::has_any_of_pwrite_operations<outstmtype>)
 	{
-		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
-		{
-			auto [basep, len] = *i;
-			auto const *base{static_cast<char_type const *>(basep)};
-			auto const range{::fast_io::details::scatter_to_scalar_range(base, len)};
-			::fast_io::details::pwrite_all_impl(outsm, range.first, range.last, off);
-			off = ::fast_io::fposoffadd_nonegative(off, len);
-		}
+		::fast_io::details::scatter_pwrite_all_bytes_via_typed_cold_impl(outsm, pscatters, n, off, sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<outstmtype> &&
-					   (::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<
-							outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<
-							outstmtype>))
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::scatter_write_all_bytes_impl(outsm, pscatters, n);
-		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, oldoff, ::fast_io::seekdir::beg);
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<outstmtype> &&
-					   (::fast_io::operations::decay::defines::has_write_all_overflow_define<outstmtype> ||
-						::fast_io::operations::decay::defines::has_write_some_overflow_define<outstmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::scatter_write_all_bytes_impl(outsm, pscatters, n);
-		::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, oldoff, ::fast_io::seekdir::beg);
+		static_assert(::fast_io::operations::decay::defines::bytes_pwritable<outstmtype>,
+					  "positioned byte-scatter output (scatter_pwrite_all_bytes) requires a non-cursor-mutating pwrite_*_define provider; seek+write fallback is forbidden");
 	}
 }
 
 template <typename outstmtype>
-inline constexpr void scatter_pwrite_all_bytes_impl(outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n,
-													::fast_io::intfpos_t off)
+inline constexpr void scatter_pwrite_all_bytes_seq_bridge_impl(
+	outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir)
 {
+	::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		scatter_pwrite_all_bytes_cold_impl(outsm, pscatters, n, off, sdir);
+	});
+}
+
+template <typename outstmtype>
+inline constexpr void scatter_pwrite_all_bytes_impl(outstmtype &outsm, io_scatter_t const *pscatters, ::std::size_t n,
+													::fast_io::intfpos_t off,
+													::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if (n == 0u)
 	{
-		// Match the typed positional operation's nonempty-native-call invariant.
 		return;
 	}
 	if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outstmtype>)
@@ -427,7 +448,7 @@ inline constexpr void scatter_pwrite_all_bytes_impl(outstmtype &outsm, io_scatte
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::output_stream_mutex_ref_decay(outsm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::output_stream_unlocked_ref_decay(outsm);
-			return ::fast_io::details::scatter_pwrite_all_bytes_impl(unlocked, pscatters, n, off);
+			return ::fast_io::details::scatter_pwrite_all_bytes_impl(unlocked, pscatters, n, off, sdir);
 		}
 		else
 		{
@@ -442,7 +463,7 @@ inline constexpr void scatter_pwrite_all_bytes_impl(outstmtype &outsm, io_scatte
 		{
 			::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(outsm);
 		}
-		return ::fast_io::details::scatter_pwrite_all_bytes_cold_impl(outsm, pscatters, n, off);
+		return ::fast_io::details::scatter_pwrite_all_bytes_cold_impl(outsm, pscatters, n, off, sdir);
 	}
 }
 

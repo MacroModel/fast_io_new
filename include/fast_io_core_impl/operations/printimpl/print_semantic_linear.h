@@ -1166,7 +1166,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_visit(Graph &graph, Func
 }
 
 template <::std::size_t Begin, compact_selection Selection, bool Newline, typename Output, typename Graph, ::std::size_t... Index>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_scatter(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
+inline constexpr void compact_scatter(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
 {
 	using Char = typename Output::output_char_type;
 	using Scatter = ::std::conditional_t<d::print_uses_byte_scatter_representation<Output>, ::fast_io::io_scatter_t, ::fast_io::basic_io_scatter_t<Char>>;
@@ -1211,7 +1211,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_scatter(Output &out, Gra
 }
 
 template <::std::size_t Begin, bool Newline, typename Output, typename Graph, ::std::size_t... Index>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_scatter_select(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
+inline constexpr void compact_scatter_select(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
 {
 	constexpr ::std::size_t minimum{compact_minimum<Begin, Graph>(indices)};
 	constexpr ::std::size_t maximum{compact_maximum<Begin, Graph>(indices)};
@@ -1245,10 +1245,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_scatter_select(Output &o
 }
 
 template <::std::size_t Begin, compact_selection Selection, bool Line, typename Output, typename Graph, ::std::size_t... Index>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_project_controls(Output &out, Graph &graph, ::std::index_sequence<Index...> indices);
+inline constexpr void compact_project_controls(Output &out, Graph &graph, ::std::index_sequence<Index...> indices);
 
 template <::std::size_t Begin, bool Line, typename Plan, typename Output, typename Graph>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_regions(Output &out, Graph &graph)
+inline constexpr void compact_regions(Output &out, Graph &graph)
 {
 	if constexpr (Begin != Plan::count)
 	{
@@ -1315,7 +1315,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_regions(Output &out, Gra
 }
 
 template <::std::size_t Begin, compact_selection Selection, bool Line, typename Output, typename Graph, ::std::size_t... Index>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_project_controls(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
+inline constexpr void compact_project_controls(Output &out, Graph &graph, ::std::index_sequence<Index...> indices)
 {
 	static_assert(Selection != compact_selection::selected);
 	constexpr ::std::size_t count{Selection == compact_selection::all_off ? compact_minimum<Begin, Graph>(indices) : compact_maximum<Begin, Graph>(indices)};
@@ -1358,7 +1358,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void compact_project_controls(Output 
 }
 
 template <bool Line, typename Output, typename... Args>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr void emit(Output &out, Args &...args)
+inline constexpr void emit(Output &out, Args &...args)
 {
 	using Char = typename Output::output_char_type;
 	if constexpr ((simple_condition<Char, Args>::available && ...) && plan_available<Char, Output, Args...>())

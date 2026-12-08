@@ -149,7 +149,7 @@ inline void obuffer_set_curr(c_io_observer_unlocked ciob, char *ptr) noexcept
 	details::uclibc_set_curr_ptr_impl(ciob.fp, reinterpret_cast<char unsigned *>(ptr));
 }
 
-inline void obuffer_overflow(c_io_observer_unlocked ciob, char ch)
+inline void output_stream_char_put_overflow_define(c_io_observer_unlocked ciob, char ch)
 {
 	details::uclibc_overflow_impl(ciob.fp, static_cast<char unsigned>(ch));
 }
@@ -220,7 +220,7 @@ inline void obuffer_set_curr(u8c_io_observer_unlocked ciob, char8_t *ptr) noexce
 	details::uclibc_set_curr_ptr_impl(ciob.fp, reinterpret_cast<char unsigned *>(ptr));
 }
 
-inline void obuffer_overflow(u8c_io_observer_unlocked ciob, char8_t ch)
+inline void output_stream_char_put_overflow_define(u8c_io_observer_unlocked ciob, char8_t ch)
 {
 	details::uclibc_overflow_impl(ciob.fp, static_cast<char unsigned>(ch));
 }

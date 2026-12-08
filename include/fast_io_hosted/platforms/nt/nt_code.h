@@ -26,7 +26,16 @@ inline constexpr ::std::size_t domain_define(error_type_t<nt_code>) noexcept
 
 inline constexpr ::std::size_t nt_domain_value{domain_define(error_type<nt_code>)};
 
-[[noreturn]] inline void throw_nt_error([[maybe_unused]] ::std::uint_least32_t err)
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_nt_error([[maybe_unused]] ::std::uint_least32_t err)
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -36,6 +45,24 @@ inline constexpr ::std::size_t nt_domain_value{domain_define(error_type<nt_code>
 #endif
 #else
 	fast_terminate();
+#endif
+}
+
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_nt_error([[maybe_unused]] ::std::uint_least32_t err) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::nt_errc>(err);
+#else
+	throw_nt_error(err);
 #endif
 }
 

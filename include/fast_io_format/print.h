@@ -218,8 +218,8 @@ concept format_positioned_output_for =
 	positioned_target_matches_char<unwrapped_fmt_endpoint_t<dev_type>, char_type>() &&
 	(::fast_io::async::details::has_async_intent<dev_type> ||
 	 !::fast_io::details::has_parallel_intent<dev_type> ||
-	 requires(dev_type &&d, ::fast_io::intfpos_t off) {
-		 ::fast_io::io::pprint<char_type>(::std::forward<dev_type>(d), off);
+	 requires(dev_type &&d) {
+		 ::fast_io::io::pprint<char_type>(::std::forward<dev_type>(d), ::fast_io::mnp::beg(0));
 	 });
 
 template <typename reg_type, typename char_type>
@@ -228,8 +228,8 @@ concept format_region_output_for =
 	region_target_matches_char<unwrapped_fmt_endpoint_t<reg_type>, char_type>() &&
 	(::fast_io::async::details::has_async_intent<reg_type> ||
 	 !::fast_io::details::has_parallel_intent<reg_type> ||
-	 requires(reg_type &&r, ::std::size_t off) {
-		 ::fast_io::io::rprint<char_type>(::std::forward<reg_type>(r), off);
+	 requires(reg_type &&r) {
+		 ::fast_io::io::rprint<char_type>(::std::forward<reg_type>(r), ::fast_io::mnp::beg(0));
 	 });
 
 template <typename output_type>
@@ -245,32 +245,46 @@ struct print_parallel_lowered_components
 	}
 };
 
-template <typename char_type, typename dev_type>
+template <typename output_type, ::fast_io::io_coordinate pos_type>
+struct print_positioned_stream_lowered_components
+{
+	output_type &&output;
+	pos_type pos;
+
+	template <typename... component_types>
+	FAST_IO_FMT_GCC_CALLBACK_INLINE inline constexpr void operator()(component_types &&...components) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		::fast_io::io::print(::std::forward<output_type>(output), pos,
+							 static_cast<component_types &&>(components)...);
+	}
+};
+
+template <typename char_type, typename dev_type, ::fast_io::io_coordinate pos_type>
 struct pprint_lowered_components
 {
 	dev_type &&dev;
-	::fast_io::intfpos_t offset;
+	pos_type pos;
 
 	template <typename... component_types>
 	FAST_IO_FMT_GCC_CALLBACK_INLINE inline constexpr ::fast_io::intfpos_t operator()(component_types &&...components) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		return ::fast_io::io::pprint<char_type>(
-			::std::forward<dev_type>(dev), offset,
+			::std::forward<dev_type>(dev), pos,
 			static_cast<component_types &&>(components)...);
 	}
 };
 
-template <typename char_type, typename reg_type>
+template <typename char_type, typename reg_type, ::fast_io::region_coordinate pos_type>
 struct rprint_lowered_components
 {
 	reg_type &&reg;
-	::std::size_t offset;
+	pos_type pos;
 
 	template <typename... component_types>
 	FAST_IO_FMT_GCC_CALLBACK_INLINE inline constexpr ::std::size_t operator()(component_types &&...components) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		return ::fast_io::io::rprint<char_type>(
-			::std::forward<reg_type>(reg), offset,
+			::std::forward<reg_type>(reg), pos,
 			static_cast<component_types &&>(components)...);
 	}
 };
@@ -298,25 +312,37 @@ struct print_lowered_components
 
 	/** @brief Emits lowered components under the original output lifetime category. */
 	template <typename... component_types>
-	FAST_IO_FMT_GCC_CALLBACK_INLINE inline constexpr void operator()(component_types &&...components) const
+	FAST_IO_FMT_GCC_CALLBACK_INLINE inline constexpr void operator()(component_types &&...components) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		// Formatting ends at typed components, including the empty component
-		// pack. This IO boundary owns the complete-record semantics: an ordinary
-		// empty run is a no-op, while an exact zero-argument status CPO may make
-		// that run observable. Skipping this call in the format layer would both
-		// bypass that provider contract and make `fmt::print<"">(out)` differ
-		// from `io::print(out)`. The output is deliberately normalized here: the
-		// named callback member preserves established lvalue strategy selection,
-		// while the separate lifetime category still lets an original temporary
-		// owner receive checked finish after successful emission.
-		::fast_io::operations::basic_output_operation_guard<
-			output_type &, output_type &&>
-			guard{output};
-		decltype(auto) outref{guard.ref()};
-		::fast_io::operations::decay::
-			print_freestanding_compiler_constant_pre_normalization<false>(
-				outref, components...);
-		guard.commit();
+#if defined(__HERBCEPTIONS__)
+		if constexpr (::fast_io::details::checked_print_record<false, output_type, component_types...>)
+		{
+			::fast_io::details::print_checked_record<false>(
+				::std::forward<output_type>(output),
+				static_cast<component_types &&>(components)...);
+			return;
+		}
+		else
+#endif
+		{
+			// Formatting ends at typed components, including the empty component
+			// pack. This IO boundary owns the complete-record semantics: an ordinary
+			// empty run is a no-op, while an exact zero-argument status CPO may make
+			// that run observable. Skipping this call in the format layer would both
+			// bypass that provider contract and make `fmt::print<"">(out)` differ
+			// from `io::print(out)`. The output is deliberately normalized here: the
+			// named callback member preserves established lvalue strategy selection,
+			// while the separate lifetime category still lets an original temporary
+			// owner receive checked finish after successful emission.
+			::fast_io::operations::basic_output_operation_guard<
+				output_type &, output_type &&>
+				guard{output};
+			decltype(auto) outref{guard.ref()};
+			::fast_io::operations::decay::
+				print_freestanding_compiler_constant_pre_normalization<false>(
+					outref, components...);
+			guard.commit();
+		}
 	}
 };
 
@@ -346,8 +372,8 @@ struct print_lowered_components
  */
 template <basic_fixed_string format_literal, format_grammar grammar_type,
 		  typename output_type, typename... argument_types>
-	requires format_output_for<output_type,
-							   typename decltype(format_literal)::value_type>
+	requires(format_output_for<output_type, typename ::std::remove_cvref_t<decltype(format_literal)>::value_type> &&
+			 !::fast_io::details::pack_starts_with_io_coordinate_v<argument_types...>)
 FAST_IO_FMT_GCC_RULE_INLINE inline constexpr void print_with_rule(
 	grammar_type, output_type &&output, argument_types &&...arguments)
 {
@@ -369,32 +395,45 @@ FAST_IO_FMT_GCC_RULE_INLINE inline constexpr void print_with_rule(
 }
 
 template <basic_fixed_string format_literal, format_grammar grammar_type,
-		  typename dev_type, typename... argument_types>
-FAST_IO_FMT_GCC_RULE_INLINE inline constexpr ::fast_io::intfpos_t pprint_with_rule(
-	grammar_type, dev_type &&dev, ::fast_io::intfpos_t offset,
-	argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
+		  typename output_type, ::fast_io::io_coordinate pos_type, typename... argument_types>
+	requires format_output_for<output_type, typename ::std::remove_cvref_t<decltype(format_literal)>::value_type>
+FAST_IO_FMT_GCC_RULE_INLINE inline constexpr void print_with_rule(
+	grammar_type, output_type &&output, pos_type pos, argument_types &&...arguments)
 {
-	using char_type = typename decltype(format_literal)::value_type;
 	using rule_type = ::std::remove_cvref_t<grammar_type>;
-	return ::fast_io::fmt::details::lower_format_program_dispatch<
-		format_literal, rule_type>(
-		::fast_io::fmt::details::pprint_lowered_components<char_type, dev_type>{
-			::std::forward<dev_type>(dev), offset},
+	::fast_io::fmt::details::lower_format_program<format_literal, rule_type>(
+		::fast_io::fmt::details::print_positioned_stream_lowered_components<output_type, ::std::remove_cvref_t<pos_type>>{
+			::std::forward<output_type>(output), pos},
 		arguments...);
 }
 
 template <basic_fixed_string format_literal, format_grammar grammar_type,
-		  typename reg_type, typename... argument_types>
-FAST_IO_FMT_GCC_RULE_INLINE inline constexpr ::std::size_t rprint_with_rule(
-	grammar_type, reg_type &&reg, ::std::size_t offset,
+		  typename dev_type, ::fast_io::io_coordinate pos_type, typename... argument_types>
+FAST_IO_FMT_GCC_RULE_INLINE inline constexpr ::fast_io::intfpos_t pprint_with_rule(
+	grammar_type, dev_type &&dev, pos_type pos,
 	argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using char_type = typename decltype(format_literal)::value_type;
+	using char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
 	using rule_type = ::std::remove_cvref_t<grammar_type>;
 	return ::fast_io::fmt::details::lower_format_program_dispatch<
 		format_literal, rule_type>(
-		::fast_io::fmt::details::rprint_lowered_components<char_type, reg_type>{
-			::std::forward<reg_type>(reg), offset},
+		::fast_io::fmt::details::pprint_lowered_components<char_type, dev_type, ::std::remove_cvref_t<pos_type>>{
+			::std::forward<dev_type>(dev), pos},
+		arguments...);
+}
+
+template <basic_fixed_string format_literal, format_grammar grammar_type,
+		  typename reg_type, ::fast_io::region_coordinate pos_type, typename... argument_types>
+FAST_IO_FMT_GCC_RULE_INLINE inline constexpr ::std::size_t rprint_with_rule(
+	grammar_type, reg_type &&reg, pos_type pos,
+	argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
+	using rule_type = ::std::remove_cvref_t<grammar_type>;
+	return ::fast_io::fmt::details::lower_format_program_dispatch<
+		format_literal, rule_type>(
+		::fast_io::fmt::details::rprint_lowered_components<char_type, reg_type, ::std::remove_cvref_t<pos_type>>{
+			::std::forward<reg_type>(reg), pos},
 		arguments...);
 }
 
@@ -446,7 +485,7 @@ FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr void print_builtin_with_r
 	grammar_type grammar, first_type &&first,
 	argument_types &&...arguments)
 {
-	using literal_char_type = typename decltype(format_literal)::value_type;
+	using literal_char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
 	static_assert(::std::same_as<literal_char_type, expected_char_type>,
 				  "fast_io format: the format literal character type does not match the selected print function");
 	if constexpr (::fast_io::fmt::details::format_output<first_type>)
@@ -491,7 +530,7 @@ template <typename expected_char_type, basic_fixed_string format_literal,
 		  format_grammar grammar_type>
 inline constexpr void print_builtin_with_rule(grammar_type grammar)
 {
-	using literal_char_type = typename decltype(format_literal)::value_type;
+	using literal_char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
 	static_assert(::std::same_as<literal_char_type, expected_char_type>,
 				  "fast_io format: the format literal character type does not match the selected print function");
 	::fast_io::fmt::details::print_with_rule<format_literal>(
@@ -523,7 +562,7 @@ FAST_IO_FMT_GCC_PRIMARY_INLINE inline constexpr void print_primary_with_rule(
 	grammar_type grammar, first_type &&first,
 	argument_types &&...arguments)
 {
-	using char_type = typename decltype(format_literal)::value_type;
+	using char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
 	if constexpr (::fast_io::fmt::details::format_output<first_type>)
 	{
 		static_assert(
@@ -569,14 +608,14 @@ FAST_IO_FMT_GCC_PRIMARY_INLINE inline constexpr void print_primary_with_rule(
 template <basic_fixed_string format_literal, format_grammar grammar_type>
 inline constexpr void print_primary_with_rule(grammar_type grammar)
 {
-	using char_type = typename decltype(format_literal)::value_type;
+	using char_type = typename ::std::remove_cvref_t<decltype(format_literal)>::value_type;
 	static_assert(::std::same_as<char_type, char>,
 				  "fast_io format: an unprefixed non-char format requires an explicit matching output stream");
 	if constexpr (::std::same_as<char_type, char>)
 	{
 		::fast_io::fmt::details::print_with_rule<format_literal>(
 			grammar,
-			::fast_io::fmt::details::default_format_output<typename decltype(format_literal)::value_type>());
+			::fast_io::fmt::details::default_format_output<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type>());
 	}
 }
 
@@ -683,229 +722,180 @@ FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr void u32printf(argument_t
 		printf_fmt_t{}, ::std::forward<argument_types>(arguments)...);
 }
 
-// Positioned (`P`) formatted output: explicit device + explicit `intfpos_t` offset,
+// Positioned (`P`) formatted output: explicit device + optional leading `io_coordinate` (defaults to `mnp::dev_cur(0)`),
 // preserving underlying stream cursors and delegating to `fast_io::io::pprint`.
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<
-				 dev_type, typename decltype(format_literal)::value_type>)
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::fast_io::intfpos_t pprint(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+#define FAST_IO_FMT_SYNC_DEFINE_PPRINT_PRIMARY(fn_name, grammar_tag)                                            \
+	template <basic_fixed_string format_literal, typename dev_type, ::fast_io::io_coordinate pos_type,          \
+			  typename... argument_types>                                                                       \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, pos_type, argument_types...> &&         \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, pos_type, argument_types...> && \
+				 ::fast_io::fmt::details::format_positioned_output_for<                                         \
+					 dev_type, typename ::std::remove_cvref_t<decltype(format_literal)>::value_type>)           \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::fast_io::intfpos_t fn_name(                        \
+		dev_type &&dev, pos_type pos, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                \
+	{                                                                                                           \
+		return ::fast_io::fmt::details::pprint_with_rule<format_literal>(                                       \
+			grammar_tag{}, ::std::forward<dev_type>(dev), pos, ::std::forward<argument_types>(arguments)...);   \
+	}                                                                                                           \
+	template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>                 \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&                   \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<argument_types...> &&                    \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, argument_types...> &&           \
+				 ::fast_io::fmt::details::format_positioned_output_for<                                         \
+					 dev_type, typename ::std::remove_cvref_t<decltype(format_literal)>::value_type>)           \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::fast_io::intfpos_t fn_name(                        \
+		dev_type &&dev, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                              \
+	{                                                                                                           \
+		return ::fast_io::fmt::details::pprint_with_rule<format_literal>(                                       \
+			grammar_tag{}, ::std::forward<dev_type>(dev), ::fast_io::mnp::dev_cur(0),                           \
+			::std::forward<argument_types>(arguments)...);                                                      \
+	}                                                                                                           \
+	template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>                 \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&                   \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, argument_types...>)              \
+	inline constexpr ::fast_io::intfpos_t fn_name(dev_type &&, argument_types &&...)                            \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, wchar_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, wchar_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t wpprint(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+#define FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(fn_name, ch_t, grammar_tag)                                        \
+	template <basic_fixed_string format_literal, typename dev_type, ::fast_io::io_coordinate pos_type,          \
+			  typename... argument_types>                                                                       \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, pos_type, argument_types...> &&         \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, pos_type, argument_types...> && \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&  \
+				 ::fast_io::fmt::details::format_positioned_output_for<dev_type, ch_t>)                         \
+	FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t fn_name(                        \
+		dev_type &&dev, pos_type pos, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                \
+	{                                                                                                           \
+		return ::fast_io::fmt::details::pprint_with_rule<format_literal>(                                       \
+			grammar_tag{}, ::std::forward<dev_type>(dev), pos, ::std::forward<argument_types>(arguments)...);   \
+	}                                                                                                           \
+	template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>                 \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&                   \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<argument_types...> &&                    \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, argument_types...> &&           \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&  \
+				 ::fast_io::fmt::details::format_positioned_output_for<dev_type, ch_t>)                         \
+	FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t fn_name(                        \
+		dev_type &&dev, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                              \
+	{                                                                                                           \
+		return ::fast_io::fmt::details::pprint_with_rule<format_literal>(                                       \
+			grammar_tag{}, ::std::forward<dev_type>(dev), ::fast_io::mnp::dev_cur(0),                           \
+			::std::forward<argument_types>(arguments)...);                                                      \
+	}                                                                                                           \
+	template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>                 \
+		requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&                   \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&  \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<dev_type, argument_types...>)              \
+	inline constexpr ::fast_io::intfpos_t fn_name(dev_type &&, argument_types &&...)                            \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char8_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char8_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u8pprint(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_PRIMARY(pprint, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(wpprint, wchar_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u8pprint, char8_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u16pprint, char16_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u32pprint, char32_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_PRIMARY(pprintf, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(wpprintf, wchar_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u8pprintf, char8_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u16pprintf, char16_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED(u32pprintf, char32_t, printf_fmt_t)
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char16_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char16_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u16pprint(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+#undef FAST_IO_FMT_SYNC_DEFINE_PPRINT_TYPED
+#undef FAST_IO_FMT_SYNC_DEFINE_PPRINT_PRIMARY
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char32_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char32_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u32pprint(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+// Bounded Region (`R`) formatted output: explicit bounded region + mandatory single-argument `region_coordinate`
+// (`mnp::beg(off)`, `mnp::end(off)`, or `fpos`), strictly enforcing `[0, region_size)` bounds.
+#define FAST_IO_FMT_SYNC_DEFINE_RPRINT_PRIMARY(fn_name, grammar_tag)                                                                                                                                          \
+	template <basic_fixed_string format_literal, typename reg_type, ::fast_io::region_coordinate pos_type,                                                                                                    \
+			  typename... argument_types>                                                                                                                                                                     \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...> &&                                                                                               \
+				 ::fast_io::fmt::details::format_region_output_for<                                                                                                                                           \
+					 reg_type, typename ::std::remove_cvref_t<decltype(format_literal)>::value_type>)                                                                                                         \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::std::size_t fn_name(                                                                                                                             \
+		reg_type &&reg, pos_type pos, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                                                                                                              \
+	{                                                                                                                                                                                                         \
+		return ::fast_io::fmt::details::rprint_with_rule<format_literal>(                                                                                                                                     \
+			grammar_tag{}, ::std::forward<reg_type>(reg), pos, ::std::forward<argument_types>(arguments)...);                                                                                                 \
+	}                                                                                                                                                                                                         \
+	template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>                                                                                                               \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&                                                                                                                 \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, argument_types...>)                                                                                                            \
+	inline constexpr ::std::size_t fn_name(reg_type &&, argument_types &&...)                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos)."); \
+	template <basic_fixed_string format_literal, typename reg_type, typename pos_type, typename... argument_types>                                                                                            \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...> &&                                                                                               \
+				 ::fast_io::positioned_coordinate<pos_type> && !::fast_io::region_coordinate<pos_type>)                                                                                                       \
+	inline constexpr ::std::size_t fn_name(reg_type &&, pos_type &&, argument_types &&...)                                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::dev_cur (and runtime-cur/out-of-range region coordinates) are forbidden on bounded regions (R); use mnp::beg(off) or mnp::end(off)."); \
+	template <basic_fixed_string format_literal, typename reg_type, ::fast_io::task_cur_coordinate pos_type,                                                                                                  \
+			  typename... argument_types>                                                                                                                                                                     \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...>)                                                                                                 \
+	inline constexpr ::std::size_t fn_name(reg_type &&, pos_type &&, argument_types &&...)                                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::task_cur cannot be the initial anchor on a bounded region (R); start with mnp::beg(off) or mnp::end(off).");                           \
+	template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>                                                                                                               \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&                                                                                                                 \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, argument_types...> &&                                                                                                         \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<argument_types...>)                                                                                                                    \
+	inline constexpr ::std::size_t fn_name(reg_type &&, argument_types &&...)                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: bounded region formatted output requires a mandatory leading region_coordinate (mnp::beg(off), mnp::end(off), or fpos) immediately after the region.");
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<
-				 dev_type, typename decltype(format_literal)::value_type>)
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::fast_io::intfpos_t pprintf(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+#define FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(fn_name, ch_t, grammar_tag)                                                                                                                                      \
+	template <basic_fixed_string format_literal, typename reg_type, ::fast_io::region_coordinate pos_type,                                                                                                    \
+			  typename... argument_types>                                                                                                                                                                     \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...> &&                                                                                               \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&                                                                                                \
+				 ::fast_io::fmt::details::format_region_output_for<reg_type, ch_t>)                                                                                                                           \
+	FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t fn_name(                                                                                                                             \
+		reg_type &&reg, pos_type pos, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS                                                                                                              \
+	{                                                                                                                                                                                                         \
+		return ::fast_io::fmt::details::rprint_with_rule<format_literal>(                                                                                                                                     \
+			grammar_tag{}, ::std::forward<reg_type>(reg), pos, ::std::forward<argument_types>(arguments)...);                                                                                                 \
+	}                                                                                                                                                                                                         \
+	template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>                                                                                                               \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&                                                                                                                 \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&                                                                                                \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, argument_types...>)                                                                                                            \
+	inline constexpr ::std::size_t fn_name(reg_type &&, argument_types &&...)                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos)."); \
+	template <basic_fixed_string format_literal, typename reg_type, typename pos_type, typename... argument_types>                                                                                            \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...> &&                                                                                               \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&                                                                                                \
+				 ::fast_io::positioned_coordinate<pos_type> && !::fast_io::region_coordinate<pos_type>)                                                                                                       \
+	inline constexpr ::std::size_t fn_name(reg_type &&, pos_type &&, argument_types &&...)                                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::dev_cur (and runtime-cur/out-of-range region coordinates) are forbidden on bounded regions (R); use mnp::beg(off) or mnp::end(off)."); \
+	template <basic_fixed_string format_literal, typename reg_type, ::fast_io::task_cur_coordinate pos_type,                                                                                                  \
+			  typename... argument_types>                                                                                                                                                                     \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, pos_type, argument_types...> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, pos_type, argument_types...> &&                                                                                               \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t>)                                                                                                  \
+	inline constexpr ::std::size_t fn_name(reg_type &&, pos_type &&, argument_types &&...)                                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::task_cur cannot be the initial anchor on a bounded region (R); start with mnp::beg(off) or mnp::end(off).");                           \
+	template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>                                                                                                               \
+		requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&                                                                                                                 \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<reg_type, argument_types...> &&                                                                                                         \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(format_literal)>::value_type, ch_t> &&                                                                                                \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<argument_types...>)                                                                                                                    \
+	inline constexpr ::std::size_t fn_name(reg_type &&, argument_types &&...)                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: bounded region formatted output requires a mandatory leading region_coordinate (mnp::beg(off), mnp::end(off), or fpos) immediately after the region.");
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, wchar_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, wchar_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t wpprintf(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_PRIMARY(rprint, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(wrprint, wchar_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u8rprint, char8_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u16rprint, char16_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u32rprint, char32_t, brace_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_PRIMARY(rprintf, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(wrprintf, wchar_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u8rprintf, char8_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u16rprintf, char16_t, printf_fmt_t)
+FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED(u32rprintf, char32_t, printf_fmt_t)
 
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char8_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char8_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u8pprintf(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char16_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char16_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u16pprintf(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename dev_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<dev_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char32_t> &&
-			 ::fast_io::fmt::details::format_positioned_output_for<dev_type, char32_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::fast_io::intfpos_t u32pprintf(
-	dev_type &&dev, ::fast_io::intfpos_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::pprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<dev_type>(dev), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-// Bounded Region (`R`) formatted output: explicit bounded region + explicit `size_t` byte offset,
-// strictly enforcing `[0, region_size)` bounds and delegating to `fast_io::io::rprint`.
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::fast_io::fmt::details::format_region_output_for<
-				 reg_type, typename decltype(format_literal)::value_type>)
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::std::size_t rprint(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, wchar_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, wchar_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t wrprint(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char8_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char8_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u8rprint(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char16_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char16_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u16rprint(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char32_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char32_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u32rprint(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		brace_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::fast_io::fmt::details::format_region_output_for<
-				 reg_type, typename decltype(format_literal)::value_type>)
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline constexpr ::std::size_t rprintf(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, wchar_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, wchar_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t wrprintf(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char8_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char8_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u8rprintf(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char16_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char16_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u16rprintf(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
-
-template <basic_fixed_string format_literal, typename reg_type, typename... argument_types>
-	requires(!::fast_io::async::details::has_async_intent<reg_type, argument_types...> &&
-			 ::std::same_as<typename decltype(format_literal)::value_type, char32_t> &&
-			 ::fast_io::fmt::details::format_region_output_for<reg_type, char32_t>)
-FAST_IO_FMT_GNU_CONSTANT_INNER_INLINE inline constexpr ::std::size_t u32rprintf(
-	reg_type &&reg, ::std::size_t offset, argument_types &&...arguments) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::fmt::details::rprint_with_rule<format_literal>(
-		printf_fmt_t{}, ::std::forward<reg_type>(reg), offset, ::std::forward<argument_types>(arguments)...);
-}
+#undef FAST_IO_FMT_SYNC_DEFINE_RPRINT_TYPED
+#undef FAST_IO_FMT_SYNC_DEFINE_RPRINT_PRIMARY
 
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
 #include "async_print.h"
@@ -994,16 +984,16 @@ template <typename output_type, typename char_type, ::std::size_t extent,
 inline void u32printf(output_type &&, char_type const (&)[extent],
 					  argument_types &&...) = delete;
 
-#define FAST_IO_FMT_DELETE_POSITIONED_ARRAY_TRAPS(fn_name)                             \
-	template <typename char_type, ::std::size_t extent, typename... argument_types>    \
-	inline void fn_name(char_type const(&)[extent], argument_types &&...) = delete;    \
-	template <typename dev_type, typename char_type, ::std::size_t extent,             \
-			  typename... argument_types>                                              \
-	inline void fn_name(dev_type &&, char_type const(&)[extent],                       \
-						argument_types &&...) = delete;                                \
-	template <typename dev_type, typename char_type, ::std::size_t extent,             \
-			  typename... argument_types>                                              \
-	inline void fn_name(dev_type &&, ::fast_io::intfpos_t, char_type const(&)[extent], \
+#define FAST_IO_FMT_DELETE_POSITIONED_ARRAY_TRAPS(fn_name)                          \
+	template <typename char_type, ::std::size_t extent, typename... argument_types> \
+	inline void fn_name(char_type const(&)[extent], argument_types &&...) = delete; \
+	template <typename dev_type, typename char_type, ::std::size_t extent,          \
+			  typename... argument_types>                                           \
+	inline void fn_name(dev_type &&, char_type const(&)[extent],                    \
+						argument_types &&...) = delete;                             \
+	template <typename dev_type, ::fast_io::io_coordinate pos_type,                 \
+			  typename char_type, ::std::size_t extent, typename... argument_types> \
+	inline void fn_name(dev_type &&, pos_type, char_type const(&)[extent],          \
 						argument_types &&...) = delete
 
 #define FAST_IO_FMT_DELETE_REGION_ARRAY_TRAPS(fn_name)                              \
@@ -1013,9 +1003,9 @@ inline void u32printf(output_type &&, char_type const (&)[extent],
 			  typename... argument_types>                                           \
 	inline void fn_name(reg_type &&, char_type const(&)[extent],                    \
 						argument_types &&...) = delete;                             \
-	template <typename reg_type, typename char_type, ::std::size_t extent,          \
-			  typename... argument_types>                                           \
-	inline void fn_name(reg_type &&, ::std::size_t, char_type const(&)[extent],     \
+	template <typename reg_type, ::fast_io::region_coordinate pos_type,             \
+			  typename char_type, ::std::size_t extent, typename... argument_types> \
+	inline void fn_name(reg_type &&, pos_type, char_type const(&)[extent],          \
 						argument_types &&...) = delete
 
 FAST_IO_FMT_DELETE_POSITIONED_ARRAY_TRAPS(pprint);

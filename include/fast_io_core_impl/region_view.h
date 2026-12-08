@@ -16,39 +16,6 @@ namespace fast_io
 namespace details
 {
 
-[[noreturn]] inline void raise_region_overflow() FAST_IO_HERBCEPTIONS_THROWS
-{
-#if defined(__HERBCEPTIONS__)
-	throw throws ::std::parse_errc::overflow;
-#elif defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	::fast_io::throw_parse_code(::fast_io::parse_code::overflow);
-#else
-	::fast_io::fast_terminate();
-#endif
-}
-
-[[noreturn]] inline void raise_region_eof() FAST_IO_HERBCEPTIONS_THROWS
-{
-#if defined(__HERBCEPTIONS__)
-	throw throws ::std::parse_errc::end_of_file;
-#elif defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
-#else
-	::fast_io::fast_terminate();
-#endif
-}
-
-[[noreturn]] inline void raise_region_invalid() FAST_IO_HERBCEPTIONS_THROWS
-{
-#if defined(__HERBCEPTIONS__)
-	throw throws ::std::parse_errc::invalid;
-#elif defined(__cpp_exceptions) || defined(_CPPUNWIND)
-	::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
-#else
-	::fast_io::fast_terminate();
-#endif
-}
-
 template <typename Range, bool MutableRequired>
 concept explicit_contiguous_region_source =
 	!region_input_device<::std::remove_cvref_t<Range>> &&
@@ -151,10 +118,13 @@ struct basic_iregion_view
 		return begin_ptr[index];
 	}
 
-	[[nodiscard]] inline constexpr basic_iregion_view subregion(::std::size_t byte_offset,
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr basic_iregion_view subregion(Pos byte_pos,
 																::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (!details::region_range_valid(size_bytes(), byte_offset, byte_length)) [[unlikely]]
+		::std::size_t const total{size_bytes()};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
+		if (!details::region_range_valid(total, byte_offset, byte_length)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
@@ -167,6 +137,23 @@ struct basic_iregion_view
 		}
 		return basic_iregion_view{begin_ptr + (byte_offset / sizeof(Val)), byte_length / sizeof(Val)};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value BadOff>
+	inline constexpr basic_iregion_view subregion(BadOff, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() requires an explicit single-argument region_coordinate: pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename CurPos>
+		requires(::fast_io::io_coordinate<CurPos> && !::fast_io::region_coordinate<CurPos>)
+	inline constexpr basic_iregion_view subregion(CurPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() is stateless and forbids mnp::dev_cur and mnp::task_cur; use fast_io::mnp::beg(off) or fast_io::mnp::end(-off).");
 
 	[[nodiscard]] inline constexpr basic_iregion_view subregion_unchecked(::std::size_t byte_offset,
 																		  ::std::size_t byte_length) const noexcept
@@ -207,10 +194,10 @@ template <details::region_value_type Val>
 
 template <details::region_value_type Val>
 [[nodiscard]] inline constexpr basic_iregion_view<Val>
-region_subregion_define(basic_iregion_view<Val> v, ::std::size_t byte_offset,
+region_subregion_define(basic_iregion_view<Val> v, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return v.subregion(byte_offset, byte_length);
+	return v.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 template <details::region_value_type Val = ::std::byte>
@@ -286,10 +273,12 @@ struct basic_padded_iregion_view
 		return begin_ptr == end_ptr;
 	}
 
+	template <::fast_io::region_coordinate Pos>
 	[[nodiscard]] inline constexpr basic_padded_iregion_view
-	subregion(::std::size_t byte_offset, ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
+	subregion(Pos byte_pos, ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		::std::size_t const total{size_bytes()};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
 		if (!details::region_range_valid(total, byte_offset, byte_length)) [[unlikely]]
 		{
 			details::raise_region_overflow();
@@ -311,6 +300,23 @@ struct basic_padded_iregion_view
 		}
 		return basic_padded_iregion_view{begin_ptr + elem_off, elem_len, sub_pad};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_padded_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_padded_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value BadOff>
+	inline constexpr basic_padded_iregion_view subregion(BadOff, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() requires an explicit single-argument region_coordinate: pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename CurPos>
+		requires(::fast_io::io_coordinate<CurPos> && !::fast_io::region_coordinate<CurPos>)
+	inline constexpr basic_padded_iregion_view subregion(CurPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() is stateless and forbids mnp::dev_cur and mnp::task_cur; use fast_io::mnp::beg(off) or fast_io::mnp::end(-off).");
 
 	[[nodiscard]] inline basic_padded_iregion_view<::std::byte> as_bytes() const noexcept
 	{
@@ -348,10 +354,10 @@ template <details::region_value_type Val>
 
 template <details::region_value_type Val>
 [[nodiscard]] inline constexpr basic_padded_iregion_view<Val>
-region_subregion_define(basic_padded_iregion_view<Val> v, ::std::size_t byte_offset,
+region_subregion_define(basic_padded_iregion_view<Val> v, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return v.subregion(byte_offset, byte_length);
+	return v.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 template <details::region_value_type Val = ::std::byte>
@@ -412,10 +418,13 @@ struct basic_oregion_view
 		return begin_ptr == end_ptr;
 	}
 
-	[[nodiscard]] inline constexpr basic_oregion_view subregion(::std::size_t byte_offset,
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr basic_oregion_view subregion(Pos byte_pos,
 																::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (!details::region_range_valid(size_bytes(), byte_offset, byte_length)) [[unlikely]]
+		::std::size_t const total{size_bytes()};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
+		if (!details::region_range_valid(total, byte_offset, byte_length)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
@@ -428,6 +437,23 @@ struct basic_oregion_view
 		}
 		return basic_oregion_view{begin_ptr + (byte_offset / sizeof(Val)), byte_length / sizeof(Val)};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_oregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_oregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value BadOff>
+	inline constexpr basic_oregion_view subregion(BadOff, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() requires an explicit single-argument region_coordinate: pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename CurPos>
+		requires(::fast_io::io_coordinate<CurPos> && !::fast_io::region_coordinate<CurPos>)
+	inline constexpr basic_oregion_view subregion(CurPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() is stateless and forbids mnp::dev_cur and mnp::task_cur; use fast_io::mnp::beg(off) or fast_io::mnp::end(-off).");
 
 	[[nodiscard]] inline constexpr basic_oregion_view subregion_unchecked(::std::size_t byte_offset,
 																		  ::std::size_t byte_length) const noexcept
@@ -466,10 +492,10 @@ template <details::region_value_type Val>
 
 template <details::region_value_type Val>
 [[nodiscard]] inline constexpr basic_oregion_view<Val>
-region_subregion_define(basic_oregion_view<Val> v, ::std::size_t byte_offset,
+region_subregion_define(basic_oregion_view<Val> v, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return v.subregion(byte_offset, byte_length);
+	return v.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 template <details::region_value_type Val = ::std::byte>
@@ -546,10 +572,13 @@ struct basic_ioregion_view
 		return begin_ptr[index];
 	}
 
-	[[nodiscard]] inline constexpr basic_ioregion_view subregion(::std::size_t byte_offset,
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr basic_ioregion_view subregion(Pos byte_pos,
 																 ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (!details::region_range_valid(size_bytes(), byte_offset, byte_length)) [[unlikely]]
+		::std::size_t const total{size_bytes()};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
+		if (!details::region_range_valid(total, byte_offset, byte_length)) [[unlikely]]
 		{
 			details::raise_region_overflow();
 		}
@@ -562,6 +591,23 @@ struct basic_ioregion_view
 		}
 		return basic_ioregion_view{begin_ptr + (byte_offset / sizeof(Val)), byte_length / sizeof(Val)};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_ioregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_ioregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value BadOff>
+	inline constexpr basic_ioregion_view subregion(BadOff, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() requires an explicit single-argument region_coordinate: pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename CurPos>
+		requires(::fast_io::io_coordinate<CurPos> && !::fast_io::region_coordinate<CurPos>)
+	inline constexpr basic_ioregion_view subregion(CurPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Bounded Region subregion() is stateless and forbids mnp::dev_cur and mnp::task_cur; use fast_io::mnp::beg(off) or fast_io::mnp::end(-off).");
 
 	[[nodiscard]] inline constexpr basic_ioregion_view subregion_unchecked(::std::size_t byte_offset,
 																		   ::std::size_t byte_length) const noexcept
@@ -606,10 +652,10 @@ template <details::region_value_type Val>
 
 template <details::region_value_type Val>
 [[nodiscard]] inline constexpr basic_ioregion_view<Val>
-region_subregion_define(basic_ioregion_view<Val> v, ::std::size_t byte_offset,
+region_subregion_define(basic_ioregion_view<Val> v, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return v.subregion(byte_offset, byte_length);
+	return v.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 using iregion_view = basic_iregion_view<char>;
@@ -787,42 +833,70 @@ template <details::region_value_type Val, ::std::size_t N>
 	return basic_ioregion_view<Val>{arr, N};
 }
 
-template <typename Reg>
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(region_input_device<Reg> || region_output_device<Reg>) &&
-			(requires(Reg &&r, ::std::size_t off, ::std::size_t len) {
-				region_subregion_define(::fast_io::freestanding::forward<Reg>(r), off, len);
+			(requires(Reg &&r, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len) {
+				region_subregion_define(::fast_io::freestanding::forward<Reg>(r), off, sdir, len);
 			} || contiguous_output_region<Reg> || contiguous_input_region<Reg>)
 [[nodiscard]] inline constexpr decltype(auto)
-subregion(Reg &&reg, ::std::size_t byte_offset, ::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
+subregion(Reg &&reg, Pos byte_pos, ::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (requires(Reg &&r, ::std::size_t off, ::std::size_t len) {
-					  region_subregion_define(::fast_io::freestanding::forward<Reg>(r), off, len);
+	if constexpr (requires(Reg &&r, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len) {
+					  region_subregion_define(::fast_io::freestanding::forward<Reg>(r), off, sdir, len);
 				  })
 	{
-		return region_subregion_define(::fast_io::freestanding::forward<Reg>(reg), byte_offset, byte_length);
+		auto const [raw_off, sdir]{details::extract_positioned_intfpos_pair(byte_pos)};
+		return region_subregion_define(::fast_io::freestanding::forward<Reg>(reg), raw_off, sdir, byte_length);
 	}
 	else if constexpr (contiguous_io_region<Reg>)
 	{
+		::std::size_t const total{region_byte_size(reg)};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
 		auto *ptr{region_output_data_define(reg)};
 		using val_t = ::std::remove_pointer_t<decltype(ptr)>;
-		details::validate_subregion_byte_slice<val_t>(region_byte_size(reg), byte_offset, byte_length);
+		details::validate_subregion_byte_slice<val_t>(total, byte_offset, byte_length);
 		return basic_ioregion_view<val_t>{ptr + (byte_offset / sizeof(val_t)), byte_length / sizeof(val_t)};
 	}
 	else if constexpr (contiguous_output_region<Reg>)
 	{
+		::std::size_t const total{region_byte_size(reg)};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
 		auto *ptr{region_output_data_define(reg)};
 		using val_t = ::std::remove_pointer_t<decltype(ptr)>;
-		details::validate_subregion_byte_slice<val_t>(region_byte_size(reg), byte_offset, byte_length);
+		details::validate_subregion_byte_slice<val_t>(total, byte_offset, byte_length);
 		return basic_oregion_view<val_t>{ptr + (byte_offset / sizeof(val_t)), byte_length / sizeof(val_t)};
 	}
 	else
 	{
+		::std::size_t const total{region_byte_size(reg)};
+		::std::size_t const byte_offset{details::resolve_region_offset(total, byte_pos)};
 		auto const *ptr{region_input_data_define(reg)};
 		using val_t = ::std::remove_const_t<::std::remove_pointer_t<decltype(ptr)>>;
-		details::validate_subregion_byte_slice<val_t>(region_byte_size(reg), byte_offset, byte_length);
+		details::validate_subregion_byte_slice<val_t>(total, byte_offset, byte_length);
 		return basic_iregion_view<val_t>{ptr + (byte_offset / sizeof(val_t)), byte_length / sizeof(val_t)};
 	}
 }
+
+template <typename Reg, ::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(region_input_device<Reg> || region_output_device<Reg>)
+inline constexpr void subregion(Reg &&, Off, Anchor, ::std::size_t)
+	FAST_IO_DELETED_REASON("Bounded Region operations::subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+template <typename Reg, ::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(region_input_device<Reg> || region_output_device<Reg>)
+inline constexpr void subregion(Reg &&, Off, ::std::size_t, Anchor)
+	FAST_IO_DELETED_REASON("Bounded Region operations::subregion() forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate: fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+template <typename Reg, ::fast_io::io_offset_value BadOff>
+	requires(region_input_device<Reg> || region_output_device<Reg>)
+inline constexpr void subregion(Reg &&, BadOff, ::std::size_t)
+	FAST_IO_DELETED_REASON("Bounded Region operations::subregion() requires an explicit single-argument region_coordinate: pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+template <typename Reg, typename CurPos>
+	requires(region_input_device<Reg> || region_output_device<Reg>) &&
+			(::fast_io::io_coordinate<CurPos> && !::fast_io::region_coordinate<CurPos>)
+inline constexpr void subregion(Reg &&, CurPos, ::std::size_t)
+	FAST_IO_DELETED_REASON("Bounded Region operations::subregion() is stateless and forbids mnp::dev_cur and mnp::task_cur; use fast_io::mnp::beg(off) or fast_io::mnp::end(-off).");
 
 } // namespace operations
 

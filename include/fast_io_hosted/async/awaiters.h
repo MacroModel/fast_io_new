@@ -5,7 +5,16 @@ namespace fast_io::async::details
 
 #if defined(FAST_IO_ASYNC_POSIX)
 /** @brief Raises a POSIX completion error at the consumer's exception boundary. */
-[[noreturn]] inline void raise_posix_error(::std::uint_least32_t code) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_posix_error(::std::uint_least32_t code) FAST_IO_ASYNC_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws static_cast<::std::errc>(code);
@@ -32,9 +41,13 @@ struct posix_awaiter : posix_request
 	}
 #endif
 
-	/** @brief Completes an empty range without submitting it (except explicit fsync/sync_range barriers). */
+	/** @brief Completes an empty range or pre-failed offset resolution without submitting it. */
 	constexpr bool await_ready() const noexcept
 	{
+		if (result < 0) [[unlikely]]
+		{
+			return true;
+		}
 		if (sync_op != ::fast_io::tx::sync_op_kind::none)
 		{
 			return false;
@@ -177,10 +190,10 @@ struct nt_awaiter : nt_request
 {
 	using nt_request::nt_request;
 
-	/** @brief Completes empty ranges without touching the handle. */
+	/** @brief Completes empty ranges or pre-failed offset resolution without touching the handle. */
 	constexpr bool await_ready() const noexcept
 	{
-		return size == 0;
+		return status != 0u || size == 0;
 	}
 
 	/** @brief Submits the native event or performs the operation at a foreign coroutine boundary. */
@@ -214,7 +227,16 @@ struct nt_awaiter : nt_request
 
 using nt_positioned_awaiter = nt_awaiter;
 
-[[noreturn]] inline void raise_winsock_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_winsock_status(::std::uint_least32_t status) FAST_IO_ASYNC_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws static_cast<::std::win32_errc>(status);
@@ -385,86 +407,235 @@ inline constexpr auto async_write_some_define(basic_posix_family_io_observer<Fam
 	return ::fast_io::async::details::posix_awaiter{output.native_handle(), data, bytes, true};
 }
 
+namespace details
+{
+
+[[nodiscard]] inline constexpr int
+resolve_async_posix_positioned_offset(int fd, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir,
+									  ::std::int_least64_t &out_off) noexcept
+{
+	auto check_store = [&](::fast_io::intfpos_t val) constexpr noexcept -> int {
+		if (val < 0) [[unlikely]]
+		{
+			return -EINVAL;
+		}
+		if constexpr (sizeof(::fast_io::intfpos_t) > sizeof(::std::int_least64_t))
+		{
+			if (val > static_cast<::fast_io::intfpos_t>(::std::numeric_limits<::std::int_least64_t>::max())) [[unlikely]]
+			{
+#if defined(EOVERFLOW)
+				return -EOVERFLOW;
+#else
+				return -EINVAL;
+#endif
+			}
+		}
+		out_off = static_cast<::std::int_least64_t>(val);
+		return 0;
+	};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		return check_store(offset);
+	}
+	if (__builtin_is_constant_evaluated())
+	{
+		return -EINVAL;
+	}
+	if (sdir == ::fast_io::seekdir::cur)
+	{
+		auto const cur{::fast_io::noexcept_call(::lseek, fd, static_cast<off_t>(0), SEEK_CUR)};
+		if (cur == static_cast<off_t>(-1)) [[unlikely]]
+		{
+			int const e{errno};
+			return -(e > 0 ? e : EIO);
+		}
+		::fast_io::intfpos_t sum{};
+		if (__builtin_add_overflow(static_cast<::fast_io::intfpos_t>(cur), offset, __builtin_addressof(sum))) [[unlikely]]
+		{
+#if defined(EOVERFLOW)
+			return -EOVERFLOW;
+#else
+			return -EINVAL;
+#endif
+		}
+		return check_store(sum);
+	}
+	if (sdir == ::fast_io::seekdir::end)
+	{
+		struct ::stat st{};
+		if (::fast_io::noexcept_call(::fstat, fd, __builtin_addressof(st)) != 0) [[unlikely]]
+		{
+			int const e{errno};
+			return -(e > 0 ? e : EIO);
+		}
+		::fast_io::intfpos_t sum{};
+		if (__builtin_add_overflow(static_cast<::fast_io::intfpos_t>(st.st_size), offset, __builtin_addressof(sum)))
+			[[unlikely]]
+		{
+#if defined(EOVERFLOW)
+			return -EOVERFLOW;
+#else
+			return -EINVAL;
+#endif
+		}
+		return check_store(sum);
+	}
+	return -EINVAL;
+}
+
+} // namespace details
+
 /** @brief Adapts explicit-offset positioned POSIX input (`io_uring` `IORING_OP_READ` / `pread`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_pread_some_define(basic_posix_family_io_observer<Family, Char> input, ::std::byte *data,
-											  ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+											  ::std::size_t bytes, ::fast_io::intfpos_t offset,
+											  ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(input.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{input.native_handle(), data, bytes, false, resolved};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts explicit-offset positioned POSIX output (`io_uring` `IORING_OP_WRITE` / `pwrite`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output, ::std::byte const *data,
-											   ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+											   ::std::size_t bytes, ::fast_io::intfpos_t offset,
+											   ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{output.native_handle(), data, bytes, true, resolved};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts explicit-offset vectored POSIX input (`io_uring` `IORING_OP_READV` / `preadv`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_scatter_pread_some_define(basic_posix_family_io_observer<Family, Char> input,
 													  ::fast_io::io_scatter_t const *scatters, unsigned count,
-													  ::fast_io::intfpos_t offset) noexcept
+													  ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		input.native_handle(), scatters, count, false, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(input.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{input.native_handle(), scatters, count, false, resolved};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts explicit-offset vectored POSIX output (`io_uring` `IORING_OP_WRITEV` / `pwritev`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_scatter_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output,
 													   ::fast_io::io_scatter_t const *scatters, unsigned count,
-													   ::fast_io::intfpos_t offset) noexcept
+													   ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		output.native_handle(), scatters, count, true, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{output.native_handle(), scatters, count, true, resolved};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts explicit-offset positioned POSIX output with `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC` flags. */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_pwrite_flags_some_define(basic_posix_family_io_observer<Family, Char> output,
 													 ::std::byte const *data, ::std::size_t bytes,
-													 ::fast_io::intfpos_t offset, unsigned rwf) noexcept
+													 ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir,
+													 unsigned rwf) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset), rwf};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{output.native_handle(), data, bytes, true, resolved, rwf};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts explicit-offset vectored POSIX output with `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC` flags (`IORING_OP_WRITEV`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_scatter_pwrite_flags_some_define(basic_posix_family_io_observer<Family, Char> output,
 															 ::fast_io::io_scatter_t const *scatters, unsigned count,
-															 ::fast_io::intfpos_t offset, unsigned rwf) noexcept
+															 ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir,
+															 unsigned rwf) noexcept
 {
-	return ::fast_io::async::details::posix_awaiter{
-		output.native_handle(), scatters, count, true, static_cast<::std::int_least64_t>(offset), rwf};
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{output.native_handle(), scatters, count, true, resolved, rwf};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 /** @brief Adapts `mnp::tx::*` positioned POSIX observer (`tx_positioned_observer`) into a single `io_uring` `IORING_OP_WRITE` SQE carrying `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC`. */
 template <::fast_io::tx::tx_spec Spec, typename Handle>
-	requires requires(::fast_io::details::tx_positioned_observer<Spec, Handle> o, ::std::byte const *d, ::std::size_t n, ::fast_io::intfpos_t off) {
-		async_pwrite_flags_some_define(o.obs, d, n, off, 0u);
+	requires requires(::fast_io::details::tx_positioned_observer<Spec, Handle> o, ::std::byte const *d, ::std::size_t n,
+					  ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) {
+		async_pwrite_flags_some_define(o.obs, d, n, off, sdir, 0u);
 	}
 inline constexpr auto async_pwrite_some_define(::fast_io::details::tx_positioned_observer<Spec, Handle> output,
 											   ::std::byte const *data, ::std::size_t bytes,
-											   ::fast_io::intfpos_t offset) noexcept
+											   ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
 	constexpr unsigned rwf{::fast_io::tx::tx_to_rwf_flags(Spec.durability, Spec.torn_safe)};
-	return async_pwrite_flags_some_define(output.obs, data, bytes, offset, rwf);
+	return async_pwrite_flags_some_define(output.obs, data, bytes, offset, sdir, rwf);
 }
 
-/** @brief Adapts descriptor durability barriers (`IORING_OP_FSYNC` / `IORING_OP_SYNC_FILE_RANGE`). */
+/** @brief Adapts `mnp::tx::*` vectored positioned POSIX observer (`tx_positioned_observer`) into a single `io_uring` `IORING_OP_WRITEV` SQE carrying `RWF_DSYNC`/`RWF_SYNC`/`RWF_ATOMIC`. */
+template <::fast_io::tx::tx_spec Spec, typename Handle>
+	requires requires(::fast_io::details::tx_positioned_observer<Spec, Handle> o,
+					  ::fast_io::io_scatter_t const *sc, unsigned cnt,
+					  ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) {
+		async_scatter_pwrite_flags_some_define(o.obs, sc, cnt, off, sdir, 0u);
+	}
+inline constexpr auto async_scatter_pwrite_some_define(::fast_io::details::tx_positioned_observer<Spec, Handle> output,
+													   ::fast_io::io_scatter_t const *scatters, unsigned count,
+													   ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
+{
+	constexpr unsigned rwf{::fast_io::tx::tx_to_rwf_flags(Spec.durability, Spec.torn_safe)};
+	return async_scatter_pwrite_flags_some_define(output.obs, scatters, count, offset, sdir, rwf);
+}
+
+/** @brief Adapts whole-descriptor durability barriers (`IORING_OP_FSYNC`). */
 template <posix_family Family, ::std::integral Char>
 inline constexpr auto async_posix_sync_define(basic_posix_family_io_observer<Family, Char> output,
-											  ::fast_io::tx::sync_op_kind sync_kind, ::fast_io::intfpos_t offset = 0,
-											  ::std::size_t bytes = 0u) noexcept
+											  ::fast_io::tx::sync_op_kind sync_kind) noexcept
 {
 	return ::fast_io::async::details::posix_awaiter{
-		::fast_io::async::details::posix_request::make_sync_request(
-			output.native_handle(), sync_kind, static_cast<::std::int_least64_t>(offset), bytes)};
+		::fast_io::async::details::posix_request::make_sync_request(output.native_handle(), sync_kind, 0, 0u)};
+}
+
+/** @brief Adapts range-scoped descriptor durability barriers (`IORING_OP_SYNC_FILE_RANGE`). */
+template <posix_family Family, ::std::integral Char>
+inline constexpr auto async_posix_sync_define(basic_posix_family_io_observer<Family, Char> output,
+											  ::fast_io::tx::sync_op_kind sync_kind, ::fast_io::intfpos_t offset,
+											  ::fast_io::seekdir sdir, ::std::size_t bytes) noexcept
+{
+	::std::int_least64_t resolved{};
+	int const err{details::resolve_async_posix_positioned_offset(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::posix_awaiter aw{
+		::fast_io::async::details::posix_request::make_sync_request(output.native_handle(), sync_kind, resolved, bytes)};
+	if (err < 0) [[unlikely]]
+	{
+		aw.result = err;
+	}
+	return aw;
 }
 
 #if defined(FAST_IO_ASYNC_FILE_WORKER)
@@ -692,52 +863,148 @@ inline auto async_write_some_define(basic_posix_family_io_observer<Family, Char>
 	return async_write_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(stream), data, bytes);
 }
 
+namespace details
+{
+
+template <bool zw>
+[[nodiscard]] inline ::std::uint_least32_t
+resolve_async_nt_positioned_offset(void *handle, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir,
+								   ::std::int_least64_t &out_off) noexcept
+{
+	auto check_store = [&](::fast_io::intfpos_t val) noexcept -> ::std::uint_least32_t {
+		if (val < 0) [[unlikely]]
+		{
+			return 0xC000000Du;
+		}
+		if constexpr (sizeof(::fast_io::intfpos_t) > sizeof(::std::int_least64_t))
+		{
+			if (val > static_cast<::fast_io::intfpos_t>(::std::numeric_limits<::std::int_least64_t>::max())) [[unlikely]]
+			{
+				return 0xC0000106u;
+			}
+		}
+		out_off = static_cast<::std::int_least64_t>(val);
+		return 0u;
+	};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		return check_store(offset);
+	}
+	if (sdir == ::fast_io::seekdir::cur)
+	{
+		::fast_io::win32::nt::io_status_block block;
+		::std::uint_least64_t fps{};
+		auto const st{::fast_io::win32::nt::nt_query_information_file<zw>(
+			handle, __builtin_addressof(block), __builtin_addressof(fps),
+			static_cast<::std::uint_least32_t>(sizeof(::std::uint_least64_t)),
+			::fast_io::win32::nt::file_information_class::FilePositionInformation)};
+		if (st != 0u) [[unlikely]]
+		{
+			return st;
+		}
+		if (fps > static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max())) [[unlikely]]
+		{
+			return 0xC0000095u;
+		}
+		::fast_io::intfpos_t sum{};
+		if (__builtin_add_overflow(static_cast<::fast_io::intfpos_t>(fps), offset, __builtin_addressof(sum))) [[unlikely]]
+		{
+			return 0xC0000095u;
+		}
+		return check_store(sum);
+	}
+	if (sdir == ::fast_io::seekdir::end)
+	{
+		::fast_io::win32::nt::io_status_block block;
+		::fast_io::win32::nt::file_standard_information fsi;
+		auto const st{::fast_io::win32::nt::nt_query_information_file<zw>(
+			handle, __builtin_addressof(block), __builtin_addressof(fsi),
+			static_cast<::std::uint_least32_t>(sizeof(::fast_io::win32::nt::file_standard_information)),
+			::fast_io::win32::nt::file_information_class::FileStandardInformation)};
+		if (st != 0u) [[unlikely]]
+		{
+			return st;
+		}
+		if (fsi.end_of_file > static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max()))
+			[[unlikely]]
+		{
+			return 0xC0000095u;
+		}
+		::fast_io::intfpos_t sum{};
+		if (__builtin_add_overflow(static_cast<::fast_io::intfpos_t>(fsi.end_of_file), offset, __builtin_addressof(sum)))
+			[[unlikely]]
+		{
+			return 0xC0000095u;
+		}
+		return check_store(sum);
+	}
+	return 0xC000000Du;
+}
+
+} // namespace details
+
 /** @brief Submits an explicit-offset positioned NT read (batched via Windows 11 22H2+ `IoRing`). */
 template <nt_family Family, ::std::integral Char>
 inline auto async_pread_some_define(basic_nt_family_io_observer<Family, Char> input, ::std::byte *data,
-									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::nt_positioned_awaiter{
-		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	auto const st{
+		details::resolve_async_nt_positioned_offset<Family == nt_family::zw>(input.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::nt_positioned_awaiter aw{input.native_handle(), data, bytes, false, resolved};
+	aw.status = st;
+	return aw;
 }
 
 /** @brief Submits an explicit-offset positioned NT write (batched via Windows 11 22H2+ `IoRing`). */
 template <nt_family Family, ::std::integral Char>
 inline auto async_pwrite_some_define(basic_nt_family_io_observer<Family, Char> output, ::std::byte const *data,
-									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::nt_positioned_awaiter{
-		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	auto const st{
+		details::resolve_async_nt_positioned_offset<Family == nt_family::zw>(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::nt_positioned_awaiter aw{output.native_handle(), data, bytes, true, resolved};
+	aw.status = st;
+	return aw;
 }
 
 template <win32_family Family, ::std::integral Char>
 inline auto async_pread_some_define(basic_win32_family_io_observer<Family, Char> input, ::std::byte *data,
-									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::nt_positioned_awaiter{
-		input.native_handle(), data, bytes, false, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	auto const st{details::resolve_async_nt_positioned_offset<false>(input.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::nt_positioned_awaiter aw{input.native_handle(), data, bytes, false, resolved};
+	aw.status = st;
+	return aw;
 }
 
 template <win32_family Family, ::std::integral Char>
 inline auto async_pwrite_some_define(basic_win32_family_io_observer<Family, Char> output, ::std::byte const *data,
-									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return ::fast_io::async::details::nt_positioned_awaiter{
-		output.native_handle(), data, bytes, true, static_cast<::std::int_least64_t>(offset)};
+	::std::int_least64_t resolved{};
+	auto const st{details::resolve_async_nt_positioned_offset<false>(output.native_handle(), offset, sdir, resolved)};
+	::fast_io::async::details::nt_positioned_awaiter aw{output.native_handle(), data, bytes, true, resolved};
+	aw.status = st;
+	return aw;
 }
 
 template <posix_family Family, ::std::integral Char>
 inline auto async_pread_some_define(basic_posix_family_io_observer<Family, Char> input, ::std::byte *data,
-									::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return async_pread_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(input), data, bytes, offset);
+	return async_pread_some_define(
+		static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(input), data, bytes, offset, sdir);
 }
 
 template <posix_family Family, ::std::integral Char>
 inline auto async_pwrite_some_define(basic_posix_family_io_observer<Family, Char> output, ::std::byte const *data,
-									 ::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
+									 ::std::size_t bytes, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir) noexcept
 {
-	return async_pwrite_some_define(static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(output), data, bytes, offset);
+	return async_pwrite_some_define(
+		static_cast<basic_nt_family_io_observer<nt_family::nt, Char>>(output), data, bytes, offset, sdir);
 }
 
 /** @brief Borrows this NT handle for a single asynchronous input sequence. */

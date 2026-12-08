@@ -252,13 +252,8 @@ namespace details
 {
 
 template <::std::integral char_type, typename T>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(char_type const *first,
-																				   char_type const *last, T &&t)
+inline constexpr ::fast_io::parse_result<char_type const *> parse_by_scan_impl(char_type const *first,
+																			   char_type const *last, T &&t)
 {
 	using scanner_type = ::std::remove_cvref_t<T>;
 	// The tag is intentionally unqualified, but scanner overload resolution must see the normalized proxy's actual

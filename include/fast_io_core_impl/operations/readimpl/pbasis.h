@@ -35,9 +35,9 @@ namespace details
 template <typename instmtype>
 concept abi_value_direct_pread_some_bytes =
 	::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &> &&
-	requires(instmtype &insm, ::std::byte *ptr, ::fast_io::intfpos_t off) {
+	requires(instmtype &insm, ::std::byte *ptr, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) {
 		{
-			pread_some_bytes_underflow_define(instmtype{insm}, ptr, ptr, off)
+			pread_some_bytes_underflow_define(instmtype{insm}, ptr, ptr, off, sdir)
 		} -> ::std::same_as<::std::byte *>;
 	};
 
@@ -46,40 +46,32 @@ template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::byte *
 pread_some_bytes_abi_value_direct_impl(
 	instmtype insm, ::std::byte *first, ::std::byte *last,
-	::fast_io::intfpos_t off)
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	return pread_some_bytes_underflow_define(
-		instmtype{insm}, first, last, off);
+		instmtype{insm}, first, last, off, sdir);
 }
 
-/**
- * @brief Repeats a direct positioned byte-read leaf to initialize the complete range.
- * @details For each iteration, the primitive progress `d = distance(first,next)`
- *          advances both the destination prefix and the independent positional
- *          coordinate by exactly `d`. A zero-length proper prefix is EOF. This
- *          is the cold synthesis recurrence with only the proven observer
- *          transport changed from borrow to value. Equality is tested before
- *          any pointer-domain-dependent operation, so a null empty call remains
- *          observable while contributing exactly zero positional progress.
- */
 template <typename instmtype>
 	requires ::fast_io::details::abi_value_direct_pread_some_bytes<instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
 pread_all_bytes_abi_value_direct_impl(
 	instmtype insm, ::std::byte *first, ::std::byte *last,
-	::fast_io::intfpos_t off)
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, off, sdir);
 	for (;;)
 	{
 		auto next{pread_some_bytes_underflow_define(
-			instmtype{insm}, first, last, off)};
+			instmtype{insm}, first, last, off, sdir)};
 		if (next == last)
 		{
 			return;
 		}
 		if (next == first)
 		{
-			::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+			::fast_io::details::raise_region_eof();
 		}
 		off = ::fast_io::fposoffadd_nonegative(
 			off, ::fast_io::details::input_pointer_distance(first, next));
@@ -91,18 +83,36 @@ template <typename instmtype>
 #if __has_cpp_attribute(__gnu__::__cold__)
 [[__gnu__::__cold__]]
 #endif
+inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+														 ::fast_io::intfpos_t off,
+														 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <typename instmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+												::fast_io::intfpos_t off,
+												::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <typename instmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
 inline constexpr typename instmtype::input_char_type *
 pread_some_cold_impl(instmtype &insm, typename instmtype::input_char_type *first,
-					 typename instmtype::input_char_type *last, ::fast_io::intfpos_t off)
+					 typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+					 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
-		return pread_some_underflow_define(insm, first, last, off);
+		return pread_some_underflow_define(insm, first, last, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
-		pread_all_underflow_define(insm, first, last, off);
+		pread_all_underflow_define(insm, first, last, off, sdir);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
@@ -115,19 +125,16 @@ pread_some_cold_impl(instmtype &insm, typename instmtype::input_char_type *first
 #endif
 				= char_type *;
 			::std::byte *firstptr{reinterpret_cast<::std::byte *>(first)};
-			::std::byte *ptr{pread_some_bytes_cold_impl(insm, firstptr, reinterpret_cast<::std::byte *>(last), off)};
-			// A one-byte typed range and its byte projection have identical cursor addresses. Returning the projected
-			// cursor directly removes a redundant subtract/add pair and preserves a null zero-progress result verbatim.
+			::std::byte *ptr{pread_some_bytes_cold_impl(insm, firstptr, reinterpret_cast<::std::byte *>(last), off, sdir)};
 			return reinterpret_cast<char_type_ptr>(ptr);
 		}
 		else
 		{
-			// Typed positional offsets count characters; byte customizations require byte coordinates. Convert at the
-			// protocol boundary and keep all subsequent progress in bytes.
-			::fast_io::intfpos_t byte_off{::fast_io::details::scatter_fpos_mul<char_type>(off)};
+			::fast_io::intfpos_t byte_off{::fast_io::details::checked_positioned_scale_unit<char_type>(off)};
+			::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, byte_off, sdir);
 			::std::byte *firstptr{reinterpret_cast<::std::byte *>(first)};
 			::std::byte *ptr{
-				pread_some_bytes_cold_impl(insm, firstptr, reinterpret_cast<::std::byte *>(last), byte_off)};
+				pread_some_bytes_cold_impl(insm, firstptr, reinterpret_cast<::std::byte *>(last), byte_off, sdir)};
 			::std::ptrdiff_t ptdf{
 				::fast_io::details::input_pointer_distance(firstptr, ptr)};
 			::std::size_t diff{static_cast<::std::size_t>(ptdf)};
@@ -140,30 +147,17 @@ pread_some_cold_impl(instmtype &insm, typename instmtype::input_char_type *first
 					insm, ptr,
 					::fast_io::details::input_pointer_advance(
 						ptr, sizeof(char_type) - partial),
-					byte_off);
+					byte_off, sdir);
 				++v;
 			}
 			return ::fast_io::details::input_pointer_advance(first, v);
 		}
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::read_some_impl(insm, first, last)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
-			insm, ::fast_io::details::scatter_fpos_mul<char_type>(off), ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::read_some_impl(insm, first, last)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
+		static_assert(::fast_io::operations::decay::defines::preadable<instmtype>,
+					  "positioned input (pread) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
+		return first;
 	}
 }
 
@@ -172,12 +166,13 @@ template <typename instmtype>
 [[__gnu__::__cold__]]
 #endif
 inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-														 ::fast_io::intfpos_t off)
+														 ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_pread_some_bytes_underflow_define<instmtype>)
 	{
-		return pread_some_bytes_underflow_define(insm, first, last, off);
+		return pread_some_bytes_underflow_define(insm, first, last, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype>)
 	{
@@ -186,7 +181,7 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 		io_scatter_t sc{first, len};
 		auto const progress{::fast_io::scatter_status_one_size(
 			scatter_pread_some_bytes_underflow_define(
-				insm, __builtin_addressof(sc), 1, off),
+				insm, __builtin_addressof(sc), 1, off, sdir),
 			len)};
 		return ::fast_io::details::input_pointer_advance(first, progress);
 	}
@@ -198,20 +193,20 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 			[[__gnu__::__may_alias__]]
 #endif
 			= char_type *;
-		auto const result{::fast_io::details::pread_some_cold_impl(
-			insm, reinterpret_cast<char_type_ptr>(first), reinterpret_cast<char_type_ptr>(last), off)};
+		auto const result{pread_some_underflow_define(
+			insm, reinterpret_cast<char_type_ptr>(first), reinterpret_cast<char_type_ptr>(last), off, sdir)};
 		return reinterpret_cast<::std::byte *>(result);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<instmtype>)
 	{
-		pread_all_bytes_underflow_define(insm, first, last, off);
+		pread_all_bytes_underflow_define(insm, first, last, off, sdir);
 		return last;
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>)
 	{
 		io_scatter_t sc{
 			first, ::fast_io::details::input_pointer_range_size(first, last)};
-		scatter_pread_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off);
+		scatter_pread_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off, sdir);
 		return last;
 	}
 	else if constexpr (sizeof(char_type) == 1 &&
@@ -223,27 +218,14 @@ inline constexpr ::std::byte *pread_some_bytes_cold_impl(instmtype &insm, ::std:
 #endif
 			= char_type *;
 		pread_all_underflow_define(insm, reinterpret_cast<char_type_ptr>(first), reinterpret_cast<char_type_ptr>(last),
-								   off);
+								   off, sdir);
 		return last;
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::read_some_bytes_impl(insm, first, last)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
-	}
-	else if constexpr (sizeof(char_type) == 1 &&
-					   ::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		auto ret{::fast_io::details::read_some_impl(insm, first, last)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-		return ret;
+		static_assert(::fast_io::operations::decay::defines::bytes_preadable<instmtype>,
+					  "positioned byte input (pread_bytes) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
+		return first;
 	}
 }
 
@@ -252,18 +234,43 @@ template <typename instmtype>
 [[__gnu__::__cold__]]
 #endif
 inline constexpr void pread_all_cold_impl(instmtype &insm, typename instmtype::input_char_type *first,
-										  typename instmtype::input_char_type *last, ::fast_io::intfpos_t off)
+										  typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+										  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_pread_all_underflow_define<instmtype>)
 	{
-		pread_all_underflow_define(insm, first, last, off);
+		pread_all_underflow_define(insm, first, last, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_underflow_define<instmtype>)
 	{
+		if (sdir != ::fast_io::seekdir::beg)
+		{
+			::fast_io::intfpos_t base_bytes{};
+			if ((sdir == ::fast_io::seekdir::cur && ::fast_io::details::try_query_nonmutating_cur_bytes<false>(insm, base_bytes)) ||
+				(sdir == ::fast_io::seekdir::end && ::fast_io::details::try_query_nonmutating_end_bytes<false>(insm, base_bytes)))
+			{
+				::fast_io::intfpos_t const abs_bytes{::fast_io::details::checked_positioned_add_delta(
+					base_bytes, ::fast_io::details::checked_positioned_scale_unit<char_type>(off))};
+				if constexpr (sizeof(char_type) != 1u)
+				{
+					if ((static_cast<::fast_io::uintfpos_t>(abs_bytes) % sizeof(char_type)) != 0u) [[unlikely]]
+					{
+						::fast_io::details::raise_region_invalid();
+					}
+					off = static_cast<::fast_io::intfpos_t>(static_cast<::fast_io::uintfpos_t>(abs_bytes) / sizeof(char_type));
+				}
+				else
+				{
+					off = abs_bytes;
+				}
+				sdir = ::fast_io::seekdir::beg;
+			}
+		}
 		for (;;)
 		{
-			auto nit{pread_some_underflow_define(insm, first, last, off)};
+			auto nit{pread_some_underflow_define(insm, first, last, off, sdir)};
 			off = ::fast_io::fposoffadd_nonegative(
 				off, ::fast_io::details::input_pointer_distance(first, nit));
 			if (nit == last)
@@ -272,32 +279,22 @@ inline constexpr void pread_all_cold_impl(instmtype &insm, typename instmtype::i
 			}
 			if (nit == first)
 			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+				::fast_io::details::raise_region_eof();
 			}
 			first = nit;
 		}
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>)
 	{
+		::fast_io::intfpos_t const byte_off{
+			sizeof(char_type) == 1u ? off : ::fast_io::details::checked_positioned_scale_unit<char_type>(off)};
 		pread_all_bytes_cold_impl(insm, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last),
-								  ::fast_io::details::scatter_fpos_mul<char_type>(off));
+								  byte_off, sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::read_all_impl(insm, first, last);
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   (::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>))
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
-			insm, ::fast_io::details::scatter_fpos_mul<char_type>(off), ::fast_io::seekdir::beg);
-		::fast_io::details::read_all_bytes_impl(insm, reinterpret_cast<::std::byte *>(first), reinterpret_cast<::std::byte *>(last));
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
+		static_assert(::fast_io::operations::decay::defines::preadable<instmtype>,
+					  "positioned input (pread_all) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
 	}
 }
 
@@ -306,31 +303,33 @@ template <typename instmtype>
 [[__gnu__::__cold__]]
 #endif
 inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-												::fast_io::intfpos_t off)
+												::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using char_type = typename instmtype::input_char_type;
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	if constexpr (::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<instmtype>)
 	{
-		pread_all_bytes_underflow_define(insm, first, last, off);
+		pread_all_bytes_underflow_define(insm, first, last, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype>)
 	{
 		io_scatter_t sc{
 			first, ::fast_io::details::input_pointer_range_size(first, last)};
-		scatter_pread_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off);
+		scatter_pread_all_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off, sdir);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_pread_some_bytes_underflow_define<instmtype>)
 	{
+		::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, off, sdir);
 		while (first != last)
 		{
-			auto nit{pread_some_bytes_underflow_define(insm, first, last, off)};
+			auto nit{pread_some_bytes_underflow_define(insm, first, last, off, sdir)};
 			if (nit == last)
 			{
 				return;
 			}
 			if (nit == first)
 			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+				::fast_io::details::raise_region_eof();
 			}
 			off = ::fast_io::fposoffadd_nonegative(
 				off, ::fast_io::details::input_pointer_distance(first, nit));
@@ -339,13 +338,14 @@ inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *fi
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<instmtype>)
 	{
+		::fast_io::details::pin_positioned_offset_for_multistep<false>(insm, off, sdir);
 		for (;;)
 		{
 			::std::size_t const len{
 				::fast_io::details::input_pointer_range_size(first, last)};
 			io_scatter_t sc{first, len};
 			::std::size_t sz{::fast_io::scatter_status_one_size(
-				scatter_pread_some_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off), len)};
+				scatter_pread_some_bytes_underflow_define(insm, __builtin_addressof(sc), 1, off, sdir), len)};
 			auto nit{
 				::fast_io::details::input_pointer_advance(first, sz)};
 			if (nit == last)
@@ -354,7 +354,7 @@ inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *fi
 			}
 			if (nit == first)
 			{
-				::fast_io::throw_parse_code(::fast_io::parse_code::end_of_file);
+				::fast_io::details::raise_region_eof();
 			}
 			off = ::fast_io::fposoffadd_nonegative(off, sz);
 			first = nit;
@@ -370,41 +370,67 @@ inline constexpr void pread_all_bytes_cold_impl(instmtype &insm, ::std::byte *fi
 			= char_type *;
 		char_type_ptr firstcptr{reinterpret_cast<char_type_ptr>(first)};
 		char_type_ptr lastcptr{reinterpret_cast<char_type_ptr>(last)};
-		::fast_io::details::pread_all_cold_impl(insm, firstcptr, lastcptr, off);
+		::fast_io::details::pread_all_cold_impl(insm, firstcptr, lastcptr, off, sdir);
 	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<instmtype>)
+	else
 	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::read_all_bytes_impl(insm, first, last);
-		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
-	}
-	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<instmtype> &&
-					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
-	{
-		auto oldoff{::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, off, ::fast_io::seekdir::beg);
-		::fast_io::details::read_all_bytes_impl(insm, first, last);
-		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, oldoff, ::fast_io::seekdir::beg);
+		static_assert(::fast_io::operations::decay::defines::bytes_preadable<instmtype>,
+					  "positioned byte input (pread_all_bytes) requires a non-cursor-mutating pread_*_define provider; seek+read fallback is forbidden");
 	}
 }
 
 template <typename instmtype>
 inline constexpr typename instmtype::input_char_type *
+pread_some_seq_bridge_impl(instmtype &insm, typename instmtype::input_char_type *first,
+						   typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+						   ::fast_io::seekdir sdir)
+{
+	return ::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		return pread_some_cold_impl(insm, first, last, off, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr ::std::byte *pread_some_bytes_seq_bridge_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+															   ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
+{
+	return ::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		return pread_some_bytes_cold_impl(insm, first, last, off, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr void pread_all_seq_bridge_impl(instmtype &insm, typename instmtype::input_char_type *first,
+												typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+												::fast_io::seekdir sdir)
+{
+	::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		pread_all_cold_impl(insm, first, last, off, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr void pread_all_bytes_seq_bridge_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
+													  ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
+{
+	::fast_io::details::bridge_herb_to_sequential_stream([&]() FAST_IO_HERBCEPTIONS_THROWS {
+		pread_all_bytes_cold_impl(insm, first, last, off, sdir);
+	});
+}
+
+template <typename instmtype>
+inline constexpr typename instmtype::input_char_type *
 pread_some_impl(instmtype &insm, typename instmtype::input_char_type *first, typename instmtype::input_char_type *last,
-				::fast_io::intfpos_t off)
+				::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<instmtype>)
 	{
 		if constexpr (::fast_io::operations::decay::defines::has_complete_input_stream_mutex_protocol<instmtype>)
 		{
-			// Position is an argument, not mutable stream state, but the device operation still belongs to the same
-			// synchronization domain. Unwrap only after the complete protocol proves type progress and character identity.
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::pread_some_impl(unlocked, first, last, off);
+			return ::fast_io::details::pread_some_impl(unlocked, first, last, off, sdir);
 		}
 		else
 		{
@@ -422,19 +448,20 @@ pread_some_impl(instmtype &insm, typename instmtype::input_char_type *first, typ
 		{
 			auto first_bytes{reinterpret_cast<::std::byte *>(first)};
 			auto result{::fast_io::details::pread_some_bytes_abi_value_direct_impl(
-				insm, first_bytes, reinterpret_cast<::std::byte *>(last), off)};
+				insm, first_bytes, reinterpret_cast<::std::byte *>(last), off, sdir)};
 			return ::fast_io::details::input_pointer_advance(
 				first, static_cast<::std::size_t>(
 						   ::fast_io::details::input_pointer_distance(
 							   first_bytes, result)));
 		}
-		return ::fast_io::details::pread_some_cold_impl(insm, first, last, off);
+		return ::fast_io::details::pread_some_cold_impl(insm, first, last, off, sdir);
 	}
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_impl(instmtype &insm, typename instmtype::input_char_type *first,
-									 typename instmtype::input_char_type *last, ::fast_io::intfpos_t off)
+									 typename instmtype::input_char_type *last, ::fast_io::intfpos_t off,
+									 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<instmtype>)
 	{
@@ -443,7 +470,7 @@ inline constexpr void pread_all_impl(instmtype &insm, typename instmtype::input_
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::pread_all_impl(unlocked, first, last, off);
+			return ::fast_io::details::pread_all_impl(unlocked, first, last, off, sdir);
 		}
 		else
 		{
@@ -463,15 +490,16 @@ inline constexpr void pread_all_impl(instmtype &insm, typename instmtype::input_
 		{
 			return ::fast_io::details::pread_all_bytes_abi_value_direct_impl(
 				insm, reinterpret_cast<::std::byte *>(first),
-				reinterpret_cast<::std::byte *>(last), off);
+				reinterpret_cast<::std::byte *>(last), off, sdir);
 		}
-		::fast_io::details::pread_all_cold_impl(insm, first, last, off);
+		::fast_io::details::pread_all_cold_impl(insm, first, last, off, sdir);
 	}
 }
 
 template <typename instmtype>
 inline constexpr ::std::byte *pread_some_bytes_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-													::fast_io::intfpos_t off)
+													::fast_io::intfpos_t off,
+													::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<instmtype>)
 	{
@@ -480,7 +508,7 @@ inline constexpr ::std::byte *pread_some_bytes_impl(instmtype &insm, ::std::byte
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::pread_some_bytes_impl(unlocked, first, last, off);
+			return ::fast_io::details::pread_some_bytes_impl(unlocked, first, last, off, sdir);
 		}
 		else
 		{
@@ -494,15 +522,16 @@ inline constexpr ::std::byte *pread_some_bytes_impl(instmtype &insm, ::std::byte
 		if constexpr (::fast_io::details::abi_value_direct_pread_some_bytes<instmtype>)
 		{
 			return ::fast_io::details::pread_some_bytes_abi_value_direct_impl(
-				insm, first, last, off);
+				insm, first, last, off, sdir);
 		}
-		return ::fast_io::details::pread_some_bytes_cold_impl(insm, first, last, off);
+		return ::fast_io::details::pread_some_bytes_cold_impl(insm, first, last, off, sdir);
 	}
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_bytes_impl(instmtype &insm, ::std::byte *first, ::std::byte *last,
-										   ::fast_io::intfpos_t off)
+										   ::fast_io::intfpos_t off,
+										   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_mutex_ref_define<instmtype>)
 	{
@@ -511,7 +540,7 @@ inline constexpr void pread_all_bytes_impl(instmtype &insm, ::std::byte *first, 
 			::fast_io::operations::decay::stream_ref_decay_lock_guard lg{
 				::fast_io::operations::decay::input_stream_mutex_ref_decay(insm)};
 			decltype(auto) unlocked = ::fast_io::operations::decay::input_stream_unlocked_ref_decay(insm);
-			return ::fast_io::details::pread_all_bytes_impl(unlocked, first, last, off);
+			return ::fast_io::details::pread_all_bytes_impl(unlocked, first, last, off, sdir);
 		}
 		else
 		{
@@ -522,15 +551,21 @@ inline constexpr void pread_all_bytes_impl(instmtype &insm, ::std::byte *first, 
 	}
 	else
 	{
+		if constexpr (::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<instmtype>)
+		{
+			::fast_io::details::validate_positioned_request_coord(off, sdir);
+			pread_all_bytes_underflow_define(insm, first, last, off, sdir);
+			return;
+		}
 		if constexpr (
 			!::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<instmtype> &&
 			!::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<instmtype> &&
 			::fast_io::details::abi_value_direct_pread_some_bytes<instmtype>)
 		{
 			return ::fast_io::details::pread_all_bytes_abi_value_direct_impl(
-				insm, first, last, off);
+				insm, first, last, off, sdir);
 		}
-		::fast_io::details::pread_all_bytes_cold_impl(insm, first, last, off);
+		::fast_io::details::pread_all_bytes_cold_impl(insm, first, last, off, sdir);
 	}
 }
 

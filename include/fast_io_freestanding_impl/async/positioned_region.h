@@ -30,7 +30,16 @@ enum class async_region_error_kind : unsigned char
 	invalid = 3
 };
 
-[[noreturn]] inline void raise_async_region_error(async_region_error_kind kind) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_async_region_error(async_region_error_kind kind) FAST_IO_ASYNC_THROWS
 {
 	switch (kind)
 	{
@@ -182,23 +191,67 @@ template <typename Dev, typename Mk>
 }
 
 [[nodiscard]] inline constexpr async_region_error_kind
-validate_positioned_all_span(::fast_io::intfpos_t off, ::std::size_t n, async_region_error_kind err) noexcept
+validate_positioned_some_coord(::fast_io::intfpos_t off, async_region_error_kind err,
+							   ::fast_io::seekdir sd) noexcept
 {
 	if (err != async_region_error_kind::none)
 	{
 		return err;
 	}
-	if (off < 0)
+	if (sd == ::fast_io::seekdir::beg)
 	{
-		return async_region_error_kind::invalid;
+		return off < 0 ? async_region_error_kind::invalid : async_region_error_kind::none;
+	}
+	if (sd == ::fast_io::seekdir::cur || sd == ::fast_io::seekdir::end)
+	{
+		return async_region_error_kind::none;
+	}
+	return async_region_error_kind::invalid;
+}
+
+[[nodiscard]] inline constexpr async_region_error_kind
+validate_positioned_all_span(::fast_io::intfpos_t off, ::std::size_t n, async_region_error_kind err,
+							 ::fast_io::seekdir sd) noexcept
+{
+	if (err != async_region_error_kind::none)
+	{
+		return err;
 	}
 	constexpr ::std::uint_least64_t max_pos{static_cast<::std::uint_least64_t>((~::std::uint_least64_t{}) >> 1u)};
-	auto const uoff{static_cast<::std::uint_least64_t>(off)};
-	if (uoff > max_pos || n > max_pos - uoff)
+	if (sd == ::fast_io::seekdir::beg)
 	{
-		return async_region_error_kind::overflow;
+		if (off < 0)
+		{
+			return async_region_error_kind::invalid;
+		}
+		auto const uoff{static_cast<::std::uint_least64_t>(off)};
+		if (uoff > max_pos || n > max_pos - uoff)
+		{
+			return async_region_error_kind::overflow;
+		}
+		return async_region_error_kind::none;
 	}
-	return async_region_error_kind::none;
+	if (sd == ::fast_io::seekdir::cur || sd == ::fast_io::seekdir::end)
+	{
+		if (off >= 0)
+		{
+			auto const uoff{static_cast<::std::uint_least64_t>(off)};
+			if (uoff > max_pos || n > max_pos - uoff)
+			{
+				return async_region_error_kind::overflow;
+			}
+		}
+		else
+		{
+			auto const mag{static_cast<::std::uint_least64_t>(0u) - static_cast<::std::uint_least64_t>(off)};
+			if (n > mag && (n - mag) > max_pos)
+			{
+				return async_region_error_kind::overflow;
+			}
+		}
+		return async_region_error_kind::none;
+	}
+	return async_region_error_kind::invalid;
 }
 
 template <typename Obs, bool IsWrite, bool All>
@@ -206,19 +259,21 @@ struct native_positioned_io_awaiter
 {
 	using ptr_type = ::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>;
 
-	static constexpr auto start(Obs &o, ptr_type p, ::std::size_t n, ::fast_io::intfpos_t off) noexcept
+	static constexpr auto start(Obs &o, ptr_type p, ::std::size_t n, ::fast_io::intfpos_t off,
+								::fast_io::seekdir sd) noexcept
 	{
 		if constexpr (IsWrite)
 		{
-			return async_pwrite_some_define(o, p, n, off);
+			return async_pwrite_some_define(o, p, n, off, sd);
 		}
 		else
 		{
-			return async_pread_some_define(o, p, n, off);
+			return async_pread_some_define(o, p, n, off, sd);
 		}
 	}
 
-	using inner_base = decltype(start(::std::declval<Obs &>(), ptr_type{}, ::std::size_t{}, ::fast_io::intfpos_t{}));
+	using inner_base = decltype(start(::std::declval<Obs &>(), ptr_type{}, ::std::size_t{}, ::fast_io::intfpos_t{},
+									  ::fast_io::seekdir::beg));
 	using error_type = ::std::remove_cvref_t<decltype(::std::declval<inner_base &>().await_resume().error)>;
 	static constexpr bool can_intercept_link{All && ::std::derived_from<inner_base, request_link>};
 
@@ -240,18 +295,23 @@ struct native_positioned_io_awaiter
 	ptr_type ptr{};
 	::std::size_t count{};
 	::fast_io::intfpos_t offset{};
+	::fast_io::seekdir sdir{::fast_io::seekdir::beg};
 	async_region_error_kind pre_err{async_region_error_kind::none};
 	error_type post_err{};
 	inner_type inner;
 
 	constexpr native_positioned_io_awaiter(Obs o, ptr_type p, ::std::size_t n, ::fast_io::intfpos_t off,
-										   async_region_error_kind err = async_region_error_kind::none) noexcept
+										   async_region_error_kind err,
+										   ::fast_io::seekdir sd) noexcept
 		: obs(o),
 		  ptr(p),
 		  count(n),
 		  offset(off),
-		  pre_err(All ? validate_positioned_all_span(off, n, err) : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err)),
-		  inner(start(obs, p, (pre_err == async_region_error_kind::none ? n : 0u), (off < 0 ? 0 : off)))
+		  sdir(sd),
+		  pre_err(All ? validate_positioned_all_span(off, n, err, sd) : validate_positioned_some_coord(off, err, sd)),
+		  inner(start(obs, p, (pre_err == async_region_error_kind::none ? n : 0u),
+					  (pre_err == async_region_error_kind::none ? off : 0),
+					  (pre_err == async_region_error_kind::none ? sd : ::fast_io::seekdir::beg)))
 	{
 	}
 
@@ -278,13 +338,23 @@ struct native_positioned_io_awaiter
 				count = 0u;
 				return false;
 			}
+			::fast_io::intfpos_t next_off{};
+			if (done.transferred >
+					static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max()) ||
+				__builtin_add_overflow(offset, static_cast<::fast_io::intfpos_t>(done.transferred),
+									   __builtin_addressof(next_off)) ||
+				(sdir == ::fast_io::seekdir::beg && next_off < 0)) [[unlikely]]
+			{
+				pre_err = async_region_error_kind::overflow;
+				count = 0u;
+				return false;
+			}
 			ptr += done.transferred;
 			count -= done.transferred;
-			offset = static_cast<::fast_io::intfpos_t>(
-				static_cast<::std::uint_least64_t>(offset) + done.transferred);
+			offset = next_off;
 			inner.~inner_slot();
 			::new (static_cast<void *>(::fast_io::freestanding::addressof(inner)))
-				inner_slot{start(obs, ptr, count, offset), this};
+				inner_slot{start(obs, ptr, count, offset, sdir), this};
 			inner.intercept = &on_intercept;
 			if (inner.await_suspend(cont))
 			{
@@ -414,14 +484,14 @@ struct native_positioned_io_awaiter
 				}
 				if (done.transferred < count) [[unlikely]]
 				{
-					auto const next_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
+					auto const next_off{::fast_io::details::positioned_offset_step_add(offset, sdir, done.transferred)};
 					if constexpr (IsWrite)
 					{
-						::fast_io::details::p_write_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
+						::fast_io::details::p_write_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off, sdir);
 					}
 					else
 					{
-						::fast_io::details::p_read_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off);
+						::fast_io::details::p_read_all_bytes_norm(obs, ptr + done.transferred, ptr + count, next_off, sdir);
 					}
 				}
 				return;
@@ -443,20 +513,20 @@ template <typename Obs, bool IsWrite, bool All>
 struct native_scatter_positioned_io_awaiter
 {
 	static constexpr auto start(Obs &o, ::fast_io::io_scatter_t const *scs, unsigned cnt,
-								::fast_io::intfpos_t off) noexcept
+								::fast_io::intfpos_t off, ::fast_io::seekdir sd) noexcept
 	{
 		if constexpr (IsWrite)
 		{
-			return async_scatter_pwrite_some_define(o, scs, cnt, off);
+			return async_scatter_pwrite_some_define(o, scs, cnt, off, sd);
 		}
 		else
 		{
-			return async_scatter_pread_some_define(o, scs, cnt, off);
+			return async_scatter_pread_some_define(o, scs, cnt, off, sd);
 		}
 	}
 
 	using inner_base = decltype(start(::std::declval<Obs &>(), static_cast<::fast_io::io_scatter_t const *>(nullptr),
-									  0u, ::fast_io::intfpos_t{}));
+									  0u, ::fast_io::intfpos_t{}, ::fast_io::seekdir::beg));
 	using error_type = ::std::remove_cvref_t<decltype(::std::declval<inner_base &>().await_resume().error)>;
 	static constexpr bool can_intercept_link{All && ::std::derived_from<inner_base, request_link>};
 
@@ -508,26 +578,29 @@ struct native_scatter_positioned_io_awaiter
 	bool using_partial{};
 	unsigned batch_n{};
 	::fast_io::intfpos_t offset{};
+	::fast_io::seekdir sdir{::fast_io::seekdir::beg};
 	async_region_error_kind pre_err{async_region_error_kind::none};
 	error_type post_err{};
 	inner_type inner;
 
 	constexpr native_scatter_positioned_io_awaiter(
 		Obs o, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::std::size_t tot, ::fast_io::intfpos_t off,
-		async_region_error_kind err = async_region_error_kind::none) noexcept
+		async_region_error_kind err,
+		::fast_io::seekdir sd) noexcept
 		: obs(o),
 		  scatters(scs),
 		  count(n),
-		  cur_idx(All ? skip_empty_scatters(scs, n, 0u, validate_positioned_all_span(off, tot, err)) : 0u),
+		  cur_idx(All ? skip_empty_scatters(scs, n, 0u, validate_positioned_all_span(off, tot, err, sd)) : 0u),
 		  rem_bytes(tot),
 		  batch_n(compute_batch_n(
 			  n, cur_idx, tot,
-			  All ? validate_positioned_all_span(off, tot, err)
-				  : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err))),
+			  All ? validate_positioned_all_span(off, tot, err, sd) : validate_positioned_some_coord(off, err, sd))),
 		  offset(off),
-		  pre_err(All ? validate_positioned_all_span(off, tot, err)
-					  : (off < 0 && err == async_region_error_kind::none ? async_region_error_kind::invalid : err)),
-		  inner(start(obs, (scs != nullptr ? scs + cur_idx : scs), batch_n, (off < 0 ? 0 : off)))
+		  sdir(sd),
+		  pre_err(All ? validate_positioned_all_span(off, tot, err, sd) : validate_positioned_some_coord(off, err, sd)),
+		  inner(start(obs, (scs != nullptr ? scs + cur_idx : scs), batch_n,
+					  (pre_err == async_region_error_kind::none ? off : 0),
+					  (pre_err == async_region_error_kind::none ? sd : ::fast_io::seekdir::beg)))
 	{
 	}
 
@@ -557,9 +630,20 @@ struct native_scatter_positioned_io_awaiter
 				rem_bytes = 0u;
 				return false;
 			}
+			::fast_io::intfpos_t next_off{};
+			if (done.transferred >
+					static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max()) ||
+				__builtin_add_overflow(offset, static_cast<::fast_io::intfpos_t>(done.transferred),
+									   __builtin_addressof(next_off)) ||
+				(sdir == ::fast_io::seekdir::beg && next_off < 0)) [[unlikely]]
+			{
+				pre_err = async_region_error_kind::overflow;
+				batch_n = 0u;
+				rem_bytes = 0u;
+				return false;
+			}
 			rem_bytes -= done.transferred;
-			offset = static_cast<::fast_io::intfpos_t>(
-				static_cast<::std::uint_least64_t>(offset) + done.transferred);
+			offset = next_off;
 			::fast_io::io_scatter_t const *next_scs{};
 			if (using_partial)
 			{
@@ -598,7 +682,7 @@ struct native_scatter_positioned_io_awaiter
 			}
 			inner.~inner_slot();
 			::new (static_cast<void *>(::fast_io::freestanding::addressof(inner)))
-				inner_slot{start(obs, next_scs, batch_n, offset), this};
+				inner_slot{start(obs, next_scs, batch_n, offset, sdir), this};
 			inner.intercept = &on_intercept;
 			if (inner.await_suspend(cont))
 			{
@@ -735,7 +819,7 @@ struct native_scatter_positioned_io_awaiter
 					}
 				}
 				auto const st{::fast_io::scatter_size_to_status(done.transferred, scatters, batch_n)};
-				::fast_io::intfpos_t next_off{::fast_io::details::positioned_offset_add(offset, done.transferred)};
+				::fast_io::intfpos_t next_off{::fast_io::details::positioned_offset_step_add(offset, sdir, done.transferred)};
 				::std::size_t idx{st.position};
 				if (st.position_in_scatter != 0u)
 				{
@@ -743,25 +827,27 @@ struct native_scatter_positioned_io_awaiter
 					if constexpr (IsWrite)
 					{
 						auto const *tp{static_cast<::std::byte const *>(scatters[idx].base) + st.position_in_scatter};
-						::fast_io::details::p_write_all_bytes_norm(obs, tp, tp + tail_len, next_off);
+						::fast_io::details::p_write_all_bytes_norm(obs, tp, tp + tail_len, next_off, sdir);
 					}
 					else
 					{
 						auto *tp{static_cast<::std::byte *>(const_cast<void *>(scatters[idx].base)) + st.position_in_scatter};
-						::fast_io::details::p_read_all_bytes_norm(obs, tp, tp + tail_len, next_off);
+						::fast_io::details::p_read_all_bytes_norm(obs, tp, tp + tail_len, next_off, sdir);
 					}
-					next_off = ::fast_io::details::positioned_offset_add(next_off, tail_len);
+					next_off = ::fast_io::details::positioned_offset_step_add(next_off, sdir, tail_len);
 					++idx;
 				}
 				if (idx < count)
 				{
 					if constexpr (IsWrite)
 					{
-						::fast_io::operations::scatter_pwrite_all_bytes(obs, next_off, scatters + idx, count - idx);
+						::fast_io::operations::scatter_pwrite_all_bytes(
+							obs, ::fast_io::fpos(next_off, sdir), scatters + idx, count - idx);
 					}
 					else
 					{
-						::fast_io::operations::scatter_pread_all_bytes(obs, next_off, scatters + idx, count - idx);
+						::fast_io::operations::scatter_pread_all_bytes(
+							obs, ::fast_io::fpos(next_off, sdir), scatters + idx, count - idx);
 					}
 				}
 			}
@@ -784,9 +870,10 @@ struct native_positioned_ptr_io_awaiter
 	elem_ptr_t base_ptr{};
 
 	constexpr native_positioned_ptr_io_awaiter(Obs o, elem_ptr_t bp, ::std::size_t byte_count, ::fast_io::intfpos_t off,
-											   async_region_error_kind err = async_region_error_kind::none) noexcept
+											   async_region_error_kind err,
+											   ::fast_io::seekdir sd) noexcept
 		: base(o, reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(bp),
-			   byte_count, off, err),
+			   byte_count, off, err, sd),
 		  base_ptr(bp)
 	{
 	}
@@ -937,21 +1024,180 @@ consteval bool is_async_region_print_target() noexcept
 }
 
 // =========================================================================
-// Async Positioned Read / Write Builders (`P`)
+// Async Positioned Read / Write Builders (`P`) & `noexcept` Anchor Resolvers
 // =========================================================================
+
+template <::fast_io::region_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr async_region_error_kind
+try_resolve_async_region_offset(::std::size_t rsize, Pos const &pos, ::std::size_t &out_off) noexcept
+{
+	auto const raw_off{::fast_io::details::extract_coordinate_offset(pos)};
+	using raw_off_t = ::std::remove_cvref_t<decltype(raw_off)>;
+	::fast_io::seekdir const sdir{::fast_io::details::extract_coordinate_seekdir(pos)};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		if constexpr (::std::signed_integral<raw_off_t>)
+		{
+			if (raw_off < 0) [[unlikely]]
+			{
+				out_off = 0u;
+				return async_region_error_kind::invalid;
+			}
+		}
+		if (static_cast<::fast_io::uintfpos_t>(raw_off) > static_cast<::fast_io::uintfpos_t>(rsize)) [[unlikely]]
+		{
+			out_off = 0u;
+			return async_region_error_kind::overflow;
+		}
+		out_off = static_cast<::std::size_t>(raw_off);
+		return async_region_error_kind::none;
+	}
+	if (sdir == ::fast_io::seekdir::end)
+	{
+		if constexpr (::std::unsigned_integral<raw_off_t>)
+		{
+			if (raw_off != 0u) [[unlikely]]
+			{
+				out_off = 0u;
+				return async_region_error_kind::overflow;
+			}
+			out_off = rsize;
+			return async_region_error_kind::none;
+		}
+		else
+		{
+			::fast_io::uintfpos_t const neg_mag{
+				static_cast<::fast_io::uintfpos_t>(0u) - static_cast<::fast_io::uintfpos_t>(raw_off)};
+			if (raw_off > 0 || neg_mag > static_cast<::fast_io::uintfpos_t>(rsize)) [[unlikely]]
+			{
+				out_off = 0u;
+				return async_region_error_kind::overflow;
+			}
+			out_off = rsize - static_cast<::std::size_t>(neg_mag);
+			return async_region_error_kind::none;
+		}
+	}
+	out_off = 0u;
+	return async_region_error_kind::invalid;
+}
+
+template <bool IsWrite, typename Dev, ::fast_io::positioned_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline async_region_error_kind
+try_resolve_async_positioned_pair(Dev &raw, Pos const &pos, ::fast_io::intfpos_t &out_off,
+								  ::fast_io::seekdir &out_sdir) noexcept
+{
+	auto const raw_off{::fast_io::details::extract_coordinate_offset(pos)};
+	using raw_off_t = ::std::remove_cvref_t<decltype(raw_off)>;
+	::fast_io::seekdir const sdir{::fast_io::details::extract_coordinate_seekdir(pos)};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		if constexpr (::std::signed_integral<raw_off_t>)
+		{
+			if (raw_off < 0) [[unlikely]]
+			{
+				out_off = 0;
+				out_sdir = ::fast_io::seekdir::beg;
+				return async_region_error_kind::invalid;
+			}
+		}
+		constexpr ::fast_io::uintfpos_t max_pos{
+			static_cast<::fast_io::uintfpos_t>(::std::numeric_limits<::fast_io::intfpos_t>::max())};
+		if (static_cast<::fast_io::uintfpos_t>(raw_off) > max_pos) [[unlikely]]
+		{
+			out_off = 0;
+			out_sdir = ::fast_io::seekdir::beg;
+			return async_region_error_kind::overflow;
+		}
+		out_off = static_cast<::fast_io::intfpos_t>(raw_off);
+		out_sdir = ::fast_io::seekdir::beg;
+		return async_region_error_kind::none;
+	}
+	if (sdir != ::fast_io::seekdir::cur && sdir != ::fast_io::seekdir::end) [[unlikely]]
+	{
+		out_off = 0;
+		out_sdir = ::fast_io::seekdir::beg;
+		return async_region_error_kind::invalid;
+	}
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		auto const pair{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+		out_off = pair.off;
+		out_sdir = pair.sdir;
+		return async_region_error_kind::none;
+	}
+	catch throws(::std::error err_v)
+	{
+		out_off = 0;
+		out_sdir = ::fast_io::seekdir::beg;
+		return err_v == ::std::parse_errc::overflow ? async_region_error_kind::overflow : async_region_error_kind::invalid;
+	}
+#elif defined(__cpp_exceptions) || defined(_CPPUNWIND)
+	try
+	{
+		auto const pair{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+		out_off = pair.off;
+		out_sdir = pair.sdir;
+		return async_region_error_kind::none;
+	}
+	catch (::fast_io::error err_v)
+	{
+		out_off = 0;
+		out_sdir = ::fast_io::seekdir::beg;
+		return (err_v.domain == ::fast_io::parse_domain_value &&
+				err_v.code == static_cast<::std::uintptr_t>(::fast_io::parse_code::overflow))
+				   ? async_region_error_kind::overflow
+				   : async_region_error_kind::invalid;
+	}
+#else
+	auto const pair{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+	out_off = pair.off;
+	out_sdir = pair.sdir;
+	return async_region_error_kind::none;
+#endif
+}
+
+template <bool IsWrite, typename Dev, ::fast_io::positioned_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline async_region_error_kind
+try_resolve_async_positioned_offset(Dev &raw, Pos const &pos, ::fast_io::intfpos_t &out_off) noexcept
+{
+	::fast_io::seekdir sd{::fast_io::seekdir::beg};
+	auto const err{try_resolve_async_positioned_pair<IsWrite>(raw, pos, out_off, sd)};
+	if (err != async_region_error_kind::none)
+	{
+		return err;
+	}
+	if (sd != ::fast_io::seekdir::beg) [[unlikely]]
+	{
+		out_off = 0;
+		return async_region_error_kind::invalid;
+	}
+	return async_region_error_kind::none;
+}
 
 template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details::region_value_type Elem>
 [[nodiscard]] inline auto make_native_or_immediate_pos_elem_op(
 	Obs obs, ::std::conditional_t<IsWrite, Elem const *, Elem *> ptr,
-	::std::size_t count, ::fast_io::intfpos_t offset, bool check_ptr_range) noexcept
+	::std::size_t count, ::fast_io::intfpos_t offset, bool check_ptr_range,
+	async_region_error_kind pre_pos_err,
+	::fast_io::seekdir sdir) noexcept
 {
 	::std::size_t req_bytes{};
-	bool const ok_off{offset >= 0 && (!(!PtrMode && count != 0u) || ptr != nullptr)};
+	bool const ok_off{
+		(sdir == ::fast_io::seekdir::beg ? (offset >= 0)
+										 : (sdir == ::fast_io::seekdir::cur || sdir == ::fast_io::seekdir::end)) &&
+		(!(!PtrMode && count != 0u) || ptr != nullptr)};
 	bool const ok_mul{::fast_io::details::region_checked_mul(count, sizeof(Elem), req_bytes) &&
 					  (!check_ptr_range || ::fast_io::details::region_pointer_add_valid(ptr, count))};
-	async_region_error_kind const err{!ok_off ? async_region_error_kind::invalid
-											  : (!ok_mul ? async_region_error_kind::overflow
-														 : async_region_error_kind::none)};
+	async_region_error_kind const base_err{
+		pre_pos_err != async_region_error_kind::none
+			? pre_pos_err
+			: (!ok_off ? async_region_error_kind::invalid
+					   : (!ok_mul ? async_region_error_kind::overflow
+								  : async_region_error_kind::none))};
+	async_region_error_kind const err{
+		All ? validate_positioned_all_span(offset, req_bytes, base_err, sdir)
+			: validate_positioned_some_coord(offset, base_err, sdir)};
 	if constexpr ((IsWrite ? native_positioned_output<Obs> : native_positioned_input<Obs>))
 	{
 		auto *bp{reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(ptr)};
@@ -959,24 +1205,24 @@ template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details
 		{
 			return native_positioned_io_awaiter<Obs, IsWrite, true>{
 				obs, bp, (err == async_region_error_kind::none ? req_bytes : 0u),
-				(err == async_region_error_kind::none ? offset : 0), err};
+				(err == async_region_error_kind::none ? offset : 0), err, sdir};
 		}
 		else if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
 		{
 			return native_positioned_io_awaiter<Obs, IsWrite, false>{
 				obs, bp, (err == async_region_error_kind::none ? req_bytes : 0u),
-				(err == async_region_error_kind::none ? offset : 0), err};
+				(err == async_region_error_kind::none ? offset : 0), err, sdir};
 		}
 		else
 		{
 			return native_positioned_ptr_io_awaiter<Obs, IsWrite, Elem, PtrMode>{
 				obs, ptr, (err == async_region_error_kind::none ? req_bytes : 0u),
-				(err == async_region_error_kind::none ? offset : 0), err};
+				(err == async_region_error_kind::none ? offset : 0), err, sdir};
 		}
 	}
 	else
 	{
-		auto fn = [obs, ptr, offset, err, req_bytes]() mutable FAST_IO_ASYNC_THROWS {
+		auto fn = [obs, ptr, offset, sdir, err, req_bytes]() mutable FAST_IO_ASYNC_THROWS {
 			if (err != async_region_error_kind::none) [[unlikely]]
 			{
 				raise_async_region_error(err);
@@ -986,11 +1232,11 @@ template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details
 				auto const *bp{reinterpret_cast<::std::byte const *>(ptr)};
 				if constexpr (All)
 				{
-					::fast_io::details::p_write_all_bytes_n_norm(obs, bp, req_bytes, offset);
+					::fast_io::details::p_write_all_bytes_n_norm(obs, bp, req_bytes, offset, sdir);
 				}
 				else
 				{
-					::std::size_t const done_b{::fast_io::details::p_write_some_bytes_n_norm(obs, bp, req_bytes, offset)};
+					::std::size_t const done_b{::fast_io::details::p_write_some_bytes_n_norm(obs, bp, req_bytes, offset, sdir)};
 					if constexpr (PtrMode)
 					{
 						return ptr + (done_b / sizeof(Elem));
@@ -1006,11 +1252,11 @@ template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details
 				auto *bp{reinterpret_cast<::std::byte *>(ptr)};
 				if constexpr (All)
 				{
-					::fast_io::details::p_read_all_bytes_n_norm(obs, bp, req_bytes, offset);
+					::fast_io::details::p_read_all_bytes_n_norm(obs, bp, req_bytes, offset, sdir);
 				}
 				else
 				{
-					::std::size_t const done_b{::fast_io::details::p_read_some_bytes_n_norm(obs, bp, req_bytes, offset)};
+					::std::size_t const done_b{::fast_io::details::p_read_some_bytes_n_norm(obs, bp, req_bytes, offset, sdir)};
 					if constexpr (PtrMode)
 					{
 						return ptr + (done_b / sizeof(Elem));
@@ -1024,24 +1270,6 @@ template <typename Obs, bool IsWrite, bool All, bool PtrMode, ::fast_io::details
 		};
 		return immediate_positioned_region_awaiter<decltype(fn)>{fn};
 	}
-}
-
-template <typename Obs, bool IsWrite, bool All, ::fast_io::details::region_value_type Elem>
-[[nodiscard]] inline auto make_native_or_immediate_pos_op(
-	Obs obs, ::std::conditional_t<IsWrite, Elem const *, Elem *> first,
-	::std::conditional_t<IsWrite, Elem const *, Elem *> last, ::fast_io::intfpos_t offset) noexcept
-{
-	return make_native_or_immediate_pos_elem_op<Obs, IsWrite, All, true, Elem>(
-		obs, first, static_cast<::std::size_t>(last - first), offset, false);
-}
-
-template <typename Obs, bool IsWrite, bool All>
-[[nodiscard]] inline auto make_native_or_immediate_pos_byte_n_op(
-	Obs obs, ::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *> p,
-	::std::size_t bytes, ::fast_io::intfpos_t offset) noexcept
-{
-	return make_native_or_immediate_pos_elem_op<Obs, IsWrite, All, false, ::std::byte>(
-		obs, p, bytes, offset, All);
 }
 
 template <bool IsRegion, typename Raw>
@@ -1084,7 +1312,8 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 	requires(::std::integral<Elem> || ::std::same_as<::std::remove_cv_t<Elem>, ::std::byte>)
 [[nodiscard]] inline auto make_async_region_op(
 	RawReg &raw, ::std::size_t offset,
-	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count) noexcept
+	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count,
+	async_region_error_kind pre_pos_err = async_region_error_kind::none) noexcept
 {
 	::std::size_t req_bytes{};
 	bool const mul_ok{::fast_io::details::region_checked_mul(count, sizeof(Elem), req_bytes) &&
@@ -1093,7 +1322,11 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 	bool const null_bad{count != 0u && ptr == nullptr};
 	::std::size_t eff_bytes{};
 	async_region_error_kind err{async_region_error_kind::none};
-	if (null_bad) [[unlikely]]
+	if (pre_pos_err != async_region_error_kind::none) [[unlikely]]
+	{
+		err = pre_pos_err;
+	}
+	else if (null_bad) [[unlikely]]
 	{
 		err = async_region_error_kind::invalid;
 	}
@@ -1186,17 +1419,18 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 			{
 				return native_positioned_io_awaiter<obs_t, IsWrite, true>{
 					obs, reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(ptr),
-					eff_bytes, abs_off, err};
+					eff_bytes, abs_off, err, ::fast_io::seekdir::beg};
 			}
 			else if constexpr (::std::same_as<Elem, ::std::byte> && !PtrMode)
 			{
 				return native_positioned_io_awaiter<obs_t, IsWrite, false>{
 					obs, reinterpret_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(ptr),
-					eff_bytes, abs_off, err};
+					eff_bytes, abs_off, err, ::fast_io::seekdir::beg};
 			}
 			else
 			{
-				return native_positioned_ptr_io_awaiter<obs_t, IsWrite, Elem, PtrMode>{obs, ptr, eff_bytes, abs_off, err};
+				return native_positioned_ptr_io_awaiter<obs_t, IsWrite, Elem, PtrMode>{
+					obs, ptr, eff_bytes, abs_off, err, ::fast_io::seekdir::beg};
 			}
 		}
 		else
@@ -1211,12 +1445,12 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 					if constexpr (IsWrite)
 					{
 						::fast_io::details::p_write_all_bytes_n_norm(
-							obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off);
+							obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off, ::fast_io::seekdir::beg);
 					}
 					else
 					{
 						::fast_io::details::p_read_all_bytes_n_norm(
-							obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off);
+							obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off, ::fast_io::seekdir::beg);
 					}
 					return;
 				}
@@ -1228,12 +1462,12 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 						if constexpr (IsWrite)
 						{
 							done_b = ::fast_io::details::p_write_some_bytes_n_norm(
-								obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off);
+								obs, reinterpret_cast<::std::byte const *>(ptr), eff_bytes, abs_off, ::fast_io::seekdir::beg);
 						}
 						else
 						{
 							done_b = ::fast_io::details::p_read_some_bytes_n_norm(
-								obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off);
+								obs, reinterpret_cast<::std::byte *>(ptr), eff_bytes, abs_off, ::fast_io::seekdir::beg);
 						}
 					}
 					if constexpr (!PtrMode)
@@ -1304,14 +1538,16 @@ template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename RawReg>
 	}
 }
 
-// Helper for `(reg, off, void *, bytes)` returning `::std::size_t` cleanly without `if constexpr` return-type divergence.
-template <bool IsWrite, typename RawReg>
+// Helper for `(reg, pos, void *, bytes)` returning `::std::size_t` cleanly without `if constexpr` return-type divergence.
+template <bool IsWrite, typename RawReg, ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline auto make_async_region_byte_count_some_op(
-	RawReg &raw, ::std::size_t offset,
+	RawReg &raw, Pos pos,
 	::std::conditional_t<IsWrite, void const *, void *> buf, ::std::size_t bytes) noexcept
 {
+	::std::size_t offset{};
+	auto const pre_err{try_resolve_async_region_offset(region_size_define(raw), pos, offset)};
 	auto *bp{static_cast<::std::conditional_t<IsWrite, ::std::byte const *, ::std::byte *>>(buf)};
-	return make_async_region_op<IsWrite, false, false, ::std::byte>(raw, offset, bp, bytes);
+	return make_async_region_op<IsWrite, false, false, ::std::byte>(raw, offset, bp, bytes, pre_err);
 }
 
 // =========================================================================
@@ -1320,7 +1556,8 @@ template <bool IsWrite, typename RawReg>
 
 template <bool IsAsync, bool IsRegion, typename Ep>
 inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
-											   ::std::byte *dst, ::std::size_t want) FAST_IO_ASYNC_THROWS
+											   ::std::byte *dst, ::std::size_t want,
+											   ::fast_io::seekdir pos_sdir) FAST_IO_ASYNC_THROWS
 {
 	if (want == 0u)
 	{
@@ -1363,7 +1600,8 @@ inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos
 				if constexpr (native_positioned_input<obs_t>)
 				{
 					co_return co_await native_positioned_io_awaiter<obs_t, false, false>{
-						obs, dst, take, static_cast<::fast_io::intfpos_t>(abs_u64)};
+						obs, dst, take, static_cast<::fast_io::intfpos_t>(abs_u64),
+						async_region_error_kind::none, ::fast_io::seekdir::beg};
 				}
 				else
 				{
@@ -1386,13 +1624,15 @@ inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos
 			if constexpr (native_positioned_input<obs_t>)
 			{
 				co_return co_await native_positioned_io_awaiter<obs_t, false, false>{
-					obs, dst, want, static_cast<::fast_io::intfpos_t>(pos)};
+					obs, dst, want, static_cast<::fast_io::intfpos_t>(pos), async_region_error_kind::none, pos_sdir};
 			}
 			else
 			{
 				co_return co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
 					return static_cast<::std::size_t>(
-						::fast_io::details::p_read_some_bytes_norm(ep, dst, dst + want, static_cast<::fast_io::intfpos_t>(pos)) - dst);
+						::fast_io::details::p_read_some_bytes_norm(
+							ep, dst, dst + want, static_cast<::fast_io::intfpos_t>(pos), pos_sdir) -
+						dst);
 				});
 			}
 		}
@@ -1452,7 +1692,9 @@ inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos
 		else if constexpr (positioned_byte_input_device<Ep>)
 		{
 			co_return static_cast<::std::size_t>(
-				::fast_io::details::p_read_some_bytes_norm(ep, dst, dst + want, static_cast<::fast_io::intfpos_t>(pos)) - dst);
+				::fast_io::details::p_read_some_bytes_norm(
+					ep, dst, dst + want, static_cast<::fast_io::intfpos_t>(pos), pos_sdir) -
+				dst);
 		}
 		else if constexpr (stream_input_device<Ep>)
 		{
@@ -1468,7 +1710,8 @@ inline task<::std::size_t> async_read_chunk_ep(Ep &ep, ::std::uint_least64_t pos
 
 template <bool IsAsync, bool IsRegion, typename Ep>
 inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
-										   ::std::byte const *src, ::std::size_t bytes) FAST_IO_ASYNC_THROWS
+										   ::std::byte const *src, ::std::size_t bytes,
+										   ::fast_io::seekdir pos_sdir) FAST_IO_ASYNC_THROWS
 {
 	if (bytes == 0u)
 	{
@@ -1508,7 +1751,8 @@ inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 				if constexpr (native_positioned_output<obs_t>)
 				{
 					co_await native_positioned_io_awaiter<obs_t, true, true>{
-						obs, src, bytes, static_cast<::fast_io::intfpos_t>(abs_u64)};
+						obs, src, bytes, static_cast<::fast_io::intfpos_t>(abs_u64),
+						async_region_error_kind::none, ::fast_io::seekdir::beg};
 					co_return;
 				}
 				else
@@ -1532,13 +1776,14 @@ inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 			if constexpr (native_positioned_output<obs_t>)
 			{
 				co_await native_positioned_io_awaiter<obs_t, true, true>{
-					obs, src, bytes, static_cast<::fast_io::intfpos_t>(pos)};
+					obs, src, bytes, static_cast<::fast_io::intfpos_t>(pos), async_region_error_kind::none, pos_sdir};
 				co_return;
 			}
 			else
 			{
 				co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-					::fast_io::details::p_write_all_bytes_norm(ep, src, src + bytes, static_cast<::fast_io::intfpos_t>(pos));
+					::fast_io::details::p_write_all_bytes_norm(
+						ep, src, src + bytes, static_cast<::fast_io::intfpos_t>(pos), pos_sdir);
 				});
 				co_return;
 			}
@@ -1592,7 +1837,8 @@ inline task<void> async_write_all_chunk_ep(Ep &ep, ::std::uint_least64_t pos,
 		}
 		else if constexpr (positioned_byte_output_device<Ep>)
 		{
-			::fast_io::details::p_write_all_bytes_norm(ep, src, src + bytes, static_cast<::fast_io::intfpos_t>(pos));
+			::fast_io::details::p_write_all_bytes_norm(
+				ep, src, src + bytes, static_cast<::fast_io::intfpos_t>(pos), pos_sdir);
 		}
 		else if constexpr (stream_output_device<Ep>)
 		{
@@ -1612,28 +1858,27 @@ inline auto native_scatter_pos_step(Obs &obs, ::fast_io::io_scatter_t const *scs
 {
 	if constexpr (IsWrite)
 	{
-		return async_scatter_pwrite_some_define(obs, scs, cnt, off);
+		return async_scatter_pwrite_some_define(obs, scs, cnt, off, ::fast_io::seekdir::beg);
 	}
 	else
 	{
-		return async_scatter_pread_some_define(obs, scs, cnt, off);
+		return async_scatter_pread_some_define(obs, scs, cnt, off, ::fast_io::seekdir::beg);
 	}
 }
 
 template <bool IsWrite, bool All, bool IsRegion, typename Raw>
 inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t offset,
-									 ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_ASYNC_THROWS
+									 ::fast_io::io_scatter_t const *scatters, ::std::size_t n,
+									 ::fast_io::seekdir pos_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto run_scatter_coro = [](capture<Raw> ep, ::std::uint_least64_t off, ::fast_io::io_scatter_t const *scs,
-							   ::std::size_t cnt) FAST_IO_ASYNC_THROWS -> task<::std::conditional_t<All, void, ::fast_io::io_scatter_status_t>> {
+							   ::std::size_t cnt,
+							   ::fast_io::seekdir sd) FAST_IO_ASYNC_THROWS -> task<::std::conditional_t<All, void, ::fast_io::io_scatter_status_t>> {
 		auto &target{ep.get()};
 		using raw_t = ::std::remove_cvref_t<decltype(target)>;
 		if constexpr (!IsRegion)
 		{
-			if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(off))) [[unlikely]]
-			{
-				::fast_io::details::raise_region_invalid();
-			}
+			::fast_io::details::validate_positioned_request_coord(static_cast<::fast_io::intfpos_t>(off), sd);
 		}
 		else
 		{
@@ -1681,11 +1926,13 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 			{
 				if constexpr (IsWrite)
 				{
-					::fast_io::operations::scatter_rwrite_all_bytes(target, static_cast<::std::size_t>(off), scs, cnt);
+					::fast_io::operations::scatter_rwrite_all_bytes(
+						target, ::fast_io::mnp::beg(static_cast<::std::size_t>(off)), scs, cnt);
 				}
 				else
 				{
-					::fast_io::operations::scatter_rread_all_bytes(target, static_cast<::std::size_t>(off), scs, cnt);
+					::fast_io::operations::scatter_rread_all_bytes(
+						target, ::fast_io::mnp::beg(static_cast<::std::size_t>(off)), scs, cnt);
 				}
 				co_return;
 			}
@@ -1693,11 +1940,13 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 			{
 				if constexpr (IsWrite)
 				{
-					co_return ::fast_io::operations::scatter_rwrite_some_bytes(target, static_cast<::std::size_t>(off), scs, cnt);
+					co_return ::fast_io::operations::scatter_rwrite_some_bytes(
+						target, ::fast_io::mnp::beg(static_cast<::std::size_t>(off)), scs, cnt);
 				}
 				else
 				{
-					co_return ::fast_io::operations::scatter_rread_some_bytes(target, static_cast<::std::size_t>(off), scs, cnt);
+					co_return ::fast_io::operations::scatter_rread_some_bytes(
+						target, ::fast_io::mnp::beg(static_cast<::std::size_t>(off)), scs, cnt);
 				}
 			}
 		}
@@ -1770,7 +2019,7 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 						}
 					}()};
 					::std::size_t const got{co_await native_positioned_io_awaiter<obs_t, IsWrite, false>{
-						obs, bp, avail, cur_off}};
+						obs, bp, avail, cur_off, async_region_error_kind::none, ::fast_io::seekdir::beg}};
 					co_return ::fast_io::io_scatter_status_t{idx, got};
 				}
 			}
@@ -1806,7 +2055,7 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 			if constexpr (IsWrite)
 			{
 				auto const *p{static_cast<::std::byte const *>(scs[i].base)};
-				co_await async_write_all_chunk_ep<true, IsRegion>(target, cur, p, want);
+				co_await async_write_all_chunk_ep<true, IsRegion>(target, cur, p, want, sd);
 				cur += want;
 				if constexpr (!All)
 				{
@@ -1822,7 +2071,8 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 				::std::size_t done_item{};
 				while (done_item < want)
 				{
-					::std::size_t const got{co_await async_read_chunk_ep<true, IsRegion>(target, cur + done_item, p + done_item, want - done_item)};
+					::std::size_t const got{co_await async_read_chunk_ep<true, IsRegion>(
+						target, cur + done_item, p + done_item, want - done_item, sd)};
 					done_item += got;
 					if (got == 0u)
 					{
@@ -1851,7 +2101,7 @@ inline auto async_scatter_bytes_impl(capture<Raw> ep_cap, ::std::uint_least64_t 
 			co_return ::fast_io::io_scatter_status_t{i, 0u};
 		}
 	};
-	return run_scatter_coro(static_cast<capture<Raw> &&>(ep_cap), offset, scatters, n);
+	return run_scatter_coro(static_cast<capture<Raw> &&>(ep_cap), offset, scatters, n, pos_sdir);
 }
 
 // =========================================================================
@@ -1994,7 +2244,8 @@ template <bool Line, bool IsRegion, typename Char, typename RetOffset, typename 
 		  ::std::size_t... I>
 inline task<RetOffset> drive_positioned_or_region_print(
 	capture<Ep> out_cap, ::std::uint_least64_t start_off,
-	::fast_io::containers::tuple<Saved...> saved, ::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS
+	::fast_io::containers::tuple<Saved...> saved, ::std::index_sequence<I...>,
+	::fast_io::seekdir start_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto &ep{out_cap.get()};
 	using ep_clean_t = ::std::remove_cvref_t<decltype(ep)>;
@@ -2023,9 +2274,10 @@ inline task<RetOffset> drive_positioned_or_region_print(
 			::fast_io::details::raise_region_overflow();
 		}
 	}
-	else if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(start_off))) [[unlikely]]
+	else
 	{
-		::fast_io::details::raise_region_invalid();
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(start_off), start_sdir);
 	}
 
 	::std::uint_least64_t cur_off{start_off};
@@ -2061,16 +2313,18 @@ inline task<RetOffset> drive_positioned_or_region_print(
 					{
 						if (avail != 0u)
 						{
-							co_await async_write_all_chunk_ep<true, true>(root, cur_off, bptr, avail);
+							co_await async_write_all_chunk_ep<true, true>(
+								root, cur_off, bptr, avail, ::fast_io::seekdir::beg);
 						}
 						::fast_io::details::raise_region_overflow();
 					}
 				}
 				else
 				{
-					(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(cur_off), n);
+					(void)::fast_io::details::positioned_offset_step_add(
+						static_cast<::fast_io::intfpos_t>(cur_off), start_sdir, n);
 				}
-				co_await async_write_all_chunk_ep<true, IsRegion>(root, cur_off, bptr, n);
+				co_await async_write_all_chunk_ep<true, IsRegion>(root, cur_off, bptr, n, start_sdir);
 				cur_off += n;
 				leaf_stage_buf.curr_ptr = leaf_stage_buf.begin_ptr;
 			}
@@ -2136,17 +2390,19 @@ inline task<RetOffset> drive_positioned_or_region_print(
 						{
 							if (avail != 0u)
 							{
-								co_await async_write_all_chunk_ep<true, true>(root, cur_off, bf, avail);
+								co_await async_write_all_chunk_ep<true, true>(
+									root, cur_off, bf, avail, ::fast_io::seekdir::beg);
 							}
 							::fast_io::details::raise_region_overflow();
 						}
 					}
 					else
 					{
-						(void)::fast_io::details::positioned_offset_add(
-							static_cast<::fast_io::intfpos_t>(cur_off), static_cast<::std::size_t>(bl - bf));
+						(void)::fast_io::details::positioned_offset_step_add(
+							static_cast<::fast_io::intfpos_t>(cur_off), start_sdir, static_cast<::std::size_t>(bl - bf));
 					}
-					co_await async_write_all_chunk_ep<true, IsRegion>(root, cur_off, bf, static_cast<::std::size_t>(bl - bf));
+					co_await async_write_all_chunk_ep<true, IsRegion>(
+						root, cur_off, bf, static_cast<::std::size_t>(bl - bf), start_sdir);
 					cur_off += static_cast<::std::size_t>(bl - bf);
 				}
 			}
@@ -2167,7 +2423,7 @@ inline task<RetOffset> drive_positioned_or_region_print(
 		print_record<leaf_char_t> final_rec;
 		final_rec.adopt(leaf_stage_buf);
 		co_return co_await emit_positioned_or_region_record<IsRegion, leaf_char_t, RetOffset>(
-			capture<ep_clean_t &>{ep}, start_off, static_cast<print_record<leaf_char_t> &&>(final_rec));
+			capture<ep_clean_t &>{ep}, start_off, static_cast<print_record<leaf_char_t> &&>(final_rec), start_sdir);
 	}
 	co_return static_cast<RetOffset>(cur_off);
 }
@@ -2180,7 +2436,8 @@ inline task<RetOffset> make_ready_offset_task(RetOffset val) noexcept
 
 template <bool IsRegion, typename PayloadChar, typename RetOffset, typename EpCap>
 inline task<RetOffset> emit_positioned_or_region_record(
-	EpCap out_cap, ::std::uint_least64_t start_off, print_record<PayloadChar> record) FAST_IO_ASYNC_THROWS
+	EpCap out_cap, ::std::uint_least64_t start_off, print_record<PayloadChar> record,
+	::fast_io::seekdir start_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto &ep{out_cap.get()};
 	using ep_clean_t = ::std::remove_cvref_t<decltype(ep)>;
@@ -2205,9 +2462,10 @@ inline task<RetOffset> emit_positioned_or_region_record(
 			::fast_io::details::raise_region_overflow();
 		}
 	}
-	else if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(start_off))) [[unlikely]]
+	else
 	{
-		::fast_io::details::raise_region_invalid();
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(start_off), start_sdir);
 	}
 
 	auto const *const bptr{reinterpret_cast<::std::byte const *>(record.begin())};
@@ -2249,7 +2507,8 @@ inline task<RetOffset> emit_positioned_or_region_record(
 			{
 				if (avail != 0u)
 				{
-					co_await async_write_all_chunk_ep<true, true>(root, start_off, bptr, avail);
+					co_await async_write_all_chunk_ep<true, true>(
+						root, start_off, bptr, avail, ::fast_io::seekdir::beg);
 				}
 				::fast_io::details::raise_region_overflow();
 			}
@@ -2273,13 +2532,15 @@ inline task<RetOffset> emit_positioned_or_region_record(
 						::fast_io::details::raise_region_overflow();
 					}
 					co_await native_positioned_io_awaiter<tx_obs_t, true, true>{
-						tx_obs, bptr, n, static_cast<::fast_io::intfpos_t>(abs_u64)};
+						tx_obs, bptr, n, static_cast<::fast_io::intfpos_t>(abs_u64),
+						async_region_error_kind::none, ::fast_io::seekdir::beg};
 					co_return static_cast<RetOffset>(start_off + n);
 				}
 			}
 			co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
 				::fast_io::details::basic_tx_endpoint<spec, decltype(root)> root_tx{root};
-				::fast_io::operations::rwrite_all_bytes(root_tx, static_cast<::std::size_t>(start_off), bptr, bptr + n);
+				::fast_io::operations::rwrite_all_bytes(
+					root_tx, ::fast_io::mnp::beg(static_cast<::std::size_t>(start_off)), bptr, bptr + n);
 			});
 			co_return static_cast<RetOffset>(start_off + n);
 		}
@@ -2296,14 +2557,16 @@ inline task<RetOffset> emit_positioned_or_region_record(
 					::fast_io::details::raise_region_overflow();
 				}
 				co_await native_positioned_io_awaiter<obs_t, true, true>{
-					obs, bptr, n, static_cast<::fast_io::intfpos_t>(abs_u64)};
+					obs, bptr, n, static_cast<::fast_io::intfpos_t>(abs_u64),
+					async_region_error_kind::none, ::fast_io::seekdir::beg};
 				co_return static_cast<RetOffset>(start_off + n);
 			}
 		}
 	}
 	else
 	{
-		(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(start_off), n);
+		(void)::fast_io::details::positioned_offset_step_add(
+			static_cast<::fast_io::intfpos_t>(start_off), start_sdir, n);
 		if constexpr (is_tx)
 		{
 			constexpr auto spec{ep_clean_t::spec};
@@ -2313,11 +2576,12 @@ inline task<RetOffset> emit_positioned_or_region_record(
 			if constexpr (native_positioned_output<obs_t>)
 			{
 				co_await native_positioned_io_awaiter<obs_t, true, true>{
-					obs, bptr, n, static_cast<::fast_io::intfpos_t>(start_off)};
+					obs, bptr, n, static_cast<::fast_io::intfpos_t>(start_off), async_region_error_kind::none, start_sdir};
 				co_return static_cast<RetOffset>(start_off + n);
 			}
 			co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-				pwrite_all_bytes_overflow_define(obs, bptr, bptr + n, static_cast<::fast_io::intfpos_t>(start_off));
+				pwrite_all_bytes_overflow_define(
+					obs, bptr, bptr + n, static_cast<::fast_io::intfpos_t>(start_off), start_sdir);
 			});
 			co_return static_cast<RetOffset>(start_off + n);
 		}
@@ -2328,18 +2592,18 @@ inline task<RetOffset> emit_positioned_or_region_record(
 			if constexpr (native_positioned_output<obs_t>)
 			{
 				co_await native_positioned_io_awaiter<obs_t, true, true>{
-					obs, bptr, n, static_cast<::fast_io::intfpos_t>(start_off)};
+					obs, bptr, n, static_cast<::fast_io::intfpos_t>(start_off), async_region_error_kind::none, start_sdir};
 				co_return static_cast<RetOffset>(start_off + n);
 			}
 		}
 	}
-	co_await async_write_all_chunk_ep<true, IsRegion>(root, start_off, bptr, n);
+	co_await async_write_all_chunk_ep<true, IsRegion>(root, start_off, bptr, n, start_sdir);
 	co_return static_cast<RetOffset>(start_off + n);
 }
 
-template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
+template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename Pos, typename... Args>
 [[nodiscard]] inline auto issue_positioned_or_region_print(
-	Ep &&out, ::std::uint_least64_t start_off, Args &&...args)
+	Ep &&out, Pos pos, Args &&...args)
 {
 	using clean_ep = unwrapped_async_t<Ep>;
 	using Char = typename decltype(select_async_char_domain<DefaultChar, clean_ep>())::type;
@@ -2349,6 +2613,18 @@ template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename.
 		return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS -> task<ret_t> {
 			decltype(auto) clean_fwd{unwrap_async_operand(static_cast<Ep &&>(out))};
 			auto &clean_ref{clean_fwd};
+			::std::uint_least64_t start_off{};
+			::fast_io::seekdir start_sdir{::fast_io::seekdir::beg};
+			if constexpr (IsRegion)
+			{
+				start_off = ::fast_io::details::resolve_rprint_endpoint_offset(clean_ref, pos);
+			}
+			else
+			{
+				auto const pair{::fast_io::details::pin_pprint_endpoint_pair(clean_ref, pos)};
+				start_off = static_cast<::std::uint_least64_t>(pair.off);
+				start_sdir = pair.sdir;
+			}
 			constexpr bool is_tx{::fast_io::details::is_tx_endpoint_v<clean_ep>};
 			decltype(auto) raw_ref{[&]() noexcept -> decltype(auto) {
 				if constexpr (is_tx)
@@ -2384,7 +2660,7 @@ template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename.
 			{
 				return emit_positioned_or_region_record<IsRegion, Char, ret_t>(
 					capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
-					start_off, static_cast<print_record<Char> &&>(record));
+					start_off, static_cast<print_record<Char> &&>(record), start_sdir);
 			}
 			else
 			{
@@ -2409,7 +2685,7 @@ template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename.
 				enc_record.adopt(enc_stage);
 				return emit_positioned_or_region_record<IsRegion, char, ret_t>(
 					capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
-					start_off, static_cast<print_record<char> &&>(enc_record));
+					start_off, static_cast<print_record<char> &&>(enc_record), start_sdir);
 			}
 		});
 	}
@@ -2417,11 +2693,23 @@ template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename.
 	{
 		decltype(auto) clean_fwd{unwrap_async_operand(static_cast<Ep &&>(out))};
 		return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::uint_least64_t start_off{};
+			::fast_io::seekdir start_sdir{::fast_io::seekdir::beg};
+			if constexpr (IsRegion)
+			{
+				start_off = ::fast_io::details::resolve_rprint_endpoint_offset(clean_fwd, pos);
+			}
+			else
+			{
+				auto const pair{::fast_io::details::pin_pprint_endpoint_pair(clean_fwd, pos)};
+				start_off = static_cast<::std::uint_least64_t>(pair.off);
+				start_sdir = pair.sdir;
+			}
 			return with_captured_fields<Char>(
 				[&](auto &&values) FAST_IO_ASYNC_THROWS {
 					return drive_positioned_or_region_print<Line, IsRegion, Char, ret_t>(
 						capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
-						start_off, static_cast<decltype(values)>(values), ::std::index_sequence_for<Args...>{});
+						start_off, static_cast<decltype(values)>(values), ::std::index_sequence_for<Args...>{}, start_sdir);
 				},
 				static_cast<Args &&>(args)...);
 		});
@@ -2557,7 +2845,8 @@ struct sync_scan_staged_value
 template <bool IsRegion, typename Char, typename RetOffset, typename Ep, typename... Bindings, ::std::size_t... K>
 inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 	capture<Ep> in_cap, ::std::uint_least64_t start_off,
-	::fast_io::containers::tuple<Bindings...> bindings, ::std::index_sequence<K...>) FAST_IO_ASYNC_THROWS
+	::fast_io::containers::tuple<Bindings...> bindings, ::std::index_sequence<K...>,
+	::fast_io::seekdir start_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto &ep{in_cap.get()};
 	constexpr bool is_transcoded{::fast_io::details::any_itranscoder_wrapper<Ep>};
@@ -2572,7 +2861,7 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 		if constexpr (contiguous_input_region<Ep> && !is_transcoded)
 		{
 			co_return static_cast<RetOffset>(
-				::fast_io::io::rscan<Char>(ep, static_cast<::std::size_t>(start_off),
+				::fast_io::io::rscan<Char>(ep, ::fast_io::mnp::beg(static_cast<::std::size_t>(start_off)),
 										   ::fast_io::containers::get<K>(bindings).get()...));
 		}
 		else if constexpr (!is_transcoded && has_native_region_file_handle<Ep>)
@@ -2594,7 +2883,8 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 					want == 0u
 						? 0u
 						: co_await native_positioned_io_awaiter<obs_t, false, false>{
-							  ep.native_observer(), probe_buf, want, static_cast<::fast_io::intfpos_t>(abs_u64)}};
+							  ep.native_observer(), probe_buf, want, static_cast<::fast_io::intfpos_t>(abs_u64),
+							  async_region_error_kind::none, ::fast_io::seekdir::beg}};
 				[[maybe_unused]] ::std::size_t const elems{got / sizeof(Char)};
 				auto const *const cptr{reinterpret_cast<Char const *>(probe_buf)};
 				if (got == avail || got == 0u)
@@ -2645,16 +2935,14 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 		}
 		co_return co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS -> RetOffset {
 			return static_cast<RetOffset>(
-				::fast_io::io::rscan<Char>(ep, static_cast<::std::size_t>(start_off),
+				::fast_io::io::rscan<Char>(ep, ::fast_io::mnp::beg(static_cast<::std::size_t>(start_off)),
 										   ::fast_io::containers::get<K>(bindings).get()...));
 		});
 	}
 	else
 	{
-		if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(start_off))) [[unlikely]]
-		{
-			::fast_io::details::raise_region_invalid();
-		}
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(start_off), start_sdir);
 		if constexpr (!is_transcoded)
 		{
 			decltype(auto) obs{::fast_io::details::positioned_in_normalize(ep)};
@@ -2664,7 +2952,8 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 				constexpr ::std::size_t probe_cap{256u};
 				::std::byte probe_buf[probe_cap];
 				::std::size_t const got{co_await native_positioned_io_awaiter<obs_t, false, false>{
-					obs, probe_buf, probe_cap, static_cast<::fast_io::intfpos_t>(start_off)}};
+					obs, probe_buf, probe_cap, static_cast<::fast_io::intfpos_t>(start_off),
+					async_region_error_kind::none, start_sdir}};
 				[[maybe_unused]] ::std::size_t const elems{got / sizeof(Char)};
 				auto const *const cptr{reinterpret_cast<Char const *>(probe_buf)};
 				if (got == 0u) [[unlikely]]
@@ -2705,8 +2994,8 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 						(::fast_io::containers::get<K>(staged).commit(::fast_io::containers::get<K>(bindings)), ...);
 						::std::size_t const consumed_bytes{
 							static_cast<::std::size_t>(view.curr_ptr - view.begin_ptr) * sizeof(Char)};
-						co_return static_cast<RetOffset>(::fast_io::details::positioned_offset_add(
-							static_cast<::fast_io::intfpos_t>(start_off), consumed_bytes));
+						co_return static_cast<RetOffset>(::fast_io::details::positioned_offset_step_add(
+							static_cast<::fast_io::intfpos_t>(start_off), start_sdir, consumed_bytes));
 					}
 				}
 #endif
@@ -2714,7 +3003,7 @@ inline task<RetOffset> drive_unmarked_positioned_or_region_scan(
 		}
 		co_return co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS -> RetOffset {
 			return static_cast<RetOffset>(
-				::fast_io::io::pscan<Char>(ep, static_cast<::fast_io::intfpos_t>(start_off),
+				::fast_io::io::pscan<Char>(ep, ::fast_io::fpos(static_cast<::fast_io::intfpos_t>(start_off), start_sdir),
 										   ::fast_io::containers::get<K>(bindings).get()...));
 		});
 	}
@@ -2725,7 +3014,8 @@ template <bool IsRegion, typename Char, typename RetOffset, typename Ep, typenam
 inline task<RetOffset> drive_positioned_or_region_scan(
 	capture<Ep> in_cap, ::std::uint_least64_t start_off,
 	::fast_io::containers::tuple<Bindings...> bindings, ::std::index_sequence<K...>,
-	::std::integer_sequence<bool, Marked...>) FAST_IO_ASYNC_THROWS
+	::std::integer_sequence<bool, Marked...>,
+	::fast_io::seekdir start_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto &ep{in_cap.get()};
 	constexpr bool is_transcoded{::fast_io::details::any_itranscoder_wrapper<Ep>};
@@ -2739,9 +3029,10 @@ inline task<RetOffset> drive_positioned_or_region_scan(
 			::fast_io::details::raise_region_overflow();
 		}
 	}
-	else if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(start_off))) [[unlikely]]
+	else
 	{
-		::fast_io::details::raise_region_invalid();
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(start_off), start_sdir);
 	}
 
 	// Sliding async input window supporting both `async_scan_consumer` and exact-cursor synchronous scan fields.
@@ -2775,7 +3066,9 @@ inline task<RetOffset> drive_positioned_or_region_scan(
 			auto &child{::fast_io::details::transcoder_child_handle(ep)};
 			auto &eng{::fast_io::details::itranscoder_engine_member(ep)};
 			::std::size_t got{co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-				auto pull_src{::fast_io::details::make_itranscoder_pull_source<IsRegion>(child, next_fetch_off, rsize)};
+				auto pull_src{::fast_io::details::make_itranscoder_pull_source<IsRegion>(
+					child, static_cast<::fast_io::intfpos_t>(next_fetch_off), rsize,
+					IsRegion ? ::fast_io::seekdir::beg : start_sdir)};
 				::fast_io::details::itranscoder_window_reader<::std::byte, IsRegion, decltype(pull_src), ::std::remove_cvref_t<decltype(eng)>> rdr{
 					::fast_io::freestanding::move(pull_src), eng, next_fetch_off, rsize};
 				::std::size_t const n{rdr.pull_bytes(buf, win_bytes)};
@@ -2803,7 +3096,7 @@ inline task<RetOffset> drive_positioned_or_region_scan(
 					want = avail;
 				}
 			}
-			::std::size_t const got{co_await async_read_chunk_ep<true, IsRegion>(ep, next_fetch_off, buf, want)};
+			::std::size_t const got{co_await async_read_chunk_ep<true, IsRegion>(ep, next_fetch_off, buf, want, start_sdir)};
 			next_fetch_off += got;
 			buf_end = got;
 			eof = (got == 0u);
@@ -2860,7 +3153,8 @@ inline task<RetOffset> drive_positioned_or_region_scan(
 						}
 						if (want != 0u && !is_transcoded)
 						{
-							::std::size_t const got{co_await async_read_chunk_ep<true, IsRegion>(ep, next_fetch_off, buf + rem, want)};
+							::std::size_t const got{
+								co_await async_read_chunk_ep<true, IsRegion>(ep, next_fetch_off, buf + rem, want, start_sdir)};
 							next_fetch_off += got;
 							buf_end = rem + got;
 							if (got == 0u)
@@ -2903,12 +3197,13 @@ inline task<RetOffset> drive_positioned_or_region_scan(
 					auto &tgt{::fast_io::containers::get<N>(bindings).get()};
 					if constexpr (IsRegion)
 					{
-						next_logical = ::fast_io::io::rscan<Char>(ep, static_cast<::std::size_t>(cur_logical), tgt);
+						next_logical = ::fast_io::io::rscan<Char>(ep, ::fast_io::mnp::beg(static_cast<::std::size_t>(cur_logical)), tgt);
 					}
 					else
 					{
 						next_logical = static_cast<::std::uint_least64_t>(
-							::fast_io::io::pscan<Char>(ep, static_cast<::fast_io::intfpos_t>(cur_logical), tgt));
+							::fast_io::io::pscan<Char>(
+								ep, ::fast_io::fpos(static_cast<::fast_io::intfpos_t>(cur_logical), start_sdir), tgt));
 					}
 				}
 			};
@@ -2955,9 +3250,9 @@ struct async_transcode_scratch_buffer
 	}
 };
 
-template <bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
+template <bool IsRegion, typename DefaultChar, typename Ep, typename Pos, typename... Args>
 [[nodiscard]] inline auto issue_positioned_or_region_scan(
-	Ep &&in, ::std::uint_least64_t start_off, Args &&...args)
+	Ep &&in, Pos pos, Args &&...args)
 {
 	using clean_ep = unwrapped_async_t<Ep>;
 	using Char = typename decltype(select_async_char_domain<DefaultChar, clean_ep>())::type;
@@ -2965,6 +3260,26 @@ template <bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
 	decltype(auto) clean_fwd{unwrap_async_operand(static_cast<Ep &&>(in))};
 	constexpr bool any_marked{((annotated_operand<Args> && async_scan_consumer<Char, unannotated_t<Args>>) || ...)};
 	return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+		::std::uint_least64_t start_off{};
+		::fast_io::seekdir start_sdir{::fast_io::seekdir::beg};
+		if constexpr (IsRegion)
+		{
+			if constexpr (::fast_io::details::any_itranscoder_wrapper<clean_ep>)
+			{
+				start_off = ::fast_io::details::resolve_region_offset(
+					region_size_define(::fast_io::details::region_itranscoder_root(clean_fwd)), pos);
+			}
+			else
+			{
+				start_off = ::fast_io::details::resolve_region_offset(region_size_define(clean_fwd), pos);
+			}
+		}
+		else
+		{
+			auto const pair{::fast_io::details::pin_pscan_endpoint_pair(clean_fwd, pos)};
+			start_off = static_cast<::std::uint_least64_t>(pair.off);
+			start_sdir = pair.sdir;
+		}
 		return with_bound_scan_fields<Char>(
 			[&](auto &&bindings) FAST_IO_ASYNC_THROWS {
 				if constexpr (!any_marked)
@@ -2972,7 +3287,7 @@ template <bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
 					return drive_unmarked_positioned_or_region_scan<IsRegion, Char, ret_t>(
 						capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
 						start_off, static_cast<decltype(bindings)>(bindings),
-						::std::index_sequence_for<Args...>{});
+						::std::index_sequence_for<Args...>{}, start_sdir);
 				}
 				else
 				{
@@ -2980,7 +3295,8 @@ template <bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
 						capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
 						start_off, static_cast<decltype(bindings)>(bindings),
 						::std::index_sequence_for<Args...>{},
-						::std::integer_sequence<bool, (annotated_operand<Args> && async_scan_consumer<Char, unannotated_t<Args>>)...>{});
+						::std::integer_sequence<bool, (annotated_operand<Args> && async_scan_consumer<Char, unannotated_t<Args>>)...>{},
+						start_sdir);
 				}
 			},
 			static_cast<Args &&>(args)...);
@@ -2999,7 +3315,9 @@ template <::fast_io::details::transmit_completion_mode Mode,
 inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 	capture<InEp> in_cap, ::std::uint_least64_t in_off,
 	capture<OutEp> out_cap, ::std::uint_least64_t out_off,
-	::std::uint_least64_t requested) FAST_IO_ASYNC_THROWS
+	::std::uint_least64_t requested,
+	::fast_io::seekdir in_sdir,
+	::fast_io::seekdir out_sdir) FAST_IO_ASYNC_THROWS
 {
 	auto &in_ep{in_cap.get()};
 	auto &out_ep{out_cap.get()};
@@ -3016,10 +3334,8 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 	}
 	else if constexpr (InM == ::fast_io::details::transmit_endpoint_model::positioned)
 	{
-		if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(in_off))) [[unlikely]]
-		{
-			::fast_io::details::raise_region_invalid();
-		}
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(in_off), in_sdir);
 	}
 	if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::region)
 	{
@@ -3031,10 +3347,8 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 	}
 	else if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::positioned)
 	{
-		if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(out_off))) [[unlikely]]
-		{
-			::fast_io::details::raise_region_invalid();
-		}
+		::fast_io::details::validate_positioned_request_coord(
+			static_cast<::fast_io::intfpos_t>(out_off), out_sdir);
 	}
 
 	::std::size_t const in_rem_lim{
@@ -3090,7 +3404,7 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 		else
 		{
 			::std::byte probe{};
-			::std::size_t const got{co_await async_read_chunk_ep<InAsync, false>(in_ep, cur_in_pos, &probe, 1u)};
+			::std::size_t const got{co_await async_read_chunk_ep<InAsync, false>(in_ep, cur_in_pos, &probe, 1u, in_sdir)};
 			co_return got != 0u;
 		}
 	};
@@ -3120,75 +3434,79 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 	if constexpr ((InM != ::fast_io::details::transmit_endpoint_model::stream) &&
 				  (OutM != ::fast_io::details::transmit_endpoint_model::stream))
 	{
-		auto const id_in{::fast_io::details::probe_endpoint_identity<InM, false>(in_ep, in_off)};
-		auto const id_out{::fast_io::details::probe_endpoint_identity<OutM, true>(out_ep, out_off)};
-		if (::fast_io::details::identities_refer_same_file(id_in, id_out) &&
-			id_in.has_abs_offset && id_out.has_abs_offset)
+		if (in_sdir == ::fast_io::seekdir::beg && out_sdir == ::fast_io::seekdir::beg)
 		{
-			::std::uint_least64_t plan_len{};
-			bool know_len{};
-			if (has_cap)
+			auto const id_in{::fast_io::details::probe_endpoint_identity_pair<InM, false>(in_ep, in_off, in_sdir)};
+			auto const id_out{::fast_io::details::probe_endpoint_identity_pair<OutM, true>(out_ep, out_off, out_sdir)};
+			if (::fast_io::details::identities_refer_same_file(id_in, id_out) &&
+				id_in.has_abs_offset && id_out.has_abs_offset)
 			{
-				plan_len = cap;
-				if constexpr (InM == ::fast_io::details::transmit_endpoint_model::positioned)
+				::std::uint_least64_t plan_len{};
+				bool know_len{};
+				if (has_cap)
 				{
-					if (id_in.has_file_size)
+					plan_len = cap;
+					if constexpr (InM == ::fast_io::details::transmit_endpoint_model::positioned)
 					{
-						::std::uint_least64_t const f_rem{
-							id_in.abs_offset < id_in.file_size_hint ? (id_in.file_size_hint - id_in.abs_offset) : 0u};
-						if (f_rem < plan_len)
+						if (id_in.has_file_size)
 						{
-							if constexpr (Mode == ::fast_io::details::transmit_completion_mode::all)
+							::std::uint_least64_t const f_rem{
+								id_in.abs_offset < id_in.file_size_hint ? (id_in.file_size_hint - id_in.abs_offset) : 0u};
+							if (f_rem < plan_len)
 							{
-								::fast_io::details::raise_region_eof();
+								if constexpr (Mode == ::fast_io::details::transmit_completion_mode::all)
+								{
+									::fast_io::details::raise_region_eof();
+								}
+								plan_len = f_rem;
 							}
-							plan_len = f_rem;
+							know_len = true;
 						}
+					}
+					else
+					{
 						know_len = true;
 					}
 				}
-				else
+				else if (id_in.has_file_size)
 				{
+					plan_len = id_in.abs_offset < id_in.file_size_hint ? (id_in.file_size_hint - id_in.abs_offset) : 0u;
 					know_len = true;
 				}
-			}
-			else if (id_in.has_file_size)
-			{
-				plan_len = id_in.abs_offset < id_in.file_size_hint ? (id_in.file_size_hint - id_in.abs_offset) : 0u;
-				know_len = true;
-			}
-			if (know_len && id_out.abs_offset > id_in.abs_offset &&
-				(id_out.abs_offset - id_in.abs_offset) < plan_len)
-			{
-				constexpr ::std::size_t rev_chunk{65536u};
-				::std::byte buf[rev_chunk];
-				::std::uint_least64_t rem{plan_len};
-				while (rem != 0u)
+				if (know_len && id_out.abs_offset > id_in.abs_offset &&
+					(id_out.abs_offset - id_in.abs_offset) < plan_len)
 				{
-					::std::size_t const step{rem < rev_chunk ? static_cast<::std::size_t>(rem) : rev_chunk};
-					::std::uint_least64_t const rel{rem - step};
-					::std::size_t filled{};
-					while (filled < step)
+					constexpr ::std::size_t rev_chunk{65536u};
+					::std::byte buf[rev_chunk];
+					::std::uint_least64_t rem{plan_len};
+					while (rem != 0u)
 					{
-						::std::size_t const got{
-							co_await async_read_chunk_ep<InAsync, is_in_r>(in_ep, in_off + rel + filled, buf + filled, step - filled)};
-						if (got == 0u) [[unlikely]]
+						::std::size_t const step{rem < rev_chunk ? static_cast<::std::size_t>(rem) : rev_chunk};
+						::std::uint_least64_t const rel{rem - step};
+						::std::size_t filled{};
+						while (filled < step)
 						{
-							::fast_io::details::raise_region_eof();
+							::std::size_t const got{
+								co_await async_read_chunk_ep<InAsync, is_in_r>(
+									in_ep, in_off + rel + filled, buf + filled, step - filled, in_sdir)};
+							if (got == 0u) [[unlikely]]
+							{
+								::fast_io::details::raise_region_eof();
+							}
+							filled += got;
 						}
-						filled += got;
+						co_await async_write_all_chunk_ep<OutAsync, is_out_r>(out_ep, out_off + rel, buf, step, out_sdir);
+						rem -= step;
 					}
-					co_await async_write_all_chunk_ep<OutAsync, is_out_r>(out_ep, out_off + rel, buf, step);
-					rem -= step;
-				}
-				if constexpr (Mode == ::fast_io::details::transmit_completion_mode::until_eof && is_out_r)
-				{
-					if (co_await probe_in_has_more(in_off + plan_len)) [[unlikely]]
+					if constexpr (Mode == ::fast_io::details::transmit_completion_mode::until_eof && is_out_r)
 					{
-						::fast_io::details::raise_region_overflow();
+						if (co_await probe_in_has_more(in_off + plan_len)) [[unlikely]]
+						{
+							::fast_io::details::raise_region_overflow();
+						}
 					}
+					co_return ::fast_io::transmit_result{static_cast<::fast_io::uintfpos_t>(plan_len)};
 				}
-				co_return ::fast_io::transmit_result{static_cast<::fast_io::uintfpos_t>(plan_len)};
 			}
 		}
 	}
@@ -3205,7 +3523,8 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 		while (rem != 0u)
 		{
 			::std::size_t const step{rem > 0x4000'0000u ? 0x4000'0000u : rem};
-			::std::size_t const got{co_await async_read_chunk_ep<InAsync, is_in_r>(in_ep, cur_in, d_base + cur_out, step)};
+			::std::size_t const got{
+				co_await async_read_chunk_ep<InAsync, is_in_r>(in_ep, cur_in, d_base + cur_out, step, in_sdir)};
 			if (got == 0u)
 			{
 				if constexpr (Mode == ::fast_io::details::transmit_completion_mode::all)
@@ -3238,7 +3557,7 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 		if (total_put != 0u)
 		{
 			co_await async_write_all_chunk_ep<OutAsync, is_out_r>(
-				out_ep, out_off, s_base + static_cast<::std::size_t>(in_off), total_put);
+				out_ep, out_off, s_base + static_cast<::std::size_t>(in_off), total_put, out_sdir);
 		}
 		if constexpr (Mode == ::fast_io::details::transmit_completion_mode::until_eof && is_out_r)
 		{
@@ -3270,7 +3589,7 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 		{
 			break;
 		}
-		::std::size_t const got{co_await async_read_chunk_ep<InAsync, is_in_r>(in_ep, cur_in, chunk, want)};
+		::std::size_t const got{co_await async_read_chunk_ep<InAsync, is_in_r>(in_ep, cur_in, chunk, want, in_sdir)};
 		if (got == 0u)
 		{
 			if constexpr (Mode == ::fast_io::details::transmit_completion_mode::all)
@@ -3279,7 +3598,7 @@ inline task<::fast_io::transmit_result> async_transmit_unified_engine(
 			}
 			break;
 		}
-		co_await async_write_all_chunk_ep<OutAsync, is_out_r>(out_ep, cur_out, chunk, got);
+		co_await async_write_all_chunk_ep<OutAsync, is_out_r>(out_ep, cur_out, chunk, got, out_sdir);
 		cur_in += got;
 		cur_out += got;
 		total += got;
@@ -3336,13 +3655,7 @@ template <typename Dev>
 concept async_only_pos_out = async_only_intent<Dev> && ::fast_io::positioned_output_device<unwrapped_async_t<Dev>>;
 
 template <typename Reg>
-concept async_only_reg_byte_in = async_only_intent<Reg> && ::fast_io::region_byte_input_device<unwrapped_async_t<Reg>>;
-
-template <typename Reg>
 concept async_only_reg_in = async_only_intent<Reg> && ::fast_io::region_input_device<unwrapped_async_t<Reg>>;
-
-template <typename Reg>
-concept async_only_reg_byte_out = async_only_intent<Reg> && ::fast_io::region_byte_output_device<unwrapped_async_t<Reg>>;
 
 template <typename Reg>
 concept async_only_reg_out = async_only_intent<Reg> && ::fast_io::region_output_device<unwrapped_async_t<Reg>>;
@@ -3365,29 +3678,6 @@ concept async_reg_byte_in_participant = ::fast_io::region_byte_input_device<unwr
 template <typename Ep>
 concept async_reg_byte_out_participant = ::fast_io::region_byte_output_device<unwrapped_async_t<Ep>>;
 
-template <bool IsWrite, bool All, bool PtrMode, ::fast_io::details::region_value_type Elem, typename Dev>
-[[nodiscard]] inline auto dispatch_async_pos_elem(
-	Dev &&dev, ::fast_io::intfpos_t offset,
-	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count, bool check_ptr) noexcept
-{
-	return wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Dev>(dev),
-		[offset, ptr, count, check_ptr](auto &raw) noexcept {
-			if constexpr (IsWrite)
-			{
-				auto obs{::fast_io::details::positioned_out_normalize(raw)};
-				return make_native_or_immediate_pos_elem_op<decltype(obs), true, All, PtrMode, Elem>(
-					obs, ptr, count, offset, check_ptr);
-			}
-			else
-			{
-				auto obs{::fast_io::details::positioned_in_normalize(raw)};
-				return make_native_or_immediate_pos_elem_op<decltype(obs), false, All, PtrMode, Elem>(
-					obs, ptr, count, offset, check_ptr);
-			}
-		});
-}
-
 template <bool IsWrite, typename T>
 inline constexpr decltype(auto) positioned_dir_normalize(T &dev) noexcept
 {
@@ -3401,9 +3691,27 @@ inline constexpr decltype(auto) positioned_dir_normalize(T &dev) noexcept
 	}
 }
 
-template <bool IsWrite, bool All, typename Dev>
+template <bool IsWrite, bool All, bool PtrMode, ::fast_io::details::region_value_type Elem, typename Dev,
+		  ::fast_io::positioned_coordinate Pos>
+[[nodiscard]] inline auto dispatch_async_pos_elem(
+	Dev &&dev, Pos pos,
+	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count, bool check_ptr) noexcept
+{
+	return wrap_async_endpoint_awaiter(
+		::fast_io::freestanding::forward<Dev>(dev),
+		[pos, ptr, count, check_ptr](auto &raw) noexcept {
+			::fast_io::intfpos_t offset{};
+			::fast_io::seekdir sdir{::fast_io::seekdir::beg};
+			auto const pre_err{try_resolve_async_positioned_pair<IsWrite>(raw, pos, offset, sdir)};
+			auto obs{positioned_dir_normalize<IsWrite>(raw)};
+			return make_native_or_immediate_pos_elem_op<decltype(obs), IsWrite, All, PtrMode, Elem>(
+				obs, ptr, count, offset, check_ptr, pre_err, sdir);
+		});
+}
+
+template <bool IsWrite, bool All, typename Dev, ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline auto dispatch_async_pos_scatter(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+	Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_dev_t = unwrapped_async_t<Dev>;
@@ -3413,42 +3721,58 @@ template <bool IsWrite, bool All, typename Dev>
 	{
 		return wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Dev>(dev),
-			[offset, scatters, n](auto &raw) noexcept {
+			[pos, scatters, n](auto &raw) noexcept {
+				::fast_io::intfpos_t offset{};
+				::fast_io::seekdir sdir{::fast_io::seekdir::beg};
+				auto const pre_err{try_resolve_async_positioned_pair<IsWrite>(raw, pos, offset, sdir)};
 				auto obs{positioned_dir_normalize<IsWrite>(raw)};
 				::std::size_t tot{};
 				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
-				auto const err{(offset < 0 || (n != 0u && scatters == nullptr))
-								   ? async_region_error_kind::invalid
-								   : (!ok_sc ? async_region_error_kind::overflow
-											 : async_region_error_kind::none)};
+				bool const ok_coord{sdir == ::fast_io::seekdir::beg
+										? (offset >= 0)
+										: (sdir == ::fast_io::seekdir::cur || sdir == ::fast_io::seekdir::end)};
+				auto const err{
+					pre_err != async_region_error_kind::none
+						? pre_err
+						: ((!ok_coord || (n != 0u && scatters == nullptr))
+							   ? async_region_error_kind::invalid
+							   : (!ok_sc ? async_region_error_kind::overflow
+										 : async_region_error_kind::none))};
 				return native_scatter_positioned_io_awaiter<obs_t, IsWrite, All>{
-					obs, scatters, n, tot, offset, err};
+					obs, scatters, n, tot, offset, err, sdir};
 			});
 	}
 	else
 	{
+		using ret_t = ::std::conditional_t<All, void, ::fast_io::io_scatter_status_t>;
 		decltype(auto) raw{unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return async_scatter_bytes_impl<IsWrite, All, false>(
-			make_capture(static_cast<decltype(raw)>(raw)),
-			static_cast<::std::uint_least64_t>(offset), scatters, n);
+		return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+			auto const pair{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+			return async_scatter_bytes_impl<IsWrite, All, false>(
+				make_capture(static_cast<decltype(raw)>(raw)),
+				static_cast<::std::uint_least64_t>(pair.off), scatters, n, pair.sdir);
+		});
 	}
 }
 
-template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename Reg>
+template <bool IsWrite, bool All, bool PtrMode, typename Elem, typename Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline auto dispatch_async_reg_elem(
-	Reg &&reg, ::std::size_t offset,
+	Reg &&reg, Pos pos,
 	::std::conditional_t<IsWrite, Elem const *, Elem *> ptr, ::std::size_t count) noexcept
 {
 	return wrap_async_endpoint_awaiter(
 		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, ptr, count](auto &raw) noexcept {
-			return make_async_region_op<IsWrite, All, PtrMode, Elem>(raw, offset, ptr, count);
+		[pos, ptr, count](auto &raw) noexcept {
+			::std::size_t offset{};
+			auto const pre_err{try_resolve_async_region_offset(region_size_define(raw), pos, offset)};
+			return make_async_region_op<IsWrite, All, PtrMode, Elem>(raw, offset, ptr, count, pre_err);
 		});
 }
 
-template <bool IsWrite, bool All, typename Reg>
+template <bool IsWrite, bool All, typename Reg, ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline auto dispatch_async_reg_scatter(
-	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+	Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters,
 	::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_reg_t = unwrapped_async_t<Reg>;
@@ -3457,28 +3781,28 @@ template <bool IsWrite, bool All, typename Reg>
 	{
 		return wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, scatters, n]() FAST_IO_ASYNC_THROWS {
+			[pos, scatters, n](auto &raw) noexcept {
+				auto fn = [raw_p = __builtin_addressof(raw), pos, scatters, n]() FAST_IO_ASYNC_THROWS {
 					if constexpr (IsWrite)
 					{
 						if constexpr (All)
 						{
-							::fast_io::operations::scatter_rwrite_all_bytes(*raw_p, offset, scatters, n);
+							::fast_io::operations::scatter_rwrite_all_bytes(*raw_p, pos, scatters, n);
 						}
 						else
 						{
-							return ::fast_io::operations::scatter_rwrite_some_bytes(*raw_p, offset, scatters, n);
+							return ::fast_io::operations::scatter_rwrite_some_bytes(*raw_p, pos, scatters, n);
 						}
 					}
 					else
 					{
 						if constexpr (All)
 						{
-							::fast_io::operations::scatter_rread_all_bytes(*raw_p, offset, scatters, n);
+							::fast_io::operations::scatter_rread_all_bytes(*raw_p, pos, scatters, n);
 						}
 						else
 						{
-							return ::fast_io::operations::scatter_rread_some_bytes(*raw_p, offset, scatters, n);
+							return ::fast_io::operations::scatter_rread_some_bytes(*raw_p, pos, scatters, n);
 						}
 					}
 				};
@@ -3492,17 +3816,22 @@ template <bool IsWrite, bool All, typename Reg>
 	{
 		return wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, scatters, n](auto &raw) noexcept {
+			[pos, scatters, n](auto &raw) noexcept {
 				auto obs{raw.native_observer()};
 				using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 				::std::size_t const rsize{region_size_define(raw)};
+				::std::size_t offset{};
+				auto err{try_resolve_async_region_offset(rsize, pos, offset)};
 				::std::size_t tot{};
 				bool const ok_sc{::fast_io::details::region_checked_scatter_total(scatters, n, 1u, tot)};
 				::std::uint_least64_t abs_u64{};
-				bool const ok_abs{::fast_io::details::region_checked_add_u64(raw.file_offset(), offset, abs_u64) &&
+				bool const ok_abs{err == async_region_error_kind::none &&
+								  ::fast_io::details::region_checked_add_u64(raw.file_offset(), offset, abs_u64) &&
 								  ::fast_io::details::region_fits_intfpos(abs_u64)};
-				auto err{async_region_error_kind::none};
-				if (n != 0u && scatters == nullptr)
+				if (err != async_region_error_kind::none)
+				{
+				}
+				else if (n != 0u && scatters == nullptr)
 				{
 					err = async_region_error_kind::invalid;
 				}
@@ -3515,20 +3844,25 @@ template <bool IsWrite, bool All, typename Reg>
 					err = IsWrite ? async_region_error_kind::overflow : async_region_error_kind::eof;
 				}
 				return native_scatter_positioned_io_awaiter<obs_t, IsWrite, true>{
-					obs, scatters, n, tot, static_cast<::fast_io::intfpos_t>(abs_u64), err};
+					obs, scatters, n, tot, static_cast<::fast_io::intfpos_t>(abs_u64), err, ::fast_io::seekdir::beg};
 			});
 	}
 	else
 	{
+		using ret_t = ::std::conditional_t<All, void, ::fast_io::io_scatter_status_t>;
 		decltype(auto) raw{unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return async_scatter_bytes_impl<IsWrite, All, true>(
-			make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n);
+		return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+			return async_scatter_bytes_impl<IsWrite, All, true>(
+				make_capture(static_cast<decltype(raw)>(raw)), offset, scatters, n, ::fast_io::seekdir::beg);
+		});
 	}
 }
 
-template <::fast_io::details::transmit_completion_mode Mode, typename InR, typename OutR>
+template <::fast_io::details::transmit_completion_mode Mode, typename InR, ::fast_io::region_coordinate InPos,
+		  typename OutR, ::fast_io::region_coordinate OutPos>
 [[nodiscard]] inline auto dispatch_async_rrtransmit(
-	InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
+	InR &&in_r, InPos in_pos, OutR &&out_r, OutPos out_pos,
 	::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) ri{unwrap_async_operand(::fast_io::freestanding::forward<InR>(in_r))};
@@ -3538,33 +3872,37 @@ template <::fast_io::details::transmit_completion_mode Mode, typename InR, typen
 	{
 		auto fn = [in_c = make_capture(static_cast<decltype(ri)>(ri)),
 				   out_c = make_capture(static_cast<decltype(ro)>(ro)),
-				   in_offset, out_offset, bytes]() mutable FAST_IO_ASYNC_THROWS {
+				   in_pos, out_pos, bytes]() mutable FAST_IO_ASYNC_THROWS {
 			if constexpr (Mode == ::fast_io::details::transmit_completion_mode::until_eof)
 			{
 				(void)bytes;
-				return ::fast_io::io::rrtransmit(in_c.get(), in_offset, out_c.get(), out_offset);
+				return ::fast_io::operations::rrtransmit(in_c.get(), in_pos, out_c.get(), out_pos);
 			}
 			else if constexpr (Mode == ::fast_io::details::transmit_completion_mode::some)
 			{
-				return ::fast_io::io::rrtransmit_some(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
+				return ::fast_io::operations::rrtransmit_some(in_c.get(), in_pos, out_c.get(), out_pos, bytes);
 			}
 			else
 			{
-				return ::fast_io::io::rrtransmit_all(in_c.get(), in_offset, out_c.get(), out_offset, bytes);
+				return ::fast_io::operations::rrtransmit_all(in_c.get(), in_pos, out_c.get(), out_pos, bytes);
 			}
 		};
 		return immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
 	}
 	else
 	{
-		return async_transmit_unified_engine<
-			Mode,
-			::fast_io::details::transmit_endpoint_model::region,
-			::fast_io::details::transmit_endpoint_model::region,
-			has_async_intent<InR>,
-			has_async_intent<OutR>>(
-			make_capture(static_cast<decltype(ri)>(ri)), in_offset,
-			make_capture(static_cast<decltype(ro)>(ro)), out_offset, bytes);
+		return task_materialize_access::call<task<::fast_io::transmit_result>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const in_offset{::fast_io::details::resolve_region_offset(region_size_define(ri), in_pos)};
+			::std::size_t const out_offset{::fast_io::details::resolve_region_offset(region_size_define(ro), out_pos)};
+			return async_transmit_unified_engine<
+				Mode,
+				::fast_io::details::transmit_endpoint_model::region,
+				::fast_io::details::transmit_endpoint_model::region,
+				has_async_intent<InR>,
+				has_async_intent<OutR>>(
+				make_capture(static_cast<decltype(ri)>(ri)), in_offset,
+				make_capture(static_cast<decltype(ro)>(ro)), out_offset, bytes);
+		});
 	}
 }
 
@@ -3677,226 +4015,900 @@ namespace operations
 
 // =========================================================================
 // Quadrant (1, 0): Async Positioned Primitive Operations (`P`)
+// Rigid single-argument `positioned_coordinate` — zero 2-arg `(off, sdir)` forms
 // =========================================================================
 
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, true, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
+#define FAST_IO_ASYNC_POS_PRIM_OPS(IS_WRITE, BYTE_DEV, TYPED_DEV, OP_PREFIX, PTR_QUAL, VOID_PTR)                                                                                                                                                                    \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some_bytes(                                                                                                                                                                                                               \
+		Dev &&dev, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last) noexcept                                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, false, true, ::std::byte>(                                                                                                                                                              \
+			::fast_io::freestanding::forward<Dev>(dev), pos, first, static_cast<::std::size_t>(last - first), false);                                                                                                                                               \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some_bytes(                                                                                                                                                                                                               \
+		Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, false, false, ::std::byte>(                                                                                                                                                             \
+			::fast_io::freestanding::forward<Dev>(dev), pos, static_cast<::std::byte PTR_QUAL *>(buf), bytes, false);                                                                                                                                               \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                           \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden."); \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all_bytes(                                                                                                                                                                                                                \
+		Dev &&dev, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last) noexcept                                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, true, true, ::std::byte>(                                                                                                                                                               \
+			::fast_io::freestanding::forward<Dev>(dev), pos, first, static_cast<::std::size_t>(last - first), false);                                                                                                                                               \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all_bytes(                                                                                                                                                                                                                \
+		Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, true, false, ::std::byte>(                                                                                                                                                              \
+			::fast_io::freestanding::forward<Dev>(dev), pos, static_cast<::std::byte PTR_QUAL *>(buf), bytes, true);                                                                                                                                                \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                           \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");  \
+	template <::fast_io::async::details::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                     \
+		Dev &&dev, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) noexcept                                                                                                                                                                                     \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, false, true, Elem>(                                                                                                                                                                     \
+			::fast_io::freestanding::forward<Dev>(dev), pos, first, static_cast<::std::size_t>(last - first), false);                                                                                                                                               \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                     \
+		Dev &&dev, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) noexcept                                                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, false, false, Elem>(                                                                                                                                                                    \
+			::fast_io::freestanding::forward<Dev>(dev), pos, buf, count, true);                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                     \
+		Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::operations::OP_PREFIX##_some_bytes(                                                                                                                                                                                                       \
+			::fast_io::freestanding::forward<Dev>(dev), pos, buf, bytes);                                                                                                                                                                                           \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::TYPED_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                          \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                     \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");       \
+	template <::fast_io::async::details::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                      \
+		Dev &&dev, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) noexcept                                                                                                                                                                                     \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, true, true, Elem>(                                                                                                                                                                      \
+			::fast_io::freestanding::forward<Dev>(dev), pos, first, static_cast<::std::size_t>(last - first), false);                                                                                                                                               \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                      \
+		Dev &&dev, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) noexcept                                                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_elem<IS_WRITE, true, false, Elem>(                                                                                                                                                                     \
+			::fast_io::freestanding::forward<Dev>(dev), pos, buf, count, true);                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                      \
+		Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::operations::OP_PREFIX##_all_bytes(                                                                                                                                                                                                        \
+			::fast_io::freestanding::forward<Dev>(dev), pos, buf, bytes);                                                                                                                                                                                           \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::TYPED_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                          \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                      \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");        \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto scatter_##OP_PREFIX##_some_bytes(                                                                                                                                                                                                     \
+		Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_scatter<IS_WRITE, false>(                                                                                                                                                                              \
+			::fast_io::freestanding::forward<Dev>(dev), pos, scatters, n);                                                                                                                                                                                          \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                           \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_some_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                     \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");                                                                   \
+	template <::fast_io::async::details::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto scatter_##OP_PREFIX##_all_bytes(                                                                                                                                                                                                      \
+		Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::async::details::dispatch_async_pos_scatter<IS_WRITE, true>(                                                                                                                                                                               \
+			::fast_io::freestanding::forward<Dev>(dev), pos, scatters, n);                                                                                                                                                                                          \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::async::details::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                                           \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_all_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                      \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).")
 
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, false, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte *>(dst), bytes, false);
-}
+FAST_IO_ASYNC_POS_PRIM_OPS(false, async_only_pos_byte_in, async_only_pos_in, pread, , void *);
+FAST_IO_ASYNC_POS_PRIM_OPS(true, async_only_pos_byte_out, async_only_pos_out, pwrite, const, void const *);
 
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, true, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, false, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte *>(dst), bytes, true);
-}
-
-template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, true, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, false, false, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, dst, count, true);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return pread_some_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, dst, bytes);
-}
-
-template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, true, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<false, true, false, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, dst, count, true);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return pread_all_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, dst, bytes);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, true, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, false, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte const *>(src), bytes, false);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, true, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, false, ::std::byte>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, static_cast<::std::byte const *>(src), bytes, true);
-}
-
-template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, true, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, false, false, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, src, count, true);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return pwrite_some_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, src, bytes);
-}
-
-template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, true, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, first, static_cast<::std::size_t>(last - first), false);
-}
-
-template <::fast_io::async::details::async_only_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_pos_elem<true, true, false, Elem>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, src, count, true);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return pwrite_all_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, src, bytes);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto scatter_pread_some_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_pos_scatter<false, false>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_in Dev>
-[[nodiscard]] inline auto scatter_pread_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_pos_scatter<false, true>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto scatter_pwrite_some_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_pos_scatter<true, false>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
-[[nodiscard]] inline auto scatter_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_pos_scatter<true, true>(
-		::fast_io::freestanding::forward<Dev>(dev), offset, scatters, n);
-}
+#undef FAST_IO_ASYNC_POS_PRIM_OPS
 
 } // namespace operations
-
-inline namespace io
-{
-
-template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
-			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>())
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_print<false, false, DefaultChar>(
-		::fast_io::freestanding::forward<Dev>(dev), static_cast<::std::uint_least64_t>(offset),
-		::fast_io::freestanding::forward<Args>(args)...);
-}
-
-template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
-			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>())
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprintln(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_print<true, false, DefaultChar>(
-		::fast_io::freestanding::forward<Dev>(dev), static_cast<::std::uint_least64_t>(offset),
-		::fast_io::freestanding::forward<Args>(args)...);
-}
-
-template <::std::integral DefaultChar = char, typename Dev, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
-			 (::fast_io::positioned_byte_input_device<::fast_io::async::details::unwrapped_async_t<Dev>> ||
-			  (::fast_io::details::any_itranscoder_wrapper<::fast_io::async::details::unwrapped_async_t<Dev>> &&
-			   ::fast_io::positioned_byte_input_device<decltype(::fast_io::details::region_otranscoder_root(
-				   ::std::declval<::fast_io::async::details::unwrapped_async_t<Dev> &>()))>)))
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pscan(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_scan<false, DefaultChar>(
-		::fast_io::freestanding::forward<Dev>(dev), static_cast<::std::uint_least64_t>(offset),
-		::fast_io::freestanding::forward<Args>(args)...);
-}
-
-} // namespace io
 
 namespace async::details
 {
 
+template <typename CleanEp>
+consteval bool is_async_positioned_scan_target() noexcept
+{
+	if constexpr (::fast_io::positioned_byte_input_device<CleanEp>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_itranscoder_wrapper<CleanEp>)
+	{
+		return ::fast_io::positioned_byte_input_device<
+			decltype(::fast_io::details::region_itranscoder_root(::std::declval<CleanEp &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename CleanEp>
+consteval bool is_async_region_scan_target() noexcept
+{
+	if constexpr (::fast_io::region_input_device<CleanEp>)
+	{
+		return true;
+	}
+	else if constexpr (::fast_io::details::any_itranscoder_wrapper<CleanEp>)
+	{
+		return ::fast_io::region_input_device<
+			decltype(::fast_io::details::region_itranscoder_root(::std::declval<CleanEp &>()))>;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+template <typename Char, typename Arg>
+struct seg_print_capture_field_type
+{
+	using type = typename capture_field_type<Char, Arg>::type;
+};
+
+template <typename Char, typename Arg>
+	requires(::fast_io::io_coordinate<::std::remove_cvref_t<Arg>>)
+struct seg_print_capture_field_type<Char, Arg>
+{
+	using type = ::std::remove_cvref_t<Arg>;
+};
+
+template <typename Char, typename T, typename Saved>
+inline void freeze_seg_print_field(issue_slot<Saved> &slot, T &&value) FAST_IO_ASYNC_THROWS
+{
+	if constexpr (::fast_io::io_coordinate<::std::remove_cvref_t<T>>)
+	{
+		auto *address{static_cast<void *>(::fast_io::freestanding::addressof(slot.value))};
+		::new (address) Saved(static_cast<T &&>(value));
+		slot.active = true;
+	}
+	else
+	{
+		freeze_field<Char>(slot, static_cast<T &&>(value));
+	}
+}
+
+template <typename Char, typename Issue, typename... Args>
+inline auto with_seg_captured_fields(Issue issue, Args &&...args) FAST_IO_ASYNC_THROWS
+{
+	return [&]<::std::size_t... N>(::std::index_sequence<N...>) FAST_IO_ASYNC_THROWS {
+		[[maybe_unused]] ::fast_io::containers::tuple<issue_slot<typename seg_print_capture_field_type<Char, Args>::type>...> slots{};
+		(freeze_seg_print_field<Char>(::fast_io::containers::get<N>(slots), static_cast<Args &&>(args)), ...);
+		using values = ::fast_io::containers::tuple<typename seg_print_capture_field_type<Char, Args>::type...>;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
+		return issue(values{static_cast<typename seg_print_capture_field_type<Char, Args>::type &&>(
+			::fast_io::containers::get<N>(slots).value)...});
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+	}(::std::index_sequence_for<Args...>{});
+}
+
+template <typename Char, typename Arg>
+struct seg_scan_bind_field_type
+{
+	using type = typename bind_field_type<Char, Arg>::type;
+};
+
+template <typename Char, typename Arg>
+	requires(::fast_io::io_coordinate<::std::remove_cvref_t<Arg>>)
+struct seg_scan_bind_field_type<Char, Arg>
+{
+	using type = ::std::remove_cvref_t<Arg>;
+};
+
+template <typename Char, typename T, typename Saved>
+inline void bind_seg_scan_field(issue_slot<Saved> &slot, T &&value) FAST_IO_ASYNC_THROWS
+{
+	if constexpr (::fast_io::io_coordinate<::std::remove_cvref_t<T>>)
+	{
+		auto *address{static_cast<void *>(::fast_io::freestanding::addressof(slot.value))};
+		::new (address) Saved(static_cast<T &&>(value));
+		slot.active = true;
+	}
+	else
+	{
+		bind_field<Char>(slot, static_cast<T &&>(value));
+	}
+}
+
+template <typename Char, typename Issue, typename... Args>
+inline auto with_seg_bound_scan_fields(Issue issue, Args &&...args) FAST_IO_ASYNC_THROWS
+{
+	return [&]<::std::size_t... N>(::std::index_sequence<N...>) FAST_IO_ASYNC_THROWS {
+		[[maybe_unused]] ::fast_io::containers::tuple<issue_slot<typename seg_scan_bind_field_type<Char, Args>::type>...> slots{};
+		(bind_seg_scan_field<Char>(::fast_io::containers::get<N>(slots), static_cast<Args &&>(args)), ...);
+		using values = ::fast_io::containers::tuple<typename seg_scan_bind_field_type<Char, Args>::type...>;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
+		return issue(values{static_cast<typename seg_scan_bind_field_type<Char, Args>::type &&>(
+			::fast_io::containers::get<N>(slots).value)...});
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+	}(::std::index_sequence_for<Args...>{});
+}
+
+template <::std::size_t Begin, typename ValuesTuple, ::std::size_t... J>
+inline auto slice_seg_values_tuple(ValuesTuple &values, ::std::index_sequence<J...>) noexcept
+{
+	using slice_t = ::fast_io::containers::tuple<
+		::std::remove_cvref_t<decltype(::fast_io::containers::get<Begin + J>(values))>...>;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
+	return slice_t{static_cast<::std::remove_cvref_t<decltype(::fast_io::containers::get<Begin + J>(values))> &&>(
+		::fast_io::containers::get<Begin + J>(values))...};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+}
+
+template <bool Line, bool IsRegion, typename Char, typename RetOffset, auto Plan, typename Ep, typename ValuesTuple>
+inline task<RetOffset> drive_multi_segmented_async_print(
+	capture<Ep> out_cap, ValuesTuple values) FAST_IO_ASYNC_THROWS
+{
+	auto &ep{out_cap.get()};
+	using ep_clean_t = ::std::remove_cvref_t<decltype(ep)>;
+	if constexpr (IsRegion)
+	{
+		::std::size_t const rsize{::fast_io::details::query_rprint_endpoint_size(ep)};
+		::std::size_t cur_off{};
+		auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+			constexpr auto seg{Plan.segments[SegI]};
+			constexpr bool seg_line{Line && (SegI + 1u == Plan.segment_count)};
+			static_assert(seg.has_anchor);
+			auto const &anc{::fast_io::containers::get<seg.anchor_idx>(values)};
+			using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+			if constexpr (SegI == 0u)
+			{
+				cur_off = ::fast_io::details::resolve_region_offset(rsize, anc);
+			}
+			else if constexpr (::fast_io::task_cur_coordinate<anc_t>)
+			{
+				cur_off = ::fast_io::details::resolve_region_task_cur_offset(rsize, cur_off, anc);
+			}
+			else
+			{
+				cur_off = ::fast_io::details::resolve_region_offset(rsize, anc);
+			}
+			if constexpr (seg.payload_len != 0u)
+			{
+				auto seg_vals{slice_seg_values_tuple<seg.payload_begin>(
+					values, ::std::make_index_sequence<seg.payload_len>{})};
+				cur_off = co_await drive_positioned_or_region_print<seg_line, true, Char, RetOffset>(
+					capture<ep_clean_t &>{ep}, cur_off, ::fast_io::freestanding::move(seg_vals),
+					::std::make_index_sequence<seg.payload_len>{}, ::fast_io::seekdir::beg);
+			}
+			else if constexpr (seg_line)
+			{
+				cur_off = co_await issue_positioned_or_region_print<true, true, Char>(
+					::fast_io::manipulators::async(ep), ::fast_io::mnp::beg(cur_off));
+			}
+		};
+		co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+			(co_await run_one.template operator()<S>(), ...);
+		}(::std::make_index_sequence<Plan.segment_count>{});
+		co_return static_cast<RetOffset>(cur_off);
+	}
+	else
+	{
+		::fast_io::details::positioned_intfpos_pair active{};
+		auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+			constexpr auto seg{Plan.segments[SegI]};
+			constexpr bool seg_line{Line && (SegI + 1u == Plan.segment_count)};
+			if constexpr (SegI == 0u)
+			{
+				if constexpr (!seg.has_anchor)
+				{
+					active = ::fast_io::details::pin_pprint_endpoint_pair(ep, ::fast_io::mnp::dev_cur(0));
+				}
+				else
+				{
+					auto const &anc{::fast_io::containers::get<seg.anchor_idx>(values)};
+					using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+					if constexpr (::fast_io::task_cur_coordinate<anc_t>)
+					{
+						active = ::fast_io::details::advance_pprint_endpoint_pair(
+							ep, ::fast_io::details::pin_pprint_endpoint_pair(ep, ::fast_io::mnp::dev_cur(0)), anc);
+					}
+					else
+					{
+						active = ::fast_io::details::pin_pprint_endpoint_pair(ep, anc);
+					}
+				}
+			}
+			else
+			{
+				active = ::fast_io::details::advance_pprint_endpoint_pair(
+					ep, active, ::fast_io::containers::get<seg.anchor_idx>(values));
+			}
+			if constexpr (seg.payload_len != 0u)
+			{
+				auto seg_vals{slice_seg_values_tuple<seg.payload_begin>(
+					values, ::std::make_index_sequence<seg.payload_len>{})};
+				active.off = co_await drive_positioned_or_region_print<seg_line, false, Char, RetOffset>(
+					capture<ep_clean_t &>{ep}, static_cast<::std::uint_least64_t>(active.off),
+					::fast_io::freestanding::move(seg_vals), ::std::make_index_sequence<seg.payload_len>{}, active.sdir);
+			}
+			else if constexpr (seg_line)
+			{
+				active.off = co_await issue_positioned_or_region_print<true, false, Char>(
+					::fast_io::manipulators::async(ep), ::fast_io::fpos(active.off, active.sdir));
+			}
+		};
+		co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+			(co_await run_one.template operator()<S>(), ...);
+		}(::std::make_index_sequence<Plan.segment_count>{});
+		co_return static_cast<RetOffset>(active.off);
+	}
+}
+
+template <bool Line, bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
+[[nodiscard]] inline task<::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t>>
+issue_segmented_async_pr_print(Ep &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	if constexpr (!IsRegion && sizeof...(Args) == 0u)
+	{
+		return issue_positioned_or_region_print<Line, false, DefaultChar>(
+			::fast_io::freestanding::forward<Ep>(out), ::fast_io::mnp::dev_cur(0));
+	}
+	else if constexpr (!IsRegion && plan.segment_count == 1u && !plan.segments[0].has_anchor)
+	{
+		return issue_positioned_or_region_print<Line, false, DefaultChar>(
+			::fast_io::freestanding::forward<Ep>(out), ::fast_io::mnp::dev_cur(0),
+			::fast_io::freestanding::forward<Args>(args)...);
+	}
+	else if constexpr (plan.segment_count == 1u && plan.segments[0].has_anchor)
+	{
+		auto tup{::fast_io::containers::forward_as_tuple(::fast_io::freestanding::forward<Args>(args)...)};
+		auto &&anc{::fast_io::details::segmented_io::forward_tuple_elem<0u>(tup)};
+		using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+		if constexpr (!::fast_io::task_cur_coordinate<anc_t>)
+		{
+			return ::fast_io::details::segmented_io::invoke_payload_slice<1u, plan.segments[0].payload_len>(
+				[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS {
+					return issue_positioned_or_region_print<Line, IsRegion, DefaultChar>(
+						::fast_io::freestanding::forward<Ep>(out), anc,
+						::fast_io::freestanding::forward<decltype(pargs)>(pargs)...);
+				},
+				tup);
+		}
+	}
+	using clean_ep = unwrapped_async_t<Ep>;
+	using Char = typename decltype(select_async_char_domain<DefaultChar, clean_ep>())::type;
+	using ret_t = ::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t>;
+	decltype(auto) clean_fwd{unwrap_async_operand(static_cast<Ep &&>(out))};
+	return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+		return with_seg_captured_fields<Char>(
+			[&](auto &&values) FAST_IO_ASYNC_THROWS {
+				return drive_multi_segmented_async_print<Line, IsRegion, Char, ret_t, plan>(
+					capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
+					static_cast<decltype(values)>(values));
+			},
+			static_cast<Args &&>(args)...);
+	});
+}
+
+template <bool IsRegion, typename Char, typename RetOffset, auto Plan, typename Ep,
+		  typename BindingsTuple, bool... AllMarked>
+inline task<RetOffset> drive_multi_segmented_async_scan(
+	capture<Ep> in_cap, BindingsTuple bindings, ::std::integer_sequence<bool, AllMarked...>) FAST_IO_ASYNC_THROWS
+{
+	static constexpr bool marked_arr[]{AllMarked..., false};
+	auto &ep{in_cap.get()};
+	using ep_clean_t = ::std::remove_cvref_t<decltype(ep)>;
+	if constexpr (IsRegion)
+	{
+		::std::size_t const rsize{
+			::fast_io::details::any_itranscoder_wrapper<ep_clean_t>
+				? region_size_define(::fast_io::details::region_itranscoder_root(ep))
+				: region_size_define(ep)};
+		::std::size_t cur_off{};
+		auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+			constexpr auto seg{Plan.segments[SegI]};
+			static_assert(seg.has_anchor);
+			auto const &anc{::fast_io::containers::get<seg.anchor_idx>(bindings)};
+			using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+			if constexpr (SegI == 0u)
+			{
+				cur_off = ::fast_io::details::resolve_region_offset(rsize, anc);
+			}
+			else if constexpr (::fast_io::task_cur_coordinate<anc_t>)
+			{
+				cur_off = ::fast_io::details::resolve_region_task_cur_offset(rsize, cur_off, anc);
+			}
+			else
+			{
+				cur_off = ::fast_io::details::resolve_region_offset(rsize, anc);
+			}
+			if constexpr (seg.payload_len != 0u)
+			{
+				auto seg_binds{slice_seg_values_tuple<seg.payload_begin>(
+					bindings, ::std::make_index_sequence<seg.payload_len>{})};
+				cur_off = co_await [&]<::std::size_t... J>(::std::index_sequence<J...>) FAST_IO_ASYNC_THROWS {
+					if constexpr (!(marked_arr[seg.payload_begin + J] || ...))
+					{
+						return drive_unmarked_positioned_or_region_scan<true, Char, RetOffset>(
+							capture<ep_clean_t &>{ep}, cur_off, ::fast_io::freestanding::move(seg_binds),
+							::std::index_sequence<J...>{}, ::fast_io::seekdir::beg);
+					}
+					else
+					{
+						return drive_positioned_or_region_scan<true, Char, RetOffset>(
+							capture<ep_clean_t &>{ep}, cur_off, ::fast_io::freestanding::move(seg_binds),
+							::std::index_sequence<J...>{},
+							::std::integer_sequence<bool, marked_arr[seg.payload_begin + J]...>{},
+							::fast_io::seekdir::beg);
+					}
+				}(::std::make_index_sequence<seg.payload_len>{});
+			}
+		};
+		co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+			(co_await run_one.template operator()<S>(), ...);
+		}(::std::make_index_sequence<Plan.segment_count>{});
+		co_return static_cast<RetOffset>(cur_off);
+	}
+	else
+	{
+		::fast_io::details::positioned_intfpos_pair active{};
+		auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+			constexpr auto seg{Plan.segments[SegI]};
+			if constexpr (SegI == 0u)
+			{
+				if constexpr (!seg.has_anchor)
+				{
+					active = ::fast_io::details::pin_pscan_endpoint_pair(ep, ::fast_io::mnp::dev_cur(0));
+				}
+				else
+				{
+					auto const &anc{::fast_io::containers::get<seg.anchor_idx>(bindings)};
+					using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+					if constexpr (::fast_io::task_cur_coordinate<anc_t>)
+					{
+						active = ::fast_io::details::advance_pscan_endpoint_pair(
+							ep, ::fast_io::details::pin_pscan_endpoint_pair(ep, ::fast_io::mnp::dev_cur(0)), anc);
+					}
+					else
+					{
+						active = ::fast_io::details::pin_pscan_endpoint_pair(ep, anc);
+					}
+				}
+			}
+			else
+			{
+				active = ::fast_io::details::advance_pscan_endpoint_pair(
+					ep, active, ::fast_io::containers::get<seg.anchor_idx>(bindings));
+			}
+			if constexpr (seg.payload_len != 0u)
+			{
+				auto seg_binds{slice_seg_values_tuple<seg.payload_begin>(
+					bindings, ::std::make_index_sequence<seg.payload_len>{})};
+				active.off = co_await [&]<::std::size_t... J>(::std::index_sequence<J...>) FAST_IO_ASYNC_THROWS {
+					if constexpr (!(marked_arr[seg.payload_begin + J] || ...))
+					{
+						return drive_unmarked_positioned_or_region_scan<false, Char, RetOffset>(
+							capture<ep_clean_t &>{ep}, static_cast<::std::uint_least64_t>(active.off),
+							::fast_io::freestanding::move(seg_binds), ::std::index_sequence<J...>{}, active.sdir);
+					}
+					else
+					{
+						return drive_positioned_or_region_scan<false, Char, RetOffset>(
+							capture<ep_clean_t &>{ep}, static_cast<::std::uint_least64_t>(active.off),
+							::fast_io::freestanding::move(seg_binds), ::std::index_sequence<J...>{},
+							::std::integer_sequence<bool, marked_arr[seg.payload_begin + J]...>{}, active.sdir);
+					}
+				}(::std::make_index_sequence<seg.payload_len>{});
+			}
+		};
+		co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+			(co_await run_one.template operator()<S>(), ...);
+		}(::std::make_index_sequence<Plan.segment_count>{});
+		co_return static_cast<RetOffset>(active.off);
+	}
+}
+
+template <bool IsRegion, typename DefaultChar, typename Ep, typename... Args>
+[[nodiscard]] inline task<::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t>>
+issue_segmented_async_pr_scan(Ep &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	if constexpr (!IsRegion && sizeof...(Args) == 0u)
+	{
+		return issue_positioned_or_region_scan<false, DefaultChar>(
+			::fast_io::freestanding::forward<Ep>(in), ::fast_io::mnp::dev_cur(0));
+	}
+	else if constexpr (!IsRegion && plan.segment_count == 1u && !plan.segments[0].has_anchor)
+	{
+		return issue_positioned_or_region_scan<false, DefaultChar>(
+			::fast_io::freestanding::forward<Ep>(in), ::fast_io::mnp::dev_cur(0),
+			::fast_io::freestanding::forward<Args>(args)...);
+	}
+	else if constexpr (plan.segment_count == 1u && plan.segments[0].has_anchor)
+	{
+		auto tup{::fast_io::containers::forward_as_tuple(::fast_io::freestanding::forward<Args>(args)...)};
+		auto &&anc{::fast_io::details::segmented_io::forward_tuple_elem<0u>(tup)};
+		using anc_t = ::std::remove_cvref_t<decltype(anc)>;
+		if constexpr (!::fast_io::task_cur_coordinate<anc_t>)
+		{
+			return ::fast_io::details::segmented_io::invoke_payload_slice<1u, plan.segments[0].payload_len>(
+				[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS {
+					return issue_positioned_or_region_scan<IsRegion, DefaultChar>(
+						::fast_io::freestanding::forward<Ep>(in), anc,
+						::fast_io::freestanding::forward<decltype(pargs)>(pargs)...);
+				},
+				tup);
+		}
+	}
+	using clean_ep = unwrapped_async_t<Ep>;
+	using Char = typename decltype(select_async_char_domain<DefaultChar, clean_ep>())::type;
+	using ret_t = ::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t>;
+	decltype(auto) clean_fwd{unwrap_async_operand(static_cast<Ep &&>(in))};
+	return task_materialize_access::call<task<ret_t>>([&]() FAST_IO_ASYNC_THROWS {
+		return with_seg_bound_scan_fields<Char>(
+			[&](auto &&bindings) FAST_IO_ASYNC_THROWS {
+				return drive_multi_segmented_async_scan<IsRegion, Char, ret_t, plan>(
+					capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
+					static_cast<decltype(bindings)>(bindings),
+					::std::integer_sequence<
+						bool,
+						(!::fast_io::io_coordinate<::std::remove_cvref_t<Args>> &&
+						 annotated_operand<Args> && async_scan_consumer<Char, unannotated_t<Args>>)...>{});
+			},
+			static_cast<Args &&>(args)...);
+	});
+}
+
+// Segmented Async Stream (`S`) Helpers (`io::print`, `io::println`, `io::scan` with `io_coordinate`)
+template <bool EpMarked, typename Ep, typename SavedTuple, ::std::size_t... J>
+inline task<void> emit_async_stream_saved_slice(
+	Ep &ep, SavedTuple saved, ::std::index_sequence<J...>) FAST_IO_ASYNC_THROWS
+{
+	using Char = typename output_ref_type<Ep>::output_char_type;
+	decltype(auto) out{::fast_io::operations::output_stream_ref(ep)};
+	using out_t = ::std::remove_cvref_t<decltype(out)>;
+	auto emit_chunk = [&](Char const *f, Char const *l) FAST_IO_ASYNC_THROWS -> task<void> {
+		if (f == l)
+		{
+			co_return;
+		}
+		if constexpr (EpMarked && awaitable_output<out_t>)
+		{
+			auto const *data{reinterpret_cast<::std::byte const *>(f)};
+			::std::size_t rem{static_cast<::std::size_t>(l - f) * sizeof(Char)};
+			while (rem != 0u)
+			{
+				auto const [cnt, err]{co_await async_write_some_define(out, data, rem)};
+				if (err.raise != nullptr) [[unlikely]]
+				{
+					err.raise(err.code);
+				}
+				if (cnt == 0u || cnt > rem) [[unlikely]]
+				{
+					raise_invalid_progress(0);
+				}
+				data += cnt;
+				rem -= cnt;
+			}
+		}
+		else if constexpr (immediate_output<out_t>)
+		{
+			write_observed(out, f, l);
+		}
+		else
+		{
+			co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS { write_observed(out, f, l); });
+		}
+	};
+	auto emit_one = [&]<::std::size_t K>() FAST_IO_ASYNC_THROWS -> task<void> {
+		auto &val{::fast_io::containers::get<K>(saved)};
+		using val_t = ::std::remove_cvref_t<decltype(val)>;
+		if constexpr (::std::same_as<val_t, print_record<Char>>)
+		{
+			co_await emit_chunk(val.begin(), val.end());
+		}
+		else
+		{
+			typename print_field_cursor<Char, val_t>::type cur{};
+			constexpr ::std::size_t cap{(sizeof(::std::size_t) <= 2u ? 128u : 4096u) / sizeof(Char)};
+			Char local[cap];
+			for (;;)
+			{
+				auto next{generate_field(cur, val, local, local + cap)};
+				if (next.iter != local)
+				{
+					co_await emit_chunk(local, next.iter);
+				}
+				if (next.done)
+				{
+					break;
+				}
+			}
+		}
+	};
+	(co_await emit_one.template operator()<J>(), ...);
+}
+
+template <bool Line, bool EpMarked, auto Plan, typename Ep, typename ValuesTuple>
+inline task<void> drive_segmented_async_stream_print(
+	capture<Ep> out_cap, ValuesTuple values) FAST_IO_ASYNC_THROWS
+{
+	auto &ep{out_cap.get()};
+	using Char = typename output_ref_type<Ep>::output_char_type;
+	decltype(auto) outref{::fast_io::operations::output_stream_ref(ep)};
+	using outref_t = ::std::remove_cvref_t<decltype(outref)>;
+	auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+		constexpr auto seg{Plan.segments[SegI]};
+		constexpr bool seg_line{Line && (SegI + 1u == Plan.segment_count)};
+		if constexpr (seg.has_anchor)
+		{
+			auto const &anc{::fast_io::containers::get<seg.anchor_idx>(values)};
+			if constexpr (immediate_output<outref_t>)
+			{
+				::fast_io::details::transmit_mnp::seek_stream_output_for_transmit(ep, anc);
+			}
+			else
+			{
+				co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					::fast_io::details::transmit_mnp::seek_stream_output_for_transmit(ep, anc);
+				});
+			}
+		}
+		if constexpr (seg.payload_len != 0u)
+		{
+			auto seg_vals{slice_seg_values_tuple<seg.payload_begin>(
+				values, ::std::make_index_sequence<seg.payload_len>{})};
+			co_await emit_async_stream_saved_slice<EpMarked>(
+				ep, ::fast_io::freestanding::move(seg_vals), ::std::make_index_sequence<seg.payload_len>{});
+		}
+		if constexpr (seg_line)
+		{
+			Char const nl{::fast_io::char_literal_v<u8'\n', Char>};
+			if constexpr (EpMarked && awaitable_output<outref_t>)
+			{
+				auto const *data{reinterpret_cast<::std::byte const *>(__builtin_addressof(nl))};
+				::std::size_t rem{sizeof(Char)};
+				while (rem != 0u)
+				{
+					auto const [cnt, err]{co_await async_write_some_define(outref, data, rem)};
+					if (err.raise != nullptr) [[unlikely]]
+					{
+						err.raise(err.code);
+					}
+					if (cnt == 0u || cnt > rem) [[unlikely]]
+					{
+						raise_invalid_progress(0);
+					}
+					data += cnt;
+					rem -= cnt;
+				}
+			}
+			else if constexpr (immediate_output<outref_t>)
+			{
+				write_observed(outref, __builtin_addressof(nl), __builtin_addressof(nl) + 1);
+			}
+			else
+			{
+				co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					write_observed(outref, __builtin_addressof(nl), __builtin_addressof(nl) + 1);
+				});
+			}
+		}
+	};
+	co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+		(co_await run_one.template operator()<S>(), ...);
+	}(::std::make_index_sequence<Plan.segment_count>{});
+	if constexpr (::fast_io::operations::decay::defines::has_output_stream_buffer_flush_define<outref_t>)
+	{
+		if constexpr (immediate_output<outref_t>)
+		{
+			::fast_io::operations::decay::output_stream_buffer_flush_decay(outref);
+		}
+		else
+		{
+			co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+				::fast_io::operations::decay::output_stream_buffer_flush_decay(outref);
+			});
+		}
+	}
+}
+
+template <bool Line, typename O, typename... Args>
+consteval bool segmented_async_stream_print_ok() noexcept
+{
+	using raw_o = unwrapped_async_t<O>;
+	if constexpr (!output_device<raw_o>)
+	{
+		return false;
+	}
+	else if constexpr (!::fast_io::details::transmit_mnp::is_seekable_out_stream<raw_o>())
+	{
+		return false;
+	}
+	else
+	{
+		using Char = typename output_ref_type<raw_o>::output_char_type;
+		auto one_ok = []<typename A>() consteval noexcept -> bool {
+			if constexpr (::fast_io::io_coordinate<::std::remove_cvref_t<A>>)
+			{
+				return true;
+			}
+			else if constexpr (annotated_operand<A>)
+			{
+				return async_print_producer<Char, unannotated_t<A>> || marked_printable<Line, raw_o, unannotated_t<A>>;
+			}
+			else
+			{
+				return marked_printable<Line, raw_o, A>;
+			}
+		};
+		return (one_ok.template operator()<Args>() && ...);
+	}
+}
+
+template <typename I, typename... Args>
+consteval bool segmented_async_stream_scan_ok() noexcept
+{
+	using raw_i = unwrapped_async_t<I>;
+	if constexpr (!input_device<raw_i>)
+	{
+		return false;
+	}
+	else if constexpr (!::fast_io::details::transmit_mnp::is_seekable_in_stream<raw_i>())
+	{
+		return false;
+	}
+	else
+	{
+		auto one_ok = []<typename A>() consteval noexcept -> bool {
+			if constexpr (::fast_io::io_coordinate<::std::remove_cvref_t<A>>)
+			{
+				return true;
+			}
+			else
+			{
+				return async_scan_pack<raw_i, A>();
+			}
+		};
+		return (one_ok.template operator()<Args>() && ...);
+	}
+}
+
+template <auto Plan, typename Ep, typename BindingsTuple>
+inline task<void> drive_segmented_async_stream_scan(
+	capture<Ep> in_cap, BindingsTuple bindings) FAST_IO_ASYNC_THROWS
+{
+	auto &ep{in_cap.get()};
+	decltype(auto) inref{::fast_io::operations::input_stream_ref(ep)};
+	using inref_t = ::std::remove_cvref_t<decltype(inref)>;
+	auto run_one = [&]<::std::size_t SegI>() FAST_IO_ASYNC_THROWS -> task<void> {
+		constexpr auto seg{Plan.segments[SegI]};
+		if constexpr (seg.has_anchor)
+		{
+			auto const &anc{::fast_io::containers::get<seg.anchor_idx>(bindings)};
+			if constexpr (immediate_input<inref_t>)
+			{
+				::fast_io::details::transmit_mnp::seek_stream_input_for_transmit(ep, anc);
+			}
+			else
+			{
+				co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					::fast_io::details::transmit_mnp::seek_stream_input_for_transmit(ep, anc);
+				});
+			}
+		}
+		if constexpr (seg.payload_len != 0u)
+		{
+			co_await [&]<::std::size_t... J>(::std::index_sequence<J...>) FAST_IO_ASYNC_THROWS -> task<void> {
+				if constexpr (immediate_input<inref_t>)
+				{
+					scan_marked_ref(inref, ::fast_io::containers::get<seg.payload_begin + J>(bindings).get()...);
+				}
+				else
+				{
+					co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+						scan_marked_ref(inref, ::fast_io::containers::get<seg.payload_begin + J>(bindings).get()...);
+					});
+				}
+			}(::std::make_index_sequence<seg.payload_len>{});
+		}
+	};
+	co_await [&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_ASYNC_THROWS -> task<void> {
+		(co_await run_one.template operator()<S>(), ...);
+	}(::std::make_index_sequence<Plan.segment_count>{});
+}
+
+/*
+ * Async Region (`R`) argument classifier:
+ *   0 = valid (leading `region_coordinate` + valid `region_mid_coordinate` mid-call)
+ *   1 = loose 2-arg `seekdir` tag anywhere
+ *   2 = `mnp::dev_cur` passed to `R`
+ *   3 = `mnp::task_cur` passed as initial anchor of `R`
+ *   4 = missing mandatory leading `region_coordinate`
+ */
+template <typename... Args>
+consteval int classify_async_region_args() noexcept
+{
+	if constexpr (::fast_io::details::pack_has_loose_seekdir_anchor_v<Args...>)
+	{
+		return 1;
+	}
+	else if constexpr (sizeof...(Args) == 0u)
+	{
+		return 4;
+	}
+	else
+	{
+		constexpr bool is_reg[]{::fast_io::region_coordinate<::std::remove_cvref_t<Args>>...};
+		constexpr bool is_task[]{::fast_io::task_cur_coordinate<::std::remove_cvref_t<Args>>...};
+		constexpr bool is_dev[]{
+			(::fast_io::positioned_coordinate<::std::remove_cvref_t<Args>> &&
+			 !::fast_io::region_coordinate<::std::remove_cvref_t<Args>>)...};
+		for (::std::size_t i{}; i != sizeof...(Args); ++i)
+		{
+			if (is_dev[i])
+			{
+				return 2;
+			}
+		}
+		if (is_task[0])
+		{
+			return 3;
+		}
+		if (!is_reg[0])
+		{
+			return 4;
+		}
+		return 0;
+	}
+}
+
 template <bool IsRegion, typename DstCap>
 inline task<::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t>>
 drive_async_fill_chunks(DstCap dst_cap, ::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t> off,
-						::std::size_t cnt, ::std::byte val) FAST_IO_HERBCEPTIONS_THROWS
+						::std::size_t cnt, ::std::byte val,
+						::fast_io::seekdir pos_sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t> fin{};
 	if constexpr (IsRegion)
@@ -3910,7 +4922,8 @@ drive_async_fill_chunks(DstCap dst_cap, ::std::conditional_t<IsRegion, ::std::si
 	}
 	else
 	{
-		fin = ::fast_io::details::positioned_offset_add(off, cnt);
+		::fast_io::details::validate_positioned_request_coord(off, pos_sdir);
+		fin = ::fast_io::details::positioned_offset_step_add(off, pos_sdir, cnt);
 	}
 	if (cnt == 0u)
 	{
@@ -3924,7 +4937,7 @@ drive_async_fill_chunks(DstCap dst_cap, ::std::conditional_t<IsRegion, ::std::si
 	while (rem != 0u)
 	{
 		::std::size_t const step{rem < chunk_sz ? rem : chunk_sz};
-		co_await async_write_all_chunk_ep<true, IsRegion>(dst_cap.get(), cur, pat, step);
+		co_await async_write_all_chunk_ep<true, IsRegion>(dst_cap.get(), cur, pat, step, pos_sdir);
 		cur += step;
 		rem -= step;
 	}
@@ -3936,7 +4949,9 @@ inline task<::std::conditional_t<IsRegion, ::fast_io::region_transcode_result, :
 drive_async_chunked_transcode(
 	InCap ic, ::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t> in_off, ::std::size_t in_len,
 	OutCap oc, ::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t> out_off,
-	Engine eng) FAST_IO_HERBCEPTIONS_THROWS
+	Engine eng,
+	::fast_io::seekdir in_sdir,
+	::fast_io::seekdir out_sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t rem_out{};
 	::std::conditional_t<IsRegion, ::std::size_t, ::fast_io::intfpos_t> end_in{};
@@ -3961,11 +4976,9 @@ drive_async_chunked_transcode(
 	}
 	else
 	{
-		end_in = ::fast_io::details::positioned_offset_add(in_off, in_len);
-		if (out_off < 0) [[unlikely]]
-		{
-			::fast_io::details::raise_region_invalid();
-		}
+		::fast_io::details::validate_positioned_request_coord(in_off, in_sdir);
+		::fast_io::details::validate_positioned_request_coord(out_off, out_sdir);
+		end_in = ::fast_io::details::positioned_offset_step_add(in_off, in_sdir, in_len);
 	}
 	::std::uint_least64_t cur_in{static_cast<::std::uint_least64_t>(in_off)};
 	::std::uint_least64_t cur_out{static_cast<::std::uint_least64_t>(out_off)};
@@ -3988,7 +5001,8 @@ drive_async_chunked_transcode(
 			{
 				if (rem_out != 0u)
 				{
-					co_await async_write_all_chunk_ep<OutAsync, true>(oc.get(), cur_out, p, rem_out);
+					co_await async_write_all_chunk_ep<OutAsync, true>(
+						oc.get(), cur_out, p, rem_out, ::fast_io::seekdir::beg);
 				}
 				::fast_io::details::raise_region_overflow();
 			}
@@ -3997,9 +5011,10 @@ drive_async_chunked_transcode(
 		{
 			if constexpr (!IsRegion)
 			{
-				(void)::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(cur_out), n);
+				(void)::fast_io::details::positioned_offset_step_add(
+					static_cast<::fast_io::intfpos_t>(cur_out), out_sdir, n);
 			}
-			co_await async_write_all_chunk_ep<OutAsync, IsRegion>(oc.get(), cur_out, p, n);
+			co_await async_write_all_chunk_ep<OutAsync, IsRegion>(oc.get(), cur_out, p, n, out_sdir);
 			cur_out += n;
 			if constexpr (IsRegion)
 			{
@@ -4018,7 +5033,7 @@ drive_async_chunked_transcode(
 	{
 		::std::size_t const want{(chunk_sz - carry) < rem_in ? (chunk_sz - carry) : rem_in};
 		::std::size_t const got{
-			co_await async_read_chunk_ep<InAsync, IsRegion>(ic.get(), cur_in, in_buf + carry, want)};
+			co_await async_read_chunk_ep<InAsync, IsRegion>(ic.get(), cur_in, in_buf + carry, want, in_sdir)};
 		if (got == 0u) [[unlikely]]
 		{
 			::fast_io::details::raise_region_eof();
@@ -4058,18 +5073,434 @@ drive_async_chunked_transcode(
 template <::fast_io::details::transmit_completion_mode Mode,
 		  ::fast_io::details::transmit_endpoint_model InM,
 		  ::fast_io::details::transmit_endpoint_model OutM,
-		  typename InEp, typename OutEp>
+		  typename InEp, typename InPos, typename OutEp, typename OutPos>
 [[nodiscard]] inline task<::fast_io::transmit_result>
-launch_async_transmit(InEp &&in_ep, ::std::uint_least64_t in_off,
-					  OutEp &&out_ep, ::std::uint_least64_t out_off,
+launch_async_transmit(InEp &&in_ep, InPos in_pos,
+					  OutEp &&out_ep, OutPos out_pos,
 					  ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) ri{unwrap_async_operand(::fast_io::freestanding::forward<InEp>(in_ep))};
 	decltype(auto) ro{unwrap_async_operand(::fast_io::freestanding::forward<OutEp>(out_ep))};
-	return async_transmit_unified_engine<
-		Mode, InM, OutM, has_async_intent<InEp>, has_async_intent<OutEp>>(
-		make_capture(static_cast<decltype(ri)>(ri)), in_off,
-		make_capture(static_cast<decltype(ro)>(ro)), out_off, bytes);
+	return task_materialize_access::call<task<::fast_io::transmit_result>>([&]() FAST_IO_ASYNC_THROWS {
+		::std::uint_least64_t in_off{};
+		::fast_io::seekdir in_sdir{::fast_io::seekdir::beg};
+		if constexpr (InM == ::fast_io::details::transmit_endpoint_model::positioned)
+		{
+			auto const pair{::fast_io::details::pin_positioned_device_pair<false>(ri, in_pos)};
+			in_off = static_cast<::std::uint_least64_t>(pair.off);
+			in_sdir = pair.sdir;
+		}
+		else if constexpr (InM == ::fast_io::details::transmit_endpoint_model::region)
+		{
+			in_off = ::fast_io::details::resolve_region_offset(region_size_define(ri), in_pos);
+		}
+		else
+		{
+			static_cast<void>(in_pos);
+		}
+		::std::uint_least64_t out_off{};
+		::fast_io::seekdir out_sdir{::fast_io::seekdir::beg};
+		if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::positioned)
+		{
+			auto const pair{::fast_io::details::pin_positioned_device_pair<true>(ro, out_pos)};
+			out_off = static_cast<::std::uint_least64_t>(pair.off);
+			out_sdir = pair.sdir;
+		}
+		else if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::region)
+		{
+			out_off = ::fast_io::details::resolve_region_offset(region_size_define(ro), out_pos);
+		}
+		else
+		{
+			static_cast<void>(out_pos);
+		}
+		return async_transmit_unified_engine<
+			Mode, InM, OutM, has_async_intent<InEp>, has_async_intent<OutEp>>(
+			make_capture(static_cast<decltype(ri)>(ri)), in_off,
+			make_capture(static_cast<decltype(ro)>(ro)), out_off, bytes, in_sdir, out_sdir);
+	});
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  typename InEp, typename... Tail>
+inline constexpr auto async_transmit_plan_v{
+	::fast_io::details::transmit_mnp::transmit_plan_v<
+		DefaultMode, InM, OutM, unwrapped_async_t<InEp>, unwrapped_async_t<Tail>...>};
+
+template <typename RawIn, typename TailCapsTuple>
+struct async_io_transmit_coro_state
+{
+	RawIn *raw_in;
+	typename ::std::remove_reference_t<
+		decltype(::fast_io::containers::get<0u>(::std::declval<TailCapsTuple &>()).get())> *unused_pad{};
+};
+
+template <::fast_io::details::transmit_endpoint_model EpM, bool IsOut, typename RawEp, typename Coord>
+inline task<void> async_io_transmit_apply_anchor_coro(
+	RawEp &raw_ep,
+	::fast_io::details::positioned_intfpos_pair &active,
+	bool &est,
+	Coord const &coord) FAST_IO_ASYNC_THROWS
+{
+	namespace tmnp = ::fast_io::details::transmit_mnp;
+	using ::fast_io::details::transmit_endpoint_model;
+	if constexpr (EpM == transmit_endpoint_model::stream)
+	{
+		if constexpr (!IsOut)
+		{
+			decltype(auto) inref{::fast_io::operations::input_stream_ref(raw_ep)};
+			if constexpr (immediate_input<::std::remove_cvref_t<decltype(inref)>>)
+			{
+				tmnp::apply_transmit_anchor<false, EpM>(raw_ep, active, est, coord);
+			}
+			else
+			{
+				auto blk{invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					tmnp::apply_transmit_anchor<false, EpM>(raw_ep, active, est, coord);
+				})};
+				co_await blk;
+			}
+		}
+		else
+		{
+			decltype(auto) outref{::fast_io::operations::output_stream_ref(raw_ep)};
+			if constexpr (immediate_output<::std::remove_cvref_t<decltype(outref)>>)
+			{
+				tmnp::apply_transmit_anchor<true, EpM>(raw_ep, active, est, coord);
+			}
+			else
+			{
+				auto blk{invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					tmnp::apply_transmit_anchor<true, EpM>(raw_ep, active, est, coord);
+				})};
+				co_await blk;
+			}
+		}
+	}
+	else
+	{
+		tmnp::apply_transmit_anchor<IsOut, EpM>(raw_ep, active, est, coord);
+	}
+	co_return;
+}
+
+template <::fast_io::details::transmit_completion_mode SegMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  bool InAsync,
+		  bool HasTranscode,
+		  typename RawIn,
+		  typename RawOut,
+		  typename Eng>
+inline task<void> async_io_transmit_run_seg_coro(
+	RawIn &raw_in,
+	::fast_io::details::positioned_intfpos_pair &in_active,
+	RawOut &raw_out,
+	::fast_io::details::positioned_intfpos_pair &out_active,
+	::std::uint_least64_t seg_bytes,
+	Eng &eng,
+	::fast_io::uintfpos_t &total_tx) FAST_IO_ASYNC_THROWS
+{
+	namespace tmnp = ::fast_io::details::transmit_mnp;
+	using ::fast_io::details::transmit_endpoint_model;
+	using raw_in_t = ::std::remove_cvref_t<RawIn>;
+	using raw_out_t = ::std::remove_cvref_t<RawOut>;
+	if constexpr (!HasTranscode)
+	{
+		(void)eng;
+		auto sub_op{async_transmit_unified_engine<SegMode, InM, OutM, InAsync, true>(
+			capture<raw_in_t &>{raw_in},
+			InM == transmit_endpoint_model::stream ? 0u : static_cast<::std::uint_least64_t>(in_active.off),
+			capture<raw_out_t &>{raw_out},
+			OutM == transmit_endpoint_model::stream ? 0u : static_cast<::std::uint_least64_t>(out_active.off),
+			seg_bytes, in_active.sdir, out_active.sdir)};
+		auto const r{co_await sub_op};
+		if constexpr (InM == transmit_endpoint_model::positioned)
+		{
+			in_active.off = ::fast_io::details::positioned_offset_step_add(
+				in_active.off, in_active.sdir, static_cast<::std::size_t>(r.transmitted));
+		}
+		else if constexpr (InM == transmit_endpoint_model::region)
+		{
+			in_active.off += static_cast<::fast_io::intfpos_t>(r.transmitted);
+		}
+		if constexpr (OutM == transmit_endpoint_model::positioned)
+		{
+			out_active.off = ::fast_io::details::positioned_offset_step_add(
+				out_active.off, out_active.sdir, static_cast<::std::size_t>(r.transmitted));
+		}
+		else if constexpr (OutM == transmit_endpoint_model::region)
+		{
+			out_active.off += static_cast<::fast_io::intfpos_t>(r.transmitted);
+		}
+		total_tx += r.transmitted;
+	}
+	else
+	{
+		constexpr bool both_contig_reg{
+			InM == transmit_endpoint_model::region && OutM == transmit_endpoint_model::region &&
+			::fast_io::contiguous_input_region<raw_in_t> && ::fast_io::contiguous_output_region<raw_out_t>};
+		if constexpr (both_contig_reg)
+		{
+			auto const step{tmnp::run_one_transmit_segment<SegMode, InM, OutM, true>(
+				raw_in, in_active, raw_out, out_active, seg_bytes, eng)};
+			in_active = step.next_in;
+			out_active = step.next_out;
+			total_tx += step.transmitted;
+		}
+		else
+		{
+			auto blk{invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+				return tmnp::run_one_transmit_segment<SegMode, InM, OutM, true>(
+					raw_in, in_active, raw_out, out_active, seg_bytes, eng);
+			})};
+			auto const step{co_await blk};
+			in_active = step.next_in;
+			out_active = step.next_out;
+			total_tx += step.transmitted;
+		}
+	}
+	co_return;
+}
+
+template <::std::size_t S,
+		  ::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  bool InAsync,
+		  auto Plan,
+		  typename RawIn,
+		  typename RawOut,
+		  typename TailCapsTuple,
+		  typename Eng>
+inline task<void> async_io_transmit_exec_segments_coro(
+	RawIn &raw_in,
+	RawOut &raw_out,
+	TailCapsTuple &tail_caps,
+	Eng &eng,
+	::fast_io::details::positioned_intfpos_pair &in_active,
+	::fast_io::details::positioned_intfpos_pair &out_active,
+	bool &in_est,
+	bool &out_est,
+	::fast_io::uintfpos_t &total_tx) FAST_IO_ASYNC_THROWS
+{
+	namespace tmnp = ::fast_io::details::transmit_mnp;
+	using ::fast_io::details::transmit_completion_mode;
+	using ::fast_io::details::transmit_endpoint_model;
+	if constexpr (S < Plan.num_segments)
+	{
+		constexpr auto seg{Plan.segments[S]};
+		if constexpr (seg.in_mode == tmnp::anchor_src_mode::direct_coord)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<InM, false>(
+				raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tail_caps).get())};
+			co_await op;
+		}
+		else if constexpr (seg.in_mode == tmnp::anchor_src_mode::wrapped_ctrl)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<InM, false>(
+				raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tail_caps).get().coord)};
+			co_await op;
+		}
+		else if constexpr (seg.in_mode == tmnp::anchor_src_mode::seg_desc)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<InM, false>(
+				raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tail_caps).get().in_coord)};
+			co_await op;
+		}
+		else if constexpr (InM == transmit_endpoint_model::positioned)
+		{
+			if (!in_est)
+			{
+				in_active = ::fast_io::details::pin_positioned_device_pair<false>(raw_in, ::fast_io::mnp::dev_cur(0));
+				in_est = true;
+			}
+		}
+
+		if constexpr (seg.out_mode == tmnp::anchor_src_mode::direct_coord)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<OutM, true>(
+				raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tail_caps).get())};
+			co_await op;
+		}
+		else if constexpr (seg.out_mode == tmnp::anchor_src_mode::wrapped_ctrl)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<OutM, true>(
+				raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tail_caps).get().coord)};
+			co_await op;
+		}
+		else if constexpr (seg.out_mode == tmnp::anchor_src_mode::seg_desc)
+		{
+			auto op{async_io_transmit_apply_anchor_coro<OutM, true>(
+				raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tail_caps).get().out_coord)};
+			co_await op;
+		}
+		else if constexpr (OutM == transmit_endpoint_model::positioned)
+		{
+			if (!out_est)
+			{
+				out_active = ::fast_io::details::pin_positioned_device_pair<true>(raw_out, ::fast_io::mnp::dev_cur(0));
+				out_est = true;
+			}
+		}
+
+		if constexpr (seg.cnt_mode == tmnp::count_src_mode::until_eof_mode)
+		{
+			auto op{async_io_transmit_run_seg_coro<transmit_completion_mode::until_eof, InM, OutM, InAsync, Plan.has_transcode>(
+				raw_in, in_active, raw_out, out_active, 0u, eng, total_tx)};
+			co_await op;
+		}
+		else if constexpr (seg.cnt_mode == tmnp::count_src_mode::direct_int)
+		{
+			auto const raw_n{::fast_io::containers::get<seg.cnt_idx>(tail_caps).get()};
+			if constexpr (::std::signed_integral<::std::remove_cvref_t<decltype(raw_n)>>)
+			{
+				if (raw_n < 0) [[unlikely]]
+				{
+					::fast_io::details::raise_region_invalid();
+				}
+			}
+			auto op{async_io_transmit_run_seg_coro<DefaultMode, InM, OutM, InAsync, Plan.has_transcode>(
+				raw_in, in_active, raw_out, out_active, static_cast<::std::uint_least64_t>(raw_n), eng, total_tx)};
+			co_await op;
+		}
+		else if constexpr (seg.cnt_mode == tmnp::count_src_mode::wrapped_ctrl_bytes)
+		{
+			constexpr transmit_completion_mode eff_mode{
+				DefaultMode == transmit_completion_mode::some
+					? transmit_completion_mode::some
+					: transmit_completion_mode::all};
+			auto op{async_io_transmit_run_seg_coro<eff_mode, InM, OutM, InAsync, Plan.has_transcode>(
+				raw_in, in_active, raw_out, out_active,
+				::fast_io::containers::get<seg.cnt_idx>(tail_caps).get().bytes, eng, total_tx)};
+			co_await op;
+		}
+		else
+		{
+			auto const &sd{::fast_io::containers::get<seg.cnt_idx>(tail_caps).get()};
+			if (sd.until_eof)
+			{
+				auto op{async_io_transmit_run_seg_coro<transmit_completion_mode::until_eof, InM, OutM, InAsync, Plan.has_transcode>(
+					raw_in, in_active, raw_out, out_active, 0u, eng, total_tx)};
+				co_await op;
+			}
+			else
+			{
+				constexpr transmit_completion_mode eff_mode{
+					DefaultMode == transmit_completion_mode::some
+						? transmit_completion_mode::some
+						: transmit_completion_mode::all};
+				auto op{async_io_transmit_run_seg_coro<eff_mode, InM, OutM, InAsync, Plan.has_transcode>(
+					raw_in, in_active, raw_out, out_active, sd.bytes, eng, total_tx)};
+				co_await op;
+			}
+		}
+
+		if constexpr (S + 1u < Plan.num_segments)
+		{
+			auto next_op{async_io_transmit_exec_segments_coro<S + 1u, DefaultMode, InM, OutM, InAsync, Plan>(
+				raw_in, raw_out, tail_caps, eng, in_active, out_active, in_est, out_est, total_tx)};
+			co_await next_op;
+		}
+	}
+	co_return;
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  bool InAsync, auto Plan, typename InCap, typename TailCapsTuple>
+inline task<::fast_io::transmit_result> drive_async_io_transmit_coro(
+	InCap in_cap, TailCapsTuple tail_caps, bool out_async) FAST_IO_ASYNC_THROWS
+{
+	static_assert(Plan.error_code == 0);
+	(void)out_async;
+	auto &raw_in{in_cap.get()};
+	auto &raw_out{::fast_io::containers::get<Plan.out_ep_idx>(tail_caps).get()};
+
+	[[maybe_unused]] int dummy_eng{};
+	auto get_eng = [&]() constexpr noexcept -> decltype(auto) {
+		if constexpr (Plan.has_transcode)
+		{
+			return (::fast_io::containers::get<Plan.transcode_idx>(tail_caps).get().engine);
+		}
+		else
+		{
+			return (dummy_eng);
+		}
+	};
+
+	::fast_io::details::positioned_intfpos_pair in_active{};
+	::fast_io::details::positioned_intfpos_pair out_active{};
+	bool in_est{false};
+	bool out_est{false};
+	::fast_io::uintfpos_t total_tx{};
+
+	auto segs_op{async_io_transmit_exec_segments_coro<0u, DefaultMode, InM, OutM, InAsync, Plan>(
+		raw_in, raw_out, tail_caps, get_eng(), in_active, out_active, in_est, out_est, total_tx)};
+	co_await segs_op;
+
+	co_return ::fast_io::transmit_result{total_tx};
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  typename InEp, typename... Tail>
+[[nodiscard]] inline auto execute_async_io_transmit(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS
+{
+	namespace tmnp = ::fast_io::details::transmit_mnp;
+	using ::fast_io::details::transmit_completion_mode;
+	using ::fast_io::details::transmit_endpoint_model;
+	constexpr auto plan{async_transmit_plan_v<DefaultMode, InM, OutM, InEp, Tail...>};
+	static_assert(plan.error_code == 0);
+	if constexpr (InM == transmit_endpoint_model::region && OutM == transmit_endpoint_model::region &&
+				  !plan.has_transcode && plan.num_segments == 1u &&
+				  plan.segments[0].in_mode == tmnp::anchor_src_mode::direct_coord &&
+				  plan.segments[0].out_mode == tmnp::anchor_src_mode::direct_coord &&
+				  (plan.segments[0].cnt_mode == tmnp::count_src_mode::until_eof_mode ||
+				   plan.segments[0].cnt_mode == tmnp::count_src_mode::direct_int))
+	{
+		auto tup{::fast_io::containers::forward_as_tuple(::fast_io::freestanding::forward<Tail>(tail)...)};
+		constexpr auto seg0{plan.segments[0]};
+		if constexpr (seg0.cnt_mode == tmnp::count_src_mode::until_eof_mode)
+		{
+			return dispatch_async_rrtransmit<transmit_completion_mode::until_eof>(
+				::fast_io::freestanding::forward<InEp>(in_ep),
+				::fast_io::containers::get<seg0.in_idx>(tup),
+				::fast_io::details::segmented_io::forward_tuple_elem<plan.out_ep_idx>(tup),
+				::fast_io::containers::get<seg0.out_idx>(tup), 0u);
+		}
+		else
+		{
+			return dispatch_async_rrtransmit<DefaultMode>(
+				::fast_io::freestanding::forward<InEp>(in_ep),
+				::fast_io::containers::get<seg0.in_idx>(tup),
+				::fast_io::details::segmented_io::forward_tuple_elem<plan.out_ep_idx>(tup),
+				::fast_io::containers::get<seg0.out_idx>(tup),
+				static_cast<::std::size_t>(::fast_io::containers::get<seg0.cnt_idx>(tup)));
+		}
+	}
+	else
+	{
+		decltype(auto) ri{unwrap_async_operand(::fast_io::freestanding::forward<InEp>(in_ep))};
+		using tail_caps_t = ::fast_io::containers::tuple<
+			decltype(make_capture(unwrap_async_operand(::std::declval<Tail>())))...>;
+		return task_materialize_access::call<task<::fast_io::transmit_result>>([&]() FAST_IO_ASYNC_THROWS {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
+			tail_caps_t tcaps{make_capture(unwrap_async_operand(::fast_io::freestanding::forward<Tail>(tail)))...};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+			return drive_async_io_transmit_coro<DefaultMode, InM, OutM, has_async_intent<InEp>, plan>(
+				make_capture(static_cast<decltype(ri)>(ri)), ::fast_io::freestanding::move(tcaps), true);
+		});
+	}
 }
 
 } // namespace async::details
@@ -4077,267 +5508,198 @@ launch_async_transmit(InEp &&in_ep, ::std::uint_least64_t in_off,
 namespace operations
 {
 
-template <::fast_io::async::details::async_only_pos_byte_out Dev>
+template <::fast_io::async::details::async_only_pos_byte_out Dev, ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pfill(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
+pfill(Dev &&dev, Pos pos, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-	return ::fast_io::async::details::drive_async_fill_chunks<false>(
-		::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, byte_count, value);
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
+		auto const pair{::fast_io::details::pin_positioned_device_pair<true>(raw, pos)};
+		return ::fast_io::async::details::drive_async_fill_chunks<false>(
+			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
+			pair.off, byte_count, value, pair.sdir);
+	});
 }
 
+template <::fast_io::async::details::async_only_pos_byte_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pfill(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pfill requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
 template <::fast_io::async::details::async_pos_byte_in_participant InDev,
+		  ::fast_io::positioned_coordinate InPos,
 		  ::fast_io::async::details::async_pos_byte_out_participant OutDev,
+		  ::fast_io::positioned_coordinate OutPos,
 		  typename Engine>
 	requires(::fast_io::async::details::async_only_intent<InDev, OutDev> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::positioned_transcode_result>
-ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
-		   OutDev &&out, ::fast_io::intfpos_t out_offset, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+ptranscode(InDev &&in, InPos in_pos, ::std::size_t in_bytes,
+		   OutDev &&out, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_in{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<InDev>(in))};
 	decltype(auto) raw_out{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutDev>(out))};
-	return ::fast_io::async::details::drive_async_chunked_transcode<
-		false, ::fast_io::async::details::has_async_intent<InDev>, ::fast_io::async::details::has_async_intent<OutDev>>(
-		::fast_io::async::details::make_capture(static_cast<decltype(raw_in)>(raw_in)), in_offset, in_bytes,
-		::fast_io::async::details::make_capture(static_cast<decltype(raw_out)>(raw_out)), out_offset,
-		::std::remove_cvref_t<Engine>{::fast_io::freestanding::forward<Engine>(engine)});
+	return ::fast_io::async::details::task_materialize_access::call<
+		::fast_io::async::task<::fast_io::positioned_transcode_result>>([&]() FAST_IO_ASYNC_THROWS {
+		auto const in_pair{::fast_io::details::pin_positioned_device_pair<false>(raw_in, in_pos)};
+		auto const out_pair{::fast_io::details::pin_positioned_device_pair<true>(raw_out, out_pos)};
+		return ::fast_io::async::details::drive_async_chunked_transcode<
+			false, ::fast_io::async::details::has_async_intent<InDev>, ::fast_io::async::details::has_async_intent<OutDev>>(
+			::fast_io::async::details::make_capture(static_cast<decltype(raw_in)>(raw_in)), in_pair.off, in_bytes,
+			::fast_io::async::details::make_capture(static_cast<decltype(raw_out)>(raw_out)), out_pair.off,
+			::std::remove_cvref_t<Engine>{::fast_io::freestanding::forward<Engine>(engine)},
+			in_pair.sdir, out_pair.sdir);
+	});
 }
+
+template <::fast_io::async::details::async_pos_byte_in_participant InDev, typename A0, typename A1,
+		  typename A2, typename A3, typename... Rest>
+	requires(::fast_io::async::details::async_only_intent<InDev, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::positioned_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::async::details::async_pos_byte_out_participant<A2> &&
+			   ::fast_io::positioned_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void ptranscode(InDev &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::ptranscode requires mandatory single-argument positioned_coordinate anchors for both endpoints: operations::ptranscode(in, in_pos, in_bytes, out, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
 
 // =========================================================================
 // Quadrant (1, 0): Async Bounded Region Operations (`R`)
+// Rigid single-argument `region_coordinate` — zero 2-arg `(off, sdir)` forms
 // =========================================================================
 
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, true, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
+#define FAST_IO_ASYNC_REG_PRIM_OPS(IS_WRITE, BYTE_REG, TYPED_REG, OP_PREFIX, PTR_QUAL, VOID_PTR)                                                                                                                                                                \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some_bytes(                                                                                                                                                                                                           \
+		Reg &&reg, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last) noexcept                                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, false, true, ::std::byte>(                                                                                                                                                          \
+			::fast_io::freestanding::forward<Reg>(reg), pos, first, static_cast<::std::size_t>(last - first));                                                                                                                                                  \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some_bytes(                                                                                                                                                                                                           \
+		Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                         \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::wrap_async_endpoint_awaiter(                                                                                                                                                                                          \
+			::fast_io::freestanding::forward<Reg>(reg),                                                                                                                                                                                                         \
+			[pos, buf, bytes](auto &raw) noexcept {                                                                                                                                                                                                             \
+				return ::fast_io::async::details::make_async_region_byte_count_some_op<IS_WRITE>(raw, pos, buf, bytes);                                                                                                                                         \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                       \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                           \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden."); \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all_bytes(                                                                                                                                                                                                            \
+		Reg &&reg, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last) noexcept                                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, true, true, ::std::byte>(                                                                                                                                                           \
+			::fast_io::freestanding::forward<Reg>(reg), pos, first, static_cast<::std::size_t>(last - first));                                                                                                                                                  \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all_bytes(                                                                                                                                                                                                            \
+		Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                         \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, true, false, ::std::byte>(                                                                                                                                                          \
+			::fast_io::freestanding::forward<Reg>(reg), pos, static_cast<::std::byte PTR_QUAL *>(buf), bytes);                                                                                                                                                  \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                       \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                            \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");  \
+	template <::fast_io::async::details::TYPED_REG Reg, ::fast_io::region_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                 \
+		Reg &&reg, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) noexcept                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, false, true, Elem>(                                                                                                                                                                 \
+			::fast_io::freestanding::forward<Reg>(reg), pos, first, static_cast<::std::size_t>(last - first));                                                                                                                                                  \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::TYPED_REG Reg, ::fast_io::region_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                 \
+		Reg &&reg, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) noexcept                                                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, false, false, Elem>(                                                                                                                                                                \
+			::fast_io::freestanding::forward<Reg>(reg), pos, buf, count);                                                                                                                                                                                       \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_some(                                                                                                                                                                                                                 \
+		Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                         \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::operations::OP_PREFIX##_some_bytes(                                                                                                                                                                                                   \
+			::fast_io::freestanding::forward<Reg>(reg), pos, buf, bytes);                                                                                                                                                                                       \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::TYPED_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                      \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");       \
+	template <::fast_io::async::details::TYPED_REG Reg, ::fast_io::region_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                  \
+		Reg &&reg, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) noexcept                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, true, true, Elem>(                                                                                                                                                                  \
+			::fast_io::freestanding::forward<Reg>(reg), pos, first, static_cast<::std::size_t>(last - first));                                                                                                                                                  \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::TYPED_REG Reg, ::fast_io::region_coordinate Pos, ::std::integral Elem>                                                                                                                                                 \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                  \
+		Reg &&reg, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) noexcept                                                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_elem<IS_WRITE, true, false, Elem>(                                                                                                                                                                 \
+			::fast_io::freestanding::forward<Reg>(reg), pos, buf, count);                                                                                                                                                                                       \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto OP_PREFIX##_all(                                                                                                                                                                                                                  \
+		Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) noexcept                                                                                                                                                                                         \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::operations::OP_PREFIX##_all_bytes(                                                                                                                                                                                                    \
+			::fast_io::freestanding::forward<Reg>(reg), pos, buf, bytes);                                                                                                                                                                                       \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::TYPED_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                      \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");        \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto scatter_##OP_PREFIX##_some_bytes(                                                                                                                                                                                                 \
+		Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                               \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_scatter<IS_WRITE, false>(                                                                                                                                                                          \
+			::fast_io::freestanding::forward<Reg>(reg), pos, scatters, n);                                                                                                                                                                                      \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                       \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_some_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");                                                                                 \
+	template <::fast_io::async::details::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                                        \
+	[[nodiscard]] inline auto scatter_##OP_PREFIX##_all_bytes(                                                                                                                                                                                                  \
+		Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                               \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::async::details::dispatch_async_reg_scatter<IS_WRITE, true>(                                                                                                                                                                           \
+			::fast_io::freestanding::forward<Reg>(reg), pos, scatters, n);                                                                                                                                                                                      \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::async::details::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                                       \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_all_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).")
 
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, dst, bytes](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_byte_count_some_op<false>(raw, offset, dst, bytes);
-		});
-}
+FAST_IO_ASYNC_REG_PRIM_OPS(false, async_only_reg_in, async_only_reg_in, rread, , void *);
+FAST_IO_ASYNC_REG_PRIM_OPS(true, async_only_reg_out, async_only_reg_out, rwrite, const, void const *);
 
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, true, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
+#undef FAST_IO_ASYNC_REG_PRIM_OPS
 
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, false, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, static_cast<::std::byte *>(dst), bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, true, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, false, false, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, dst, count);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return rread_some_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, dst, bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, true, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<false, true, false, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, dst, count);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) noexcept
-{
-	return rread_all_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, dst, bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, true, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
-		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, src, bytes](auto &raw) noexcept {
-			return ::fast_io::async::details::make_async_region_byte_count_some_op<true>(raw, offset, src, bytes);
-		});
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, true, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, false, ::std::byte>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, static_cast<::std::byte const *>(src), bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, true, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, false, false, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, src, count);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return rwrite_some_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, src, bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, true, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, first, static_cast<::std::size_t>(last - first));
-}
-
-template <::fast_io::async::details::async_only_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) noexcept
-{
-	return ::fast_io::async::details::dispatch_async_reg_elem<true, true, false, Elem>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, src, count);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) noexcept
-{
-	return rwrite_all_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, src, bytes);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto scatter_rread_some_bytes(
-	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_reg_scatter<false, false>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_in Reg>
-[[nodiscard]] inline auto scatter_rread_all_bytes(
-	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_reg_scatter<false, true>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto scatter_rwrite_some_bytes(
-	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_reg_scatter<true, false>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
-}
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
-[[nodiscard]] inline auto scatter_rwrite_all_bytes(
-	Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_reg_scatter<true, true>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, scatters, n);
-}
-
-} // namespace operations
-
-inline namespace io
-{
-
-template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
-			 ::fast_io::async::details::is_async_region_print_target<::fast_io::async::details::unwrapped_async_t<Reg>>())
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_print<false, true, DefaultChar>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, ::fast_io::freestanding::forward<Args>(args)...);
-}
-
-template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
-			 ::fast_io::async::details::is_async_region_print_target<::fast_io::async::details::unwrapped_async_t<Reg>>())
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_print<true, true, DefaultChar>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, ::fast_io::freestanding::forward<Args>(args)...);
-}
-
-template <::std::integral DefaultChar = char, typename Reg, typename... Args>
-	requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&
-			 (::fast_io::region_input_device<::fast_io::async::details::unwrapped_async_t<Reg>> ||
-			  (::fast_io::details::any_itranscoder_wrapper<::fast_io::async::details::unwrapped_async_t<Reg>> &&
-			   ::fast_io::region_input_device<decltype(::fast_io::details::region_otranscoder_root(
-				   ::std::declval<::fast_io::async::details::unwrapped_async_t<Reg> &>()))>)))
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::issue_positioned_or_region_scan<true, DefaultChar>(
-		::fast_io::freestanding::forward<Reg>(reg), offset, ::fast_io::freestanding::forward<Args>(args)...);
-}
-
-} // namespace io
-
-namespace operations
-{
-
-template <::fast_io::async::details::async_only_reg_byte_out Reg>
+template <::fast_io::async::details::async_only_reg_out Reg, ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline auto
-rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
+rfill(Reg &&reg, Pos pos, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::contiguous_output_region<::fast_io::async::details::unwrapped_async_t<Reg>>)
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, byte_count, value](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, byte_count, value]() FAST_IO_ASYNC_THROWS {
-					return ::fast_io::operations::rfill(*raw_p, offset, byte_count, value);
+			[pos, byte_count, value](auto &raw) noexcept {
+				auto fn = [raw_p = __builtin_addressof(raw), pos, byte_count, value]() FAST_IO_ASYNC_THROWS {
+					return ::fast_io::operations::rfill(*raw_p, pos, byte_count, value);
 				};
 				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
 			});
@@ -4345,19 +5707,29 @@ rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 	else
 	{
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return ::fast_io::async::details::drive_async_fill_chunks<true>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, byte_count, value);
+		return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+			return ::fast_io::async::details::drive_async_fill_chunks<true>(
+				::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)), offset, byte_count, value);
+		});
 	}
 }
 
+template <::fast_io::async::details::async_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rfill(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rfill requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
 template <::fast_io::async::details::async_reg_byte_in_participant InReg,
+		  ::fast_io::region_coordinate InPos,
 		  ::fast_io::async::details::async_reg_byte_out_participant OutReg,
+		  ::fast_io::region_coordinate OutPos,
 		  typename Engine>
 	requires(::fast_io::async::details::async_only_intent<InReg, OutReg> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline auto
-rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
-		   OutReg &&out_reg, ::std::size_t out_off, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+rtranscode(InReg &&in_reg, InPos in_pos, ::std::size_t in_bytes,
+		   OutReg &&out_reg, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_in{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<InReg>(in_reg))};
 	decltype(auto) raw_out{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutReg>(out_reg))};
@@ -4366,22 +5738,257 @@ rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 	{
 		auto fn = [in_c = ::fast_io::async::details::make_capture(static_cast<decltype(raw_in)>(raw_in)),
 				   out_c = ::fast_io::async::details::make_capture(static_cast<decltype(raw_out)>(raw_out)),
-				   in_off, in_bytes, out_off,
+				   in_pos, in_bytes, out_pos,
 				   eng = ::std::remove_cvref_t<Engine>{::fast_io::freestanding::forward<Engine>(engine)}]() mutable FAST_IO_ASYNC_THROWS {
 			return ::fast_io::operations::rtranscode(
-				in_c.get(), in_off, in_bytes, out_c.get(), out_off, ::fast_io::freestanding::move(eng));
+				in_c.get(), in_pos, in_bytes, out_c.get(), out_pos, ::fast_io::freestanding::move(eng));
 		};
 		return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{::fast_io::freestanding::move(fn)};
 	}
 	else
 	{
-		return ::fast_io::async::details::drive_async_chunked_transcode<
-			true, ::fast_io::async::details::has_async_intent<InReg>, ::fast_io::async::details::has_async_intent<OutReg>>(
-			::fast_io::async::details::make_capture(static_cast<decltype(raw_in)>(raw_in)), in_off, in_bytes,
-			::fast_io::async::details::make_capture(static_cast<decltype(raw_out)>(raw_out)), out_off,
-			::std::remove_cvref_t<Engine>{::fast_io::freestanding::forward<Engine>(engine)});
+		return ::fast_io::async::details::task_materialize_access::call<
+			::fast_io::async::task<::fast_io::region_transcode_result>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const in_off{::fast_io::details::resolve_region_offset(region_size_define(raw_in), in_pos)};
+			::std::size_t const out_off{::fast_io::details::resolve_region_offset(region_size_define(raw_out), out_pos)};
+			return ::fast_io::async::details::drive_async_chunked_transcode<
+				true, ::fast_io::async::details::has_async_intent<InReg>, ::fast_io::async::details::has_async_intent<OutReg>>(
+				::fast_io::async::details::make_capture(static_cast<decltype(raw_in)>(raw_in)), in_off, in_bytes,
+				::fast_io::async::details::make_capture(static_cast<decltype(raw_out)>(raw_out)), out_off,
+				::std::remove_cvref_t<Engine>{::fast_io::freestanding::forward<Engine>(engine)});
+		});
 	}
 }
+
+template <::fast_io::async::details::async_reg_byte_in_participant InReg, typename A0, typename A1,
+		  typename A2, typename A3, typename... Rest>
+	requires(::fast_io::async::details::async_only_intent<InReg, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::region_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::async::details::async_reg_byte_out_participant<A2> &&
+			   ::fast_io::region_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void rtranscode(InReg &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rtranscode requires mandatory single-argument region_coordinate anchors for both endpoints: operations::rtranscode(in_reg, in_pos, in_bytes, out_reg, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
+
+// ---- Rigid Single-Segment `operations::*transmit*` Primitives Quadrant (1, 0) ----
+
+#define FAST_IO_ASYNC_OPS_TRANSMIT_1POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, POS_CON, IS_OUT_POS)                                                          \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                               \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                                   \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME(InEp &&in_ep, OutEp &&out_ep, Pos pos) FAST_IO_HERBCEPTIONS_THROWS                                                                                   \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), 0u,                                                                                                \
+			::fast_io::freestanding::forward<OutEp>(out_ep), pos, 0u);                                                                                        \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, typename... Bad>                                                                                      \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp, Bad...> && (IS_OUT_POS) &&                                                         \
+				 !(sizeof...(Bad) == 1u && (::fast_io::POS_CON<::std::remove_cvref_t<Bad>> && ...)))                                                          \
+	inline void NAME(InEp &&, OutEp &&, Bad &&...)                                                                                                            \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor for the destination.");               \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                               \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                                   \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_some(InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), 0u,                                                                                                \
+			::fast_io::freestanding::forward<OutEp>(out_ep), pos, bytes);                                                                                     \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, typename BadPos, typename... Rest>                                                                    \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp, BadPos, Rest...> &&                                                                \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_some(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                         \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor before the byte count.");        \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                               \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                                   \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_all(InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), 0u,                                                                                                \
+			::fast_io::freestanding::forward<OutEp>(out_ep), pos, bytes);                                                                                     \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp,                                                                                                         \
+			  ::fast_io::async::details::OUT_CON OutEp, typename BadPos, typename... Rest>                                                                    \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp, BadPos, Rest...> &&                                                                \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_all(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor before the byte count.");         \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                                 \
+			  ::fast_io::async::details::OUT_CON OutEp>                                                                                                       \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                                  \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME(InEp &&in_ep, Pos pos, OutEp &&out_ep) FAST_IO_HERBCEPTIONS_THROWS                                                                                   \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), pos,                                                                                               \
+			::fast_io::freestanding::forward<OutEp>(out_ep), 0u, 0u);                                                                                         \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp, typename BadPos, typename... Rest>                                                                      \
+		requires(::fast_io::async::details::async_only_intent<InEp, BadPos, Rest...> &&                                                                       \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME(InEp &&, BadPos &&, Rest &&...)                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor immediately after the source.");      \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                                 \
+			  ::fast_io::async::details::OUT_CON OutEp>                                                                                                       \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                                  \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_some(InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), pos,                                                                                               \
+			::fast_io::freestanding::forward<OutEp>(out_ep), 0u, bytes);                                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp, typename BadPos, typename... Rest>                                                                      \
+		requires(::fast_io::async::details::async_only_intent<InEp, BadPos, Rest...> &&                                                                       \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_some(InEp &&, BadPos &&, Rest &&...)                                                                                                   \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor immediately after the source."); \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                                 \
+			  ::fast_io::async::details::OUT_CON OutEp>                                                                                                       \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                                  \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_all(InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                \
+	{                                                                                                                                                         \
+		return ::fast_io::async::details::launch_async_transmit<                                                                                              \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::fast_io::freestanding::forward<InEp>(in_ep), pos,                                                                                               \
+			::fast_io::freestanding::forward<OutEp>(out_ep), 0u, bytes);                                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp, typename BadPos, typename... Rest>                                                                      \
+		requires(::fast_io::async::details::async_only_intent<InEp, BadPos, Rest...> &&                                                                       \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_all(InEp &&, BadPos &&, Rest &&...)                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor immediately after the source.")
+
+FAST_IO_ASYNC_OPS_TRANSMIT_1POS(sptransmit, async_stream_in_participant, async_pos_byte_out_participant, stream, positioned, positioned_coordinate, true);
+FAST_IO_ASYNC_OPS_TRANSMIT_1POS(srtransmit, async_stream_in_participant, async_reg_byte_out_participant, stream, region, region_coordinate, true);
+FAST_IO_ASYNC_OPS_TRANSMIT_1POS(pstransmit, async_pos_byte_in_participant, async_stream_out_participant, positioned, stream, positioned_coordinate, false);
+FAST_IO_ASYNC_OPS_TRANSMIT_1POS(rstransmit, async_reg_byte_in_participant, async_stream_out_participant, region, stream, region_coordinate, false);
+
+#undef FAST_IO_ASYNC_OPS_TRANSMIT_1POS
+
+#define FAST_IO_ASYNC_OPS_TRANSMIT_2POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, IN_POS_CON, OUT_POS_CON, IN_IS_REG, OUT_IS_REG, IS_RR)                                                                          \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                              \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp>)                                                                                                                                     \
+	[[nodiscard]] inline auto NAME(                                                                                                                                                                             \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                 \
+	{                                                                                                                                                                                                           \
+		if constexpr (IS_RR)                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::dispatch_async_rrtransmit<                                                                                                                                        \
+				::fast_io::details::transmit_completion_mode::until_eof>(                                                                                                                                       \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, 0u);                                                                                                                                  \
+		}                                                                                                                                                                                                       \
+		else                                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::launch_async_transmit<                                                                                                                                            \
+				::fast_io::details::transmit_completion_mode::until_eof,                                                                                                                                        \
+				::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                            \
+				::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                          \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, 0u);                                                                                                                                  \
+		}                                                                                                                                                                                                       \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::async::details::IN_CON InEp, typename... Bad>                                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, Bad...> &&                                                                                                                                  \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, false, ::fast_io::async::details::unwrapped_async_t<Bad>...>)                                                                                                       \
+	inline void NAME(InEp &&, Bad &&...)                                                                                                                                                                        \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires mandatory single-argument anchors for both source and destination: operations::" #NAME "(in, in_pos, out, out_pos).");                  \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                              \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp>)                                                                                                                                     \
+	[[nodiscard]] inline auto NAME##_some(                                                                                                                                                                      \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                    \
+	{                                                                                                                                                                                                           \
+		if constexpr (IS_RR)                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::dispatch_async_rrtransmit<                                                                                                                                        \
+				::fast_io::details::transmit_completion_mode::some>(                                                                                                                                            \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, static_cast<::std::size_t>(bytes));                                                                                                   \
+		}                                                                                                                                                                                                       \
+		else                                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::launch_async_transmit<                                                                                                                                            \
+				::fast_io::details::transmit_completion_mode::some,                                                                                                                                             \
+				::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                            \
+				::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                          \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                               \
+		}                                                                                                                                                                                                       \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::async::details::IN_CON InEp, typename... Bad>                                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, Bad...> &&                                                                                                                                  \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::async::details::unwrapped_async_t<Bad>...>)                                                                                                        \
+	inline void NAME##_some(InEp &&, Bad &&...)                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_some(in, in_pos, out, out_pos, bytes)."); \
+	template <::fast_io::async::details::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                              \
+			  ::fast_io::async::details::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, OutEp>)                                                                                                                                     \
+	[[nodiscard]] inline auto NAME##_all(                                                                                                                                                                       \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                    \
+	{                                                                                                                                                                                                           \
+		if constexpr (IS_RR)                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::dispatch_async_rrtransmit<                                                                                                                                        \
+				::fast_io::details::transmit_completion_mode::all>(                                                                                                                                             \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, static_cast<::std::size_t>(bytes));                                                                                                   \
+		}                                                                                                                                                                                                       \
+		else                                                                                                                                                                                                    \
+		{                                                                                                                                                                                                       \
+			return ::fast_io::async::details::launch_async_transmit<                                                                                                                                            \
+				::fast_io::details::transmit_completion_mode::all,                                                                                                                                              \
+				::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                            \
+				::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                          \
+				::fast_io::freestanding::forward<InEp>(in_ep), in_pos,                                                                                                                                          \
+				::fast_io::freestanding::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                               \
+		}                                                                                                                                                                                                       \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::async::details::IN_CON InEp, typename... Bad>                                                                                                                                          \
+		requires(::fast_io::async::details::async_only_intent<InEp, Bad...> &&                                                                                                                                  \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::async::details::unwrapped_async_t<Bad>...>)                                                                                                        \
+	inline void NAME##_all(InEp &&, Bad &&...)                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_all(in, in_pos, out, out_pos, bytes).")
+
+FAST_IO_ASYNC_OPS_TRANSMIT_2POS(pptransmit, async_pos_byte_in_participant, async_pos_byte_out_participant, positioned, positioned, positioned_coordinate, positioned_coordinate, false, false, false);
+FAST_IO_ASYNC_OPS_TRANSMIT_2POS(prtransmit, async_pos_byte_in_participant, async_reg_byte_out_participant, positioned, region, positioned_coordinate, region_coordinate, false, true, false);
+FAST_IO_ASYNC_OPS_TRANSMIT_2POS(rptransmit, async_reg_byte_in_participant, async_pos_byte_out_participant, region, positioned, region_coordinate, positioned_coordinate, true, false, false);
+FAST_IO_ASYNC_OPS_TRANSMIT_2POS(rrtransmit, async_reg_byte_in_participant, async_reg_byte_out_participant, region, region, region_coordinate, region_coordinate, true, true, true);
+
+#undef FAST_IO_ASYNC_OPS_TRANSMIT_2POS
 
 } // namespace operations
 
@@ -4389,473 +5996,350 @@ inline namespace io
 {
 
 // =========================================================================
-// Quadrant (1, 0): Async 9-Way `*transmit*` Families (`S/P/R -> S/P/R`)
+// Quadrant (1, 0): Unified `mnp`-Driven Async `S`, `P`, `R` & `*transmit*`
 // =========================================================================
 
-// ---- 1. S -> S (`transmit_some`, `transmit_all`) ----
+// ---- 0. Segmented Async Stream (`S`) (`io::print`, `io::println`, `io::scan` with `io_coordinate`) ----
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InS, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-transmit_some(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>> &&
+			 ::fast_io::async::details::segmented_async_stream_print_ok<false, O, Args...>())
+[[nodiscard]] inline ::fast_io::async::task<void> print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
+	using raw_o = ::fast_io::async::details::unwrapped_async_t<O>;
+	using Char = typename ::fast_io::async::details::output_ref_type<raw_o>::output_char_type;
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	constexpr bool ep_marked{::fast_io::async::annotated_operand<O>};
+	decltype(auto) clean_fwd{::fast_io::async::details::unwrap_async_operand(static_cast<O &&>(out))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		return ::fast_io::async::details::with_seg_captured_fields<Char>(
+			[&](auto &&values) FAST_IO_ASYNC_THROWS {
+				return ::fast_io::async::details::drive_segmented_async_stream_print<false, ep_marked, plan>(
+					::fast_io::async::details::capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
+					static_cast<decltype(values)>(values));
+			},
+			static_cast<Args &&>(args)...);
+	});
 }
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InS, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-transmit_all(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>>)
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<::fast_io::async::details::unwrapped_async_t<O>>())
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: position anchors on a stream (S) require a seekable output stream.");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>> &&
+			 ::fast_io::async::details::segmented_async_stream_print_ok<true, O, Args...>())
+[[nodiscard]] inline ::fast_io::async::task<void> println(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
+	using raw_o = ::fast_io::async::details::unwrapped_async_t<O>;
+	using Char = typename ::fast_io::async::details::output_ref_type<raw_o>::output_char_type;
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	constexpr bool ep_marked{::fast_io::async::annotated_operand<O>};
+	decltype(auto) clean_fwd{::fast_io::async::details::unwrap_async_operand(static_cast<O &&>(out))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		return ::fast_io::async::details::with_seg_captured_fields<Char>(
+			[&](auto &&values) FAST_IO_ASYNC_THROWS {
+				return ::fast_io::async::details::drive_segmented_async_stream_print<true, ep_marked, plan>(
+					::fast_io::async::details::capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
+					static_cast<decltype(values)>(values));
+			},
+			static_cast<Args &&>(args)...);
+	});
 }
 
-// ---- 2. S -> P (`sptransmit*`) ----
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>>)
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
+template <typename O, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::async::details::has_annotation<O, Args...> &&
+			 !::fast_io::details::has_parallel_intent<O, Args...> &&
+			 ::fast_io::io::output_device<::fast_io::async::details::unwrapped_async_t<O>> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<::fast_io::async::details::unwrapped_async_t<O>>())
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: position anchors on a stream (S) require a seekable output stream.");
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 ::fast_io::async::details::has_annotation<I, Args...> &&
+			 !::fast_io::details::has_parallel_intent<I, Args...> &&
+			 ::fast_io::io::input_device<::fast_io::async::details::unwrapped_async_t<I>> &&
+			 ::fast_io::async::details::segmented_async_stream_scan_ok<I, Args...>())
+[[nodiscard]] inline ::fast_io::async::task<void> scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), 0u);
+	using raw_i = ::fast_io::async::details::unwrapped_async_t<I>;
+	using Char = typename ::fast_io::async::details::input_ref_type<raw_i>::input_char_type;
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	decltype(auto) clean_fwd{::fast_io::async::details::unwrap_async_operand(static_cast<I &&>(in))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		return ::fast_io::async::details::with_seg_bound_scan_fields<Char>(
+			[&](auto &&bindings) FAST_IO_ASYNC_THROWS {
+				return ::fast_io::async::details::drive_segmented_async_stream_scan<plan>(
+					::fast_io::async::details::capture<decltype(clean_fwd)>{static_cast<decltype(clean_fwd)>(clean_fwd)},
+					static_cast<decltype(bindings)>(bindings));
+			},
+			static_cast<Args &&>(args)...);
+	});
 }
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <typename I, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 ::fast_io::async::details::has_annotation<I, Args...> &&
+			 !::fast_io::details::has_parallel_intent<I, Args...> &&
+			 ::fast_io::io::input_device<::fast_io::async::details::unwrapped_async_t<I>>)
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 ::fast_io::async::details::has_annotation<I, Args...> &&
+			 !::fast_io::details::has_parallel_intent<I, Args...> &&
+			 ::fast_io::io::input_device<::fast_io::async::details::unwrapped_async_t<I>> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_in_stream<::fast_io::async::details::unwrapped_async_t<I>>())
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: position anchors on a stream (S) require a seekable input stream.");
+
+// ---- 1. Segmented Async Positioned (`P`) (`io::pprint`, `io::pprintln`, `io::pscan`) ----
+
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+pprint(Dev &&dev, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), bytes);
+	return ::fast_io::async::details::issue_segmented_async_pr_print<false, false, DefaultChar>(
+		::fast_io::freestanding::forward<Dev>(dev), ::fast_io::freestanding::forward<Args>(args)...);
 }
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+inline void pprint(Dev &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprint error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
+
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+pprintln(Dev &&dev, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), bytes);
+	return ::fast_io::async::details::issue_segmented_async_pr_print<true, false, DefaultChar>(
+		::fast_io::freestanding::forward<Dev>(dev), ::fast_io::freestanding::forward<Args>(args)...);
 }
 
-// ---- 3. S -> R (`srtransmit*`) ----
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_print_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+inline void pprintln(Dev &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprintln error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit(InS &&in_s, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_scan_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+pscan(Dev &&dev, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
+	return ::fast_io::async::details::issue_segmented_async_pr_scan<false, DefaultChar>(
+		::fast_io::freestanding::forward<Dev>(dev), ::fast_io::freestanding::forward<Args>(args)...);
 }
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
+template <::std::integral DefaultChar = char, typename Dev, typename... Args>
+	requires(::fast_io::async::details::async_only_intent<Dev, Args...> &&
+			 ::fast_io::async::details::is_async_positioned_scan_target<::fast_io::async::details::unwrapped_async_t<Dev>>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)
+inline void pscan(Dev &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pscan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
-template <::fast_io::async::details::async_stream_in_participant InS,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InS>(in_s), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
+// ---- 2. Segmented Async Bounded Region (`R`) (`io::rprint`, `io::rprintln`, `io::rscan`) ----
 
-// ---- 4. P -> S (`pstransmit*`) ----
+#define FAST_IO_ASYNC_REGION_IO_FACADE(FN_NAME, EP_PRED, CALL_EXPR)                                                                                                                                                                                                       \
+	template <::std::integral DefaultChar = char, typename Reg, typename... Args>                                                                                                                                                                                         \
+		requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&                                                                                                                                                                                            \
+				 ::fast_io::async::details::EP_PRED<::fast_io::async::details::unwrapped_async_t<Reg>>() &&                                                                                                                                                               \
+				 ::fast_io::async::details::classify_async_region_args<Args...>() == 0)                                                                                                                                                                                   \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                            \
+	FN_NAME(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                        \
+	{                                                                                                                                                                                                                                                                     \
+		return CALL_EXPR(::fast_io::freestanding::forward<Reg>(reg), ::fast_io::freestanding::forward<Args>(args)...);                                                                                                                                                    \
+	}                                                                                                                                                                                                                                                                     \
+	template <::std::integral DefaultChar = char, typename Reg, typename... Args>                                                                                                                                                                                         \
+		requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&                                                                                                                                                                                            \
+				 ::fast_io::async::details::EP_PRED<::fast_io::async::details::unwrapped_async_t<Reg>>() &&                                                                                                                                                               \
+				 ::fast_io::async::details::classify_async_region_args<Args...>() == 1)                                                                                                                                                                                   \
+	inline void FN_NAME(Reg &&, Args &&...)                                                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FN_NAME " error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");         \
+	template <::std::integral DefaultChar = char, typename Reg, typename... Args>                                                                                                                                                                                         \
+		requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&                                                                                                                                                                                            \
+				 ::fast_io::async::details::EP_PRED<::fast_io::async::details::unwrapped_async_t<Reg>>() &&                                                                                                                                                               \
+				 ::fast_io::async::details::classify_async_region_args<Args...>() == 2)                                                                                                                                                                                   \
+	inline void FN_NAME(Reg &&, Args &&...)                                                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FN_NAME " error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");             \
+	template <::std::integral DefaultChar = char, typename Reg, typename... Args>                                                                                                                                                                                         \
+		requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&                                                                                                                                                                                            \
+				 ::fast_io::async::details::EP_PRED<::fast_io::async::details::unwrapped_async_t<Reg>>() &&                                                                                                                                                               \
+				 ::fast_io::async::details::classify_async_region_args<Args...>() == 3)                                                                                                                                                                                   \
+	inline void FN_NAME(Reg &&, Args &&...)                                                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FN_NAME " error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established."); \
+	template <::std::integral DefaultChar = char, typename Reg, typename... Args>                                                                                                                                                                                         \
+		requires(::fast_io::async::details::async_only_intent<Reg, Args...> &&                                                                                                                                                                                            \
+				 ::fast_io::async::details::EP_PRED<::fast_io::async::details::unwrapped_async_t<Reg>>() &&                                                                                                                                                               \
+				 ::fast_io::async::details::classify_async_region_args<Args...>() == 4)                                                                                                                                                                                   \
+	inline void FN_NAME(Reg &&, Args &&...)                                                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FN_NAME " error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)) before any payload.")
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutS>(out_s), 0u, 0u);
-}
+FAST_IO_ASYNC_REGION_IO_FACADE(rprint, is_async_region_print_target, (::fast_io::async::details::issue_segmented_async_pr_print<false, true, DefaultChar>));
+FAST_IO_ASYNC_REGION_IO_FACADE(rprintln, is_async_region_print_target, (::fast_io::async::details::issue_segmented_async_pr_print<true, true, DefaultChar>));
+FAST_IO_ASYNC_REGION_IO_FACADE(rscan, is_async_region_scan_target, (::fast_io::async::details::issue_segmented_async_pr_scan<true, DefaultChar>));
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit(InP &&in_p, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return pstransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutS>(out_s));
-}
+#undef FAST_IO_ASYNC_REGION_IO_FACADE
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
-}
+// ---- 3. Unified `mnp`-Driven 9-Way Async `io::*transmit*` (`S/P/R -> S/P/R`) ----
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
-}
+#define FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(FUNC_NAME, DEF_MODE, IN_CON, IN_MODEL, OUT_MODEL, EXCLUDE_2ARG_SS)                                                                                                                                                                                                                                          \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 !(EXCLUDE_2ARG_SS && sizeof...(Tail) == 1u &&                                                                                                                                                                                                                                                                                          \
+				   (::fast_io::async::details::async_stream_out_participant<Tail> && ...)) &&                                                                                                                                                                                                                                                           \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 0)                                                                                                                                                                                                                                                                                                              \
+	[[nodiscard]] inline auto FUNC_NAME(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                                                                                                                   \
+		return ::fast_io::async::details::execute_async_io_transmit<                                                                                                                                                                                                                                                                                    \
+			::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                                     \
+			::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                                      \
+			::fast_io::details::transmit_endpoint_model::OUT_MODEL>(                                                                                                                                                                                                                                                                                    \
+			::fast_io::freestanding::forward<InEp>(in_ep), ::fast_io::freestanding::forward<Tail>(tail)...);                                                                                                                                                                                                                                            \
+	}                                                                                                                                                                                                                                                                                                                                                   \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 1)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");                                                                             \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 3)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) from segment 2 onward.");                                                                                                      \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 4)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid from segment 2 onward.");                                                                                                         \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 5)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) endpoints require a mandatory single-argument region_coordinate anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");                                                                                                                                 \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 6)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: malformed transmit arguments (bare integer offsets are forbidden — wrap offsets in mnp::beg/dev_cur/task_cur/end/fpos; mid-call single anchors on 2-positioned pairs must use mnp::src_pos/mnp::dst_pos or paired (in_pos, out_pos); *_some/*_all segments require a byte count)."); \
+	template <::fast_io::async::details::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                                 \
+		requires(::fast_io::async::details::async_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                                         \
+				 ::fast_io::async::details::async_transmit_plan_v<                                                                                                                                                                                                                                                                                      \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 7)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: position anchors on a stream (S) endpoint require a seekable stream.")
 
-// ---- 5. P -> P (`pptransmit*`) ----
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(transmit, until_eof, async_stream_in_participant, stream, stream, true);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(transmit_some, some, async_stream_in_participant, stream, stream, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(transmit_all, all, async_stream_in_participant, stream, stream, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p,
-		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(sptransmit, until_eof, async_stream_in_participant, stream, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(sptransmit_some, some, async_stream_in_participant, stream, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(sptransmit_all, all, async_stream_in_participant, stream, positioned, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit(InP &&in_p, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return pptransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutP>(out_p), 0);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(srtransmit, until_eof, async_stream_in_participant, stream, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(srtransmit_some, some, async_stream_in_participant, stream, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(srtransmit_all, all, async_stream_in_participant, stream, region, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pstransmit, until_eof, async_pos_byte_in_participant, positioned, stream, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pstransmit_some, some, async_pos_byte_in_participant, positioned, stream, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pstransmit_all, all, async_pos_byte_in_participant, positioned, stream, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pptransmit, until_eof, async_pos_byte_in_participant, positioned, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pptransmit_some, some, async_pos_byte_in_participant, positioned, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(pptransmit_all, all, async_pos_byte_in_participant, positioned, positioned, false);
 
-// ---- 6. P -> R (`prtransmit*`) ----
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(prtransmit, until_eof, async_pos_byte_in_participant, positioned, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(prtransmit_some, some, async_pos_byte_in_participant, positioned, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(prtransmit_all, all, async_pos_byte_in_participant, positioned, region, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r,
-		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rstransmit, until_eof, async_reg_byte_in_participant, region, stream, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rstransmit_some, some, async_reg_byte_in_participant, region, stream, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rstransmit_all, all, async_reg_byte_in_participant, region, stream, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit(InP &&in_p, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return prtransmit(::fast_io::freestanding::forward<InP>(in_p), 0, ::fast_io::freestanding::forward<OutR>(out_r), 0u);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rptransmit, until_eof, async_reg_byte_in_participant, region, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rptransmit_some, some, async_reg_byte_in_participant, region, positioned, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rptransmit_all, all, async_reg_byte_in_participant, region, positioned, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rrtransmit, until_eof, async_reg_byte_in_participant, region, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rrtransmit_some, some, async_reg_byte_in_participant, region, region, false);
+FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY(rrtransmit_all, all, async_reg_byte_in_participant, region, region, false);
 
-template <::fast_io::async::details::async_pos_byte_in_participant InP,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::fast_io::freestanding::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
-
-// ---- 7. R -> S (`rstransmit*`) ----
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit(InR &&in_r, ::std::size_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutS>(out_s), 0u, 0u);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit(InR &&in_r, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rstransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutS>(out_s));
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_stream_out_participant OutS>
-	requires(::fast_io::async::details::async_only_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutS>(out_s), 0u, bytes);
-}
-
-// ---- 8. R -> P (`rptransmit*`) ----
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit(InR &&in_r, ::std::size_t in_offset, OutP &&out_p,
-		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit(InR &&in_r, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rptransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutP>(out_p), 0);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit_some(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_pos_byte_out_participant OutP>
-	requires(::fast_io::async::details::async_only_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit_all(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::launch_async_transmit<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset, ::fast_io::freestanding::forward<OutP>(out_p),
-		static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-// ---- 9. R -> R (`rrtransmit*`) ----
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit(InR &&in_r, ::std::size_t in_offset, OutR &&out_r,
-		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_rrtransmit<
-		::fast_io::details::transmit_completion_mode::until_eof>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset,
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, 0u);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit(InR &&in_r, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rrtransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit(InR &&in_r, OutR &&out_r, ::std::size_t out_offset) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rrtransmit(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), out_offset);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit_some(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_rrtransmit<
-		::fast_io::details::transmit_completion_mode::some>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset,
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit_some(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rrtransmit_some(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u, bytes);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit_all(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::async::details::dispatch_async_rrtransmit<
-		::fast_io::details::transmit_completion_mode::all>(
-		::fast_io::freestanding::forward<InR>(in_r), in_offset,
-		::fast_io::freestanding::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::async::details::async_reg_byte_in_participant InR,
-		  ::fast_io::async::details::async_reg_byte_out_participant OutR>
-	requires(::fast_io::async::details::async_only_intent<InR, OutR>)
-[[nodiscard]] inline auto
-rrtransmit_all(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return rrtransmit_all(::fast_io::freestanding::forward<InR>(in_r), 0u, ::fast_io::freestanding::forward<OutR>(out_r), 0u, bytes);
-}
+#undef FAST_IO_ASYNC_IO_MNP_TRANSMIT_ENTRY
 
 } // namespace io
 
@@ -4915,20 +6399,22 @@ struct dynamic_pwrite_flags_observer
 };
 
 template <typename Obs>
-	requires requires(Obs o, ::std::byte const *d, ::std::size_t sz, ::fast_io::intfpos_t off) {
-		async_pwrite_flags_some_define(o, d, sz, off, 0u);
+	requires requires(Obs o, ::std::byte const *d, ::std::size_t sz, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) {
+		async_pwrite_flags_some_define(o, d, sz, off, sdir, 0u);
 	}
 inline constexpr auto async_pwrite_some_define(
-	dynamic_pwrite_flags_observer<Obs> o, ::std::byte const *d, ::std::size_t sz, ::fast_io::intfpos_t off) noexcept
+	dynamic_pwrite_flags_observer<Obs> o, ::std::byte const *d, ::std::size_t sz, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) noexcept
 {
-	return async_pwrite_flags_some_define(o.inner, d, sz, off, o.flags);
+	return async_pwrite_flags_some_define(o.inner, d, sz, off, sdir, o.flags);
 }
 
 template <typename Obs>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(
-	dynamic_pwrite_flags_observer<Obs> o, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off)
+	dynamic_pwrite_flags_observer<Obs> o, ::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir)
 {
-	return ::fast_io::details::p_write_some_bytes_norm(o.inner, first, last, off);
+	return ::fast_io::details::p_write_some_bytes_norm(o.inner, first, last, off, sdir);
 }
 
 template <typename Obs>
@@ -5048,7 +6534,7 @@ inline task<void> async_blocking_sync_range_coro(
 		co_return;
 	}
 	co_await invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-		::fast_io::operations::tx::sync_range(dev_cap.get(), offset, bytes, mode);
+		::fast_io::operations::tx::sync_range(dev_cap.get(), ::fast_io::mnp::beg(offset), bytes, mode);
 	});
 }
 
@@ -5086,7 +6572,7 @@ inline task<::fast_io::intfpos_t> async_pcommit_batch_blocking_coro(
 		{
 			if constexpr (::fast_io::tx::atomic_positioned_output_device<obs_t>)
 			{
-				atomic_pwrite_all_bytes_define(obs, p, p + n, offset, mode);
+				atomic_pwrite_all_bytes_define(obs, p, p + n, offset, ::fast_io::seekdir::beg, mode);
 				return;
 			}
 			else
@@ -5098,11 +6584,11 @@ inline task<::fast_io::intfpos_t> async_pcommit_batch_blocking_coro(
 		{
 			if constexpr (::fast_io::tx::fused_durable_positioned_output_device<obs_t>)
 			{
-				durable_pwrite_all_bytes_define(obs, p, p + n, offset, mode);
+				durable_pwrite_all_bytes_define(obs, p, p + n, offset, ::fast_io::seekdir::beg, mode);
 				return;
 			}
 		}
-		::fast_io::details::p_write_all_bytes_norm(obs, p, p + n, offset);
+		::fast_io::details::p_write_all_bytes_norm(obs, p, p + n, offset, ::fast_io::seekdir::beg);
 		if (mode != ::fast_io::tx::durability_mode::none)
 		{
 			::fast_io::operations::tx::sync(obs, mode);
@@ -5116,20 +6602,27 @@ inline task<::fast_io::intfpos_t> async_pcommit_batch_blocking_coro(
 namespace operations::transactional
 {
 
-template <typename Reg>
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::tx::persistent_memory_region<::fast_io::async::details::unwrapped_async_t<Reg>>)
-[[nodiscard]] inline auto persist_region(Reg &&reg, ::std::size_t offset, ::std::size_t bytes) noexcept
+[[nodiscard]] inline auto persist_region(Reg &&reg, Pos pos, ::std::size_t bytes) noexcept
 {
 	return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 		::fast_io::freestanding::forward<Reg>(reg),
-		[offset, bytes](auto &raw) noexcept {
-			auto fn = [raw_p = __builtin_addressof(raw), offset, bytes]() FAST_IO_ASYNC_THROWS {
-				::fast_io::operations::tx::persist_region(*raw_p, offset, bytes);
+		[pos, bytes](auto &raw) noexcept {
+			auto fn = [raw_p = __builtin_addressof(raw), pos, bytes]() FAST_IO_ASYNC_THROWS {
+				::fast_io::operations::tx::persist_region(*raw_p, pos, bytes);
 			};
 			return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
 		});
 }
+
+template <typename Reg, typename BadPos, typename... Rest>
+	requires(::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::tx::persistent_memory_region<::fast_io::async::details::unwrapped_async_t<Reg>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline void persist_region(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::persist_region requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
 
 template <typename Dev>
 	requires(::fast_io::async::details::has_async_intent<Dev>)
@@ -5184,10 +6677,10 @@ template <typename Dev>
 	return sync(::fast_io::freestanding::forward<Dev>(dev), ::fast_io::tx::durability_mode::full_physical);
 }
 
-template <typename Dev>
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Dev>)
 [[nodiscard]] inline auto sync_range(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t bytes,
+	Dev &&dev, Pos pos, ::std::size_t bytes,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
@@ -5197,11 +6690,16 @@ template <typename Dev>
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Dev>(dev),
-			[offset, bytes, mode](auto &raw) noexcept {
+			[pos, bytes, mode](auto &raw) noexcept {
+				::fast_io::intfpos_t offset{};
+				auto const pre_err{::fast_io::async::details::try_resolve_async_positioned_offset<true>(raw, pos, offset)};
 				auto obs{::fast_io::details::positioned_out_normalize(raw)};
 				using obs_t = ::std::remove_cvref_t<decltype(obs)>;
-				auto const err{offset < 0 ? ::fast_io::async::details::async_region_error_kind::invalid
-										  : ::fast_io::async::details::async_region_error_kind::none};
+				auto const err{
+					pre_err != ::fast_io::async::details::async_region_error_kind::none
+						? pre_err
+						: (offset < 0 ? ::fast_io::async::details::async_region_error_kind::invalid
+									  : ::fast_io::async::details::async_region_error_kind::none)};
 				auto const kind{bytes != 0u ? ::fast_io::tx::durability_to_sync_op(mode, true)
 											: ::fast_io::tx::sync_op_kind::none};
 				return ::fast_io::async::details::native_posix_sync_awaiter<obs_t>{obs, kind, offset, bytes, err};
@@ -5210,68 +6708,115 @@ template <typename Dev>
 	else
 	{
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return ::fast_io::async::details::async_blocking_sync_range_coro(
-			::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)}, offset, bytes, mode);
+		return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+			::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(raw, pos)};
+			return ::fast_io::async::details::async_blocking_sync_range_coro(
+				::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)}, offset, bytes, mode);
+		});
 	}
 }
 
-template <typename Dev>
+template <typename Dev, typename BadPos, typename... Rest>
+	requires(::fast_io::async::details::has_async_intent<Dev> && !::fast_io::positioned_coordinate<BadPos>)
+inline void sync_range(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::sync_range requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Dev> &&
 			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
 [[nodiscard]] inline auto atomic_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last,
+	Dev &&dev, Pos pos, ::std::byte const *first, ::std::byte const *last,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_t = ::fast_io::async::details::unwrapped_async_t<Dev>;
 	if constexpr (requires(raw_t &r) {
-					  async_pwrite_flags_some_define(::fast_io::details::positioned_out_normalize(r), first, ::std::size_t{}, offset, 0u);
+					  async_pwrite_flags_some_define(
+						  ::fast_io::details::positioned_out_normalize(r), first, ::std::size_t{}, ::fast_io::intfpos_t{}, ::fast_io::seekdir::beg, 0u);
 				  })
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Dev>(dev),
-			[offset, first, last, mode](auto &raw) noexcept {
+			[pos, first, last, mode](auto &raw) noexcept {
+				::fast_io::intfpos_t offset{};
+				auto err{::fast_io::async::details::try_resolve_async_positioned_offset<true>(raw, pos, offset)};
 				auto obs{::fast_io::details::positioned_out_normalize(raw)};
 				using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 				::std::size_t const n{static_cast<::std::size_t>(last - first)};
 				unsigned const rwf{::fast_io::tx::tx_to_rwf_flags(mode, true)};
-				auto err{::fast_io::async::details::async_region_error_kind::none};
-				if (offset < 0 || n == 0u)
+				if (err == ::fast_io::async::details::async_region_error_kind::none && (offset < 0 || n == 0u))
 				{
 					err = ::fast_io::async::details::async_region_error_kind::invalid;
 				}
 				using dyn_obs_t = ::fast_io::async::details::dynamic_pwrite_flags_observer<obs_t>;
 				return ::fast_io::async::details::native_positioned_io_awaiter<dyn_obs_t, true, true>{
-					dyn_obs_t{obs, rwf}, first, n, offset, err};
+					dyn_obs_t{obs, rwf}, first, n, offset, err, ::fast_io::seekdir::beg};
 			});
 	}
 	else
 	{
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
-		return [cap = ::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
-				offset, first, last, mode]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<void> {
-			co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-				::fast_io::operations::tx::atomic_pwrite_all_bytes(cap.get(), offset, first, last, mode);
-			});
-		}();
+		return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+			::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(raw, pos)};
+			return [cap = ::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
+					offset, first, last, mode]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<void> {
+				co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					::fast_io::operations::tx::atomic_pwrite_all_bytes(cap.get(), ::fast_io::mnp::beg(offset), first, last, mode);
+				});
+			}();
+		});
 	}
 }
 
-template <typename Dev>
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Dev> &&
 			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
 [[nodiscard]] inline auto atomic_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes,
+	Dev &&dev, Pos pos, void const *src, ::std::size_t bytes,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *const p{static_cast<::std::byte const *>(src)};
-	return atomic_pwrite_all_bytes(::fast_io::freestanding::forward<Dev>(dev), offset, p, p + bytes, mode);
+	return ::fast_io::operations::tx::atomic_pwrite_all_bytes(
+		::fast_io::freestanding::forward<Dev>(dev), pos, p, p + bytes, mode);
 }
 
-template <typename Reg>
+template <typename Dev, typename BadPos, typename... Rest>
+	requires(::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline void atomic_pwrite_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
+	requires(::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>>)
+[[nodiscard]] inline ::fast_io::async::task<void> scatter_atomic_pwrite_all_bytes(
+	Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n,
+	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Dev>(dev))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(raw, pos)};
+		return [cap = ::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
+				offset, scatters, n, mode]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<void> {
+			co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+				::fast_io::operations::tx::scatter_atomic_pwrite_all_bytes(cap.get(), ::fast_io::mnp::beg(offset), scatters, n, mode);
+			});
+		}();
+	});
+}
+
+template <typename Dev, typename BadPos, typename... Rest>
+	requires(::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<Dev>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_atomic_pwrite_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::scatter_atomic_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
 [[nodiscard]] inline auto atomic_rwrite_all_bytes(
-	Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last,
+	Reg &&reg, Pos pos, ::std::byte const *first, ::std::byte const *last,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_t = ::fast_io::async::details::unwrapped_async_t<Reg>;
@@ -5279,9 +6824,9 @@ template <typename Reg>
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<Reg>(reg),
-			[offset, first, last, mode](auto &raw) noexcept {
-				auto fn = [raw_p = __builtin_addressof(raw), offset, first, last, mode]() FAST_IO_ASYNC_THROWS {
-					::fast_io::operations::tx::atomic_rwrite_all_bytes(*raw_p, offset, first, last, mode);
+			[pos, first, last, mode](auto &raw) noexcept {
+				auto fn = [raw_p = __builtin_addressof(raw), pos, first, last, mode]() FAST_IO_ASYNC_THROWS {
+					::fast_io::operations::tx::atomic_rwrite_all_bytes(*raw_p, pos, first, last, mode);
 				};
 				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
 			});
@@ -5289,25 +6834,36 @@ template <typename Reg>
 	else
 	{
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<Reg>(reg))};
-		return [cap = ::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
-				offset, first, last, mode]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<void> {
-			co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-				::fast_io::operations::tx::atomic_rwrite_all_bytes(cap.get(), offset, first, last, mode);
-			});
-		}();
+		return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+			return [cap = ::fast_io::async::details::capture<decltype(raw)>{static_cast<decltype(raw)>(raw)},
+					offset, first, last, mode]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<void> {
+				co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					::fast_io::operations::tx::atomic_rwrite_all_bytes(cap.get(), ::fast_io::mnp::beg(offset), first, last, mode);
+				});
+			}();
+		});
 	}
 }
 
-template <typename Reg>
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>>)
 [[nodiscard]] inline auto atomic_rwrite_all_bytes(
-	Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes,
+	Reg &&reg, Pos pos, void const *src, ::std::size_t bytes,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *const p{static_cast<::std::byte const *>(src)};
-	return atomic_rwrite_all_bytes(::fast_io::freestanding::forward<Reg>(reg), offset, p, p + bytes, mode);
+	return ::fast_io::operations::tx::atomic_rwrite_all_bytes(
+		::fast_io::freestanding::forward<Reg>(reg), pos, p, p + bytes, mode);
 }
+
+template <typename Reg, typename BadPos, typename... Rest>
+	requires(::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<Reg>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline void atomic_rwrite_all_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_rwrite_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
 
 template <typename Alloc, typename OutS>
 	requires(::fast_io::async::details::has_async_intent<OutS> &&
@@ -5324,11 +6880,11 @@ template <typename Alloc, typename OutS>
 }
 
 /** @brief Batchable `io_uring` `WriteBatch` WAL commit: seals CRC32C and submits 1 `IORING_OP_WRITE(RWF_DSYNC|RWF_ATOMIC)` SQE! */
-template <typename Alloc, typename OutP>
+template <typename Alloc, typename OutP, ::fast_io::positioned_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<OutP> &&
 			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
 [[nodiscard]] inline auto pcommit_batch(
-	::fast_io::tx::basic_write_batch<Alloc> &batch, OutP &&out_p, ::fast_io::intfpos_t offset,
+	::fast_io::tx::basic_write_batch<Alloc> &batch, OutP &&out_p, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -5336,44 +6892,63 @@ template <typename Alloc, typename OutP>
 	::std::size_t const n{batch.frame_size()};
 	using raw_t = ::fast_io::async::details::unwrapped_async_t<OutP>;
 	if constexpr (requires(raw_t &r) {
-					  async_pwrite_flags_some_define(::fast_io::details::positioned_out_normalize(r), p, n, offset, 0u);
+					  async_pwrite_flags_some_define(
+						  ::fast_io::details::positioned_out_normalize(r), p, n, ::fast_io::intfpos_t{}, ::fast_io::seekdir::beg, 0u);
 				  })
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<OutP>(out_p),
-			[p, n, offset, mode, require_torn_safe](auto &raw) noexcept {
+			[p, n, pos, mode, require_torn_safe](auto &raw) noexcept {
+				::fast_io::intfpos_t offset{};
+				auto const pre_err{::fast_io::async::details::try_resolve_async_positioned_offset<true>(raw, pos, offset)};
 				auto obs{::fast_io::details::positioned_out_normalize(raw)};
 				using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 				unsigned const rwf{::fast_io::tx::tx_to_rwf_flags(mode, require_torn_safe)};
 				constexpr ::std::uint_least64_t max_pos{
 					static_cast<::std::uint_least64_t>((~::std::uint_least64_t{}) >> 1u)};
-				bool const ok_off{offset >= 0 && static_cast<::std::uint_least64_t>(offset) <= max_pos &&
+				bool const ok_off{pre_err == ::fast_io::async::details::async_region_error_kind::none &&
+								  offset >= 0 && static_cast<::std::uint_least64_t>(offset) <= max_pos &&
 								  n <= max_pos - static_cast<::std::uint_least64_t>(offset)};
-				auto const err{offset < 0 ? ::fast_io::async::details::async_region_error_kind::invalid
-										  : (!ok_off ? ::fast_io::async::details::async_region_error_kind::overflow
-													 : ::fast_io::async::details::async_region_error_kind::none)};
+				auto const err{
+					pre_err != ::fast_io::async::details::async_region_error_kind::none
+						? pre_err
+						: (offset < 0 ? ::fast_io::async::details::async_region_error_kind::invalid
+									  : (!ok_off ? ::fast_io::async::details::async_region_error_kind::overflow
+												 : ::fast_io::async::details::async_region_error_kind::none))};
 				::fast_io::intfpos_t const nxt{
 					ok_off ? static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(offset) + n) : 0};
 				using dyn_obs_t = ::fast_io::async::details::dynamic_pwrite_flags_observer<obs_t>;
 				using inner_awaiter_t = ::fast_io::async::details::native_positioned_io_awaiter<dyn_obs_t, true, true>;
 				return ::fast_io::async::details::positioned_offset_return_awaiter<inner_awaiter_t, ::fast_io::intfpos_t>{
-					inner_awaiter_t{dyn_obs_t{obs, rwf}, p, n, offset, err}, nxt};
+					inner_awaiter_t{dyn_obs_t{obs, rwf}, p, n, offset, err, ::fast_io::seekdir::beg}, nxt};
 			});
 	}
 	else
 	{
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutP>(out_p))};
-		return ::fast_io::async::details::async_pcommit_batch_blocking_coro(
-			p, n, ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-			offset, mode, require_torn_safe);
+		return ::fast_io::async::details::task_materialize_access::call<
+			::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(raw, pos)};
+			return ::fast_io::async::details::async_pcommit_batch_blocking_coro(
+				p, n, ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
+				offset, mode, require_torn_safe);
+		});
 	}
 }
 
-template <typename Alloc, typename OutR>
+template <typename Alloc, typename OutP, typename... Bad>
+	requires(::fast_io::async::details::has_async_intent<OutP> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>> &&
+			 !(sizeof...(Bad) >= 1u &&
+			   ::fast_io::positioned_coordinate<::std::tuple_element_t<0, ::std::tuple<Bad..., int>>>))
+inline void pcommit_batch(::fast_io::tx::basic_write_batch<Alloc> &, OutP &&, Bad &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batch requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <typename Alloc, typename OutR, ::fast_io::region_coordinate Pos>
 	requires(::fast_io::async::details::has_async_intent<OutR> &&
 			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
 [[nodiscard]] inline auto rcommit_batch(
-	::fast_io::tx::basic_write_batch<Alloc> &batch, OutR &&out_r, ::std::size_t offset,
+	::fast_io::tx::basic_write_batch<Alloc> &batch, OutR &&out_r, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -5382,9 +6957,9 @@ template <typename Alloc, typename OutR>
 	{
 		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
 			::fast_io::freestanding::forward<OutR>(out_r),
-			[b_p = __builtin_addressof(batch), offset, mode, require_torn_safe](auto &raw) noexcept {
-				auto fn = [b_p, raw_p = __builtin_addressof(raw), offset, mode, require_torn_safe]() FAST_IO_ASYNC_THROWS {
-					return ::fast_io::operations::tx::rcommit_batch(*b_p, *raw_p, offset, mode, require_torn_safe);
+			[b_p = __builtin_addressof(batch), pos, mode, require_torn_safe](auto &raw) noexcept {
+				auto fn = [b_p, raw_p = __builtin_addressof(raw), pos, mode, require_torn_safe]() FAST_IO_ASYNC_THROWS {
+					return ::fast_io::operations::tx::rcommit_batch(*b_p, *raw_p, pos, mode, require_torn_safe);
 				};
 				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
 			});
@@ -5394,44 +6969,52 @@ template <typename Alloc, typename OutR>
 		auto const *const p{batch.frame_bytes()};
 		::std::size_t const n{batch.frame_size()};
 		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
-		return [cap = ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
-				p, n, offset, mode, require_torn_safe]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<::std::size_t> {
-			auto &r{cap.get()};
-			::std::size_t const rsize{region_size_define(r)};
-			if (!::fast_io::details::region_range_valid(rsize, offset, n)) [[unlikely]]
-			{
-				::fast_io::details::raise_region_overflow();
-			}
-			co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-				if (require_torn_safe)
+		return ::fast_io::async::details::task_materialize_access::call<
+			::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+			return [cap = ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
+					p, n, offset, mode, require_torn_safe]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<::std::size_t> {
+				auto &r{cap.get()};
+				::std::size_t const rsize{region_size_define(r)};
+				if (!::fast_io::details::region_range_valid(rsize, offset, n)) [[unlikely]]
 				{
-					::fast_io::operations::tx::atomic_rwrite_all_bytes(r, offset, p, p + n, mode);
+					::fast_io::details::raise_region_overflow();
 				}
-				else
-				{
-					::fast_io::operations::rwrite_all_bytes(r, offset, p, p + n);
-					if (mode != ::fast_io::tx::durability_mode::none)
+				co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					if (require_torn_safe)
 					{
-						::fast_io::operations::tx::sync(r, mode);
+						::fast_io::operations::tx::atomic_rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), p, p + n, mode);
 					}
-				}
-			});
-			co_return offset + n;
-		}();
+					else
+					{
+						::fast_io::operations::rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), p, p + n);
+						if (mode != ::fast_io::tx::durability_mode::none)
+						{
+							::fast_io::operations::tx::sync(r, mode);
+						}
+					}
+				});
+				co_return offset + n;
+			}();
+		});
 	}
 }
 
-/** @brief Async Zero-Copy Vectored Group-Commit (`IORING_OP_WRITEV(RWF_DSYNC|RWF_ATOMIC)` in 1 single SQE + 1 NVMe flush!). */
-template <::std::contiguous_iterator BatchIter, typename OutP>
-	requires(::fast_io::async::details::has_async_intent<OutP> &&
-			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t> pcommit_batches(
-	BatchIter first, BatchIter last, OutP &&out_p, ::fast_io::intfpos_t offset,
-	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only,
-	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
+template <typename Alloc, typename OutR, typename... Bad>
+	requires(::fast_io::async::details::has_async_intent<OutR> &&
+			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>> &&
+			 !(sizeof...(Bad) >= 1u &&
+			   ::fast_io::region_coordinate<::std::tuple_element_t<0, ::std::tuple<Bad..., int>>>))
+inline void rcommit_batch(::fast_io::tx::basic_write_batch<Alloc> &, OutR &&, Bad &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batch requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+namespace details
 {
-	decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutP>(out_p))};
-	auto out_cap{::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw))};
+template <::std::contiguous_iterator BatchIter, typename OutCap>
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t> pcommit_batches_resolved(
+	BatchIter first, BatchIter last, OutCap out_cap, ::fast_io::intfpos_t offset,
+	::fast_io::tx::durability_mode mode, bool require_torn_safe) FAST_IO_ASYNC_THROWS
+{
 	if (offset < 0) [[unlikely]]
 	{
 		::fast_io::details::raise_region_invalid();
@@ -5452,14 +7035,14 @@ template <::std::contiguous_iterator BatchIter, typename OutP>
 	decltype(auto) obs{::fast_io::details::positioned_out_normalize(out_cap.get())};
 	using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 	if constexpr (requires {
-					  async_scatter_pwrite_flags_some_define(obs, iov, static_cast<unsigned>(count), offset, 0u);
+					  async_scatter_pwrite_flags_some_define(obs, iov, static_cast<unsigned>(count), offset, ::fast_io::seekdir::beg, 0u);
 				  })
 	{
 		if (count <= 1024u) [[likely]]
 		{
 			unsigned const rwf{::fast_io::tx::tx_to_rwf_flags(mode, require_torn_safe)};
 			::fast_io::async::details::activate_scheduler<obs_t>();
-			auto req{async_scatter_pwrite_flags_some_define(obs, iov, static_cast<unsigned>(count), offset, rwf)};
+			auto req{async_scatter_pwrite_flags_some_define(obs, iov, static_cast<unsigned>(count), offset, ::fast_io::seekdir::beg, rwf)};
 			auto const done{co_await req};
 			if (done.error.raise != nullptr) [[unlikely]]
 			{
@@ -5469,7 +7052,6 @@ template <::std::contiguous_iterator BatchIter, typename OutP>
 			{
 				co_return next_off;
 			}
-			// Complete any short tail cleanly:
 			::std::size_t skip{done.transferred};
 			::fast_io::intfpos_t cur_off{offset + static_cast<::fast_io::intfpos_t>(skip)};
 			for (::std::size_t i{}; i != count; ++i)
@@ -5483,7 +7065,7 @@ template <::std::contiguous_iterator BatchIter, typename OutP>
 				::std::size_t const rem{iov[i].len - skip};
 				skip = 0u;
 				co_await ::fast_io::operations::pwrite_all_bytes(
-					::fast_io::manipulators::async(out_cap.get()), cur_off, f, f + rem);
+					::fast_io::manipulators::async(out_cap.get()), ::fast_io::mnp::beg(cur_off), f, f + rem);
 				cur_off += static_cast<::fast_io::intfpos_t>(rem);
 			}
 			if (mode != ::fast_io::tx::durability_mode::none)
@@ -5494,10 +7076,86 @@ template <::std::contiguous_iterator BatchIter, typename OutP>
 		}
 	}
 	co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
-		(void)::fast_io::operations::tx::pcommit_batches(first, last, out_cap.get(), offset, mode, require_torn_safe);
+		(void)::fast_io::operations::tx::pcommit_batches(
+			first, last, out_cap.get(), ::fast_io::mnp::beg(offset), mode, require_torn_safe);
 	});
 	co_return next_off;
 }
+} // namespace details
+
+/** @brief Async Zero-Copy Vectored Group-Commit (`IORING_OP_WRITEV(RWF_DSYNC|RWF_ATOMIC)` in 1 single SQE + 1 NVMe flush!). */
+template <::std::contiguous_iterator BatchIter, typename OutP, ::fast_io::positioned_coordinate Pos>
+	requires(::fast_io::async::details::has_async_intent<OutP> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>>)
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t> pcommit_batches(
+	BatchIter first, BatchIter last, OutP &&out_p, Pos pos,
+	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only,
+	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutP>(out_p))};
+	return ::fast_io::async::details::task_materialize_access::call<
+		::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
+		::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(raw, pos)};
+		return details::pcommit_batches_resolved(
+			first, last, ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
+			offset, mode, require_torn_safe);
+	});
+}
+
+template <::std::contiguous_iterator BatchIter, typename OutP, typename... Bad>
+	requires(::fast_io::async::details::has_async_intent<OutP> &&
+			 ::fast_io::positioned_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutP>> &&
+			 !(sizeof...(Bad) >= 1u &&
+			   ::fast_io::positioned_coordinate<::std::tuple_element_t<0, ::std::tuple<Bad..., int>>>))
+inline void pcommit_batches(BatchIter, BatchIter, OutP &&, Bad &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batches requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::std::contiguous_iterator BatchIter, typename OutR, ::fast_io::region_coordinate Pos>
+	requires(::fast_io::async::details::has_async_intent<OutR> &&
+			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>>)
+[[nodiscard]] inline auto rcommit_batches(
+	BatchIter first, BatchIter last, OutR &&out_r, Pos pos,
+	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only,
+	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using raw_t = ::fast_io::async::details::unwrapped_async_t<OutR>;
+	if constexpr (::fast_io::contiguous_output_region<raw_t>)
+	{
+		return ::fast_io::async::details::wrap_async_endpoint_awaiter(
+			::fast_io::freestanding::forward<OutR>(out_r),
+			[first, last, pos, mode, require_torn_safe](auto &raw) noexcept {
+				auto fn = [first, last, raw_p = __builtin_addressof(raw), pos, mode, require_torn_safe]() FAST_IO_ASYNC_THROWS {
+					return ::fast_io::operations::tx::rcommit_batches(first, last, *raw_p, pos, mode, require_torn_safe);
+				};
+				return ::fast_io::async::details::immediate_positioned_region_awaiter<decltype(fn)>{fn};
+			});
+	}
+	else
+	{
+		decltype(auto) raw{::fast_io::async::details::unwrap_async_operand(::fast_io::freestanding::forward<OutR>(out_r))};
+		return ::fast_io::async::details::task_materialize_access::call<
+			::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
+			::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+			return [cap = ::fast_io::async::details::make_capture(static_cast<decltype(raw)>(raw)),
+					first, last, offset, mode, require_torn_safe]() mutable FAST_IO_ASYNC_THROWS -> ::fast_io::async::task<::std::size_t> {
+				::std::size_t next_off{};
+				co_await ::fast_io::async::details::invoke_blocking([&]() FAST_IO_ASYNC_THROWS {
+					next_off = ::fast_io::operations::tx::rcommit_batches(
+						first, last, cap.get(), ::fast_io::mnp::beg(offset), mode, require_torn_safe);
+				});
+				co_return next_off;
+			}();
+		});
+	}
+}
+
+template <::std::contiguous_iterator BatchIter, typename OutR, typename... Bad>
+	requires(::fast_io::async::details::has_async_intent<OutR> &&
+			 ::fast_io::region_byte_output_device<::fast_io::async::details::unwrapped_async_t<OutR>> &&
+			 !(sizeof...(Bad) >= 1u &&
+			   ::fast_io::region_coordinate<::std::tuple_element_t<0, ::std::tuple<Bad..., int>>>))
+inline void rcommit_batches(BatchIter, BatchIter, OutR &&, Bad &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batches requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
 
 } // namespace operations::transactional
 

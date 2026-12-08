@@ -546,7 +546,7 @@ inline constexpr void obuffer_set_curr(basic_obuffer_view_ref<ch_type> view, ch_
 }
 
 template <::std::integral ch_type>
-inline constexpr void obuffer_overflow(basic_obuffer_view_ref<ch_type>, ch_type) noexcept
+inline constexpr void output_stream_char_put_overflow_define(basic_obuffer_view_ref<ch_type>, ch_type) noexcept
 {
 	fast_terminate();
 }

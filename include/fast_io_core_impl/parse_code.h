@@ -115,7 +115,16 @@ inline constexpr ::std::size_t domain_define(error_type_t<parse_code>) noexcept
 
 inline constexpr ::std::size_t parse_domain_value{domain_define(error_type<parse_code>)};
 
-[[noreturn]] inline void throw_parse_code([[maybe_unused]] parse_code code)
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_parse_code([[maybe_unused]] parse_code code)
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -132,7 +141,16 @@ namespace details
 {
 
 /** @brief Publishes a scanner failure in the active exception ABI, including in a dual-enabled build. */
-[[noreturn]] inline void raise_scan_error(parse_code code) FAST_IO_HERBCEPTIONS_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_scan_error(parse_code code) FAST_IO_HERBCEPTIONS_THROWS
 {
 #if defined(__HERBCEPTIONS__)
 	static_assert(static_cast<unsigned>(parse_code::end_of_file) == static_cast<unsigned>(::std::parse_errc::end_of_file));

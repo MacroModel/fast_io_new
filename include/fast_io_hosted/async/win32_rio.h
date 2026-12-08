@@ -21,8 +21,15 @@ struct win32_rio_notification
 	::std::uint_least32_t type;
 	union
 	{
-		struct { void *handle; int reset; } event;
-		struct { void *handle, *key, *overlapped; } port;
+		struct
+		{
+			void *handle;
+			int reset;
+		} event;
+		struct
+		{
+			void *handle, *key, *overlapped;
+		} port;
 	};
 };
 
@@ -31,27 +38,27 @@ struct win32_rio_functions
 	using u32 = ::std::uint_least32_t;
 	using transfer_fn = int(FAST_IO_WINSTDCALL *)(void *, win32_rio_buffer *, u32, u32, void *) noexcept;
 	using transfer_ex_fn = int(FAST_IO_WINSTDCALL *)(void *, win32_rio_buffer *, u32, win32_rio_buffer *,
-		win32_rio_buffer *, win32_rio_buffer *, win32_rio_buffer *, u32, void *) noexcept;
+													 win32_rio_buffer *, win32_rio_buffer *, win32_rio_buffer *, u32, void *) noexcept;
 	u32 size{sizeof(win32_rio_functions)};
 	transfer_fn receive{};
 	transfer_ex_fn receive_ex{};
 	transfer_fn send{};
 	transfer_ex_fn send_ex{};
-	void (FAST_IO_WINSTDCALL *close_queue)(void *) noexcept{};
-	void *(FAST_IO_WINSTDCALL *create_queue)(u32, win32_rio_notification *) noexcept{};
-	void *(FAST_IO_WINSTDCALL *create_request_queue)(::std::size_t, u32, u32, u32, u32, void *, void *, void *) noexcept{};
-	u32 (FAST_IO_WINSTDCALL *dequeue)(void *, win32_rio_completion *, u32) noexcept{};
-	void (FAST_IO_WINSTDCALL *deregister)(void *) noexcept{};
-	int (FAST_IO_WINSTDCALL *notify)(void *) noexcept{};
-	void *(FAST_IO_WINSTDCALL *register_buffer)(char *, u32) noexcept{};
-	int (FAST_IO_WINSTDCALL *resize_queue)(void *, u32) noexcept{};
-	int (FAST_IO_WINSTDCALL *resize_request_queue)(void *, u32, u32) noexcept{};
+	void(FAST_IO_WINSTDCALL *close_queue)(void *) noexcept {};
+	void *(FAST_IO_WINSTDCALL *create_queue)(u32, win32_rio_notification *) noexcept {};
+	void *(FAST_IO_WINSTDCALL *create_request_queue)(::std::size_t, u32, u32, u32, u32, void *, void *, void *) noexcept {};
+	u32(FAST_IO_WINSTDCALL *dequeue)(void *, win32_rio_completion *, u32) noexcept {};
+	void(FAST_IO_WINSTDCALL *deregister)(void *) noexcept {};
+	int(FAST_IO_WINSTDCALL *notify)(void *) noexcept {};
+	void *(FAST_IO_WINSTDCALL *register_buffer)(char *, u32) noexcept {};
+	int(FAST_IO_WINSTDCALL *resize_queue)(void *, u32) noexcept {};
+	int(FAST_IO_WINSTDCALL *resize_request_queue)(void *, u32, u32) noexcept {};
 
 	u32 load(::std::size_t socket) noexcept
 	{
 		using namespace ::fast_io::win32;
 		using ioctl_fn = int(FAST_IO_WINSTDCALL *)(::std::size_t, u32, void *, u32, void *, u32, u32 *,
-			overlapped *, lpwsaoverlapped_completion_routine) noexcept;
+												   overlapped *, lpwsaoverlapped_completion_routine) noexcept;
 		static auto const ioctl{[]() noexcept -> ioctl_fn {
 			auto *module{GetModuleHandleW(u"ws2_32.dll")};
 			return module == nullptr ? nullptr : reinterpret_cast<ioctl_fn>(GetProcAddress(module, "WSAIoctl"));
@@ -68,7 +75,8 @@ struct win32_rio_functions
 			return static_cast<u32>(WSAGetLastError());
 		}
 		return receive && send && close_queue && create_queue && create_request_queue && dequeue && deregister && notify && register_buffer
-			? 0u : 10045u;
+				   ? 0u
+				   : 10045u;
 	}
 };
 
@@ -77,11 +85,16 @@ struct win32_rio_functions
 namespace fast_io
 {
 
-enum class win32_rio_wait : unsigned char { event, completion_port, poll };
+enum class win32_rio_wait : unsigned char
+{
+	event,
+	completion_port,
+	poll
+};
 
 /** @brief Creates a socket that can be connected or listened on before registering its I/O window. */
 [[nodiscard]] inline native_socket_file make_win32_rio_socket(sock_family family,
-	sock_type type = sock_type::stream, sock_protocol protocol = sock_protocol::tcp)
+															  sock_type type = sock_type::stream, sock_protocol protocol = sock_protocol::tcp) FAST_IO_THROWS
 {
 	constexpr ::std::uint_least32_t flags{0x181u}; // WSA_FLAG_REGISTERED_IO | WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED
 	return native_socket_file{::fast_io::win32::details::open_win32_socket_raw_impl<win32_family::wide_nt>(
@@ -133,13 +146,13 @@ class win32_registered_socket
 			void *key{}, *operation{};
 			::fast_io::win32::nt::io_status_block result;
 			return remove_notification(signal.handle, &key, &operation, &result, nullptr) == 0u &&
-				key == this && operation == &notification_operation;
+				   key == this && operation == &notification_operation;
 		}
 		u32 bytes{};
 		::std::size_t key{};
 		::fast_io::win32::overlapped *operation{};
 		return ::fast_io::win32::GetQueuedCompletionStatus(signal.handle, &bytes, &key, &operation, UINT32_MAX) != 0 &&
-			key == reinterpret_cast<::std::uintptr_t>(this) && operation == &notification_operation;
+			   key == reinterpret_cast<::std::uintptr_t>(this) && operation == &notification_operation;
 	}
 
 	bool begin(u32 offset, u32 length, bool write, completion &result) noexcept
@@ -192,9 +205,13 @@ class win32_registered_socket
 	{
 		completion result;
 		if (!begin(offset, length, write, result))
+		{
 			return result;
+		}
 		if (wait_mode != win32_rio_wait::poll && notifications)
+		{
 			notifications = wait_for_notification();
+		}
 		// The accepted operation owns its buffer until dequeue, including after notification failure.
 		return finish(length);
 	}
@@ -214,18 +231,23 @@ class win32_registered_socket
 				self.result = self.owner.perform(self.offset, self.length, self.write);
 			};
 		}
-		bool await_ready() const noexcept { return false; }
+		bool await_ready() const noexcept
+		{
+			return false;
+		}
 		bool await_suspend(::std::coroutine_handle<> resume) noexcept
 		{
 			using namespace ::fast_io::async::details;
 			continuation = resume;
 			if (auto *context{platform_context()}; context != nullptr &&
-				!(current_loop->standalone_root && current_loop->ready.empty()))
+												   !(current_loop->standalone_root && current_loop->ready.empty()))
 			{
 				if (owner.wait_mode == win32_rio_wait::event)
 				{
 					if (!owner.begin(offset, length, write, result))
+					{
 						return false;
+					}
 					if (owner.notifications && owner.api.notify(owner.queue) == 0)
 					{
 						execute = [](work_request &work) noexcept {
@@ -240,15 +262,20 @@ class win32_registered_socket
 					return false;
 				}
 				if (context->submit(*this))
+				{
 					return true;
+				}
 			}
 			execute(*this);
 			return false;
 		}
-		completion await_resume() const noexcept { return result; }
+		completion await_resume() const noexcept
+		{
+			return result;
+		}
 	};
 
-	static ::fast_io::async::task<::std::size_t> transfer(win32_registered_socket &socket, u32 offset, u32 length, bool write)
+	static ::fast_io::async::task<::std::size_t> transfer(win32_registered_socket &socket, u32 offset, u32 length, bool write) FAST_IO_ASYNC_THROWS
 	{
 		using namespace ::fast_io::async::details;
 		auto const result{co_await socket_work{socket, offset, length, write}};
@@ -261,8 +288,10 @@ class win32_registered_socket
 
 public:
 	win32_registered_socket(::fast_io::native_socket_file &&stream, ::std::span<::std::byte> buffer,
-		win32_rio_wait wait = win32_rio_wait::event)
-		: socket(static_cast<::fast_io::native_socket_file &&>(stream)), capacity(static_cast<u32>(buffer.size())), wait_mode(wait)
+							win32_rio_wait wait = win32_rio_wait::event) FAST_IO_THROWS
+		: socket(static_cast<::fast_io::native_socket_file &&>(stream)),
+		  capacity(static_cast<u32>(buffer.size())),
+		  wait_mode(wait)
 	{
 		using namespace ::fast_io::win32::nt;
 		using ::fast_io::win32::WSAGetLastError;

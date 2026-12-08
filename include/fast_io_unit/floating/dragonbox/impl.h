@@ -2529,9 +2529,6 @@ static_assert(
 
 template <typename flt,
 		  ::fast_io::manipulators::floating_rounding canonical_rounding>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline constexpr bool
 dragonbox_narrow_canonical_raw_candidate_needs_fallback(
 	typename iec559_traits<flt>::mantissa_type m2,
@@ -2640,9 +2637,6 @@ dragonbox_narrow_canonical_raw_candidate_needs_fallback(
 
 template <typename flt,
 		  ::fast_io::manipulators::floating_rounding rounding>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline constexpr bool
 dragonbox_narrow_policy_raw_candidate_needs_fallback(
 	typename iec559_traits<flt>::mantissa_type m2,
@@ -2782,9 +2776,6 @@ engine on the hot path.
 */
 template <typename flt,
 		  ::fast_io::manipulators::floating_rounding canonical_rounding>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline constexpr m10_result<::fast_io::details::dragonbox_decimal_mantissa_type<flt>>
 dragonbox_narrow_canonical_low_exception(
 	::std::int_least32_t e2) noexcept
@@ -2884,9 +2875,6 @@ unchanged by reflection, while only the open/closed endpoint direction swaps.
 */
 template <typename flt,
 		  ::fast_io::manipulators::floating_rounding rounding>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline constexpr m10_result<::fast_io::details::dragonbox_decimal_mantissa_type<flt>>
 dragonbox_narrow_policy_low_exception(
 	::std::int_least32_t e2, bool negative) noexcept
@@ -2939,9 +2927,6 @@ dragonbox_narrow_policy_low_exception(
 }
 
 template <typename flt, ::fast_io::manipulators::floating_rounding rounding>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 inline constexpr m10_result<::fast_io::details::dragonbox_decimal_mantissa_type<flt>>
 dragonbox_impl_narrow_hybrid(typename iec559_traits<flt>::mantissa_type m2,
 							 ::std::int_least32_t e2, bool negative) noexcept
@@ -3100,7 +3085,7 @@ four.  Therefore an equal-length fixed spelling such as `0.001` or `10000`
 wins the documented fixed-on-equality rule.  The helper also accounts for the
 third and later exponent digits required by binary64, binary80 and binary128.
 */
-[[nodiscard]] inline constexpr ::std::size_t
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
 print_rsv_fp_scientific_length(
 	::std::int_least32_t scientific_exponent,
 	::std::size_t coefficient_digits) noexcept
@@ -3867,7 +3852,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsv_fp_fixed_decisio
 
 template <typename flt, bool comma, bool uppercase_e, ::fast_io::manipulators::floating_format mt,
 		  bool json_float = false, ::std::integral char_type>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsv_fp_decision_with_length_impl(
+inline constexpr char_type *print_rsv_fp_decision_with_length_impl(
 	char_type *iter, ::fast_io::details::dragonbox_decimal_mantissa_type<flt> m10,
 	::std::int_least32_t e10, ::std::int_least32_t olength) noexcept
 {
@@ -3960,7 +3945,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsv_fp_decision_with
 
 template <typename flt, bool comma, bool uppercase_e, ::fast_io::manipulators::floating_format mt,
 		  bool json_float = false, ::std::integral char_type>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsv_fp_decision_impl(
+inline constexpr char_type *print_rsv_fp_decision_impl(
 	char_type *iter, ::fast_io::details::dragonbox_decimal_mantissa_type<flt> m10,
 	::std::int_least32_t e10) noexcept
 {
@@ -8522,7 +8507,7 @@ inline constexpr bool exact_precision_window_materialize_positive_binary64(
 }
 
 template <typename window_result_type>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool exact_precision_window_materialize_negative_binary_core(
+inline constexpr bool exact_precision_window_materialize_negative_binary_core(
 	window_result_type &result, ::std::uint_least64_t mantissa,
 	::std::int_least32_t binary_exponent, ::std::size_t requested_digits,
 	::std::int_least32_t real_exponent) noexcept
@@ -11181,7 +11166,7 @@ template <typename flt, bool comma, bool uppercase_e,
 		  ::fast_io::manipulators::floating_precision precision_mode,
 		  bool json_float, bool direct_scientific = false,
 		  ::std::integral char_type, typename decimal_type>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_rounded_precision_define_impl(
+inline constexpr char_type *print_rsvflt_rounded_precision_define_impl(
 	char_type *iter, decimal_type const &decimal, ::std::size_t precision,
 	::std::size_t significant) noexcept
 {
@@ -14160,7 +14145,7 @@ past the logical end, so exact-bounds callers and every other character set keep
 the generic renderer.  No character bytes are stored in the 96-KiB table.
 */
 template <typename flt>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char *
+[[nodiscard]] inline constexpr char *
 print_rsvflt_narrow_ascii_decimal(
 	char *iter,
 	::fast_io::details::dragonbox_narrow_shortest_result<flt> decimal) noexcept
@@ -17437,7 +17422,7 @@ template <bool showpos, bool uppercase, bool uppercase_e, bool comma, ::fast_io:
 			  ::fast_io::manipulators::floating_rounding::nearest_to_even,
 		  bool nan_show_sign = true, bool nan_show_type = false, bool json_float = false,
 		  typename flt, ::std::integral char_type>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_define_impl(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_body_const_impl(
 	char_type *iter, flt f, ::std::size_t precision) noexcept
 {
 	if constexpr (rounding == ::fast_io::manipulators::floating_rounding::current_environment)
@@ -17445,22 +17430,22 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_def
 		switch (::fast_io::details::current_floating_rounding())
 		{
 		case ::fast_io::manipulators::floating_rounding::toward_plus_infinity:
-			return print_rsvflt_precision_define_impl<
+			return print_rsvflt_precision_body_const_impl<
 				showpos, uppercase, uppercase_e, comma, mt, precision_mode,
 				::fast_io::manipulators::floating_rounding::toward_plus_infinity,
 				nan_show_sign, nan_show_type, json_float>(iter, f, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_minus_infinity:
-			return print_rsvflt_precision_define_impl<
+			return print_rsvflt_precision_body_const_impl<
 				showpos, uppercase, uppercase_e, comma, mt, precision_mode,
 				::fast_io::manipulators::floating_rounding::toward_minus_infinity,
 				nan_show_sign, nan_show_type, json_float>(iter, f, precision);
 		case ::fast_io::manipulators::floating_rounding::toward_zero:
-			return print_rsvflt_precision_define_impl<
+			return print_rsvflt_precision_body_const_impl<
 				showpos, uppercase, uppercase_e, comma, mt, precision_mode,
 				::fast_io::manipulators::floating_rounding::toward_zero,
 				nan_show_sign, nan_show_type, json_float>(iter, f, precision);
 		default:
-			return print_rsvflt_precision_define_impl<
+			return print_rsvflt_precision_body_const_impl<
 				showpos, uppercase, uppercase_e, comma, mt, precision_mode,
 				::fast_io::manipulators::floating_rounding::nearest_to_even,
 				nan_show_sign, nan_show_type, json_float>(iter, f, precision);
@@ -17662,6 +17647,20 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_def
 #endif
 	return print_rsvflt_precision_fallback_impl<showpos, uppercase, uppercase_e, comma, mt, precision_mode,
 												rounding, nan_show_sign, nan_show_type, json_float>(iter, f, precision);
+}
+
+template <bool showpos, bool uppercase, bool uppercase_e, bool comma, ::fast_io::manipulators::floating_format mt,
+		  ::fast_io::manipulators::floating_precision precision_mode =
+			  ::fast_io::manipulators::floating_precision::significant,
+		  ::fast_io::manipulators::floating_rounding rounding =
+			  ::fast_io::manipulators::floating_rounding::nearest_to_even,
+		  bool nan_show_sign = true, bool nan_show_type = false, bool json_float = false,
+		  typename flt, ::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_precision_define_impl(
+	char_type *iter, flt f, ::std::size_t precision) noexcept
+{
+	return print_rsvflt_precision_body_const_impl<showpos, uppercase, uppercase_e, comma, mt, precision_mode,
+												  rounding, nan_show_sign, nan_show_type, json_float>(iter, f, precision);
 }
 
 template <typename flt, ::fast_io::manipulators::floating_format mf>

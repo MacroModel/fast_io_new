@@ -83,7 +83,7 @@ template <typename input, ::std::integral char_type, typename T>
 	requires input_contiguous_scannable<input, char_type, T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::parse_result<char_type const *> scan_contiguous_invoke(
@@ -178,7 +178,7 @@ inline constexpr bool scan_commit_iterator_if_in_current_chunk(
 template <typename input, typename current_pointer, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_commit_bounded_iterator(
@@ -216,7 +216,7 @@ template <typename input, typename T, typename Failure = raise_scan_failure>
 		input, typename input::input_char_type, T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_contiguous_status_impl(input &in, T &arg, Failure failure = {}) FAST_IO_HERBCEPTIONS_THROWS
@@ -503,7 +503,7 @@ inline constexpr bool scan_single_status_impl(input in,T& state_machine,P arg)
 template <typename input, typename P, typename state_type, typename Failure = raise_scan_failure>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_context_status_with_state(input &in, P &arg, state_type &state, Failure failure = {}) FAST_IO_HERBCEPTIONS_THROWS
@@ -622,7 +622,7 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 		  typename input, typename P>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_context_status_impl(input &in, P &arg) FAST_IO_HERBCEPTIONS_THROWS
@@ -655,7 +655,7 @@ template <typename input, typename T>
 		typename input::input_char_type, T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_context_current_chunk_try(input &in, T &arg) FAST_IO_HERBCEPTIONS_THROWS
@@ -755,7 +755,7 @@ template <typename stack_policy, borrowed_terminal_input Input, typename T>
 	requires terminal_prefix_context_scannable<typename Input::input_char_type, T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_context_terminal_prefix(Input &in, T &target) FAST_IO_HERBCEPTIONS_THROWS
@@ -810,9 +810,6 @@ template <typename stack_policy = ::fast_io::details::default_print_stack_policy
 	requires(
 		!::fast_io::details::
 			scan_terminal_padding_dispatch_available<input, T>)
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 [[nodiscard]] inline constexpr bool scan_single_impl(input &in, T &arg) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// Precise staging may be reached only after the direct current-chunk test fails (or unconditionally under ASan).
@@ -1526,7 +1523,7 @@ template <::std::size_t offset, typename stack_policy, typename input,
 		  typename tuple_type, ::std::size_t... indices>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_controls_scalar_fallback_value_chunk(
@@ -1551,7 +1548,7 @@ template <::std::size_t offset, ::std::size_t total, typename stack_policy,
 		  typename input, typename tuple_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_controls_scalar_fallback_value_chunks_impl(
@@ -1582,7 +1579,7 @@ inline constexpr bool scan_controls_scalar_fallback_value_chunks_impl(
 template <typename stack_policy, typename input, typename... Args>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_controls_scalar_fallback_value_chunks(input &in, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -1604,7 +1601,7 @@ template <scan_proxy_fallback_transport transport, typename stack_policy,
 		  typename input, typename... Args>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr bool scan_controls_scalar_fallback_select(input &in, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -1727,7 +1724,7 @@ enum class scan_register_step_action : unsigned char
 };
 
 template <bool terminal_mode, typename char_type, typename input, typename current_pointer, typename Target>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr scan_register_step_action
+inline constexpr scan_register_step_action
 scan_register_step_one(
 	input &in, current_pointer const initial, char_type const *const first_base,
 	char_type const *&curr, char_type const *const last, Target &item) FAST_IO_HERBCEPTIONS_THROWS
@@ -1907,12 +1904,7 @@ template <typename stack_policy, scan_proxy_fallback_transport transport, typena
 
 template <typename stack_policy, scan_proxy_fallback_transport transport,
 		  typename input, typename T, typename... Args>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	[[nodiscard]] inline constexpr bool scan_controls_impl(input &in, T &t, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
+[[nodiscard]] inline constexpr bool scan_controls_impl(input &in, T &t, Args &...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::details::asan_state::current == ::fast_io::details::asan_state::activate)
 	{
@@ -2397,12 +2389,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 ///          rebuilding a forwarding-reference graph.
 template <typename stack_policy = ::fast_io::details::default_print_stack_policy,
 		  typename input, typename... Args>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_dispatch(input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+[[nodiscard]] inline constexpr decltype(auto) scan_freestanding_decay_dispatch(input &instm, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (sizeof...(Args) == 0u)
 	{
@@ -2604,11 +2591,7 @@ namespace fast_io::operations
 
 /** @brief Scans one normalized source and raises EOF if any required field remains unread. */
 template <typename Input, typename... Args>
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11 && \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr void scan_explicit_ref(Input &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+inline constexpr void scan_explicit_ref(Input &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (sizeof...(Args) == 0u)
 	{
@@ -2693,12 +2676,7 @@ inline constexpr void scan_large_pack_tile16(Ref &ref, TileArgs &&...targs) FAST
 }
 
 template <typename Ref, typename... Args>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr void scan_explicit_normalized_ref_fastpath(Ref &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+inline constexpr void scan_explicit_normalized_ref_fastpath(Ref &ref, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (sizeof...(Args) == 0u)
 	{
@@ -2726,7 +2704,7 @@ FAST_IO_GNU_ALWAYS_INLINE
 	else if constexpr (sizeof...(Args) > 16u && requires { typename ::std::remove_cvref_t<Ref>::input_char_type; } && !requires(Ref &r) { requires ::fast_io::operations::decay::defines::has_status_scan_define<
 																																			  ::std::remove_cvref_t<Ref>,
 																																			  decltype(::fast_io::io_scan_forward<typename ::std::remove_cvref_t<Ref>::input_char_type>(
-																																				  ::fast_io::io_scan_alias(args))) &...>; })
+																																				  ::fast_io::io_scan_alias(args))) &...>; } && !::fast_io::operations::decay::scan_owned_proxy_precise_prefix_available<::std::remove_cvref_t<Ref>, decltype(::fast_io::io_scan_forward<typename ::std::remove_cvref_t<Ref>::input_char_type>(::fast_io::io_scan_alias(args)))...>())
 	{
 		::fast_io::details::pack_indexing::for_each_pack_tile16(
 			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr {

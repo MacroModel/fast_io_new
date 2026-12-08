@@ -1084,12 +1084,33 @@ inline constexpr bool native_static_argument_frontend_safe{
 #endif
 };
 
+template <typename char_type, static_argument_constant value_literal>
+inline constexpr bool native_contiguous_printable_v{false};
+
+template <::std::integral char_type, static_argument_constant value_literal>
+	requires requires {
+		typename ::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>;
+	}
+inline constexpr bool native_contiguous_printable_v<char_type, value_literal>{
+	::std::same_as<
+		::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>,
+		::fast_io::io_null_t> ||
+	::fast_io::precise_reserve_printable<
+		char_type, ::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>> ||
+	::fast_io::reserve_printable<
+		char_type, ::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>> ||
+	::fast_io::dynamic_reserve_printable<
+		char_type, ::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>> ||
+	::fast_io::scatter_printable_for<
+		char_type, ::fast_io::manipulators::static_argument_details::native_value_t<char_type, value_literal>>};
+
 /// @brief Proves substitution-safely that native lowering can produce a constant record.
-/// @details The concept combines supported output character type, frontend admission, and successful formation of the
-///          complete structural storage value.
+/// @details The concept combines supported output character type, frontend admission, positive contiguous leaf
+///          printability, and successful formation of the complete structural storage value.
 template <typename char_type, static_argument_constant value_literal>
 concept native_materializable = ::std::integral<char_type> &&
-								native_static_argument_frontend_safe<value_literal> && requires {
+								native_static_argument_frontend_safe<value_literal> &&
+								native_contiguous_printable_v<char_type, value_literal> && requires {
 									typename structural_value_token<
 										::fast_io::manipulators::static_argument_details::
 											make_native_storage<char_type, value_literal>()>;

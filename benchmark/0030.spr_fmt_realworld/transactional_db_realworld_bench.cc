@@ -218,7 +218,7 @@ void bench_tx1_slotted_page_atomic_record()
 				::std::uint_least64_t const row_id{pg * 1000u + r};
 				::std::uint_least32_t const score{static_cast<::std::uint_least32_t>(row_id * 2654435761u)};
 				off = ::fast_io::fmt::rprint<"TUP|{:08x}|{:010}|{:08x}|OK\n">(
-					tx_reg, off, static_cast<unsigned>(pg), row_id, score);
+					tx_reg, ::fast_io::mnp::beg(off), static_cast<unsigned>(pg), row_id, score);
 			}
 			do_not_optimize(base[0]);
 		}
@@ -274,7 +274,7 @@ void bench_tx1_slotted_page_atomic_record()
 						::std::uint_least64_t const row_id{pg * 1000u + r};
 						::std::uint_least32_t const score{static_cast<::std::uint_least32_t>(row_id * 2654435761u)};
 						off = ::fast_io::fmt::rprint<"TUP|{:08x}|{:010}|{:08x}|OK\n">(
-							tx_reg, off, static_cast<unsigned>(pg), row_id, score);
+							tx_reg, ::fast_io::mnp::beg(off), static_cast<unsigned>(pg), row_id, score);
 					}
 				}
 			});
@@ -421,7 +421,7 @@ void bench_tx2_leveldb_write_batch_crc32c(char const *dir_path)
 				::fast_io::fmt::print<"dead_k_{:09}">(wb, b * 8u + i);
 			}
 			wb.add_record(static_cast<::std::uint_least32_t>(puts_per_batch + dels_per_batch));
-			off = ::fast_io::operations::tx::pcommit_batch(wb, wal_pf, off);
+			off = ::fast_io::operations::tx::pcommit_batch(wb, wal_pf, ::fast_io::mnp::beg(off));
 		}
 	})};
 	print_row("fast_io tx::write_batch + HW-CRC32C + pcommit_batch (1T)", ns_fio_wb_1t, sample_frame_bytes, ns_std_wb);
@@ -458,7 +458,7 @@ void bench_tx2_leveldb_write_batch_crc32c(char const *dir_path)
 					}
 					wb.add_record(static_cast<::std::uint_least32_t>(puts_per_batch + dels_per_batch));
 					(void)::fast_io::operations::tx::pcommit_batch(
-						wb, wal_pf, static_cast<::fast_io::intfpos_t>(b * frame_stride));
+						wb, wal_pf, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(b * frame_stride)));
 				}
 			});
 	})};
@@ -499,7 +499,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 		(void)batches[s].seal();
 		// Pre-allocate 16KiB per shard so DSYNC measures pure data durability without inode extent allocation jitter!
 		::std::vector<::std::byte> zero_pre(16384u, ::std::byte{0});
-		::fast_io::operations::pwrite_all_bytes(shard_wals[s], 0, zero_pre.data(), zero_pre.size());
+		::fast_io::operations::pwrite_all_bytes(shard_wals[s], ::fast_io::mnp::beg(0), zero_pre.data(), zero_pre.size());
 		::fast_io::operations::tx::sync_all(shard_wals[s]);
 	}
 	::std::size_t const frame_sz{batches[0].frame_size()};
@@ -530,7 +530,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 			for (::std::size_t s{}; s != qd; ++s)
 			{
 				(void)::fast_io::operations::tx::pcommit_batch(
-					batches[s], shard_wals[s], off, ::fast_io::tx::durability_mode::data_only);
+					batches[s], shard_wals[s], ::fast_io::mnp::beg(off), ::fast_io::tx::durability_mode::data_only);
 			}
 		}
 	})};
@@ -539,7 +539,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 	// 3. `fast_io` Two-Phase `io_uring` `QD=32` Multi-Shard Commit (`wait_all_range(writes)` + `wait_all_range(sync_datas)`):
 	//    Avoids 32-worker `io-wq` `RWF_DSYNC` journal lock stampede, letting Linux `jbd2` coalesce all 32 shards into 1 journal commit!
 	using async_wr_op_t = decltype(::fast_io::operations::tx::pcommit_batch(
-		batches[0], ::fast_io::mnp::async(shard_wals[0]), 0, ::fast_io::tx::durability_mode::none));
+		batches[0], ::fast_io::mnp::async(shard_wals[0]), ::fast_io::mnp::beg(0), ::fast_io::tx::durability_mode::none));
 	using async_sync_op_t = decltype(::fast_io::operations::tx::sync_data(::fast_io::mnp::async(shard_wals[0])));
 
 	double const ns_fio_uring_2phase{measure_median_ns(5, total_commits, [&]() {
@@ -555,7 +555,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 			for (::std::size_t s{}; s != qd; ++s)
 			{
 				wr_ops.push_back(::fast_io::operations::tx::pcommit_batch(
-					batches[s], ::fast_io::mnp::async(shard_wals[s]), off,
+					batches[s], ::fast_io::mnp::async(shard_wals[s]), ::fast_io::mnp::beg(off),
 					::fast_io::tx::durability_mode::none));
 			}
 			::fast_io::async::wait_all_range(wr_ops.data(), wr_ops.data() + wr_ops.size());
@@ -575,7 +575,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 														  ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
 	{
 		::std::vector<::std::byte> zero_pre(rounds * qd * frame_sz + 65536u, ::std::byte{0});
-		::fast_io::operations::pwrite_all_bytes(shared_wal, 0, zero_pre.data(), zero_pre.size());
+		::fast_io::operations::pwrite_all_bytes(shared_wal, ::fast_io::mnp::beg(0), zero_pre.data(), zero_pre.size());
 		::fast_io::operations::tx::sync_all(shared_wal);
 	}
 	double const ns_fio_group_uring{measure_median_ns(5, total_commits, [&]() {
@@ -583,7 +583,7 @@ void bench_tx3_durable_wal_sync_vs_uring(char const *dir_path)
 		for (::std::size_t r{}; r != rounds; ++r)
 		{
 			off = ::fast_io::operations::tx::pcommit_batches(
-					  batches.data(), batches.data() + qd, ::fast_io::mnp::async(shared_wal), off,
+					  batches.data(), batches.data() + qd, ::fast_io::mnp::async(shared_wal), ::fast_io::mnp::beg(off),
 					  ::fast_io::tx::durability_mode::data_only)
 					  .get();
 		}
@@ -669,7 +669,7 @@ void bench_tx4_pmem_and_encrypted_tx_wal(char const *dir_path)
 			::fast_io::oregion_view slot_reg{pmem_chars + i * slot_stride, slot_stride};
 			(void)::fast_io::fmt::rprint<"PMEM_TX|{:08x}|{:016x}|COMMIT\n">(
 				::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(slot_reg)),
-				0u, static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
+				::fast_io::mnp::beg(0u), static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
 		}
 	})};
 	print_row("fast_io 0-Copy rprint + atomic_record + tx::persist (1T)", ns_fio_pmem, 41u, ns_msync);
@@ -685,7 +685,7 @@ void bench_tx4_pmem_and_encrypted_tx_wal(char const *dir_path)
 				::fast_io::oregion_view slot_reg{slot_p, slot_stride};
 				::std::size_t const written{::fast_io::fmt::rprint<"PMEM_TX|{:08x}|{:016x}|COMMIT\n">(
 					::fast_io::mnp::tx::atomic_record(slot_reg),
-					0u, static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL)};
+					::fast_io::mnp::beg(0u), static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL)};
 				::fast_io::operations::tx::flush_cachelines_nofence(slot_p, written);
 			}
 			::fast_io::operations::tx::memory_persist_fence();
@@ -705,7 +705,7 @@ void bench_tx4_pmem_and_encrypted_tx_wal(char const *dir_path)
 					::fast_io::oregion_view slot_reg{pmem_chars + i * slot_stride, slot_stride};
 					(void)::fast_io::fmt::rprint<"PMEM_TX|{:08x}|{:016x}|COMMIT\n">(
 						::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(slot_reg)),
-						0u, static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
+						::fast_io::mnp::beg(0u), static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
 				}
 			});
 	})};
@@ -732,7 +732,7 @@ void bench_tx4_pmem_and_encrypted_tx_wal(char const *dir_path)
 				::fast_io::transcoders::aes_ctr<16>{key, iv})};
 			(void)::fast_io::fmt::rprint<"PMEM_TX|{:08x}|{:016x}|COMMIT\n">(
 				::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(enc)),
-				0u, static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
+				::fast_io::mnp::beg(0u), static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
 		}
 	})};
 	print_row("fast_io AES-128-CTR+Base64 + atomic_record + persist (1T)", ns_enc_pmem_1t, 56u, ns_msync);
@@ -749,7 +749,7 @@ void bench_tx4_pmem_and_encrypted_tx_wal(char const *dir_path)
 						::fast_io::transcoders::aes_ctr<16>{key, iv})};
 					(void)::fast_io::fmt::rprint<"PMEM_TX|{:08x}|{:016x}|COMMIT\n">(
 						::fast_io::mnp::tx::atomic_record(::fast_io::mnp::tx::persist(enc)),
-						0u, static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
+						::fast_io::mnp::beg(0u), static_cast<unsigned>(i), i * 0x9E3779B97F4A7C15ULL);
 				}
 			});
 	})};

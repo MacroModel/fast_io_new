@@ -926,7 +926,7 @@ template <typename flt, bool comma, bool json_float>
 // are appended and the decimal point lies within the reserved coefficient
 // scratch area.  Like store_ascii_digits, it may write beyond the logical end.
 template <typename flt, bool comma, bool json_float>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline char *print_ascii_fixed_extended(
+[[nodiscard]] inline char *print_ascii_fixed_extended(
 	char *destination, ascii_digit_block digits, ::std::uint_least32_t digit_count,
 	::std::int_least32_t exponent, bool has_extra_digit,
 	::std::uint_least32_t last_digit, bool has_last_digit) noexcept

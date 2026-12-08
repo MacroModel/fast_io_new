@@ -37,27 +37,8 @@ struct staged_print_equivalent
 namespace operations::decay::defines
 {
 
-/// @brief Proves the complete mutable output-cursor protocol used by buffered print dispatch.
-/// @details The three CPOs are constrained separately because each result participates in pointer subtraction or
-///          assignment at a different call site; mere callability admits proxy and integer results that fail only
-///          after the buffered strategy is selected. Reusing `obuffer_curr(instm)` as the setter argument proves that
-///          discovery and commit use one exact pointer representation, while a void setter prevents an accidental
-///          progress-query overload from masquerading as a cursor commit.
-template <typename T>
-concept has_obuffer_basic_operations = requires(T instm) {
-	{
-		obuffer_begin(instm)
-	} -> ::std::same_as<typename decltype(instm)::output_char_type *>;
-	{
-		obuffer_curr(instm)
-	} -> ::std::same_as<typename decltype(instm)::output_char_type *>;
-	{
-		obuffer_end(instm)
-	} -> ::std::same_as<typename decltype(instm)::output_char_type *>;
-	{
-		obuffer_set_curr(instm, obuffer_curr(instm))
-	} -> ::std::same_as<void>;
-};
+// `has_obuffer_basic_operations` is defined canonically in `concepts/region_io.h`
+// so Layer 0 device concepts and Layer 1 operations share one C++20 atomic identity.
 
 /// Detects the exact status-print expression used by the selected print operation.
 ///
@@ -88,44 +69,10 @@ concept has_indivisible_status_print = requires(T out, Args... args) {
 	{ status_print_define<line>(out, args...) } -> ::std::same_as<void>;
 };
 
-// Primitive capability recognition deliberately constrains the result, rather than merely checking that a name is
-// callable.  The decay dispatcher uses a pointer as progress for scalar `some`, io_scatter_status_t for scatter
-// `some`, and no result at all for every `all` operation.  Accepting a customization with any other result postpones
-// the error until a distant fallback is instantiated; more importantly, accepting a value-returning `all` operation
-// would let strategy code accidentally treat an operation that promises completion as a progress query.
-template <typename T>
-concept has_write_some_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
-	{ write_some_overflow_define(instm, ptr, ptr) }
-	-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
-};
-
-template <typename T>
-concept has_write_all_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
-	{ write_all_overflow_define(instm, ptr, ptr) } -> ::std::same_as<void>;
-};
-
-template <typename T>
-concept has_write_some_bytes_overflow_define = requires(T instm, ::std::byte const *ptr) {
-	{ write_some_bytes_overflow_define(instm, ptr, ptr) } -> ::std::same_as<::std::byte const *>;
-};
-
-template <typename T>
-concept has_write_all_bytes_overflow_define = requires(T instm, ::std::byte const *ptr) {
-	{ write_all_bytes_overflow_define(instm, ptr, ptr) } -> ::std::same_as<void>;
-};
-
-template <typename T>
-concept has_scatter_write_some_bytes_overflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_write_some_bytes_overflow_define(instm, scatter, len) }
-		-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_write_all_bytes_overflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_write_all_bytes_overflow_define(instm, scatter, len) } -> ::std::same_as<void>;
-	};
+// Scalar `some`, scatter `some`, `all`, and `char_put` atomic write/pwrite CPO concepts
+// (`has_write_*_define`, `has_pwrite_*_define`, `has_output_stream_char_put_overflow_define`,
+// `has_any_of_write_*`, `has_any_of_pwrite_*`) are defined canonically in `concepts/region_io.h`
+// so both Layer 0 device concepts and Layer 1 operations share one C++20 atomic constraint identity.
 
 /// @brief Recognizes a stream assertion that its current output extent cannot overflow.
 /// @details Presence is the semantic marker; the exact bool result excludes unrelated status/count queries whose
@@ -135,46 +82,6 @@ concept has_obuffer_overflow_never_define = requires(T instm) {
 	{
 		obuffer_overflow_never(instm)
 	} -> ::std::same_as<bool>;
-};
-
-template <typename T>
-concept has_output_stream_char_put_overflow_define =
-	requires(T instm, typename T::output_char_type ch) {
-		{ output_stream_char_put_overflow_define(instm, ch) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_pwrite_some_bytes_overflow_define = requires(T instm, ::std::byte const *ptr) {
-	{ pwrite_some_bytes_overflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<::std::byte const *>;
-};
-
-template <typename T>
-concept has_pwrite_all_bytes_overflow_define = requires(T instm, ::std::byte const *ptr) {
-	{ pwrite_all_bytes_overflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
-};
-
-template <typename T>
-concept has_scatter_pwrite_some_bytes_overflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_pwrite_some_bytes_overflow_define(instm, scatter, len, 0) }
-		-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_pwrite_all_bytes_overflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_pwrite_all_bytes_overflow_define(instm, scatter, len, 0) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_pwrite_some_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
-	{ pwrite_some_overflow_define(instm, ptr, ptr, 0) }
-	-> ::std::same_as<typename decltype(instm)::output_char_type const *>;
-};
-
-template <typename T>
-concept has_pwrite_all_overflow_define = requires(T instm, typename decltype(instm)::output_char_type const *ptr) {
-	{ pwrite_all_overflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
 };
 
 /// @brief Recognizes the exact run-time line-buffering query protocol.
@@ -189,52 +96,16 @@ concept has_obuffer_is_line_buffering_define = requires(T outstm) {
 };
 
 template <typename stmtype>
-concept has_any_of_write_bytes_operations =
-	::fast_io::operations::decay::defines::has_write_some_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_write_all_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_some_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_write_all_bytes_overflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_write_operations =
-	::fast_io::operations::decay::defines::has_write_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_write_all_overflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_pwrite_bytes_operations =
-	::fast_io::operations::decay::defines::has_pwrite_some_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pwrite_all_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pwrite_some_bytes_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pwrite_all_bytes_overflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_pwrite_operations =
-	::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pwrite_all_overflow_define<stmtype>;
-
-template <typename stmtype>
 concept has_any_of_write_or_seek_pwrite_bytes_operations =
 	::fast_io::operations::decay::defines::has_any_of_write_bytes_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_output_stream_seek_bytes_define<stmtype> &&
+	(::fast_io::operations::decay::defines::has_output_or_io_stream_seek_bytes_define<stmtype> &&
 	 ::fast_io::operations::decay::defines::has_any_of_pwrite_bytes_operations<stmtype>);
-
-template <typename stmtype>
-concept has_any_of_pwrite_or_seek_write_bytes_operations =
-	::fast_io::operations::decay::defines::has_any_of_pwrite_bytes_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_output_stream_seek_bytes_define<stmtype> &&
-	 ::fast_io::operations::decay::defines::has_any_of_write_bytes_operations<stmtype>);
 
 template <typename stmtype>
 concept has_any_of_write_or_seek_pwrite_operations =
 	::fast_io::operations::decay::defines::has_any_of_write_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_output_stream_seek_define<stmtype> &&
+	(::fast_io::operations::decay::defines::has_output_or_io_stream_seek_define<stmtype> &&
 	 ::fast_io::operations::decay::defines::has_any_of_pwrite_operations<stmtype>);
-
-template <typename stmtype>
-concept has_any_of_pwrite_or_seek_write_operations =
-	::fast_io::operations::decay::defines::has_any_of_pwrite_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_output_stream_seek_define<stmtype> &&
-	 ::fast_io::operations::decay::defines::has_any_of_write_operations<stmtype>);
 
 template <typename stmtype>
 concept writable =
@@ -246,15 +117,26 @@ concept bytes_writable =
 	has_any_of_write_or_seek_pwrite_bytes_operations<stmtype> ||
 	(sizeof(typename stmtype::output_char_type) == 1 && has_any_of_write_or_seek_pwrite_operations<stmtype>);
 
+/**
+ * @brief Non-cursor-mutating Positioned (`P`) output capability on a normalized observer.
+ * @details Formal Invariant (Non-Cursor-Mutation & DAG Acyclicity):
+ *   - `P` (`pwrite_*`) MUST NEVER synthesize via `(seek + write + seek)`, which mutates the
+ *     persistent device cursor (`dev_cur`), races under concurrent multi-threaded `P` access,
+ *     leaves a corrupted cursor on exception, and creates a cycle with `S`-from-`(seek + P)`.
+ *   - Therefore `pwritable` / `bytes_pwritable` depend strictly on genuine non-mutating
+ *     5-argument `pwrite_*_define(obs, ..., off, sdir)` providers.
+ */
 template <typename stmtype>
 concept pwritable =
-	has_any_of_pwrite_or_seek_write_operations<stmtype> ||
-	(sizeof(typename stmtype::output_char_type) == 1 && has_any_of_pwrite_or_seek_write_bytes_operations<stmtype>);
+	::fast_io::operations::decay::defines::has_any_of_pwrite_operations<stmtype> ||
+	(sizeof(typename stmtype::output_char_type) == 1 &&
+	 ::fast_io::operations::decay::defines::has_any_of_pwrite_bytes_operations<stmtype>);
 
 template <typename stmtype>
 concept bytes_pwritable =
-	has_any_of_pwrite_or_seek_write_bytes_operations<stmtype> ||
-	(sizeof(typename stmtype::output_char_type) == 1 && has_any_of_pwrite_or_seek_write_operations<stmtype>);
+	::fast_io::operations::decay::defines::has_any_of_pwrite_bytes_operations<stmtype> ||
+	(sizeof(typename stmtype::output_char_type) == 1 &&
+	 ::fast_io::operations::decay::defines::has_any_of_pwrite_operations<stmtype>);
 
 /// @brief Recognizes a compile-time minimum-capacity guarantee and its matching refill operation.
 /// @details The print cost model uses the advertised size as a non-type constant before any stream object exists.

@@ -770,11 +770,11 @@ inline ::fast_io::intfpos_t seek_impl(void *handle, ::fast_io::intfpos_t offset,
 #endif
 }
 
-inline void win32_calculate_offset_impl([[maybe_unused]] void *__restrict handle, ::fast_io::win32::overlapped &overlap,
-										::fast_io::intfpos_t off)
+inline void win32_calculate_offset_impl(void *__restrict handle, ::fast_io::win32::overlapped &overlap,
+										::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::uint_least64_t u64off{static_cast<::std::uint_least64_t>(
-		::fast_io::win32::nt::details::nt_calculate_offset_impl(off))};
+		::fast_io::win32::nt::details::nt_resolve_positioned_offset_impl<false>(handle, off, sdir))};
 	overlap.dummy_union_name.dummy_struct_name = {static_cast<::std::uint_least32_t>(u64off),
 												  static_cast<::std::uint_least32_t>(u64off >> 32)};
 }
@@ -803,16 +803,28 @@ inline ::std::byte *win32_read_some_bytes_impl(void *__restrict handle, ::std::b
 }
 
 inline ::std::byte *win32_ntw_pread_some_bytes_impl(void *__restrict handle, ::std::byte *first, ::std::byte *last,
-													::fast_io::intfpos_t off)
+													::fast_io::intfpos_t off,
+													::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// The difference between P-series functions in Windows synchronization mode and POSIX is that under Windows,
 	// the functions will advance the position by the number of bytes written or read after each write/read operation.
 
 	// The use of overlapped behavior is not supported in Windows 95.
 	::fast_io::win32::overlapped overlap{};
-	::fast_io::win32::details::win32_calculate_offset_impl(handle, overlap, off);
-	return ::fast_io::win32::details::read_or_pread_some_bytes_common_impl(handle, first, last,
-																		   __builtin_addressof(overlap));
+	::fast_io::win32::details::win32_calculate_offset_impl(handle, overlap, off, sdir);
+	::std::uint_least32_t number_of_bytes{};
+	if (!::fast_io::win32::ReadFile(handle, first,
+									::fast_io::details::read_write_bytes_compute<::std::uint_least32_t>(first, last),
+									__builtin_addressof(number_of_bytes), __builtin_addressof(overlap))) [[unlikely]]
+	{
+		auto err(::fast_io::win32::GetLastError());
+		if (err == 109) [[likely]]
+		{
+			return first;
+		}
+		raise_win32_error(err);
+	}
+	return first + number_of_bytes;
 }
 
 inline ::std::byte const *write_or_pwrite_some_bytes_common_impl(void *__restrict handle, ::std::byte const *first,
@@ -836,16 +848,24 @@ inline ::std::byte const *win32_write_some_bytes_impl(void *__restrict handle, :
 }
 
 inline ::std::byte const *win32_ntw_pwrite_some_bytes_impl(void *__restrict handle, ::std::byte const *first,
-														   ::std::byte const *last, ::fast_io::intfpos_t off)
+														   ::std::byte const *last,
+														   ::fast_io::intfpos_t off,
+														   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// The difference between P-series functions in Windows synchronization mode and POSIX is that under Windows,
 	// the functions will advance the position by the number of bytes written or read after each write/read operation.
 
 	// The use of overlapped behavior is not supported in Windows 95.
 	::fast_io::win32::overlapped overlap{};
-	::fast_io::win32::details::win32_calculate_offset_impl(handle, overlap, off);
-	return ::fast_io::win32::details::write_or_pwrite_some_bytes_common_impl(handle, first, last,
-																			 __builtin_addressof(overlap));
+	::fast_io::win32::details::win32_calculate_offset_impl(handle, overlap, off, sdir);
+	::std::uint_least32_t number_of_bytes{};
+	if (!::fast_io::win32::WriteFile(handle, first,
+									 ::fast_io::details::read_write_bytes_compute<::std::uint_least32_t>(first, last),
+									 __builtin_addressof(number_of_bytes), __builtin_addressof(overlap)))
+	{
+		raise_win32_error();
+	}
+	return first + number_of_bytes;
 }
 
 } // namespace win32::details
@@ -871,6 +891,35 @@ inline ::fast_io::intfpos_t io_stream_seek_bytes_define(basic_win32_family_io_ob
 	return ::fast_io::win32::details::seek_impl(wiob.handle, off, sdir);
 }
 
+#if !defined(_WIN32_WINDOWS)
+namespace details
+{
+
+template <win32_family family, ::std::integral ch_type>
+struct nonmutating_stream_offset_traits<::fast_io::basic_win32_family_io_observer<family, ch_type>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline bool
+	try_query_cur_bytes(::fast_io::basic_win32_family_io_observer<family, ch_type> wiob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::win32::nt::details::nt_query_cur_offset_impl<false>(wiob.handle);
+		return true;
+	}
+
+	[[nodiscard]] static inline bool
+	try_query_end_bytes(::fast_io::basic_win32_family_io_observer<family, ch_type> wiob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::win32::nt::details::nt_query_end_offset_impl<false>(wiob.handle);
+		return true;
+	}
+};
+
+} // namespace details
+#endif
+
 /*
 I am not confident that i understand semantics correctly. Disabled first and test it later
 */
@@ -881,17 +930,20 @@ I am not confident that i understand semantics correctly. Disabled first and tes
 #if !defined(_WIN32_WINDOWS)
 template <win32_family family, ::std::integral ch_type>
 inline ::std::byte *pread_some_bytes_underflow_define(basic_win32_family_io_observer<family, ch_type> niob,
-													  ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+													  ::std::byte *first, ::std::byte *last,
+													  ::fast_io::intfpos_t off,
+													  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::win32::details::win32_ntw_pread_some_bytes_impl(niob.handle, first, last, off);
+	return ::fast_io::win32::details::win32_ntw_pread_some_bytes_impl(niob.handle, first, last, off, sdir);
 }
 
 template <win32_family family, ::std::integral ch_type>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(basic_win32_family_io_observer<family, ch_type> niob,
 															::std::byte const *first, ::std::byte const *last,
-															::fast_io::intfpos_t off)
+															::fast_io::intfpos_t off,
+															::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::win32::details::win32_ntw_pwrite_some_bytes_impl(niob.handle, first, last, off);
+	return ::fast_io::win32::details::win32_ntw_pwrite_some_bytes_impl(niob.handle, first, last, off, sdir);
 }
 #endif
 
@@ -1284,7 +1336,7 @@ struct win32_9xa_at_entry
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline win32_9xa_at_entry win32_9xa_at_fdcwd() noexcept
@@ -1295,7 +1347,7 @@ inline win32_9xa_at_entry win32_9xa_at_fdcwd() noexcept
 #if !defined(__CYGWIN__) && !defined(__WINE__) && !defined(__BIONIC__) && defined(_WIN32_WINDOWS)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline win32_9xa_at_entry at_fdcwd() noexcept

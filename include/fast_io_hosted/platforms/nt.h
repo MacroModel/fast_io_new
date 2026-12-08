@@ -54,7 +54,7 @@ namespace win32::nt::details
 {
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline void check_nt_status(::std::uint_least32_t status)
@@ -503,18 +503,71 @@ inline ::std::uint_least64_t nt_calculate_current_file_offset(void *__restrict h
 	return fps;
 }
 
-inline ::std::int_least64_t nt_calculate_offset_impl(::fast_io::intfpos_t off)
+template <bool zw>
+inline ::fast_io::intfpos_t nt_query_cur_offset_impl(void *__restrict handle) FAST_IO_HERBCEPTIONS_THROWS;
+
+template <bool zw>
+inline ::fast_io::intfpos_t nt_query_end_offset_impl(void *__restrict handle) FAST_IO_HERBCEPTIONS_THROWS;
+
+inline ::std::int_least64_t nt_calculate_offset_impl(::fast_io::intfpos_t off) FAST_IO_HERBCEPTIONS_THROWS
 {
+	if (off < 0) [[unlikely]]
+	{
+		raise_nt_error(0xC000000Du); // STATUS_INVALID_PARAMETER
+	}
 	if constexpr (sizeof(::fast_io::intfpos_t) > sizeof(::std::int_least64_t))
 	{
-		[[maybe_unused]] constexpr ::std::int_least64_t mn{::std::numeric_limits<::std::int_least64_t>::min()};
 		constexpr ::std::int_least64_t mx{::std::numeric_limits<::std::int_least64_t>::max()};
-		if (off < 0 || off > mx)
+		if (off > mx) [[unlikely]]
 		{
-			throw_nt_error(0xC0000106);
+			raise_nt_error(0xC0000106u);
 		}
 	}
 	return static_cast<::std::int_least64_t>(off);
+}
+
+template <bool zw>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::int_least64_t
+nt_resolve_positioned_offset_impl(void *__restrict handle, ::fast_io::intfpos_t off,
+								  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
+	if (__builtin_constant_p(static_cast<::std::uint_least8_t>(sdir)))
+	{
+		if (sdir == ::fast_io::seekdir::beg)
+		{
+			return nt_calculate_offset_impl(off);
+		}
+		if (sdir == ::fast_io::seekdir::cur)
+		{
+			auto const base{nt_query_cur_offset_impl<zw>(handle)};
+			return nt_calculate_offset_impl(::fast_io::details::checked_positioned_add_delta(base, off));
+		}
+		if (sdir == ::fast_io::seekdir::end)
+		{
+			auto const base{nt_query_end_offset_impl<zw>(handle)};
+			return nt_calculate_offset_impl(::fast_io::details::checked_positioned_add_delta(base, off));
+		}
+		raise_nt_error(0xC000000Du);
+	}
+#endif
+	switch (sdir)
+	{
+	case ::fast_io::seekdir::beg:
+		return nt_calculate_offset_impl(off);
+	case ::fast_io::seekdir::cur:
+	{
+		auto const base{nt_query_cur_offset_impl<zw>(handle)};
+		return nt_calculate_offset_impl(::fast_io::details::checked_positioned_add_delta(base, off));
+	}
+	case ::fast_io::seekdir::end:
+	{
+		auto const base{nt_query_end_offset_impl<zw>(handle)};
+		return nt_calculate_offset_impl(::fast_io::details::checked_positioned_add_delta(base, off));
+	}
+	default:
+		raise_nt_error(0xC000000Du);
+	}
 }
 
 template <nt_family family>
@@ -544,14 +597,27 @@ inline ::std::byte *nt_read_some_bytes_impl(void *__restrict handle, ::std::byte
 
 template <nt_family family>
 inline ::std::byte *nt_pread_some_bytes_impl(void *__restrict handle, ::std::byte *first, ::std::byte *last,
-											 ::fast_io::intfpos_t off)
+											 ::fast_io::intfpos_t off,
+											 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// The difference between P-series functions in Windows synchronization mode and POSIX is that under Windows,
 	// the functions will advance the position by the number of bytes written or read after each write/read operation.
 
-	::std::int_least64_t offs{nt_calculate_offset_impl(off)};
-	return ::fast_io::win32::nt::details::nt_read_pread_some_bytes_common_impl<family>(handle, first, last,
-																					   __builtin_addressof(offs));
+	::std::int_least64_t offs{nt_resolve_positioned_offset_impl<family == ::fast_io::nt_family::zw>(handle, off, sdir)};
+	::fast_io::win32::nt::io_status_block block;
+	auto const status{::fast_io::win32::nt::nt_read_file<family == ::fast_io::nt_family::zw>(
+		handle, nullptr, nullptr, nullptr, __builtin_addressof(block), first,
+		::fast_io::details::read_write_bytes_compute<::std::uint_least32_t>(first, last),
+		__builtin_addressof(offs), nullptr)};
+	if (status) [[unlikely]]
+	{
+		if (status == 0xC0000011 /*file*/ || status == 0xC000014B /*pipe*/) [[likely]]
+		{
+			return first;
+		}
+		raise_nt_error(status);
+	}
+	return first + block.Information;
 }
 
 template <nt_family family>
@@ -578,14 +644,24 @@ inline ::std::byte const *nt_write_some_bytes_impl(void *__restrict handle, ::st
 
 template <nt_family family>
 inline ::std::byte const *nt_pwrite_some_bytes_impl(void *__restrict handle, ::std::byte const *first,
-													::std::byte const *last, ::fast_io::intfpos_t off)
+													::std::byte const *last,
+													::fast_io::intfpos_t off,
+													::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	// The difference between P-series functions in Windows synchronization mode and POSIX is that under Windows,
 	// the functions will advance the position by the number of bytes written or read after each write/read operation.
 
-	::std::int_least64_t offs{nt_calculate_offset_impl(off)};
-	return ::fast_io::win32::nt::details::nt_write_pwrite_some_bytes_common_impl<family>(handle, first, last,
-																						 __builtin_addressof(offs));
+	::std::int_least64_t offs{nt_resolve_positioned_offset_impl<family == ::fast_io::nt_family::zw>(handle, off, sdir)};
+	::fast_io::win32::nt::io_status_block block;
+	auto const status{::fast_io::win32::nt::nt_write_file<family == ::fast_io::nt_family::zw>(
+		handle, nullptr, nullptr, nullptr, __builtin_addressof(block), first,
+		::fast_io::details::read_write_bytes_compute<::std::uint_least32_t>(first, last),
+		__builtin_addressof(offs), nullptr)};
+	if (status)
+	{
+		raise_nt_error(status);
+	}
+	return first + block.Information;
 }
 
 } // namespace win32::nt::details
@@ -614,7 +690,7 @@ struct nt_at_entry
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline nt_at_entry nt_at_fdcwd() noexcept
@@ -626,7 +702,7 @@ inline nt_at_entry nt_at_fdcwd() noexcept
 #if !defined(__CYGWIN__) && !defined(__WINE__) && !defined(__BIONIC__) && !defined(_WIN32_WINDOWS)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline nt_at_entry at_fdcwd() noexcept
@@ -727,17 +803,20 @@ inline ::std::byte const *write_some_bytes_overflow_define(basic_nt_family_io_ob
 
 template <nt_family family, ::std::integral ch_type>
 inline ::std::byte *pread_some_bytes_underflow_define(basic_nt_family_io_observer<family, ch_type> niob,
-													  ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+													  ::std::byte *first, ::std::byte *last,
+													  ::fast_io::intfpos_t off,
+													  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::win32::nt::details::nt_pread_some_bytes_impl<family>(niob.handle, first, last, off);
+	return ::fast_io::win32::nt::details::nt_pread_some_bytes_impl<family>(niob.handle, first, last, off, sdir);
 }
 
 template <nt_family family, ::std::integral ch_type>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(basic_nt_family_io_observer<family, ch_type> niob,
 															::std::byte const *first, ::std::byte const *last,
-															::fast_io::intfpos_t off)
+															::fast_io::intfpos_t off,
+															::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::win32::nt::details::nt_pwrite_some_bytes_impl<family>(niob.handle, first, last, off);
+	return ::fast_io::win32::nt::details::nt_pwrite_some_bytes_impl<family>(niob.handle, first, last, off, sdir);
 }
 
 template <nt_family family, ::std::integral ch_type>
@@ -935,14 +1014,55 @@ inline ::std::int_least64_t nt_seek64_impl(void *__restrict handle, ::std::int_l
 		throw_nt_error(status);
 	}
 	::fast_io::win32::nt::io_status_block block;
-	status = ::fast_io::win32::nt::nt_set_information_file<zw>(handle, __builtin_addressof(block),
-															   __builtin_addressof(file_position), sizeof(::std::uint_least64_t),
-															   ::fast_io::win32::nt::file_information_class::FilePositionInformation);
+	status = ::fast_io::win32::nt::nt_set_information_file<zw>(
+		handle, __builtin_addressof(block), __builtin_addressof(file_position),
+		static_cast<::std::uint_least32_t>(sizeof(::std::uint_least64_t)),
+		::fast_io::win32::nt::file_information_class::FilePositionInformation);
 	if (status)
 	{
 		throw_nt_error(status);
 	}
 	return file_position;
+}
+
+template <bool zw>
+inline ::fast_io::intfpos_t nt_query_cur_offset_impl(void *__restrict handle) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::win32::nt::io_status_block block;
+	::std::uint_least64_t fps{};
+	auto const status{::fast_io::win32::nt::nt_query_information_file<zw>(
+		handle, __builtin_addressof(block), __builtin_addressof(fps),
+		static_cast<::std::uint_least32_t>(sizeof(::std::uint_least64_t)),
+		::fast_io::win32::nt::file_information_class::FilePositionInformation)};
+	if (status) [[unlikely]]
+	{
+		raise_nt_error(status);
+	}
+	if (fps > static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max())) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	return static_cast<::fast_io::intfpos_t>(fps);
+}
+
+template <bool zw>
+inline ::fast_io::intfpos_t nt_query_end_offset_impl(void *__restrict handle) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::win32::nt::io_status_block block;
+	::fast_io::win32::nt::file_standard_information fsi;
+	auto const status{::fast_io::win32::nt::nt_query_information_file<zw>(
+		handle, __builtin_addressof(block), __builtin_addressof(fsi),
+		static_cast<::std::uint_least32_t>(sizeof(::fast_io::win32::nt::file_standard_information)),
+		::fast_io::win32::nt::file_information_class::FileStandardInformation)};
+	if (status) [[unlikely]]
+	{
+		raise_nt_error(status);
+	}
+	if (fsi.end_of_file > static_cast<::std::uint_least64_t>(::std::numeric_limits<::fast_io::intfpos_t>::max())) [[unlikely]]
+	{
+		::fast_io::details::raise_region_overflow();
+	}
+	return static_cast<::fast_io::intfpos_t>(fsi.end_of_file);
 }
 
 template <bool zw>
@@ -1118,6 +1238,33 @@ inline ::fast_io::intfpos_t io_stream_seek_bytes_define(basic_nt_family_io_obser
 {
 	return ::fast_io::win32::nt::details::nt_seek_impl<family == nt_family::zw>(handle.handle, offset, s);
 }
+
+namespace details
+{
+
+template <nt_family family, ::std::integral ch_type>
+struct nonmutating_stream_offset_traits<::fast_io::basic_nt_family_io_observer<family, ch_type>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline bool
+	try_query_cur_bytes(::fast_io::basic_nt_family_io_observer<family, ch_type> handle,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::win32::nt::details::nt_query_cur_offset_impl<family == nt_family::zw>(handle.handle);
+		return true;
+	}
+
+	[[nodiscard]] static inline bool
+	try_query_end_bytes(::fast_io::basic_nt_family_io_observer<family, ch_type> handle,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::win32::nt::details::nt_query_end_offset_impl<family == nt_family::zw>(handle.handle);
+		return true;
+	}
+};
+
+} // namespace details
 
 template <nt_family family, ::std::integral ch_type>
 inline void truncate(basic_nt_family_io_observer<family, ch_type> handle, ::std::uintmax_t newfilesize)

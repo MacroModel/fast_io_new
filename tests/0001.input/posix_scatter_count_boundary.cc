@@ -63,12 +63,12 @@ int main()
 
 	::std::fill(actual.begin(), actual.end(), ::std::byte{});
 	auto const pread_some_status{
-		::fast_io::operations::scatter_pread_some_bytes(file, scatters.data(), scatters.size(), 0)};
+		::fast_io::operations::scatter_pread_some_bytes(file, ::fast_io::mnp::beg(0), scatters.data(), scatters.size())};
 	assert(pread_some_status.position == linux_iov_max);
 	assert(pread_some_status.position_in_scatter == 0u);
 
 	::std::fill(actual.begin(), actual.end(), ::std::byte{});
-	::fast_io::operations::scatter_pread_all_bytes(file, scatters.data(), scatters.size(), 0);
+	::fast_io::operations::scatter_pread_all_bytes(file, ::fast_io::mnp::beg(0), scatters.data(), scatters.size());
 	expect_equal(actual, expected);
 #endif
 }

@@ -1,0 +1,1031 @@
+{
+  "hub:V": {
+    "en": "Value domain V encompassing printable sources (V_out), scannable targets (V_in), and string-like construction targets (V_str) parameterized by code-unit type.",
+    "zh-CN": "值域 V，涵盖按字符类型参数化的可打印源 (V_out)、可扫描目标 (V_in) 与类字符串构造目标 (V_str)。",
+    "zh-TW": "值域 V，涵蓋依字元型別參數化的可列印來源 (V_out)、可掃描目標 (V_in) 與類字串建構目標 (V_str)。",
+    "ja": "文字単位型でパラメータ化された出力元 (V_out)・走査先 (V_in)・文字列様構築先 (V_str) から成る値ドメイン V。",
+    "de": "Wertdomäne V mit druckbaren Quellen (V_out), scanbaren Zielen (V_in) und stringartigen Konstruktionszielen (V_str) je Zeichentyp."
+  },
+  "hub:S": {
+    "en": "Stream access domain S where reads and writes advance an implicit sequential cursor on a normalized stream observer.",
+    "zh-CN": "流式访问域 S，读写操作在规范化流观察者上隐式推进顺序游标。",
+    "zh-TW": "串流存取域 S，讀寫操作會在規範化串流觀察者上隱式推進循序游標。",
+    "ja": "正規化されたストリーム観察者上の暗黙的シーケンシャルカーソルを進行させるストリーム領域 S。",
+    "de": "Stream-Zugriffsdomäne S, bei der Lese- und Schreibvorgänge einen impliziten sequentiellen Cursor auf einem Stream-Observer fortschalten."
+  },
+  "hub:P": {
+    "en": "Positioned access domain P operating at an explicit byte offset (pread/pwrite) without mutating a shared sequential cursor.",
+    "zh-CN": "定位访问域 P，使用显式字节偏移量执行 pread/pwrite 而不改变共享顺序游标。",
+    "zh-TW": "定位存取域 P，使用顯式位元組位移執行 pread/pwrite，不會更動共用的循序游標。",
+    "ja": "共有カーソルを変更せず明示的なバイトオフセット (pread/pwrite) で動作する位置指定領域 P。",
+    "de": "Positionierte Zugriffsdomäne P für explizite Byte-Offsets (pread/pwrite) ohne Veränderung eines gemeinsamen Cursors."
+  },
+  "hub:R": {
+    "en": "Region access domain R operating on bounded [0, size) memory views or finite device windows with explicit bounds checks.",
+    "zh-CN": "区域访问域 R，在具有显式边界检查的有界 [0, size) 内存视图或有限设备窗口上执行 I/O。",
+    "zh-TW": "區域存取域 R，在具備顯式邊界檢查的有界 [0, size) 記憶體視圖或有限裝置視窗上執行 I/O。",
+    "ja": "明示的な境界検査付きの有界 [0, size) メモリ領域または有限デバイスウィンドウを扱う領域ドメイン R。",
+    "de": "Regions-Zugriffsdomäne R für begrenzte [0, size)-Speicheransichten oder endliche Gerätefenster mit expliziter Bereichsprüfung."
+  },
+  "op:print": {
+    "en": "Formatting morphism V_out* × (S|P|R) -> pos|void covering io::print, io::pprint, and io::rprint with compile-time strategy selection.",
+    "zh-CN": "格式化态射 V_out* × (S|P|R) -> pos|void，涵盖 io::print、io::pprint 与 io::rprint 并在编译期选择最优发送策略。",
+    "zh-TW": "格式化態射 V_out* × (S|P|R) -> pos|void，涵蓋 io::print、io::pprint 與 io::rprint 並於編譯期選擇最佳輸出策略。",
+    "ja": "io::print / io::pprint / io::rprint を統括しコンパイル時に最適戦略を選ぶ出力射 V_out* × (S|P|R) -> pos|void。",
+    "de": "Formatierungs-Morphismus V_out* × (S|P|R) -> pos|void für io::print, io::pprint und io::rprint mit statischer Strategiewahl."
+  },
+  "op:scan": {
+    "en": "Parsing morphism (S|P|R) × V_in* -> bool|pos driving io::scan, io::pscan, and io::rscan over contiguous buffers or refillable streams.",
+    "zh-CN": "解析态射 (S|P|R) × V_in* -> bool|pos，在连续缓冲区或可重填流上驱动 io::scan、io::pscan 与 io::rscan。",
+    "zh-TW": "解析態射 (S|P|R) × V_in* -> bool|pos，於連續緩衝區或可重填串流上驅動 io::scan、io::pscan 與 io::rscan。",
+    "ja": "連続バッファや再補充ストリーム上で io::scan / pscan / rscan を駆動する解析射 (S|P|R) × V_in* -> bool|pos。",
+    "de": "Parse-Morphismus (S|P|R) × V_in* -> bool|pos für io::scan, io::pscan und io::rscan auf Puffern oder nachfüllbaren Streams."
+  },
+  "op:transmit": {
+    "en": "Device-to-device transfer morphism (S|P|R)_in × (S|P|R)_out -> result unifying all 9 cross-model xytransmit variants.",
+    "zh-CN": "设备间传输态射 (S|P|R)_in × (S|P|R)_out -> result，统一全部 9 路跨语义 xytransmit 变体。",
+    "zh-TW": "裝置間傳輸態射 (S|P|R)_in × (S|P|R)_out -> result，統一全部 9 路跨語義 xytransmit 變體。",
+    "ja": "全 9 通りのモデル間転送 xytransmit を統一するデバイス間転送射 (S|P|R)_in × (S|P|R)_out -> result。",
+    "de": "Geräte-zu-Geräte-Transfermorphismus (S|P|R)_in × (S|P|R)_out -> result für alle 9 xytransmit-Varianten."
+  },
+  "op:to": {
+    "en": "Pure value-domain conversion morphism V_out* -> T backing io::to<T>, io::inplace_to, and concat without any device endpoint.",
+    "zh-CN": "纯值域转换态射 V_out* -> T，支撑不依赖设备端点的 io::to<T>、io::inplace_to 与 concat。",
+    "zh-TW": "純值域轉換態射 V_out* -> T，支撐不依賴裝置端點的 io::to<T>、io::inplace_to 與 concat。",
+    "ja": "デバイス端点を持たずに io::to<T>・inplace_to・concat を支える純粋な値ドメイン変換射 V_out* -> T。",
+    "de": "Reiner Wertdomänen-Morphismus V_out* -> T für io::to<T>, io::inplace_to und concat ohne Geräte-Endpunkt."
+  },
+  "layer:value": {
+    "en": "Layer hub for Value-domain (V) formatting, scanning, manipulator, and strlike concepts.",
+    "zh-CN": "值域 (V) 概念层中心，汇集格式化、扫描、操纵器与类字符串协议概念。",
+    "zh-TW": "值域 (V) 概念層中心，匯集格式化、掃描、操縱器與類字串協定概念。",
+    "ja": "値ドメイン (V) のフォーマット・走査・マニピュレータ・文字列様プロトコル群のレイヤハブ。",
+    "de": "Schicht-Hub für Konzepte der Wertdomäne (V): Formatierung, Scannen, Manipulatoren und stringartige Ziele."
+  },
+  "layer:stream": {
+    "en": "Layer hub for Stream (S) device projections, obuffer/ibuffer cursor contracts, and pointer-converging decay primitives.",
+    "zh-CN": "流式语义 (S) 概念层中心，汇集流引用归一化、缓冲指针协议与往指针靠拢的原语概念。",
+    "zh-TW": "串流語義 (S) 概念層中心，匯集串流參考正規化、緩衝指標協定與往指標收斂的原語概念。",
+    "ja": "ストリーム意味論 (S) の参照正規化・バッファポインタ規約・ポインタ収束プリミティブのレイヤハブ。",
+    "de": "Schicht-Hub für Stream-Semantik (S): Referenz-Normalisierung, Pufferzeiger-Protokolle und Zeigerkonvergenz-Primitive."
+  },
+  "layer:positioned": {
+    "en": "Layer hub for Positioned (P) random-offset pread/pwrite device and normalization concepts.",
+    "zh-CN": "定位语义 (P) 概念层中心，汇集显式偏移 pread/pwrite 设备与归一化概念。",
+    "zh-TW": "定位語義 (P) 概念層中心，匯集顯式位移 pread/pwrite 裝置與正規化概念。",
+    "ja": "位置指定意味論 (P) の明示オフセット pread/pwrite デバイス・正規化コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für positionierte Semantik (P): explizite Offset-pread/pwrite-Geräte und Normalisierungskonzepte."
+  },
+  "layer:region": {
+    "en": "Layer hub for Region (R) bounded extent, contiguous memory view, subregion, and cache-policy concepts.",
+    "zh-CN": "区域语义 (R) 概念层中心，汇集有界大小、连续内存视图、子区域切片与缓存策略概念。",
+    "zh-TW": "區域語義 (R) 概念層中心，匯集有界大小、連續記憶體視圖、子區域切片與快取策略概念。",
+    "ja": "領域意味論 (R) の境界サイズ・連続メモリビュー・部分領域・キャッシュ方針コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Regionssemantik (R): begrenzte Größen, zusammenhängende Speicheransichten, Subregionen und Cache-Strategien."
+  },
+  "layer:tx": {
+    "en": "Layer hub for transactional I/O (mnp::tx::*) rollback, atomic write granularity, and durability barriers.",
+    "zh-CN": "事务性 I/O (mnp::tx::*) 概念层中心，涵盖回滚、原子写粒度与持久化同步屏障。",
+    "zh-TW": "交易性 I/O (mnp::tx::*) 概念層中心，涵蓋回滾、原子寫入粒度與持久化同步屏障。",
+    "ja": "トランザクション I/O (mnp::tx::*) のロールバック・アトミック書き込み粒度・永続化バリアのレイヤハブ。",
+    "de": "Schicht-Hub für transaktionale E/A (mnp::tx::*): Rollback, atomare Schreibgranularität und Persistenzbarrieren."
+  },
+  "layer:parallel": {
+    "en": "Layer hub for multithreaded execution (mnp::parallel*) schedulers, work stealing, NUMA topology, and SIMD sorting.",
+    "zh-CN": "多线程 (mnp::parallel*) 概念层中心，涵盖数据并行调度器、工作窃取、NUMA 拓扑与 SIMD 排序。",
+    "zh-TW": "多執行緒 (mnp::parallel*) 概念層中心，涵蓋資料平行排程器、工作竊取、NUMA 拓撲與 SIMD 排序。",
+    "ja": "マルチスレッド実行 (mnp::parallel*) のスケジューラ・ワークスティーリング・NUMA・SIMD ソートのレイヤハブ。",
+    "de": "Schicht-Hub für Multithreading (mnp::parallel*): Scheduler, Work Stealing, NUMA-Topologie und SIMD-Sortierung."
+  },
+  "layer:async": {
+    "en": "Layer hub for asynchronous execution (mnp::async) observation points, ring awaiters, and issuer protocols.",
+    "zh-CN": "异步执行 (mnp::async) 概念层中心，涵盖观察点偏序、环形队列等待器与提交器协议。",
+    "zh-TW": "非同步執行 (mnp::async) 概念層中心，涵蓋觀察點偏序、環形佇列等待器與提交器協定。",
+    "ja": "非同期実行 (mnp::async) の観測点半順序・リング awaiter・発行者プロトコルのレイヤハブ。",
+    "de": "Schicht-Hub für asynchrone Ausführung (mnp::async): Beobachtungspunkte, Ring-Awaiter und Issuer-Protokolle."
+  },
+  "layer:transcode": {
+    "en": "Layer hub for bounded transcoders, EOL filters, and decorator pipeline composition concepts.",
+    "zh-CN": "转码与过滤概念层中心，汇集有界转码引擎、行尾过滤器与装饰器管线组合概念。",
+    "zh-TW": "轉碼與過濾概念層中心，匯集有界轉碼引擎、換行過濾器與裝飾器管線組合概念。",
+    "ja": "有界トランスコーダ・改行フィルタ・デコレータパイプライン合成コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Transcoder, Zeilenende-Filter und Dekorator-Pipeline-Komposition."
+  },
+  "layer:format": {
+    "en": "Layer hub for fast_io_format replacement rules and compile-time format specification concepts.",
+    "zh-CN": "格式化库 (fast_io_format) 概念层中心，汇集替换字段规则与编译期格式解析概念。",
+    "zh-TW": "格式化函式庫 (fast_io_format) 概念層中心，匯集替換欄位規則與編譯期格式解析概念。",
+    "ja": "fast_io_format の置換ルールとコンパイル時書式解析コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für fast_io_format-Ersetzungsregeln und statische Formatierungs-Konzepte."
+  },
+  "layer:alloc": {
+    "en": "Layer hub for freestanding allocator capabilities, reallocation, and aligned memory allocation concepts.",
+    "zh-CN": "分配器概念层中心，汇集无宿主机分配、重分配与对齐内存分配概念。",
+    "zh-TW": "配置器概念層中心，匯集獨立環境配置、重新配置與對齊記憶體配置概念。",
+    "ja": "アロケータの確保・再確保・アラインメント済みメモリ管理コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Allokator-Fähigkeiten, Reallokation und ausgerichtete Speicherallokation."
+  },
+  "layer:dsal": {
+    "en": "Layer hub for Data Structure Abstraction Layer (DSAL) container traits and range concepts.",
+    "zh-CN": "DSAL 容器概念层中心，汇集数据结构抽象层容器特性与范围概念。",
+    "zh-TW": "DSAL 容器概念層中心，匯集資料結構抽象層容器特性與範圍概念。",
+    "ja": "データ構造抽象層 (DSAL) コンテナのトレイトとレンジコンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Container-Traits und Range-Konzepte der Data Structure Abstraction Layer (DSAL)."
+  },
+  "layer:platform": {
+    "en": "Layer hub for OS backend strategies, hardware prefetch policy models, and platform memory provenance.",
+    "zh-CN": "平台与硬件概念层中心，汇集操作系统策略、硬件预取模型与可缓存内存来源证明。",
+    "zh-TW": "平台與硬體概念層中心，匯集作業系統策略、硬體預取模型與可快取記憶體來源證明。",
+    "ja": "OS バックエンド戦略・ハードウェアプリフェッチ方針・メモリ来歴証明コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Plattformstrategien, Hardware-Prefetch-Modelle und Speicher-Provenienz."
+  },
+  "layer:other": {
+    "en": "Layer hub for error domains, generic lockable mutexes, and third-party driver interop concepts.",
+    "zh-CN": "其他与驱动概念层中心，汇集错误域、通用可加锁互斥量及第三方库互操作概念。",
+    "zh-TW": "其他與驅動概念層中心，匯集錯誤域、通用可加鎖互斥鎖及第三方函式庫互通概念。",
+    "ja": "エラードメイン・汎用ロック・サードパーティドライバ相互運用コンセプトのレイヤハブ。",
+    "de": "Schicht-Hub für Fehlerdomänen, generische Mutexes und Treiber-Integrationen."
+  },
+  "fast_io::io::input_device": {
+    "en": "Recognizes an input projection via input_stream_ref_define or io_stream_ref_define yielding input_char_type, independently of coroutine headers.",
+    "zh-CN": "通过 input_stream_ref_define 或 io_stream_ref_define 识别可投影为输入观察者的类型，且不依赖协程或调度器头文件。",
+    "zh-TW": "透過 input_stream_ref_define 或 io_stream_ref_define 識別可投影為輸入觀察者的型別，且不依賴協程或排程器標頭檔。",
+    "ja": "input_stream_ref_define または io_stream_ref_define による入力射影を持ち input_char_type を提供する型を識別するコンセプト。",
+    "de": "Erkennt eine Eingabeprojektion über input_stream_ref_define oder io_stream_ref_define mit input_char_type unabhängig von Coroutine-Headern."
+  },
+  "fast_io::io::output_device": {
+    "en": "Recognizes an output projection via output_stream_ref_define or io_stream_ref_define yielding output_char_type, independently of coroutine headers.",
+    "zh-CN": "通过 output_stream_ref_define 或 io_stream_ref_define 识别可投影为输出观察者的类型，且不依赖协程或调度器头文件。",
+    "zh-TW": "透過 output_stream_ref_define 或 io_stream_ref_define 識別可投影為輸出觀察者的型別，且不依賴協程或排程器標頭檔。",
+    "ja": "output_stream_ref_define または io_stream_ref_define による出力射影を持ち output_char_type を提供する型を識別するコンセプト。",
+    "de": "Erkennt eine Ausgabeprojektion über output_stream_ref_define oder io_stream_ref_define mit output_char_type unabhängig von Coroutine-Headern."
+  },
+  "fast_io::io::device": {
+    "en": "Recognizes any object satisfying either input_device or output_device.",
+    "zh-CN": "识别满足 input_device 或 output_device 任一方向的设备对象。",
+    "zh-TW": "識別滿足 input_device 或 output_device 任一方向的裝置物件。",
+    "ja": "input_device または output_device のいずれかを満たすデバイスオブジェクトを識別するコンセプト。",
+    "de": "Erkennt jedes Objekt, das entweder input_device oder output_device erfüllt."
+  },
+  "fast_io::io::stream_input_device": {
+    "en": "Stream-domain input device whose normalized input/io stream ref provides ibuffer cursor ops, stream byte reads, or typed char reads.",
+    "zh-CN": "流式输入设备：其规范化流引用提供 ibuffer 游标操作、字节流读取或字符流读取原语。",
+    "zh-TW": "串流輸入裝置：其規範化串流參考提供 ibuffer 游標操作、位元組串流讀取或字元串流讀取原語。",
+    "ja": "正規化された入力参照が ibuffer カーソル操作・バイト読込・文字読込のいずれかを提供するストリーム入力デバイス。",
+    "de": "Stream-Eingabegerät, dessen normalisierte Referenz ibuffer-Cursor, Byte- oder Zeichenleseprimitive bereitstellt."
+  },
+  "fast_io::io::stream_output_device": {
+    "en": "Stream-domain output device whose normalized output/io stream ref provides obuffer cursor ops, stream byte writes, or typed char writes.",
+    "zh-CN": "流式输出设备：其规范化流引用提供 obuffer 游标操作、字节流写入或字符流写入原语。",
+    "zh-TW": "串流輸出裝置：其規範化串流參考提供 obuffer 游標操作、位元組串流寫入或字元串流寫入原語。",
+    "ja": "正規化された出力参照が obuffer カーソル操作・バイト書込・文字書込のいずれかを提供するストリーム出力デバイス。",
+    "de": "Stream-Ausgabegerät, dessen normalisierte Referenz obuffer-Cursor, Byte- oder Zeichenschreibprimitive bereitstellt."
+  },
+  "fast_io::io::stream_io_device": {
+    "en": "Bidirectional stream device satisfying both stream_input_device and stream_output_device.",
+    "zh-CN": "同时满足 stream_input_device 与 stream_output_device 的双向流式设备。",
+    "zh-TW": "同時滿足 stream_input_device 與 stream_output_device 的雙向串流裝置。",
+    "ja": "stream_input_device と stream_output_device の両方を満たす双方向ストリームデバイス。",
+    "de": "Bidirektionales Stream-Gerät, das sowohl stream_input_device als auch stream_output_device erfüllt."
+  },
+  "fast_io::io::positioned_input_device": {
+    "en": "Positioned-domain input device resolved via positioned_in_normalize offering explicit-offset pread byte or character underflow operations.",
+    "zh-CN": "定位输入设备：经由 positioned_in_normalize 归一化后提供显式偏移 pread 字节或字符读取原语。",
+    "zh-TW": "定位輸入裝置：經由 positioned_in_normalize 正規化後提供顯式位移 pread 位元組或字元讀取原語。",
+    "ja": "positioned_in_normalize で正規化され明示オフセット pread のバイト/文字読込を提供する位置指定入力デバイス。",
+    "de": "Positioniertes Eingabegerät über positioned_in_normalize mit expliziten pread-Byte- oder Zeichenoperationen."
+  },
+  "fast_io::io::positioned_output_device": {
+    "en": "Positioned-domain output device resolved via positioned_out_normalize offering explicit-offset pwrite byte or character overflow operations.",
+    "zh-CN": "定位输出设备：经由 positioned_out_normalize 归一化后提供显式偏移 pwrite 字节或字符写入原语。",
+    "zh-TW": "定位輸出裝置：經由 positioned_out_normalize 正規化後提供顯式位移 pwrite 位元組或字元寫入原語。",
+    "ja": "positioned_out_normalize で正規化され明示オフセット pwrite のバイト/文字書込を提供する位置指定出力デバイス。",
+    "de": "Positioniertes Ausgabegerät über positioned_out_normalize mit expliziten pwrite-Byte- oder Zeichenoperationen."
+  },
+  "fast_io::io::positioned_io_device": {
+    "en": "Bidirectional positioned device satisfying both positioned_input_device and positioned_output_device.",
+    "zh-CN": "同时满足 positioned_input_device 与 positioned_output_device 的双向定位设备。",
+    "zh-TW": "同時滿足 positioned_input_device 與 positioned_output_device 的雙向定位裝置。",
+    "ja": "positioned_input_device と positioned_output_device の両方を満たす双方向位置指定デバイス。",
+    "de": "Bidirektionales positioniertes Gerät, das positioned_input_device und positioned_output_device erfüllt."
+  },
+  "fast_io::io::positioned_byte_input_device": {
+    "en": "Positioned device exposing ADL byte-level pread_some_bytes/all/scatter underflow operations.",
+    "zh-CN": "暴露 ADL 字节级 pread_some_bytes/all/scatter 下溢读取原语的定位输入设备。",
+    "zh-TW": "暴露 ADL 位元組級 pread_some_bytes/all/scatter 下溢讀取原語的定位輸入裝置。",
+    "ja": "ADL によるバイト単位の pread_some_bytes/all/scatter 入力プリミティブを持つ位置指定入力デバイス。",
+    "de": "Positioniertes Gerät mit ADL-Byte-Leseprimitiven (pread_some_bytes/all/scatter)."
+  },
+  "fast_io::io::positioned_byte_output_device": {
+    "en": "Positioned device exposing ADL byte-level pwrite_some_bytes/all/scatter overflow operations.",
+    "zh-CN": "暴露 ADL 字节级 pwrite_some_bytes/all/scatter 溢出写入原语的定位输出设备。",
+    "zh-TW": "暴露 ADL 位元組級 pwrite_some_bytes/all/scatter 溢位寫入原語的定位輸出裝置。",
+    "ja": "ADL によるバイト単位の pwrite_some_bytes/all/scatter 出力プリミティブを持つ位置指定出力デバイス。",
+    "de": "Positioniertes Gerät mit ADL-Byte-Schreibprimitiven (pwrite_some_bytes/all/scatter)."
+  },
+  "fast_io::io::positioned_char_input_device": {
+    "en": "Positioned device exposing typed character pread_some/all_underflow_define operations matching input_char_type.",
+    "zh-CN": "暴露与 input_char_type 匹配的类型化字符 pread_some/all_underflow_define 操作的定位输入设备。",
+    "zh-TW": "暴露與 input_char_type 相符的型別化字元 pread_some/all_underflow_define 操作的定位輸入裝置。",
+    "ja": "input_char_type に一致する型付き文字 pread_some/all_underflow_define を提供する位置指定入力デバイス。",
+    "de": "Positioniertes Gerät mit typisierten Zeichen-pread_some/all_underflow_define-Operationen für input_char_type."
+  },
+  "fast_io::io::positioned_char_output_device": {
+    "en": "Positioned device exposing typed character pwrite_some/all_overflow_define operations matching output_char_type.",
+    "zh-CN": "暴露与 output_char_type 匹配的类型化字符 pwrite_some/all_overflow_define 操作的定位输出设备。",
+    "zh-TW": "暴露與 output_char_type 相符的型別化字元 pwrite_some/all_overflow_define 操作的定位輸出裝置。",
+    "ja": "output_char_type に一致する型付き文字 pwrite_some/all_overflow_define を提供する位置指定出力デバイス。",
+    "de": "Positioniertes Gerät mit typisierten Zeichen-pwrite_some/all_overflow_define-Operationen für output_char_type."
+  },
+  "fast_io::io::vectored_positioned_input_device": {
+    "en": "Refines positioned_byte_input_device with scatter_pread_some_bytes_underflow_define returning io_scatter_status_t.",
+    "zh-CN": "在 positioned_byte_input_device 基础上要求提供返回 io_scatter_status_t 的分散定位读 scatter_pread_some_bytes_underflow_define。",
+    "zh-TW": "在 positioned_byte_input_device 基礎上要求提供回傳 io_scatter_status_t 的分散定位讀 scatter_pread_some_bytes_underflow_define。",
+    "ja": "positioned_byte_input_device に io_scatter_status_t を返す scatter_pread_some_bytes_underflow_define を加えたコンセプト。",
+    "de": "Verfeinert positioned_byte_input_device um scatter_pread_some_bytes_underflow_define mit io_scatter_status_t."
+  },
+  "fast_io::io::vectored_positioned_output_device": {
+    "en": "Refines positioned_byte_output_device with scatter_pwrite_some_bytes_overflow_define returning io_scatter_status_t.",
+    "zh-CN": "在 positioned_byte_output_device 基础上要求提供返回 io_scatter_status_t 的分散定位写 scatter_pwrite_some_bytes_overflow_define。",
+    "zh-TW": "在 positioned_byte_output_device 基礎上要求提供回傳 io_scatter_status_t 的分散定位寫 scatter_pwrite_some_bytes_overflow_define。",
+    "ja": "positioned_byte_output_device に io_scatter_status_t を返す scatter_pwrite_some_bytes_overflow_define を加えたコンセプト。",
+    "de": "Verfeinert positioned_byte_output_device um scatter_pwrite_some_bytes_overflow_define mit io_scatter_status_t."
+  },
+  "fast_io::io::buffered_stream_input_device": {
+    "en": "Stream input device whose normalized observer supports the coherent ibuffer_begin/curr/end/set_curr/underflow cursor protocol.",
+    "zh-CN": "带缓冲的流式输入设备：其规范化观察者支持完整的 ibuffer_begin/curr/end/set_curr/underflow 游标协议。",
+    "zh-TW": "帶緩衝的串流輸入裝置：其規範化觀察者支援完整的 ibuffer_begin/curr/end/set_curr/underflow 游標協定。",
+    "ja": "正規化された観察者が一貫した ibuffer_begin/curr/end/set_curr/underflow カーソル規約を持つバッファ付き入力ストリーム。",
+    "de": "Gepuffertes Stream-Eingabegerät, dessen normalisierter Observer das vollständige ibuffer-Cursor-Protokoll unterstützt."
+  },
+  "fast_io::io::buffered_stream_output_device": {
+    "en": "Stream output device whose normalized observer supports the coherent obuffer_begin/curr/end/set_curr cursor protocol.",
+    "zh-CN": "带缓冲的流式输出设备：其规范化观察者支持完整的 obuffer_begin/curr/end/set_curr 游标协议。",
+    "zh-TW": "帶緩衝的串流輸出裝置：其規範化觀察者支援完整的 obuffer_begin/curr/end/set_curr 游標協定。",
+    "ja": "正規化された観察者が一貫した obuffer_begin/curr/end/set_curr カーソル規約を持つバッファ付き出力ストリーム。",
+    "de": "Gepuffertes Stream-Ausgabegerät, dessen normalisierter Observer das vollständige obuffer-Cursor-Protokoll unterstützt."
+  },
+  "fast_io::io::region_size_measurable": {
+    "en": "Region base concept requiring noexcept region_size_define(r) returning std::size_t byte capacity.",
+    "zh-CN": "区域基础概念，要求 noexcept 的 region_size_define(r) 返回 std::size_t 字节容量。",
+    "zh-TW": "區域基礎概念，要求 noexcept 的 region_size_define(r) 回傳 std::size_t 位元組容量。",
+    "ja": "noexcept な region_size_define(r) が std::size_t バイト容量を返すことを要求する領域基底コンセプト。",
+    "de": "Regions-Basiskonzept, das ein noexcept region_size_define(r) mit Rückgabe std::size_t verlangt."
+  },
+  "fast_io::io::contiguous_input_region": {
+    "en": "Refines region_size_measurable with noexcept region_input_data_define(r) returning a direct read-only base pointer.",
+    "zh-CN": "扩展 region_size_measurable，要求 noexcept 的 region_input_data_define(r) 返回可直接读取的基址指针。",
+    "zh-TW": "擴展 region_size_measurable，要求 noexcept 的 region_input_data_define(r) 回傳可直接讀取的基底指標。",
+    "ja": "region_size_measurable に直接読み取り可能な基底ポインタを返す region_input_data_define(r) を加えたコンセプト。",
+    "de": "Verfeinert region_size_measurable um noexcept region_input_data_define(r) mit direktem Lese-Basiszeiger."
+  },
+  "fast_io::io::contiguous_output_region": {
+    "en": "Refines region_size_measurable with noexcept region_output_data_define(r) returning a direct mutable base pointer.",
+    "zh-CN": "扩展 region_size_measurable，要求 noexcept 的 region_output_data_define(r) 返回可直接写入的基址指针。",
+    "zh-TW": "擴展 region_size_measurable，要求 noexcept 的 region_output_data_define(r) 回傳可直接寫入的基底指標。",
+    "ja": "region_size_measurable に直接書き込み可能な基底ポインタを返す region_output_data_define(r) を加えたコンセプト。",
+    "de": "Verfeinert region_size_measurable um noexcept region_output_data_define(r) mit direktem Schreib-Basiszeiger."
+  },
+  "fast_io::io::contiguous_io_region": {
+    "en": "Bidirectional contiguous region satisfying both contiguous_input_region and contiguous_output_region.",
+    "zh-CN": "同时满足 contiguous_input_region 与 contiguous_output_region 的双向连续内存区域。",
+    "zh-TW": "同時滿足 contiguous_input_region 與 contiguous_output_region 的雙向連續記憶體區域。",
+    "ja": "contiguous_input_region と contiguous_output_region の両方を満たす双方向連続領域。",
+    "de": "Bidirektionale zusammenhängende Region aus contiguous_input_region und contiguous_output_region."
+  },
+  "fast_io::io::region_input_device": {
+    "en": "Region-domain input device: a region_size_measurable type that is either contiguous_input_region or provides bounded region_read_*_define ops.",
+    "zh-CN": "区域输入设备：可测量区域大小，且满足连续输入区域或提供有界 region_read_*_define 操作。",
+    "zh-TW": "區域輸入裝置：可量測區域大小，且滿足連續輸入區域或提供有界 region_read_*_define 操作。",
+    "ja": "領域サイズ取得が可能で、連続入力領域または有界 region_read_*_define を提供する領域入力デバイス。",
+    "de": "Regions-Eingabegerät: region_size_measurable und entweder contiguous_input_region oder mit region_read_*_define."
+  },
+  "fast_io::io::region_output_device": {
+    "en": "Region-domain output device: a region_size_measurable type that is either contiguous_output_region or provides bounded region_write_*_define ops.",
+    "zh-CN": "区域输出设备：可测量区域大小，且满足连续输出区域或提供有界 region_write_*_define 操作。",
+    "zh-TW": "區域輸出裝置：可量測區域大小，且滿足連續輸出區域或提供有界 region_write_*_define 操作。",
+    "ja": "領域サイズ取得が可能で、連続出力領域または有界 region_write_*_define を提供する領域出力デバイス。",
+    "de": "Regions-Ausgabegerät: region_size_measurable und entweder contiguous_output_region oder mit region_write_*_define."
+  },
+  "fast_io::io::region_io_device": {
+    "en": "Bidirectional bounded region device satisfying both region_input_device and region_output_device.",
+    "zh-CN": "同时满足 region_input_device 与 region_output_device 的双向有界区域设备。",
+    "zh-TW": "同時滿足 region_input_device 與 region_output_device 的雙向有界區域裝置。",
+    "ja": "region_input_device と region_output_device の両方を満たす双方向領域デバイス。",
+    "de": "Bidirektionales Regionsgerät aus region_input_device und region_output_device."
+  },
+  "fast_io::io::region_byte_input_device": {
+    "en": "Byte-oriented region input alias refining region_input_device.",
+    "zh-CN": "面向字节的区域输入设备别名概念，直接精化 region_input_device。",
+    "zh-TW": "面向位元組的區域輸入裝置別名概念，直接精化 region_input_device。",
+    "ja": "region_input_device を精密化したバイト指向の領域入力コンセプト。",
+    "de": "Byte-orientierter Regions-Eingabe-Alias zur Verfeinerung von region_input_device."
+  },
+  "fast_io::io::region_byte_output_device": {
+    "en": "Byte-oriented region output alias refining region_output_device.",
+    "zh-CN": "面向字节的区域输出设备别名概念，直接精化 region_output_device。",
+    "zh-TW": "面向位元組的區域輸出裝置別名概念，直接精化 region_output_device。",
+    "ja": "region_output_device を精密化したバイト指向の領域出力コンセプト。",
+    "de": "Byte-orientierter Regions-Ausgabe-Alias zur Verfeinerung von region_output_device."
+  },
+  "fast_io::io::padded_input_region": {
+    "en": "Contiguous input region guaranteeing readable trailing padding via region_input_padding_define or contiguous_range_padding_size for SIMD scans.",
+    "zh-CN": "带尾部可读填充的连续输入区域，通过 region_input_padding_define 或 contiguous_range_padding_size 保证 SIMD 扫描不越界。",
+    "zh-TW": "帶尾部可讀填充的連續輸入區域，透過 region_input_padding_define 或 contiguous_range_padding_size 保證 SIMD 掃描不越界。",
+    "ja": "SIMD 走査向けに末尾パディング量を公開する contiguous_input_region の拡張コンセプト。",
+    "de": "Zusammenhängende Eingaberegion mit lesbarem End-Padding über region_input_padding_define für SIMD-Scans."
+  },
+  "fast_io::io::cache_temporal_output_region": {
+    "en": "Contiguous output region publishing cache temporality hints via region_cache_policy_define to control non-temporal stores.",
+    "zh-CN": "连续输出区域，通过 region_cache_policy_define 发布缓存时间局部性策略以控制非临时存储指令。",
+    "zh-TW": "連續輸出區域，透過 region_cache_policy_define 發布快取時間局部性策略以控制非暫存寫入指令。",
+    "ja": "non-temporal ストア制御のため region_cache_policy_define でキャッシュ局所性方針を公開する連続出力領域。",
+    "de": "Zusammenhängende Ausgaberegion mit Cache-Lokalitätshinweisen über region_cache_policy_define für Non-Temporal-Stores."
+  },
+  "fast_io::io::commit_capable_region": {
+    "en": "Region output device supporting region_commit_define(r, committed_bytes) to materialize or publish a written prefix.",
+    "zh-CN": "支持 region_commit_define(r, committed_bytes) 以提交或发布已写入前缀的区域输出设备。",
+    "zh-TW": "支援 region_commit_define(r, committed_bytes) 以提交或發布已寫入前綴的區域輸出裝置。",
+    "ja": "書き込み済みプレフィックスを確定する region_commit_define(r, committed_bytes) を持つ領域出力デバイス。",
+    "de": "Regions-Ausgabegerät mit region_commit_define(r, committed_bytes) zum Veröffentlichen geschriebener Bytes."
+  },
+  "fast_io::io::sliceable_input_region": {
+    "en": "Region input device supporting region_subregion_define(r, off, len) returning another region_input_device.",
+    "zh-CN": "可通过 region_subregion_define(r, off, len) 切分为只读子区域的区域输入设备。",
+    "zh-TW": "可透過 region_subregion_define(r, off, len) 切分為唯讀子區域的區域輸入裝置。",
+    "ja": "region_subregion_define(r, off, len) で別の子入力領域を切り出せる領域入力デバイス。",
+    "de": "Regions-Eingabegerät mit region_subregion_define(r, off, len) zur Bildung schreibgeschützter Teilregionen."
+  },
+  "fast_io::io::sliceable_output_region": {
+    "en": "Region output device supporting region_subregion_define(r, off, len) returning a disjoint writable subregion.",
+    "zh-CN": "可通过 region_subregion_define(r, off, len) 切分为独立可写子区域的区域输出设备。",
+    "zh-TW": "可透過 region_subregion_define(r, off, len) 切分為獨立可寫子區域的區域輸出裝置。",
+    "ja": "region_subregion_define(r, off, len) で独立に書き込み可能な子領域を切り出せる領域出力デバイス。",
+    "de": "Regions-Ausgabegerät mit region_subregion_define(r, off, len) zur Bildung disjunkter beschreibbarer Teilregionen."
+  },
+  "fast_io::io::vectored_region_input_device": {
+    "en": "Non-contiguous byte region input device supporting vectored region_scatter_read_some_bytes_define.",
+    "zh-CN": "支持分散区域读取 region_scatter_read_some_bytes_define 的非连续字节区域输入设备。",
+    "zh-TW": "支援分散區域讀取 region_scatter_read_some_bytes_define 的非連續位元組區域輸入裝置。",
+    "ja": "region_scatter_read_some_bytes_define による分散読込を備えた非連続バイト領域入力デバイス。",
+    "de": "Nicht-zusammenhängendes Byte-Regions-Eingabegerät mit region_scatter_read_some_bytes_define."
+  },
+  "fast_io::io::vectored_region_output_device": {
+    "en": "Non-contiguous byte region output device supporting vectored region_scatter_write_some_bytes_define.",
+    "zh-CN": "支持分散区域写入 region_scatter_write_some_bytes_define 的非连续字节区域输出设备。",
+    "zh-TW": "支援分散區域寫入 region_scatter_write_some_bytes_define 的非連續位元組區域輸出裝置。",
+    "ja": "region_scatter_write_some_bytes_define による分散書込を備えた非連続バイト領域出力デバイス。",
+    "de": "Nicht-zusammenhängendes Byte-Regions-Ausgabegerät mit region_scatter_write_some_bytes_define."
+  },
+  "fast_io::io::direct_transcodable_region_pair": {
+    "en": "Pairs a contiguous input region and contiguous output region with a transcode engine exposing from_value_type and to_value_type.",
+    "zh-CN": "将连续输入区域、连续输出区域与带有 from_value_type/to_value_type 的转码引擎配对用于直通转码。",
+    "zh-TW": "將連續輸入區域、連續輸出區域與帶有 from_value_type/to_value_type 的轉碼引擎配對用於直通轉碼。",
+    "ja": "連続入力領域・連続出力領域と変換エンジン型 (from_value_type / to_value_type) を組にする直結トランスコード概念。",
+    "de": "Kombiniert eine zusammenhängende Eingabe- und Ausgaberegion mit einer Transcode-Engine (from_value_type / to_value_type)."
+  },
+  "fast_io::printable": {
+    "en": "Fallback printable protocol requiring print_define(io_reserve_type<char_type, T>, out, t) -> void on a dummy buffer stream.",
+    "zh-CN": "通用兜底可打印协议，要求 print_define(io_reserve_type<char_type, T>, out, t) 返回 void。",
+    "zh-TW": "通用後備可列印協定，要求 print_define(io_reserve_type<char_type, T>, out, t) 回傳 void。",
+    "ja": "print_define(io_reserve_type<char_type, T>, out, t) -> void を要求する汎用フォーマット可能コンセプト。",
+    "de": "Allgemeines Printable-Fallback-Konzept mit print_define(io_reserve_type<char_type, T>, out, t) -> void."
+  },
+  "fast_io::reserve_printable": {
+    "en": "Static upper-bound reserve formatting: print_reserve_size returns a nonzero compile-time constant < PTRDIFF_MAX and print_reserve_define writes directly to char_type*.",
+    "zh-CN": "静态上界预留打印：print_reserve_size 返回非零编译期常量，print_reserve_define 直接向 char_type* 指针区间输出。",
+    "zh-TW": "靜態上界預留列印：print_reserve_size 回傳非零編譯期常數，print_reserve_define 直接向 char_type* 指標區間輸出。",
+    "ja": "コンパイル時定数の最大サイズ (print_reserve_size) を持ち、ポインタ char_type* へ直接書き込む高速フォーマット規約。",
+    "de": "Statisches Reserve-Printable: print_reserve_size liefert eine Konstante > 0, print_reserve_define schreibt direkt nach char_type*."
+  },
+  "fast_io::dynamic_reserve_printable": {
+    "en": "Value-dependent upper-bound formatting: print_reserve_size(..., t) computes runtime capacity and print_reserve_define writes directly to char_type*.",
+    "zh-CN": "动态上界预留打印：print_reserve_size(..., t) 在运行期计算缓冲上界，print_reserve_define 向 char_type* 直接格式化。",
+    "zh-TW": "動態上界預留列印：print_reserve_size(..., t) 於執行期計算緩衝上界，print_reserve_define 向 char_type* 直接格式化。",
+    "ja": "値に応じた最大サイズ print_reserve_size(..., t) を計算し char_type* へ直接フォーマットする規約。",
+    "de": "Dynamisches Reserve-Printable: print_reserve_size(..., t) bestimmt die Laufzeitgröße, print_reserve_define schreibt nach char_type*."
+  },
+  "fast_io::precise_reserve_printable": {
+    "en": "Refines reserve/dynamic_reserve_printable with exact length query print_reserve_precise_size and exact-size writer print_reserve_precise_define.",
+    "zh-CN": "精化预留打印协议，提供精确长度查询 print_reserve_precise_size 与定长写入 print_reserve_precise_define（用于预分配优化）。",
+    "zh-TW": "精化預留列印協定，提供精確長度查詢 print_reserve_precise_size 與定長寫入 print_reserve_precise_define（用於預先配置最佳化）。",
+    "ja": "正確な出力長 print_reserve_precise_size と固定長出力 print_reserve_precise_define を加えた厳密予約プリント規約。",
+    "de": "Verfeinert Reserve-Printable um die exakte Längenabfrage print_reserve_precise_size und print_reserve_precise_define."
+  },
+  "fast_io::nothrow_precise_reserve_printable": {
+    "en": "Refines precise_reserve_printable with a non-throwing, pointer-returning print_reserve_precise_define expression.",
+    "zh-CN": "精化精确预留格式化，要求 print_reserve_precise_define 不抛出异常并返回推进后的写指针。",
+    "zh-TW": "精化精確預留格式化，要求 print_reserve_precise_define 不拋出例外並回傳推進後的寫入指標。",
+    "ja": "例外を送出せず更新後ポインタを返す print_reserve_precise_define を要求する厳密予約プリント規約。",
+    "de": "Verfeinert precise_reserve_printable um eine nicht-werfende, zeigerrückgebende print_reserve_precise_define-Signatur."
+  },
+  "fast_io::static_precise_reserve_printable": {
+    "en": "Refines reserve/dynamic_reserve_printable when print_reserve_static_precise_size is a compile-time constant < PTRDIFF_MAX.",
+    "zh-CN": "精化静态精确长度打印：print_reserve_static_precise_size 为小于 PTRDIFF_MAX 的编译期常量。",
+    "zh-TW": "精化靜態精確長度列印：print_reserve_static_precise_size 為小於 PTRDIFF_MAX 的編譯期常數。",
+    "ja": "print_reserve_static_precise_size が PTRDIFF_MAX 未満のコンパイル時定数となる固定長プリント規約。",
+    "de": "Verfeinert Reserve-Printable durch ein compile-zeitkonstantes print_reserve_static_precise_size < PTRDIFF_MAX."
+  },
+  "fast_io::scatter_printable": {
+    "en": "Zero-copy scatter formatting returning basic_io_scatter_t<char_type> (base pointer + length) via print_scatter_define.",
+    "zh-CN": "零拷贝分散打印协议，通过 print_scatter_define 返回指向源内存块的 basic_io_scatter_t<char_type> 描述符。",
+    "zh-TW": "零拷貝分散列印協定，透過 print_scatter_define 回傳指向來源記憶體區塊的 basic_io_scatter_t<char_type> 描述子。",
+    "ja": "print_scatter_define により既存のメモリ範囲 (base + len) を直接渡すゼロコピー・スキャッタ出力コンセプト。",
+    "de": "Zero-Copy-Scatter-Formatierung, die über print_scatter_define einen basic_io_scatter_t<char_type>-Deskriptor liefert."
+  },
+  "fast_io::scatter_printable_for": {
+    "en": "Expression-category-preserving scatter_printable check verifying print_scatter_define on the exact forwarded argument expression.",
+    "zh-CN": "保留表达式值类别的 scatter_printable 检验，在精确转发的参数表达式上验证 print_scatter_define。",
+    "zh-TW": "保留運算式值類別的 scatter_printable 檢驗，在精確轉發的參數運算式上驗證 print_scatter_define。",
+    "ja": "式の値カテゴリを保持したまま print_scatter_define を検証するコンセプト。",
+    "de": "Kategorie-erhaltende Prüfung von print_scatter_define auf dem exakt weitergeleiteten Ausdruck."
+  },
+  "fast_io::reserve_scatters_printable": {
+    "en": "Static multi-scatter + scratch-reserve protocol returning compile-time scatters_size/reserve_size and emitting scatter arrays.",
+    "zh-CN": "静态多分散块加暂存区预留打印：在编译期给出分散块数与预留缓冲大小，再批量写入描述符数组。",
+    "zh-TW": "靜態多分散區塊加暫存區預留列印：在編譯期給出分散區塊數與預留緩衝大小，再批次寫入描述子陣列。",
+    "ja": "コンパイル時定数のスキャッタ数と予約サイズを持ち複数スキャッタへ展開するフォーマット規約。",
+    "de": "Statisches Reserve-Scatters-Protokoll mit fester Deskriptor- und Reserve-Anzahl zur direkten Emission."
+  },
+  "fast_io::dynamic_reserve_scatters_printable": {
+    "en": "Dynamic counterpart to reserve_scatters_printable where scatters_size and reserve_size depend on the runtime value.",
+    "zh-CN": "动态多分散块加暂存区预留打印，其分散块数量与暂存空间大小在运行期按值计算。",
+    "zh-TW": "動態多分散區塊加暫存區預留列印，其分散區塊數量與暫存空間大小於執行期依值計算。",
+    "ja": "値に応じて実行時にスキャッタ数と予約サイズを計算する複数スキャッタ出力規約。",
+    "de": "Dynamisches Gegenstück zu reserve_scatters_printable mit laufzeitabhängigen Größen."
+  },
+  "fast_io::context_printable": {
+    "en": "Resumable multi-chunk formatting protocol using a stateful context object whose print_context_define emits into bounded spans.",
+    "zh-CN": "可中断的多段上下文打印协议，通过状态对象调用 print_context_define 分块填充有界输出缓冲。",
+    "zh-TW": "可中斷的多段上下文列印協定，透過狀態物件呼叫 print_context_define 分段填充有界輸出緩衝區。",
+    "ja": "状態オブジェクトの print_context_define を介して有界バッファへ分割出力するコンテキストプリント規約。",
+    "de": "Zustandsbasiertes mehrstufiges Druckprotokoll über print_context_define in begrenzte Puffer."
+  },
+  "fast_io::staged_printable": {
+    "en": "Bounded staged formatting protocol separating cheap noexcept state snapshot (print_staged_prepare) from delayed pointer emission (print_staged_define).",
+    "zh-CN": "分段暂存打印协议，将轻量的 noexcept 状态快照 (print_staged_prepare) 与延迟指针写入 (print_staged_define) 分离。",
+    "zh-TW": "分段暫存列印協定，將輕量的 noexcept 狀態快照 (print_staged_prepare) 與延遲指標寫入 (print_staged_define) 分離。",
+    "ja": "軽量な noexcept スナップショット (print_staged_prepare) と遅延ポインタ書込を分離する段階的プリント規約。",
+    "de": "Gestuftes Druckprotokoll, das ein noexcept-Snapshot (print_staged_prepare) von der späteren Zeigerausgabe trennt."
+  },
+  "fast_io::printable_internal_shift": {
+    "en": "Allows a type to adjust internal formatting alignment or offset via print_define_internal_shift.",
+    "zh-CN": "允许类型通过 print_define_internal_shift 指定内部填充对齐的起始偏移。",
+    "zh-TW": "允許型別透過 print_define_internal_shift 指定內部填充對齊的起始位移。",
+    "ja": "print_define_internal_shift により内部パディングの挿入位置を指定できるコンセプト。",
+    "de": "Erlaubt die Angabe einer internen Auffüllverschiebung über print_define_internal_shift."
+  },
+  "fast_io::alias_printable": {
+    "en": "Allows non-intrusive printable adaptation via print_alias_define(io_alias, t) returning a transportable proxy.",
+    "zh-CN": "允许通过 ADL 钩子 print_alias_define(io_alias, t) 将自定义类型代理为另一可打印表示。",
+    "zh-TW": "允許透過 ADL 鉤子 print_alias_define(io_alias, t) 將自訂型別代理為另一可列印表示。",
+    "ja": "print_alias_define(io_alias, t) により任意の型を別のフォーマット可能表現へ変換するコンセプト。",
+    "de": "Erlaubt nicht-intrusive Anpassung über print_alias_define(io_alias, t) auf einen transportierbaren Proxy."
+  },
+  "fast_io::compiler_constant_printable": {
+    "en": "Opts a normalized leaf into print/concat's compiler-constant materialization strategy when inputs fold at compile time.",
+    "zh-CN": "使归一化打印源参与编译期常量物化优化，在参数为编译期常量时折叠格式化开销。",
+    "zh-TW": "使正規化列印來源參與編譯期常數具體化最佳化，在參數為編譯期常數時摺疊格式化開銷。",
+    "ja": "入力がコンパイル時定数のときに print/concat の定数実体化戦略へ参加させるコンセプト。",
+    "de": "Aktiviert die Compile-Zeit-Materialisierungsstrategie in print/concat für konstante Eingaben."
+  },
+  "fast_io::contiguous_scannable": {
+    "en": "Single-pass contiguous range scanner parsing [begin, end) via scan_contiguous_define and returning parse_result<char_type const*>.",
+    "zh-CN": "连续区间扫描协议：通过 scan_contiguous_define 在 [begin, end) 上单遍解析并返回 parse_result<char_type const*>。",
+    "zh-TW": "連續區間掃描協定：透過 scan_contiguous_define 在 [begin, end) 上單遍解析並回傳 parse_result<char_type const*>。",
+    "ja": "scan_contiguous_define により連続範囲 [begin, end) を一括解析し parse_result を返すスキャン規約。",
+    "de": "Zusammenhängender Scanner: scan_contiguous_define parst [begin, end) in einem Durchlauf und liefert parse_result."
+  },
+  "fast_io::context_scannable": {
+    "en": "Resumable streaming scanner holding state across buffer refills via scan_context_define and scan_context_eof_define.",
+    "zh-CN": "上下文状态机扫描协议，通过 scan_context_define 与 scan_context_eof_define 跨缓冲区重填边界增量解析。",
+    "zh-TW": "上下文狀態機掃描協定，透過 scan_context_define 與 scan_context_eof_define 跨緩衝區重填邊界增量解析。",
+    "ja": "scan_context_define と scan_context_eof_define によりバッファ境界を跨いで状態付き解析を行うスキャン規約。",
+    "de": "Zustandsbehafteter Streaming-Scanner über Puffergrenzen hinweg mittels scan_context_define und scan_context_eof_define."
+  },
+  "fast_io::precise_reserve_scannable": {
+    "en": "Fixed-width scan protocol whose exact required code-unit count is published statically via scan_precise_reserve_size.",
+    "zh-CN": "定长精确扫描协议，通过 scan_precise_reserve_size 在编译期静态声明所需的精确字符数。",
+    "zh-TW": "定長精確掃描協定，透過 scan_precise_reserve_size 於編譯期靜態宣告所需的精確字元數。",
+    "ja": "必要な文字数を scan_precise_reserve_size で静的に宣言する固定長スキャン規約。",
+    "de": "Festbreiten-Scan-Protokoll mit statischer Längendeklaration über scan_precise_reserve_size."
+  },
+  "fast_io::terminal_scannable": {
+    "en": "Unified leaf scannable concept accepting targets that satisfy precise_reserve, contiguous, or context scannable protocols.",
+    "zh-CN": "统一叶子可扫描概念，涵盖精确预留、连续区间或上下文状态机任一扫描协议。",
+    "zh-TW": "統一葉節點可掃描概念，涵蓋精確預留、連續區間或上下文狀態機任一掃描協定。",
+    "ja": "precise_reserve / contiguous / context のいずれかを満たす統一スキャン対象コンセプト。",
+    "de": "Vereinheitlichtes Leaf-Scan-Konzept für precise_reserve-, contiguous- oder context-scanbare Typen."
+  },
+  "fast_io::alias_scannable": {
+    "en": "Allows non-intrusive scan adaptation via scan_alias_define(io_alias, t) returning a transportable target proxy.",
+    "zh-CN": "允许通过 scan_alias_define(io_alias, t) 将自定义目标适配为可扫描代理对象。",
+    "zh-TW": "允許透過 scan_alias_define(io_alias, t) 將自訂目標適配為可掃描代理物件。",
+    "ja": "scan_alias_define(io_alias, t) により任意の型をスキャン対象プロキシへ変換するコンセプト。",
+    "de": "Erlaubt Scan-Anpassung über scan_alias_define(io_alias, t) auf einen transportierbaren Ziel-Proxy."
+  },
+  "fast_io::strlike": {
+    "en": "Defines string-like destination construction/storage for concat and to<T> via range construction or writable cursor protocols.",
+    "zh-CN": "定义 concat 与 to<T> 的类字符串目标边界，支持连续区间构造或可写游标协议。",
+    "zh-TW": "定義 concat 與 to<T> 的類字串目標邊界，支援連續區間建構或可寫入游標協定。",
+    "ja": "範囲構築または書き込みカーソル規約により concat / to<T> の文字列様出力先を定義するコンセプト。",
+    "de": "Definiert stringartige Zieltypen für concat und to<T> über Bereichskonstruktion oder schreibbare Cursor."
+  },
+  "fast_io::buffer_strlike": {
+    "en": "Refines strlike with portable strlike_begin/curr/end/set_curr/reserve pointer cursors usable in constexpr and runtime.",
+    "zh-CN": "精化 strlike，提供兼顾 constexpr 与运行期的可移植 strlike_begin/curr/end/set_curr/reserve 指针游标协议。",
+    "zh-TW": "精化 strlike，提供兼顧 constexpr 與執行期的可攜式 strlike_begin/curr/end/set_curr/reserve 指標游標協定。",
+    "ja": "constexpr と実行時の両方で使える strlike_begin/curr/end/set_curr/reserve カーソル規約を追加した strlike。",
+    "de": "Verfeinert strlike um portierbare strlike_begin/curr/end/set_curr/reserve-Zeiger für constexpr und Laufzeit."
+  },
+  "fast_io::runtime_buffer_strlike": {
+    "en": "String-like container (such as std::string) whose spare capacity is exposed as a writable put area only outside constant evaluation.",
+    "zh-CN": "类字符串容器（如 std::string）的运行期可写缓冲协议，仅在非常量求值期间暴露尾部空闲容量。",
+    "zh-TW": "類字串容器（如 std::string）的執行期可寫入緩衝協定，僅在非常數求值期間暴露尾部空閒容量。",
+    "ja": "std::string 等の余剰容量を実行時限定で書き込み領域として公開する strlike 拡張コンセプト。",
+    "de": "Stringartiger Container (wie std::string), dessen Reservekapazität nur zur Laufzeit als Schreibpuffer dient."
+  },
+  "fast_io::output_buffer_strlike": {
+    "en": "Unifies portable buffer_strlike and runtime_buffer_strlike for io_strlike_reference_wrapper output dispatch.",
+    "zh-CN": "统一可移植 buffer_strlike 与运行期 runtime_buffer_strlike，供 io_strlike_reference_wrapper 输出分派使用。",
+    "zh-TW": "統一可攜式 buffer_strlike 與執行期 runtime_buffer_strlike，供 io_strlike_reference_wrapper 輸出分派使用。",
+    "ja": "buffer_strlike と runtime_buffer_strlike を統合し io_strlike_reference_wrapper の出力規約とするコンセプト。",
+    "de": "Vereinigt buffer_strlike und runtime_buffer_strlike für die Ausgabe über io_strlike_reference_wrapper."
+  },
+  "fast_io::range_constructible_strlike": {
+    "en": "Proves a string-like type can be constructed directly from a [first, last) character range via strlike_construct_define.",
+    "zh-CN": "证明类字符串类型可通过 strlike_construct_define 直接从 [first, last) 字符区间构造。",
+    "zh-TW": "證明類字串型別可透過 strlike_construct_define 直接從 [first, last) 字元區間建構。",
+    "ja": "strlike_construct_define により [first, last) の文字範囲から直接構築できることを示すコンセプト。",
+    "de": "Belegt die direkte Konstruierbarkeit eines String-Typs aus einem Zeichenbereich via strlike_construct_define."
+  },
+  "fast_io::bounded_to_scannable": {
+    "en": "Refines contiguous_scannable for io::to when the complete formatted spelling has a known compile-time maximum length.",
+    "zh-CN": "当 io::to 的完整输入拼写具有编译期已知最大长度时，精化 contiguous_scannable 以选用更短解析路径。",
+    "zh-TW": "當 io::to 的完整輸入拼寫具有編譯期已知最大長度時，精化 contiguous_scannable 以選用更短解析路徑。",
+    "ja": "io::to の入力最大長がコンパイル時に判明している場合に短い解析経路を選択できるスキャンコンセプト。",
+    "de": "Verfeinert contiguous_scannable für io::to bei statisch begrenzter maximaler Zeichenanzahl."
+  },
+  "fast_io::manipulator": {
+    "en": "Recognizes manipulator marker type tag manip_tag so wrapped manipulators are forwarded directly instead of re-wrapped.",
+    "zh-CN": "识别操纵器的嵌套标记 manip_tag，避免已有操纵器被作为普通参数重复包装。",
+    "zh-TW": "識別操縱器的巢狀標記 manip_tag，避免既有操縱器被作為一般參數重複包裝。",
+    "ja": "既存のマニピュレータが通常引数として再ラップされるのを防ぐ manip_tag マーカー検出コンセプト。",
+    "de": "Erkennt das Marker-Tag manip_tag, um bestehende Manipulatoren nicht erneut zu verpacken."
+  },
+  "fast_io::operations::defines::has_input_stream_ref_define": {
+    "en": "Checks that input_stream_ref_define(t) produces a storable normalized input observer with input_char_type.",
+    "zh-CN": "校验 input_stream_ref_define(t) 返回带有 input_char_type 的可存储归一化输入观察者。",
+    "zh-TW": "檢驗 input_stream_ref_define(t) 回傳帶有 input_char_type 的可儲存正規化輸入觀察者。",
+    "ja": "input_stream_ref_define(t) が input_char_type を持つ格納可能な正規化入力参照を返すことを検証するコンセプト。",
+    "de": "Prüft, ob input_stream_ref_define(t) einen speicherbaren Eingabe-Observer mit input_char_type liefert."
+  },
+  "fast_io::operations::defines::has_output_stream_ref_define": {
+    "en": "Checks that output_stream_ref_define(t) produces a storable normalized output observer with output_char_type.",
+    "zh-CN": "校验 output_stream_ref_define(t) 返回带有 output_char_type 的可存储归一化输出观察者。",
+    "zh-TW": "檢驗 output_stream_ref_define(t) 回傳帶有 output_char_type 的可儲存正規化輸出觀察者。",
+    "ja": "output_stream_ref_define(t) が output_char_type を持つ格納可能な正規化出力参照を返すことを検証するコンセプト。",
+    "de": "Prüft, ob output_stream_ref_define(t) einen speicherbaren Ausgabe-Observer mit output_char_type liefert."
+  },
+  "fast_io::operations::defines::has_io_stream_ref_define": {
+    "en": "Checks that io_stream_ref_define(t) produces a bidirectional observer carrying both input_char_type and output_char_type.",
+    "zh-CN": "校验 io_stream_ref_define(t) 返回同时具备 input_char_type 与 output_char_type 的双向归一化观察者。",
+    "zh-TW": "檢驗 io_stream_ref_define(t) 回傳同時具備 input_char_type 與 output_char_type 的雙向正規化觀察者。",
+    "ja": "io_stream_ref_define(t) が入出力双方の文字型を持つ正規化参照を返すことを検証するコンセプト。",
+    "de": "Prüft, ob io_stream_ref_define(t) einen bidirektionalen Observer mit beiden Zeichentypen liefert."
+  },
+  "fast_io::operations::defines::stream_ref_value_transport_safe": {
+    "en": "Detects the explicit ADL proof stream_ref_value_transport_safe_define authorizing repeated by-value propagation of a proxy.",
+    "zh-CN": "检测显式 ADL 证明 stream_ref_value_transport_safe_define，授权安全按值传递同一流代理的副本。",
+    "zh-TW": "偵測顯式 ADL 證明 stream_ref_value_transport_safe_define，授權安全依值傳遞同一串流代理的複本。",
+    "ja": "プロキシの繰り返し値渡しを安全と保証する ADL 証明 stream_ref_value_transport_safe_define を検出するコンセプト。",
+    "de": "Erkennt den expliziten ADL-Nachweis stream_ref_value_transport_safe_define für sichere Wertübergabe eines Proxys."
+  },
+  "fast_io::operations::decay::defines::has_obuffer_basic_operations": {
+    "en": "Proves the coherent pointer triple (obuffer_begin, obuffer_curr, obuffer_end) and void obuffer_set_curr commit protocol on a decayed observer.",
+    "zh-CN": "在已衰减观察者上验证完整的输出指针三元组 (obuffer_begin/curr/end) 与 obuffer_set_curr 游标提交协议。",
+    "zh-TW": "在已衰減觀察者上驗證完整的輸出指標三元組 (obuffer_begin/curr/end) 與 obuffer_set_curr 游標提交協定。",
+    "ja": "収束後の出力観察者上でポインタ三つ組 (obuffer_begin/curr/end) と obuffer_set_curr 規約を検証するコンセプト。",
+    "de": "Belegt das kohärente Zeigertripel (obuffer_begin, obuffer_curr, obuffer_end) und obuffer_set_curr auf dem Observer."
+  },
+  "fast_io::operations::decay::defines::has_ibuffer_basic_operations": {
+    "en": "Proves the coherent input pointer triple (ibuffer_begin, ibuffer_curr, ibuffer_end), ibuffer_set_curr, and bool ibuffer_underflow refill protocol.",
+    "zh-CN": "在已衰减观察者上验证输入指针三元组 (ibuffer_begin/curr/end)、ibuffer_set_curr 与 ibuffer_underflow 重填协议。",
+    "zh-TW": "在已衰減觀察者上驗證輸入指標三元組 (ibuffer_begin/curr/end)、ibuffer_set_curr 與 ibuffer_underflow 重填協定。",
+    "ja": "収束後の入力観察者上で ibuffer_begin/curr/end・ibuffer_set_curr・ibuffer_underflow 規約を検証するコンセプト。",
+    "de": "Belegt das kohärente Eingabe-Zeigertripel (ibuffer_begin, ibuffer_curr, ibuffer_end), set_curr und ibuffer_underflow."
+  },
+  "fast_io::operations::decay::defines::has_obuffer_minimum_size_operations": {
+    "en": "Proves a compile-time nonzero minimum output buffer guarantee (obuffer_minimum_size_define) paired with obuffer_minimum_size_flush_prepare_define.",
+    "zh-CN": "验证编译期非零最小输出缓冲保证 (obuffer_minimum_size_define) 及配套冲刷准备原语 obuffer_minimum_size_flush_prepare_define。",
+    "zh-TW": "驗證編譯期非零最小輸出緩衝保證 (obuffer_minimum_size_define) 及配套沖刷準備原語 obuffer_minimum_size_flush_prepare_define。",
+    "ja": "コンパイル時保証の最小出力サイズ obuffer_minimum_size_define とフラッシュ準備操作を検証するコンセプト。",
+    "de": "Belegt eine statische Mindestpuffergröße (obuffer_minimum_size_define) mit obuffer_minimum_size_flush_prepare_define."
+  },
+  "fast_io::operations::decay::defines::has_ibuffer_minimum_size_operations": {
+    "en": "Proves a compile-time nonzero minimum input window guarantee (ibuffer_minimum_size_define) paired with ibuffer_minimum_size_underflow_all_prepare_define.",
+    "zh-CN": "验证编译期非零最小输入窗口保证与配套的 ibuffer_minimum_size_underflow_all_prepare_define 补满原语。",
+    "zh-TW": "驗證編譯期非零最小輸入視窗保證與配套的 ibuffer_minimum_size_underflow_all_prepare_define 補滿原語。",
+    "ja": "コンパイル時保証の最小入力ウィンドウと ibuffer_minimum_size_underflow_all_prepare_define を検証するコンセプト。",
+    "de": "Belegt ein statisches Mindesteingabefenster mit zugehöriger ibuffer_minimum_size_underflow_all_prepare_define."
+  },
+  "fast_io::operations::decay::defines::has_write_some_overflow_define": {
+    "en": "Detects character-typed scalar write progress CPO write_some_overflow_define(out, first, last) -> char_type const*.",
+    "zh-CN": "检测字符类型标量写入推进原语 write_some_overflow_define(out, first, last) -> char_type const*。",
+    "zh-TW": "偵測字元型別純量寫入推進原語 write_some_overflow_define(out, first, last) -> char_type const*。",
+    "ja": "文字型スカラー部分書込 CPO write_some_overflow_define(out, first, last) -> char_type const* を検出するコンセプト。",
+    "de": "Erkennt das zeichenbasierte Teil-Schreib-CPO write_some_overflow_define(out, first, last) -> char_type const*."
+  },
+  "fast_io::operations::decay::defines::has_write_all_overflow_define": {
+    "en": "Detects character-typed complete write CPO write_all_overflow_define(out, first, last) -> void.",
+    "zh-CN": "检测字符类型全量写入原语 write_all_overflow_define(out, first, last) -> void。",
+    "zh-TW": "偵測字元型別全量寫入原語 write_all_overflow_define(out, first, last) -> void。",
+    "ja": "文字型全量書込 CPO write_all_overflow_define(out, first, last) -> void を検出するコンセプト。",
+    "de": "Erkennt das zeichenbasierte Komplett-Schreib-CPO write_all_overflow_define(out, first, last) -> void."
+  },
+  "fast_io::operations::decay::defines::has_write_some_bytes_overflow_define": {
+    "en": "Detects byte-level write progress CPO write_some_bytes_overflow_define(out, ptr, ptr) -> std::byte const*.",
+    "zh-CN": "检测字节级写入推进原语 write_some_bytes_overflow_define(out, ptr, ptr) -> std::byte const*。",
+    "zh-TW": "偵測位元組級寫入推進原語 write_some_bytes_overflow_define(out, ptr, ptr) -> std::byte const*。",
+    "ja": "バイト単位部分書込 CPO write_some_bytes_overflow_define(out, ptr, ptr) -> std::byte const* を検出するコンセプト。",
+    "de": "Erkennt das bytebasierte Teil-Schreib-CPO write_some_bytes_overflow_define -> std::byte const*."
+  },
+  "fast_io::operations::decay::defines::has_read_some_underflow_define": {
+    "en": "Detects character-typed scalar read progress CPO read_some_underflow_define(in, ptr, ptr) -> char_type*.",
+    "zh-CN": "检测字符类型标量读取推进原语 read_some_underflow_define(in, ptr, ptr) -> char_type*。",
+    "zh-TW": "偵測字元型別純量讀取推進原語 read_some_underflow_define(in, ptr, ptr) -> char_type*。",
+    "ja": "文字型スカラー部分読込 CPO read_some_underflow_define(in, ptr, ptr) -> char_type* を検出するコンセプト。",
+    "de": "Erkennt das zeichenbasierte Teil-Lese-CPO read_some_underflow_define(in, ptr, ptr) -> char_type*."
+  },
+  "fast_io::operations::decay::defines::has_read_some_bytes_underflow_define": {
+    "en": "Detects byte-level read progress CPO read_some_bytes_underflow_define(in, ptr, ptr) -> std::byte*.",
+    "zh-CN": "检测字节级读取推进原语 read_some_bytes_underflow_define(in, ptr, ptr) -> std::byte*。",
+    "zh-TW": "偵測位元組級讀取推進原語 read_some_bytes_underflow_define(in, ptr, ptr) -> std::byte*。",
+    "ja": "バイト単位部分読込 CPO read_some_bytes_underflow_define(in, ptr, ptr) -> std::byte* を検出するコンセプト。",
+    "de": "Erkennt das bytebasierte Teil-Lese-CPO read_some_bytes_underflow_define -> std::byte*."
+  },
+  "fast_io::operations::decay::defines::writable": {
+    "en": "Composite output capability satisfied by sequential write ops, byte writes (for sizeof(char)==1), or seek+pwrite synthesis.",
+    "zh-CN": "复合可写能力概念：满足顺序字符写、单字节设备的字节写，或 seek+pwrite 合成路径之一。",
+    "zh-TW": "複合可寫入能力概念：滿足循序字元寫入、單一位元組裝置的位元組寫入，或 seek+pwrite 合成路徑之一。",
+    "ja": "順次書込・(1バイト文字での) バイト書込・seek+pwrite 合成のいずれかを満たす複合書込コンセプト。",
+    "de": "Zusammengesetzte Schreibfähigkeit über sequentielles Schreiben, Byte-Schreiben (1-Byte-Zeichen) oder seek+pwrite."
+  },
+  "fast_io::operations::decay::defines::readable": {
+    "en": "Composite input capability satisfied by sequential read ops, byte reads (for sizeof(char)==1), or seek+pread synthesis.",
+    "zh-CN": "复合可读能力概念：满足顺序字符读、单字节设备的字节读，或 seek+pread 合成路径之一。",
+    "zh-TW": "複合可讀取能力概念：滿足循序字元讀取、單一位元組裝置的位元組讀取，或 seek+pread 合成路徑之一。",
+    "ja": "順次読込・(1バイト文字での) バイト読込・seek+pread 合成のいずれかを満たす複合読込コンセプト。",
+    "de": "Zusammengesetzte Lesefähigkeit über sequentielles Lesen, Byte-Lesen (1-Byte-Zeichen) oder seek+pread."
+  },
+  "fast_io::operations::decay::defines::has_status_print_define": {
+    "en": "Detects whole-record output customization status_print_define<line>(out, args...) returning void or staged_print_equivalent.",
+    "zh-CN": "检测整条记录级打印定制点 status_print_define<line>(out, args...)，返回 void 或 staged_print_equivalent。",
+    "zh-TW": "偵測整筆記錄級列印客製化點 status_print_define<line>(out, args...)，回傳 void 或 staged_print_equivalent。",
+    "ja": "レコード全体の出力カスタマイズ status_print_define<line>(out, args...) を検出するコンセプト。",
+    "de": "Erkennt ganze Datensatz-Anpassungen über status_print_define<line>(out, args...)."
+  },
+  "fast_io::operations::decay::defines::has_status_scan_define": {
+    "en": "Detects whole-record input customization status_scan_define(optstm, args...) returning bool.",
+    "zh-CN": "检测整条记录级扫描定制点 status_scan_define(optstm, args...) -> bool。",
+    "zh-TW": "偵測整筆記錄級掃描客製化點 status_scan_define(optstm, args...) -> bool。",
+    "ja": "レコード全体の入力カスタマイズ status_scan_define(optstm, args...) -> bool を検出するコンセプト。",
+    "de": "Erkennt ganze Datensatz-Scan-Anpassungen über status_scan_define(optstm, args...) -> bool."
+  },
+  "fast_io::transcoder": {
+    "en": "Unified transcode transform concept satisfied by either bounded_transcoder or duplex_protocol_engine.",
+    "zh-CN": "统一编码转换器概念，涵盖有界转码器 bounded_transcoder 或双工协议引擎 duplex_protocol_engine。",
+    "zh-TW": "統一編碼轉換器概念，涵蓋有界轉碼器 bounded_transcoder 或雙工協定引擎 duplex_protocol_engine。",
+    "ja": "bounded_transcoder または duplex_protocol_engine のいずれかを満たす統一トランスコーダコンセプト。",
+    "de": "Vereinheitlichtes Transcoder-Konzept für bounded_transcoder oder duplex_protocol_engine."
+  },
+  "fast_io::bounded_transcoder": {
+    "en": "Requires an engine whose normalized transcode_ref observer satisfies the complete bounded transcode_engine_ref protocol.",
+    "zh-CN": "要求引擎经 transcode_ref 归一化后的观察者满足完整的有界转码引擎协议 transcode_engine_ref。",
+    "zh-TW": "要求引擎經 transcode_ref 正規化後的觀察者滿足完整的有界轉碼引擎協定 transcode_engine_ref。",
+    "ja": "transcode_ref で正規化した観察者が有界トランスコード規約 transcode_engine_ref を満たすエンジン。",
+    "de": "Erfordert eine Engine, deren normalisierter transcode_ref-Observer das transcode_engine_ref-Protokoll erfüllt."
+  },
+  "fast_io::transcode_engine_ref": {
+    "en": "Mandatory bounded transcoder observer contract combining transcode_process_define, transcode_finish_define, and transcode_min_output_size_define.",
+    "zh-CN": "有界转码观察者强制契约，组合 transcode_process_define、transcode_finish_define 与 transcode_min_output_size_define。",
+    "zh-TW": "有界轉碼觀察者強制契約，組合 transcode_process_define、transcode_finish_define 與 transcode_min_output_size_define。",
+    "ja": "transcode_process_define・transcode_finish_define・transcode_min_output_size_define から成る必須プロトコル。",
+    "de": "Verbindlicher Beobachter-Vertrag aus transcode_process_define, transcode_finish_define und transcode_min_output_size_define."
+  },
+  "fast_io::operations::decay::defines::has_transcode_process_define": {
+    "en": "Detects bounded transcoding step CPO transcode_process_define consuming [from_first, from_last) into [to_first, to_last).",
+    "zh-CN": "检测有界转码步进原语 transcode_process_define，将源指针区间转换并输出到目标指针区间。",
+    "zh-TW": "偵測有界轉碼步進原語 transcode_process_define，將來源指標區間轉換並輸出至目標指標區間。",
+    "ja": "入力範囲を出力ポインタ範囲へ変換する有界変換ステップ CPO transcode_process_define を検出するコンセプト。",
+    "de": "Erkennt den begrenzten Transcodierschritt transcode_process_define zwischen Eingabe- und Ausgabezeigern."
+  },
+  "fast_io::operations::decay::defines::has_transcode_finish_define": {
+    "en": "Detects mandatory terminal flush/trailer CPO transcode_finish_define emitting final buffered units on EOF.",
+    "zh-CN": "检测必填终止完成原语 transcode_finish_define，用于在流结束时输出残留尾部编码单元。",
+    "zh-TW": "偵測必填終止完成原語 transcode_finish_define，用於在串流結束時輸出殘留尾部編碼單元。",
+    "ja": "終端時に残余出力・トレーラを排出する必須 CPO transcode_finish_define を検出するコンセプト。",
+    "de": "Erkennt das verpflichtende Abschluss-CPO transcode_finish_define zur Ausgabe von Restdaten am Dateiende."
+  },
+  "fast_io::parallel::scheduler": {
+    "en": "Level 0 pointer-converging data-parallel scheduler providing parallel_for_range_define via flat function pointer and void* context.",
+    "zh-CN": "第 0 级向指针靠拢的数据并行调度器，通过函数指针与 void* 上下文提供 parallel_for_range_define。",
+    "zh-TW": "第 0 級往指標收斂的資料平行排程器，透過函式指標與 void* 上下文提供 parallel_for_range_define。",
+    "ja": "関数ポインタと void* コンテキストによる parallel_for_range_define を提供するレベル 0 並列スケジューラ。",
+    "de": "Level-0-Dataparallel-Scheduler mit zeigerkonvergentem parallel_for_range_define über Funktionszeiger und void*."
+  },
+  "fast_io::parallel::deterministic_serial_scheduler": {
+    "en": "Level 1a statically single-threaded scheduler (0 atomics, 0 threads, 0 slabs) refining scheduler.",
+    "zh-CN": "第 1a 级静态单线程调度器（零原子操作、零线程、零分片），精化 scheduler。",
+    "zh-TW": "第 1a 級靜態單執行緒排程器（零原子操作、零執行緒、零分片），精化 scheduler。",
+    "ja": "アトミック操作・スレッド・スラブ全てゼロの静的シングルスレッドスケジューラ (レベル 1a)。",
+    "de": "Level-1a-Scheduler mit statischer Ein-Thread-Ausführung (0 Atomics, 0 Threads, 0 Slabs)."
+  },
+  "fast_io::parallel::work_stealing_scheduler": {
+    "en": "Level 1b work-stealing scheduler adding parallel_submit_define and work-helping join barriers.",
+    "zh-CN": "第 1b 级工作窃取调度器，在 scheduler 基础上增加任务提交 parallel_submit_define 与辅助等待屏障。",
+    "zh-TW": "第 1b 級工作竊取排程器，在 scheduler 基礎上增加任務提交 parallel_submit_define 與輔助等待屏障。",
+    "ja": "parallel_submit_define とワークヘルピング待機バリアを備えたレベル 1b ワークスティーリングスケジューラ。",
+    "de": "Level-1b-Work-Stealing-Scheduler mit parallel_submit_define und kooperativer Join-Barriere."
+  },
+  "fast_io::parallel::locality_affinity_scheduler": {
+    "en": "Level 2 NUMA/CCX topology-aware scheduler combining work_stealing_scheduler and cache_topology_provider with affinity replay.",
+    "zh-CN": "第 2 级硬件 CCX/NUMA 亲和性调度器，结合工作窃取、缓存拓扑与分区重放机制。",
+    "zh-TW": "第 2 級硬體 CCX/NUMA 親和性排程器，結合工作竊取、快取拓撲與分區重放機制。",
+    "ja": "CCX/NUMA トポロジとキャッシュ親和性リプレイを備えたレベル 2 スケジューラ。",
+    "de": "Level-2-Scheduler mit CCX/NUMA-Lokalität und Affinitäts-Replay aus work_stealing_scheduler und cache_topology_provider."
+  },
+  "fast_io::parallel::splittable_range": {
+    "en": "Binary-splittable domain concept requiring empty(), is_divisible(), and split() for parallel range partitioning.",
+    "zh-CN": "可二分拆分范围概念，要求 empty()、is_divisible() 与 split() 以支持数据并行任务切分。",
+    "zh-TW": "可二分拆分範圍概念，要求 empty()、is_divisible() 與 split() 以支援資料平行任務切分。",
+    "ja": "並列レンジ分割のため empty()・is_divisible()・split() を要求する二分可能レンジコンセプト。",
+    "de": "Binär teilbarer Bereich für dataparallele Zerlegung mit empty(), is_divisible() und split()."
+  },
+  "fast_io::region_block_transcoder": {
+    "en": "Counter-seekable or bijective block transcoder (such as AES-CTR, Base64, UTF-32) supporting independent chunk execution.",
+    "zh-CN": "支持按偏移独立求值的双射/计数器块转码器概念（如 AES-CTR、Base64、UTF-32），可无通信并行分块。",
+    "zh-TW": "支援依位移獨立求值的雙射/計數器區塊轉碼器概念（如 AES-CTR、Base64、UTF-32），可無通訊平行分塊。",
+    "ja": "AES-CTR・Base64・UTF-32 等、チャンク独立実行が可能なシーク可能ブロックトランスコーダコンセプト。",
+    "de": "Seekbarer/bijektiver Block-Transcoder (z. B. AES-CTR, Base64, UTF-32) für unabhängige parallele Chunks."
+  },
+  "fast_io::simd_sortable_value": {
+    "en": "Scalar numeric type with order-preserving bijection enabling multi-ISA SIMD vectorized vqsort and simd_timsort.",
+    "zh-CN": "具备保序双射性质的标量数值类型，用于启用多指令集 SIMD 加速的 vqsort 与 simd_timsort。",
+    "zh-TW": "具備保序雙射性質的純量數值型別，用於啟用多指令集 SIMD 加速的 vqsort 與 simd_timsort。",
+    "ja": "マルチ ISA SIMD 高速ソート (vqsort / simd_timsort) の対象となる順序保存全単射スカラ型コンセプト。",
+    "de": "Skalarer Zahlentyp mit ordnungserhaltender Bijektion für Multi-ISA-SIMD vqsort und simd_timsort."
+  },
+  "fast_io::transactional::rollbackable_output_device": {
+    "en": "Output device supporting output_checkpoint_define and noexcept output_rollback_define for all-or-nothing atomic_record commits.",
+    "zh-CN": "支持保存检查点 output_checkpoint_define 与无异常回滚 output_rollback_define 的可回滚输出设备。",
+    "zh-TW": "支援儲存檢查點 output_checkpoint_define 與無例外回滾 output_rollback_define 的可回滾輸出裝置。",
+    "ja": "output_checkpoint_define と noexcept な output_rollback_define により全か無かの原子コミットを実現する出力デバイス。",
+    "de": "Ausgabegerät mit output_checkpoint_define und noexcept output_rollback_define für Alles-oder-nichts-Commits."
+  },
+  "fast_io::transactional::atomic_positioned_output_device": {
+    "en": "Positioned byte output device exposing atomic_write_granularity_define and atomic_pwrite_all_bytes_define (e.g., RWF_ATOMIC).",
+    "zh-CN": "定位字节输出设备，提供原子写粒度查询 atomic_write_granularity_define 与防撕裂写入 atomic_pwrite_all_bytes_define。",
+    "zh-TW": "定位位元組輸出裝置，提供原子寫入粒度查詢 atomic_write_granularity_define 與防撕裂寫入 atomic_pwrite_all_bytes_define。",
+    "ja": "atomic_write_granularity_define と atomic_pwrite_all_bytes_define (例: RWF_ATOMIC) を持つ位置指定出力デバイス。",
+    "de": "Positioniertes Ausgabegerät mit atomic_write_granularity_define und atomic_pwrite_all_bytes_define."
+  },
+  "fast_io::transactional::atomic_region_output_device": {
+    "en": "Region byte output device exposing atomic_write_granularity_define and atomic_rwrite_all_bytes_define for tear-free region updates.",
+    "zh-CN": "区域字节输出设备，提供原子写粒度查询与防撕裂区域写入 atomic_rwrite_all_bytes_define。",
+    "zh-TW": "區域位元組輸出裝置，提供原子寫入粒度查詢與防撕裂區域寫入 atomic_rwrite_all_bytes_define。",
+    "ja": "引き裂き耐性付き領域更新 atomic_rwrite_all_bytes_define を持つ領域バイト出力デバイス。",
+    "de": "Regions-Ausgabegerät mit atomic_write_granularity_define und atomic_rwrite_all_bytes_define."
+  },
+  "fast_io::transactional::durable_sync_device": {
+    "en": "Device exposing device_sync_define(d, durability_mode) for data/metadata/physical flush barriers (dsync/fsync/fullfsync).",
+    "zh-CN": "支持 device_sync_define(d, durability_mode) 的持久化设备，执行数据或全元数据落盘同步屏障。",
+    "zh-TW": "支援 device_sync_define(d, durability_mode) 的持久化裝置，執行資料或全中繼資料落盤同步屏障。",
+    "ja": "device_sync_define(d, durability_mode) により dsync/fsync/fullfsync 永続化バリアを実行するデバイス。",
+    "de": "Gerät mit device_sync_define(d, durability_mode) für Daten- und Metadaten-Synchronisationsbarrieren."
+  },
+  "fast_io::transactional::range_durable_device": {
+    "en": "Device exposing device_sync_range_define(d, off, len, dm) for sub-file byte-range durability synchronization.",
+    "zh-CN": "支持按字节区间持久化的设备，通过 device_sync_range_define(d, off, len, dm) 同步指定范围。",
+    "zh-TW": "支援依位元組區間持久化的裝置，透過 device_sync_range_define(d, off, len, dm) 同步指定範圍。",
+    "ja": "device_sync_range_define(d, off, len, dm) でバイト範囲単位の永続化同期を行うデバイス。",
+    "de": "Gerät mit device_sync_range_define(d, off, len, dm) zur Bereichs-Synchronisation."
+  },
+  "fast_io::transactional::persistent_memory_region": {
+    "en": "Contiguous output region exposing noexcept region_persist_define(r, off, len) for DAX/PMEM cacheline flush and SFENCE.",
+    "zh-CN": "持久内存区域，在连续输出区域上提供 noexcept 的 region_persist_define(r, off, len) 以执行缓存行刷回与屏障。",
+    "zh-TW": "持久記憶體區域，在連續輸出區域上提供 noexcept 的 region_persist_define(r, off, len) 以執行快取行刷回與屏障。",
+    "ja": "DAX/PMEM 向けにキャッシュラインフラッシュを行う region_persist_define(r, off, len) を持つ連続出力領域。",
+    "de": "Zusammenhängende Ausgaberegion mit noexcept region_persist_define(r, off, len) für DAX/PMEM-Persistenz."
+  },
+  "fast_io::transactional::fused_durable_positioned_output_device": {
+    "en": "Positioned byte device supporting fused durable_pwrite_all_bytes_define (such as io_uring RWF_DSYNC/RWF_SYNC) in one submission.",
+    "zh-CN": "支持融合持久化定位写的字节设备，通过 durable_pwrite_all_bytes_define 在单次提交中完成写入与刷盘。",
+    "zh-TW": "支援融合持久化定位寫入的位元組裝置，透過 durable_pwrite_all_bytes_define 在單次提交中完成寫入與刷盤。",
+    "ja": "durable_pwrite_all_bytes_define (RWF_DSYNC 等) で書込と同期を 1 回で発行できる位置指定出力デバイス。",
+    "de": "Positioniertes Byte-Gerät mit durable_pwrite_all_bytes_define für kombinierte Schreib- und Sync-Aufträge."
+  },
+  "fast_io::async::native_input": {
+    "en": "Stream observer supporting completion-based async_read_some_define returning a noexcept byte_io_awaiter.",
+    "zh-CN": "原生异步输入流观察者，通过 async_read_some_define 返回不抛出异常的 byte_io_awaiter 完成等待器。",
+    "zh-TW": "原生非同步輸入串流觀察者，透過 async_read_some_define 回傳不拋出例外的 byte_io_awaiter 完成等待器。",
+    "ja": "noexcept な byte_io_awaiter を返す async_read_some_define を備えたネイティブ非同期入力コンセプト。",
+    "de": "Nativer asynchroner Eingabe-Observer mit async_read_some_define -> byte_io_awaiter."
+  },
+  "fast_io::async::native_output": {
+    "en": "Stream observer supporting completion-based async_write_some_define returning a noexcept byte_io_awaiter.",
+    "zh-CN": "原生异步输出流观察者，通过 async_write_some_define 返回不抛出异常的 byte_io_awaiter 完成等待器。",
+    "zh-TW": "原生非同步輸出串流觀察者，透過 async_write_some_define 回傳不拋出例外的 byte_io_awaiter 完成等待器。",
+    "ja": "noexcept な byte_io_awaiter を返す async_write_some_define を備えたネイティブ非同期出力コンセプト。",
+    "de": "Nativer asynchroner Ausgabe-Observer mit async_write_some_define -> byte_io_awaiter."
+  },
+  "fast_io::async::native_positioned_input": {
+    "en": "Completion-based positioned input (io_uring / Win11 IoRing) via noexcept async_pread_some_define.",
+    "zh-CN": "基于完成队列的原生异步定位输入（io_uring / Win11 IoRing），通过 async_pread_some_define 发起显式偏移异步读。",
+    "zh-TW": "基於完成佇列的原生非同步定位輸入（io_uring / Win11 IoRing），透過 async_pread_some_define 發起顯式位移非同步讀。",
+    "ja": "async_pread_some_define による完了ベースの非同期位置指定入力コンセプト (io_uring / Win11 IoRing)。",
+    "de": "Vervollständigungsbasierte positionierte Eingabe (io_uring / IoRing) über async_pread_some_define."
+  },
+  "fast_io::async::native_positioned_output": {
+    "en": "Completion-based positioned output (io_uring / Win11 IoRing) via noexcept async_pwrite_some_define.",
+    "zh-CN": "基于完成队列的原生异步定位输出（io_uring / Win11 IoRing），通过 async_pwrite_some_define 发起显式偏移异步写。",
+    "zh-TW": "基於完成佇列的原生非同步定位輸出（io_uring / Win11 IoRing），透過 async_pwrite_some_define 發起顯式位移非同步寫。",
+    "ja": "async_pwrite_some_define による完了ベースの非同期位置指定出力コンセプト (io_uring / Win11 IoRing)。",
+    "de": "Vervollständigungsbasierte positionierte Ausgabe (io_uring / IoRing) über async_pwrite_some_define."
+  },
+  "fast_io::async::awaitable_input": {
+    "en": "Accepts either frame-owned native_input or coroutine task-returning composed_input.",
+    "zh-CN": "可等待输入概念，兼容零堆分配的原生 native_input 与返回协程 task 的复合 composed_input。",
+    "zh-TW": "可等待輸入概念，相容零堆積分配的原生 native_input 與回傳協程 task 的複合 composed_input。",
+    "ja": "ネイティブな native_input またはコルーチン task を返す composed_input の双方を受け入れるコンセプト。",
+    "de": "Akzeptiert sowohl native_input als auch koroutinenbasiertes composed_input."
+  },
+  "fast_io::async::awaitable_output": {
+    "en": "Accepts either frame-owned native_output or coroutine task-returning composed_output.",
+    "zh-CN": "可等待输出概念，兼容零堆分配的原生 native_output 与返回协程 task 的复合 composed_output。",
+    "zh-TW": "可等待輸出概念，相容零堆積分配的原生 native_output 與回傳協程 task 的複合 composed_output。",
+    "ja": "ネイティブな native_output またはコルーチン task を返す composed_output の双方を受け入れるコンセプト。",
+    "de": "Akzeptiert sowohl native_output als auch koroutinenbasiertes composed_output."
+  },
+  "fast_io::async::immediate_input": {
+    "en": "Proves device input completes immediately on the issuer without waiting for an external OS event.",
+    "zh-CN": "声明设备输入可在提交者侧即时完成，无需挂起等待外部操作系统异步事件。",
+    "zh-TW": "宣告裝置輸入可在提交者端即時完成，無需掛起等待外部作業系統非同步事件。",
+    "ja": "外部 I/O 待機なしで発行者側で即座に入力を完了できることを保証するコンセプト。",
+    "de": "Belegt, dass Eingaben ohne Warten auf externe OS-Ereignisse sofort auf dem Issuer abgeschlossen werden."
+  },
+  "fast_io::async::immediate_output": {
+    "en": "Proves writes, overflows, and device finish complete immediately without suspending on external I/O.",
+    "zh-CN": "声明写入、溢出与设备完成均可即时完成，无需因外部 I/O 挂起协程。",
+    "zh-TW": "宣告寫入、溢位與裝置完成皆可即時完成，無需因外部 I/O 掛起協程。",
+    "ja": "書き込み・オーバーフロー・完了処理が外部 I/O 待機なしで即座に実行できることを示すコンセプト。",
+    "de": "Belegt, dass Schreibvorgänge, Overflows und Abschluss ohne Aussetzung auf externe E/A ablaufen."
+  },
+  "fast_io::async::snapshot_printable": {
+    "en": "Identifies a trivially copyable, nothrow-copyable value safe to snapshot into an async operation frame for deferred formatting.",
+    "zh-CN": "标识可平凡拷贝且无异常拷贝的值，可安全快照进异步操作帧中延后格式化。",
+    "zh-TW": "識別可平凡複製且無例外複製的值，可安全快照進非同步操作幀中延後格式化。",
+    "ja": "遅延フォーマットのため非同期操作フレームへ安全にスナップショットできる自明にコピー可能な値コンセプト。",
+    "de": "Kennzeichnet trivial und nicht-werfend kopierbare Werte für sichere Snapshots in Async-Operation-Frames."
+  },
+  "cpo:output_stream_ref_define": {
+    "en": "ADL customization point projecting an output device or owner to its pointer-converging normalized output observer.",
+    "zh-CN": "ADL 定制点：将任意输出设备或所有者投影为向指针靠拢的规范化输出观察者。",
+    "zh-TW": "ADL 客製化點：將任意輸出裝置或擁有者投影為往指標收斂的規範化輸出觀察者。",
+    "ja": "出力デバイスまたは所有者をポインタ収束した正規化出力観察者へ射影する ADL カスタマイズポイント。",
+    "de": "ADL-Anpassungspunkt zur Projektion eines Ausgabegeräts auf seinen normalisierten Ausgabe-Observer."
+  },
+  "cpo:input_stream_ref_define": {
+    "en": "ADL customization point projecting an input device or owner to its normalized input observer once at the public boundary.",
+    "zh-CN": "ADL 定制点：在公共边界将任意输入设备一次性投影为规范化输入观察者。",
+    "zh-TW": "ADL 客製化點：在公共邊界將任意輸入裝置一次性投影為規範化輸入觀察者。",
+    "ja": "公開境界で入力デバイスを正規化入力観察者へ一度だけ射影する ADL カスタマイズポイント。",
+    "de": "ADL-Anpassungspunkt zur einmaligen Projektion eines Eingabegeräts auf seinen normalisierten Observer."
+  },
+  "cpo:io_stream_ref_define": {
+    "en": "ADL customization point projecting a bidirectional handle (such as native_file or c_file) to its lightweight io_observer.",
+    "zh-CN": "ADL 定制点：将双向文件或句柄（如 native_file、c_file）投影为轻量级 io_observer。",
+    "zh-TW": "ADL 客製化點：將雙向檔案或控制代碼（如 native_file、c_file）投影為輕量級 io_observer。",
+    "ja": "双方向ハンドル（native_file や c_file など）を軽量な io_observer へ射影する ADL カスタマイズポイント。",
+    "de": "ADL-Anpassungspunkt zur Projektion bidirektionaler Handles auf einen leichtgewichtigen io_observer."
+  },
+  "cpo:obuffer_begin": {
+    "en": "ADL pointer accessor returning the base Char* of the current output put area.",
+    "zh-CN": "ADL 指针访问原语，返回当前输出缓冲区起始地址 Char*。",
+    "zh-TW": "ADL 指標存取原語，回傳目前輸出緩衝區起始位址 Char*。",
+    "ja": "現在の出力バッファ先頭アドレス Char* を返す ADL ポインタアクセサ。",
+    "de": "ADL-Zeigerzugriff für den Beginn (Char*) des aktuellen Ausgabepuffers."
+  },
+  "cpo:obuffer_curr": {
+    "en": "ADL pointer accessor returning the mutable write cursor Char* inside [begin, end).",
+    "zh-CN": "ADL 指针访问原语，返回 [begin, end) 内当前可写游标指针 Char*。",
+    "zh-TW": "ADL 指標存取原語，回傳 [begin, end) 內目前可寫入游標指標 Char*。",
+    "ja": "範囲 [begin, end) 内の現在の書き込みカーソル Char* を返す ADL ポインタアクセサ。",
+    "de": "ADL-Zeigerzugriff für den aktuellen Schreib-Cursor Char* innerhalb [begin, end)."
+  },
+  "cpo:obuffer_end": {
+    "en": "ADL pointer accessor returning the one-past-end limit Char* of the current put area.",
+    "zh-CN": "ADL 指针访问原语，返回当前输出缓冲区末尾哨兵指针 Char*。",
+    "zh-TW": "ADL 指標存取原語，回傳目前輸出緩衝區末尾哨兵指標 Char*。",
+    "ja": "現在の出力バッファ終端の次を指す番兵ポインタ Char* を返す ADL ポインタアクセサ。",
+    "de": "ADL-Zeigerzugriff für das Pufferende Char* des aktuellen Ausgabepuffers."
+  },
+  "cpo:obuffer_set_curr": {
+    "en": "ADL pointer commit CPO updating the buffer's current write cursor after inline pointer-range writes.",
+    "zh-CN": "ADL 指针提交原语，在直接通过裸指针写入缓冲区后更新当前写游标。",
+    "zh-TW": "ADL 指標提交原語，在直接透過裸指標寫入緩衝區後更新目前寫入游標。",
+    "ja": "生ポインタへの直接書込後にバッファの現在カーソルを更新する ADL コミット CPO。",
+    "de": "ADL-Zeiger-Commit-CPO zum Aktualisieren des Schreib-Cursors nach direktem Pufferzugriff."
+  },
+  "cpo:ibuffer_begin": {
+    "en": "ADL pointer accessor returning the start pointer of the current buffered input window.",
+    "zh-CN": "ADL 指针访问原语，返回当前输入缓冲窗口的起始指针。",
+    "zh-TW": "ADL 指標存取原語，回傳目前輸入緩衝視窗的起始指標。",
+    "ja": "現在の入力バッファウィンドウ先頭ポインタを返す ADL アクセサ。",
+    "de": "ADL-Zeigerzugriff für den Beginn des aktuellen Eingabepuffers."
+  },
+  "cpo:ibuffer_curr": {
+    "en": "ADL pointer accessor returning the current unread cursor inside the input buffer.",
+    "zh-CN": "ADL 指针访问原语，返回输入缓冲区中当前未读位置的游标指针。",
+    "zh-TW": "ADL 指標存取原語，回傳輸入緩衝區中目前未讀位置的游標指標。",
+    "ja": "入力バッファ内の現在未読位置ポインタを返す ADL アクセサ。",
+    "de": "ADL-Zeigerzugriff für den aktuellen Lese-Cursor im Eingabepuffer."
+  },
+  "cpo:ibuffer_end": {
+    "en": "ADL pointer accessor returning the end pointer of valid buffered input bytes.",
+    "zh-CN": "ADL 指针访问原语，返回输入缓冲区有效数据的末尾指针。",
+    "zh-TW": "ADL 指標存取原語，回傳輸入緩衝區有效資料的末尾指標。",
+    "ja": "入力バッファ内にある有効データの終端ポインタを返す ADL アクセサ。",
+    "de": "ADL-Zeigerzugriff für das Ende gültiger Daten im Eingabepuffer."
+  },
+  "cpo:ibuffer_set_curr": {
+    "en": "ADL pointer commit CPO advancing the input read cursor after contiguous scanning.",
+    "zh-CN": "ADL 指针提交原语，在连续区间扫描完成后推进输入缓冲区的读游标。",
+    "zh-TW": "ADL 指標提交原語，在連續區間掃描完成後推進輸入緩衝區的讀取游標。",
+    "ja": "連続走査の完了後に入力バッファの読み取りカーソルを進める ADL コミット CPO。",
+    "de": "ADL-Zeiger-Commit-CPO zum Fortschalten des Lese-Cursors nach zusammenhängendem Scannen."
+  },
+  "cpo:print_reserve_size": {
+    "en": "ADL sizing CPO returning either a static compile-time upper bound or a value-dependent capacity bound.",
+    "zh-CN": "ADL 尺寸计算原语，返回类型级编译期上界或依赖运行时值的所需缓冲最大字符数。",
+    "zh-TW": "ADL 尺寸計算原語，回傳型別級編譯期上界或依賴執行期值的所需緩衝最大字元數。",
+    "ja": "コンパイル時最大長または値依存の最大長を返すフォーマットサイズ見積り CPO。",
+    "de": "ADL-Größen-CPO für statische oder wertabhängige Obergrenzen beim Reserve-Drucken."
+  },
+  "cpo:print_reserve_define": {
+    "en": "ADL pointer-formatting CPO writing directly into a caller-supplied Char* range and returning the new end pointer.",
+    "zh-CN": "ADL 指针格式化原语，直接向调用方提供的 Char* 区域写入文本并返回更新后的末尾指针。",
+    "zh-TW": "ADL 指標格式化原語，直接向呼叫端提供的 Char* 區域寫入文字並回傳更新後的末尾指標。",
+    "ja": "呼び出し側が確保した Char* 領域へ直接フォーマットし更新後ポインタを返す CPO。",
+    "de": "ADL-Zeigerformatierungs-CPO, das direkt in einen Char*-Bereich schreibt und das neue Ende liefert."
+  },
+  "cpo:print_define": {
+    "en": "ADL fallback formatting CPO streaming output through an arbitrary normalized output observer.",
+    "zh-CN": "ADL 通用格式化回退原语，借助任意规范化输出观察者完成自由格式输出。",
+    "zh-TW": "ADL 通用格式化後備原語，借助任意規範化輸出觀察者完成自由格式輸出。",
+    "ja": "任意の正規化出力観察者を介してフォーマットを行うフォールバック用 CPO。",
+    "de": "ADL-Fallback-Formatierungs-CPO zur Ausgabe über einen beliebigen normalisierten Observer."
+  },
+  "cpo:print_scatter_define": {
+    "en": "ADL zero-copy scatter CPO returning a {base, len} view of an already-materialized string or span.",
+    "zh-CN": "ADL 零拷贝分散视图原语，返回指向已物化文本的 {base, len} 描述符而不发生拷贝。",
+    "zh-TW": "ADL 零拷貝分散視圖原語，回傳指向已具體化文字的 {base, len} 描述子而不發生拷貝。",
+    "ja": "コピーなしで既存の文字列やスパンの {base, len} 記述子を返すゼロコピー・スキャッタ CPO。",
+    "de": "ADL-Zero-Copy-Scatter-CPO, das eine {base, len}-Ansicht vorhandener Zeichen liefert."
+  },
+  "cpo:write_some_bytes_overflow_define": {
+    "en": "Bottom-layer byte write CPO taking [first, last) std::byte const* and returning the pointer after bytes written (often directly invoking OS write/WriteFile/NtWriteFile).",
+    "zh-CN": "底层字节写入原语，接收 [first, last) 字节指针区间并返回已写入末尾指针（通常直接触发 OS 系统调用）。",
+    "zh-TW": "底層位元組寫入原語，接收 [first, last) 位元組指標區間並回傳已寫入末尾指標（通常直接觸發 OS 系統呼叫）。",
+    "ja": "[first, last) のバイト列を書き込み完了位置を返す最下層 CPO（多くは OS システムコールを直接発行）。",
+    "de": "Unterstes Byte-Schreib-CPO für [first, last) mit Zeigerrückgabe (meist direkter OS-Syscall)."
+  },
+  "cpo:write_all_overflow_define": {
+    "en": "Buffer-overflow / bulk write CPO invoked when the inline put area cannot fit the payload, flushing or looping until [first, last) completes.",
+    "zh-CN": "缓冲溢出或全量写入原语：当行内 put 区域空间不足时调用，负责冲刷并确保 [first, last) 全部写入。",
+    "zh-TW": "緩衝溢位或全量寫入原語：當行內 put 區域空間不足時呼叫，負責沖刷並確保 [first, last) 全部寫入。",
+    "ja": "インライン出力領域が溢れた際に呼び出され、[first, last) 全体の完了を保証する CPO。",
+    "de": "Pufferüberlauf-/Komplettschreib-CPO bei unzureichendem Put-Area-Platz zum vollständigen Schreiben von [first, last)."
+  },
+  "cpo:read_some_bytes_underflow_define": {
+    "en": "Bottom-layer byte read CPO taking [first, last) std::byte* and returning the pointer past bytes read from the OS or device.",
+    "zh-CN": "底层字节读取原语，接收 [first, last) 字节缓冲区指针并返回实际读入的末尾指针。",
+    "zh-TW": "底層位元組讀取原語，接收 [first, last) 位元組緩衝區指標並回傳實際讀入的末尾指標。",
+    "ja": "[first, last) へバイト列を読み込み到達位置を返す最下層入力 CPO。",
+    "de": "Unterstes Byte-Lese-CPO für [first, last) mit Rückgabe des gefüllten Bereichsendes."
+  },
+  "cpo:pread_some_bytes_underflow_define": {
+    "en": "Positioned byte read CPO reading from explicit file offset into [first, last) without modifying stream cursor.",
+    "zh-CN": "定位字节读取原语，从显式文件偏移量读取字节至 [first, last) 而不改动流游标。",
+    "zh-TW": "定位位元組讀取原語，從顯式檔案位移讀取位元組至 [first, last) 而不更動串流游標。",
+    "ja": "ストリーム位置を変えず明示オフセットから [first, last) へ読み込む位置指定バイト入力 CPO。",
+    "de": "Positioniertes Byte-Lese-CPO ab explizitem Datei-Offset ohne Cursor-Änderung."
+  },
+  "cpo:pwrite_some_bytes_overflow_define": {
+    "en": "Positioned byte write CPO writing [first, last) at an explicit file offset without modifying stream cursor.",
+    "zh-CN": "定位字节写入原语，将 [first, last) 写入显式文件偏移量而不改动流游标。",
+    "zh-TW": "定位位元組寫入原語，將 [first, last) 寫入顯式檔案位移而不更動串流游標。",
+    "ja": "ストリーム位置を変えず明示オフセットへ [first, last) を書き込む位置指定バイト出力 CPO。",
+    "de": "Positioniertes Byte-Schreib-CPO an expliziten Datei-Offset ohne Cursor-Änderung."
+  }
+}

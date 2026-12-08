@@ -904,7 +904,7 @@ inline ::std::size_t region_fill(
 	}
 	if (count < 262144u || scheduler_concurrency_define(sched) <= 1u)
 	{
-		return ::fast_io::operations::rfill(dst, offset, count, byte_val);
+		return ::fast_io::operations::rfill(dst, ::fast_io::mnp::beg(offset), count, byte_val);
 	}
 	if constexpr (::fast_io::contiguous_output_region<Dst>)
 	{
@@ -934,7 +934,7 @@ inline ::std::size_t region_fill(
 			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, count, grain}, opts,
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
-					::fast_io::operations::rfill(dst, offset + b, e - b, byte_val);
+					::fast_io::operations::rfill(dst, ::fast_io::mnp::beg(offset + b), e - b, byte_val);
 				});
 			});
 		err_latch.rethrow_if_failed();
@@ -955,7 +955,7 @@ inline ::fast_io::intfpos_t positioned_fill(
 	}
 	if (count < 262144u || scheduler_concurrency_define(sched) <= 1u)
 	{
-		return ::fast_io::operations::pfill(dst, offset, count, byte_val);
+		return ::fast_io::operations::pfill(dst, ::fast_io::mnp::beg(offset), count, byte_val);
 	}
 	::fast_io::details::parallel_error_latch err_latch{};
 	::std::size_t const grain{opts.grain != 0u ? opts.grain : 262144u};
@@ -963,7 +963,8 @@ inline ::fast_io::intfpos_t positioned_fill(
 		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, count, grain}, opts,
 		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 			err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
-				::fast_io::operations::pfill(dst, ::fast_io::details::positioned_offset_add(offset, b), e - b, byte_val);
+				::fast_io::operations::pfill(
+					dst, ::fast_io::mnp::beg(::fast_io::details::positioned_offset_add(offset, b)), e - b, byte_val);
 			});
 		});
 	err_latch.rethrow_if_failed();
@@ -1043,8 +1044,10 @@ inline void region_or_positioned_copy(
 										: ::fast_io::details::transmit_endpoint_model::positioned};
 		constexpr auto out_m{DstIsRegion ? ::fast_io::details::transmit_endpoint_model::region
 										 : ::fast_io::details::transmit_endpoint_model::positioned};
-		auto const id_in{::fast_io::details::probe_endpoint_identity<in_m, false>(src, src_offset)};
-		auto const id_out{::fast_io::details::probe_endpoint_identity<out_m, true>(dst, dst_offset)};
+		auto const id_in{::fast_io::details::probe_endpoint_identity_pair<in_m, false>(
+			src, static_cast<::fast_io::intfpos_t>(src_offset), ::fast_io::seekdir::beg)};
+		auto const id_out{::fast_io::details::probe_endpoint_identity_pair<out_m, true>(
+			dst, static_cast<::fast_io::intfpos_t>(dst_offset), ::fast_io::seekdir::beg)};
 		if (::fast_io::details::identities_refer_same_file(id_in, id_out) &&
 			id_in.has_abs_offset && id_out.has_abs_offset)
 		{
@@ -1123,7 +1126,9 @@ inline void region_or_positioned_copy(
 					else
 					{
 						::fast_io::details::p_read_all_bytes_norm(
-							src, dptr + b, dptr + e, ::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(src_offset), b));
+							src, dptr + b, dptr + e,
+							::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(src_offset), b),
+							::fast_io::seekdir::beg);
 					}
 				});
 			});
@@ -1145,7 +1150,9 @@ inline void region_or_positioned_copy(
 					else
 					{
 						::fast_io::details::p_write_all_bytes_norm(
-							dst, sptr + b, sptr + e, ::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_offset), b));
+							dst, sptr + b, sptr + e,
+							::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_offset), b),
+							::fast_io::seekdir::beg);
 					}
 				});
 			});
@@ -1736,7 +1743,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::fast_io::intfpos_t positioned_print_records(
 			if (bytes != 0u)
 			{
 				::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_add(cur_off, bytes)};
-				::fast_io::details::p_write_all_bytes_norm(dst, single_slab.data(), single_slab.data() + bytes, cur_off);
+				::fast_io::details::p_write_all_bytes_norm(
+					dst, single_slab.data(), single_slab.data() + bytes, cur_off, ::fast_io::seekdir::beg);
 				cur_off = next_off;
 			}
 		}
@@ -1806,7 +1814,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::fast_io::intfpos_t positioned_print_records(
 					{
 						::fast_io::details::p_write_all_bytes_norm(
 							dst, slab_ptrs[t], slab_ptrs[t] + lengths[t],
-							::fast_io::details::positioned_offset_add(dst_offset, offsets[t]));
+							::fast_io::details::positioned_offset_add(dst_offset, offsets[t]),
+							::fast_io::seekdir::beg);
 					}
 				}
 			});
@@ -1821,7 +1830,7 @@ template <::std::integral Char = char, ::fast_io::parallel::scheduler S, typenam
 FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 	S &sched, OutStm &&out_stm, ::std::size_t item_count,
 	::std::size_t max_bytes_per_item, FormatItemFn &&format_item,
-	::fast_io::parallel::io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (item_count == 0u)
 	{
@@ -1920,32 +1929,36 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_print_records(
 		::std::size_t const active_items{win_rem < step_items ? win_rem : step_items};
 		::std::size_t const active_tiles{(active_items + items_per_slab - 1u) / items_per_slab};
 
+		::fast_io::details::parallel_error_latch err_latch{};
 		run_parallel_range(
 			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, active_tiles, 1u}, opts,
 			[&](::std::size_t tb, ::std::size_t te, ::std::size_t wid) noexcept {
-				for (::std::size_t t{tb}; t != te; ++t)
-				{
-					::std::size_t const ib{win_base + t * items_per_slab};
-					::std::size_t const lim{win_base + active_items};
-					if (ib >= lim)
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					for (::std::size_t t{tb}; t != te; ++t)
 					{
-						lengths[t] = 0u;
-						continue;
+						::std::size_t const ib{win_base + t * items_per_slab};
+						::std::size_t const lim{win_base + active_items};
+						if (ib >= lim)
+						{
+							lengths[t] = 0u;
+							continue;
+						}
+						::std::size_t const ie{(lim - ib < items_per_slab) ? lim : (ib + items_per_slab)};
+						::std::size_t const cap_bytes{(ie - ib) * max_bytes_per_item + 64u};
+						::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
+							slab_lease.owned, t, cap_bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[t])};
+						slab_ptrs[t] = raw_slab;
+						auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
+						::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
+						for (::std::size_t idx{ib}; idx != ie; ++idx)
+						{
+							format_item(view, idx);
+						}
+						lengths[t] = view.size() * sizeof(Char);
 					}
-					::std::size_t const ie{(lim - ib < items_per_slab) ? lim : (ib + items_per_slab)};
-					::std::size_t const cap_bytes{(ie - ib) * max_bytes_per_item + 64u};
-					::std::byte *const raw_slab{slab_pool.acquire_slot_buffer(
-						slab_lease.owned, t, cap_bytes, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[t])};
-					slab_ptrs[t] = raw_slab;
-					auto *first_ch{reinterpret_cast<Char *>(raw_slab)};
-					::fast_io::basic_obuffer_view<Char> view{first_ch, first_ch + (cap_bytes / sizeof(Char))};
-					for (::std::size_t idx{ib}; idx != ie; ++idx)
-					{
-						format_item(view, idx);
-					}
-					lengths[t] = view.size() * sizeof(Char);
-				}
+				});
 			});
+		err_latch.rethrow_if_failed();
 
 		::std::size_t n_sc{};
 		::std::size_t win_total{};
@@ -2008,7 +2021,7 @@ inline void region_scan_lines(
 	::std::size_t const P{scheduler_concurrency_define(sched)};
 	if (P <= 1u || total < 65536u)
 	{
-		scan_shard(::fast_io::operations::subregion(src, 0u, total), 0u);
+		scan_shard(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(0u), total), 0u);
 		return;
 	}
 	static constexpr ::std::size_t max_shards{256u};
@@ -2034,7 +2047,7 @@ inline void region_scan_lines(
 							: ::fast_io::details::parallel_io_impl::snap_after_delim(base, total, ((s + 1u) * total) / shards, delim)};
 					if (cur_b < next_e)
 					{
-						scan_shard(::fast_io::operations::subregion(src, cur_b, next_e - cur_b), s);
+						scan_shard(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(cur_b), next_e - cur_b), s);
 					}
 					cur_b = next_e;
 				}
@@ -2055,12 +2068,12 @@ inline void region_scan_lines_ordered(
 	{
 		return;
 	}
-	using subview_t = decltype(::fast_io::operations::subregion(src, 0u, total));
+	using subview_t = decltype(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(0u), total));
 	using result_t = decltype(parse_shard(::std::declval<subview_t>(), ::std::size_t{0u}));
 	::std::size_t const P{scheduler_concurrency_define(sched)};
 	if (P <= 1u || total < 65536u)
 	{
-		commit_fn(0u, parse_shard(::fast_io::operations::subregion(src, 0u, total), 0u));
+		commit_fn(0u, parse_shard(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(0u), total), 0u));
 		return;
 	}
 	static constexpr ::std::size_t max_shards{128u};
@@ -2104,7 +2117,7 @@ inline void region_scan_lines_ordered(
 					if (cur_b < next_e)
 					{
 						::new (static_cast<void *>(__builtin_addressof(results[s].value)))
-							result_t(parse_shard(::fast_io::operations::subregion(src, cur_b, next_e - cur_b), s));
+							result_t(parse_shard(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(cur_b), next_e - cur_b), s));
 						results[s].engaged = true;
 					}
 					cur_b = next_e;
@@ -2129,7 +2142,7 @@ template <::fast_io::parallel::scheduler S, typename InStm, typename ShardScanFn
 	requires(::fast_io::operations::defines::has_input_or_io_stream_ref_define<InStm>)
 inline void stream_scan_lines(
 	S &sched, InStm &&in_stm, ShardScanFn &&scan_shard, ::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel::io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) inref{::fast_io::operations::input_stream_ref(in_stm)};
 	if constexpr (requires {
@@ -2197,7 +2210,7 @@ template <::fast_io::parallel::scheduler S, typename InStm, typename ParseShardF
 inline void stream_scan_lines_ordered(
 	S &sched, InStm &&in_stm, ParseShardFn &&parse_shard, CommitFn &&commit_fn,
 	::std::byte delim = static_cast<::std::byte>('\n'),
-	::fast_io::parallel::io_options const &opts = {})
+	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) inref{::fast_io::operations::input_stream_ref(in_stm)};
 	if constexpr (requires {
@@ -2288,7 +2301,7 @@ inline void scan_chunks_parallel(
 					{
 						::std::size_t const off{c * step};
 						::std::size_t const len{(total - off < step) ? (total - off) : step};
-						chunk_fn(::fast_io::operations::subregion(src, off, len), c, off);
+						chunk_fn(::fast_io::operations::subregion(src, ::fast_io::mnp::beg(off), len), c, off);
 					}
 				});
 			});
@@ -2359,7 +2372,7 @@ inline void scan_chunks_parallel(
 							::std::byte *const buf{slab_pool.acquire_slot_buffer(
 								slab_lease.owned, w, step, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[w])};
 							auto *const end_p{::fast_io::details::p_read_some_bytes_norm(
-								src, buf, buf + step, static_cast<::fast_io::intfpos_t>(off))};
+								src, buf, buf + step, static_cast<::fast_io::intfpos_t>(off), ::fast_io::seekdir::beg)};
 							::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
 							if (got != 0u)
 							{
@@ -2458,9 +2471,10 @@ template <
 	bool DstIsRegion = true,
 	::fast_io::parallel::scheduler S,
 	typename Dst,
-	::std::integral SrcChar>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t region_or_positioned_codecvt(
-	S &sched, Dst &&dst, ::std::size_t dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last,
+	::std::integral SrcChar,
+	typename DstOffT = ::std::conditional_t<DstIsRegion, ::std::size_t, ::fast_io::uintfpos_t>>
+FAST_IO_PARALLEL_NOINLINE inline DstOffT region_or_positioned_codecvt(
+	S &sched, Dst &&dst, DstOffT dst_byte_offset, SrcChar const *src_first, SrcChar const *src_last,
 	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const src_len{static_cast<::std::size_t>(src_last - src_first)};
@@ -2510,7 +2524,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t region_or_positioned_codecvt(
 			if (out_b_len != 0u)
 			{
 				::fast_io::details::p_write_all_bytes_norm(
-					dst, tmp.data(), tmp.data() + out_b_len, static_cast<::fast_io::intfpos_t>(dst_byte_offset));
+					dst, tmp.data(), tmp.data() + out_b_len,
+					static_cast<::fast_io::intfpos_t>(dst_byte_offset), ::fast_io::seekdir::beg);
 			}
 			return dst_byte_offset + out_b_len;
 		}
@@ -2673,7 +2688,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t region_or_positioned_codecvt(
 						{
 							::fast_io::details::p_write_all_bytes_norm(
 								dst, slab_ptrs[s], slab_ptrs[s] + byte_lengths[s],
-								::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offsets[s]));
+								::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offsets[s]),
+								::fast_io::seekdir::beg);
 						}
 					}
 				}
@@ -2812,15 +2828,15 @@ FAST_IO_PARALLEL_NOINLINE inline void stream_codecvt(
 /**
  * @brief Emits a seekable `region_sequence_source` (`mnp::blake3_xof`, `mnp::aes_ctr_stream`) across workers into any S/P/R sink!
  */
-template <::fast_io::parallel::scheduler S, typename Dst, ::fast_io::region_sequence_source Gen>
+template <::fast_io::parallel::scheduler S, typename Dst, ::fast_io::region_sequence_source Gen, typename DstOffT>
 FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
-	S &sched, Dst &&dst, ::std::size_t dst_offset, Gen const &gen,
+	S &sched, Dst &&dst, DstOffT dst_offset, Gen const &gen,
 	::fast_io::parallel::io_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const total{region_sequence_size_define(gen)};
 	if constexpr (::fast_io::region_byte_output_device<Dst>)
 	{
-		if (!::fast_io::details::region_range_valid(region_size_define(dst), dst_offset, total)) [[unlikely]]
+		if (!::fast_io::details::region_range_valid(region_size_define(dst), static_cast<::std::size_t>(dst_offset), total)) [[unlikely]]
 		{
 			::fast_io::details::raise_region_overflow();
 		}
@@ -2829,17 +2845,18 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
 	{
 		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::commit(dst, dst_offset);
+			::fast_io::operations::commit(dst, static_cast<::std::size_t>(dst_offset));
 		}
 		return 0u;
 	}
 	if constexpr (::fast_io::contiguous_output_region<Dst>)
 	{
+		::std::size_t const reg_off{static_cast<::std::size_t>(dst_offset)};
 		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::commit(dst, dst_offset + total);
+			::fast_io::operations::commit(dst, reg_off + total);
 		}
-		auto const sub{::fast_io::operations::subregion(dst, dst_offset, total)};
+		auto const sub{::fast_io::operations::subregion(dst, ::fast_io::mnp::beg(reg_off), total)};
 		::std::byte *const dptr{
 			::fast_io::details::region_as_byte_ptr(region_output_data_define(sub))};
 		if (::fast_io::operations::scheduler_is_single_threaded(sched) || total < 32768u)
@@ -2903,7 +2920,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
 							::std::byte *const buf{slab_pool.acquire_slot_buffer(
 								slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
 							region_sequence_read_at_define(gen, off, buf, buf + len);
-							::fast_io::details::r_write_all_bytes_impl(dst, dst_offset + off, buf, buf + len);
+							::fast_io::details::r_write_all_bytes_impl(
+								dst, static_cast<::std::size_t>(dst_offset) + off, buf, buf + len);
 						}
 					});
 				});
@@ -2911,7 +2929,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
 		}
 		if constexpr (::fast_io::commit_capable_region<Dst>)
 		{
-			::fast_io::operations::commit(dst, dst_offset + total);
+			::fast_io::operations::commit(dst, static_cast<::std::size_t>(dst_offset) + total);
 		}
 		return total;
 	}
@@ -2944,7 +2962,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t emit_region_sequence(
 								slab_lease.owned, s, len, choose_slab_numa_node(wid, nodes, opts), overflow_slabs[s])};
 							region_sequence_read_at_define(gen, off, buf, buf + len);
 							::fast_io::details::p_write_all_bytes_norm(
-								dst, buf, buf + len, ::fast_io::details::positioned_offset_add(base_pos, off));
+								dst, buf, buf + len, ::fast_io::details::positioned_offset_add(base_pos, off),
+								::fast_io::seekdir::beg);
 						}
 					});
 				});
@@ -3124,7 +3143,8 @@ struct persistent_wave_arena_lease
  * @brief Parallelizes any `region_block_transcoder` or `boundary_synchronizable_transcoder` engine directly into `ChildSink`!
  * @return Number of `from_value_type` source units consumed by parallel workers (any trailing partial block is returned to caller).
  */
-template <bool AllowPositionedSink = false, ::fast_io::parallel::scheduler S, typename Engine, typename ChildSink>
+template <bool AllowPositionedSink = false, ::fast_io::parallel::scheduler S, typename Engine, typename ChildSink,
+		  typename DstOffT>
 	requires(::fast_io::region_block_transcoder<Engine> || ::fast_io::boundary_synchronizable_transcoder<Engine>)
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -3137,7 +3157,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 	typename ::std::remove_cvref_t<Engine>::from_value_type const *in_first,
 	typename ::std::remove_cvref_t<Engine>::from_value_type const *in_last,
 	ChildSink &child_sink,
-	::std::size_t dst_byte_offset,
+	DstOffT dst_byte_offset,
 	::std::size_t *produced_bytes_out,
 	::fast_io::parallel::io_options const &opts = {},
 	bool exact_clean_end = false) FAST_IO_HERBCEPTIONS_THROWS
@@ -3202,15 +3222,16 @@ inline ::std::size_t transcode_engine_parallel_units(
 		// Zero-scratch direct path 1: `ChildSink` is a `contiguous_output_region`!
 		if constexpr (::fast_io::contiguous_output_region<ChildSink>)
 		{
-			if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, out_bytes)) [[unlikely]]
+			::std::size_t const reg_off{static_cast<::std::size_t>(dst_byte_offset)};
+			if (!::fast_io::details::region_range_valid(region_size_define(child_sink), reg_off, out_bytes)) [[unlikely]]
 			{
 				::fast_io::details::raise_region_overflow();
 			}
 			if constexpr (::fast_io::commit_capable_region<ChildSink>)
 			{
-				::fast_io::operations::commit(child_sink, dst_byte_offset + out_bytes);
+				::fast_io::operations::commit(child_sink, reg_off + out_bytes);
 			}
-			auto const sub{::fast_io::operations::subregion(child_sink, dst_byte_offset, out_bytes)};
+			auto const sub{::fast_io::operations::subregion(child_sink, ::fast_io::mnp::beg(reg_off), out_bytes)};
 			auto *const out_base{reinterpret_cast<to_t *>(
 				::fast_io::details::region_as_byte_ptr(region_output_data_define(sub)))};
 			if constexpr (block_noexcept)
@@ -3252,7 +3273,8 @@ inline ::std::size_t transcode_engine_parallel_units(
 			constexpr bool sink_is_region{::fast_io::region_byte_output_device<ChildSink>};
 			if constexpr (sink_is_region)
 			{
-				if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, out_bytes)) [[unlikely]]
+				if (!::fast_io::details::region_range_valid(
+						region_size_define(child_sink), static_cast<::std::size_t>(dst_byte_offset), out_bytes)) [[unlikely]]
 				{
 					::fast_io::details::raise_region_overflow();
 				}
@@ -3295,13 +3317,15 @@ inline ::std::size_t transcode_engine_parallel_units(
 								::std::size_t const out_rel{bb * ratio.to_units * sizeof(to_t)};
 								if constexpr (sink_is_region)
 								{
-									::fast_io::details::r_write_all_bytes_impl(child_sink, dst_byte_offset + out_rel, raw, raw + bytes);
+									::fast_io::details::r_write_all_bytes_impl(
+										child_sink, static_cast<::std::size_t>(dst_byte_offset) + out_rel, raw, raw + bytes);
 								}
 								else
 								{
 									::fast_io::details::p_write_all_bytes_norm(
 										child_sink, raw, raw + bytes,
-										::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), out_rel));
+										::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_byte_offset), out_rel),
+										::fast_io::seekdir::beg);
 								}
 							}
 						});
@@ -3310,7 +3334,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 			}
 			if constexpr (sink_is_region && ::fast_io::commit_capable_region<ChildSink>)
 			{
-				::fast_io::operations::commit(child_sink, dst_byte_offset + out_bytes);
+				::fast_io::operations::commit(child_sink, static_cast<::std::size_t>(dst_byte_offset) + out_bytes);
 			}
 			finish_advance();
 			return consumed_units;
@@ -3464,12 +3488,13 @@ inline ::std::size_t transcode_engine_parallel_units(
 			if constexpr (::fast_io::contiguous_output_region<ChildSink>)
 			{
 				::std::size_t const tot_cap{region_size_define(child_sink)};
-				if (dst_byte_offset > tot_cap) [[unlikely]]
+				::std::size_t const reg_off{static_cast<::std::size_t>(dst_byte_offset)};
+				if (reg_off > tot_cap) [[unlikely]]
 				{
 					::fast_io::details::raise_region_overflow();
 				}
-				direct_dst = ::fast_io::details::region_as_byte_ptr(region_output_data_define(child_sink)) + dst_byte_offset;
-				direct_cap = tot_cap - dst_byte_offset;
+				direct_dst = ::fast_io::details::region_as_byte_ptr(region_output_data_define(child_sink)) + reg_off;
+				direct_cap = tot_cap - reg_off;
 			}
 			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<ChildSink>)
 			{
@@ -3542,7 +3567,7 @@ inline ::std::size_t transcode_engine_parallel_units(
 					{
 						if constexpr (::fast_io::commit_capable_region<ChildSink>)
 						{
-							::fast_io::operations::commit(child_sink, dst_byte_offset + total_bytes);
+							::fast_io::operations::commit(child_sink, static_cast<::std::size_t>(dst_byte_offset) + total_bytes);
 						}
 						run_parallel_range(
 							sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, shards, 1u}, opts,
@@ -3642,13 +3667,14 @@ inline ::std::size_t transcode_engine_parallel_units(
 			::std::size_t const total_bytes{::fast_io::operations::parallel_prefix_sum(sched, byte_lens, byte_offs, shards)};
 			if constexpr (sink_is_region)
 			{
-				if (!::fast_io::details::region_range_valid(region_size_define(child_sink), dst_byte_offset, total_bytes)) [[unlikely]]
+				if (!::fast_io::details::region_range_valid(
+						region_size_define(child_sink), static_cast<::std::size_t>(dst_byte_offset), total_bytes)) [[unlikely]]
 				{
 					::fast_io::details::raise_region_overflow();
 				}
 				if constexpr (::fast_io::commit_capable_region<ChildSink>)
 				{
-					::fast_io::operations::commit(child_sink, dst_byte_offset + total_bytes);
+					::fast_io::operations::commit(child_sink, static_cast<::std::size_t>(dst_byte_offset) + total_bytes);
 				}
 			}
 			else
@@ -3666,14 +3692,15 @@ inline ::std::size_t transcode_engine_parallel_units(
 								if constexpr (sink_is_region)
 								{
 									::fast_io::details::r_write_all_bytes_impl(
-										child_sink, dst_byte_offset + byte_offs[s], ptrs[s], ptrs[s] + byte_lens[s]);
+										child_sink, static_cast<::std::size_t>(dst_byte_offset) + byte_offs[s], ptrs[s], ptrs[s] + byte_lens[s]);
 								}
 								else
 								{
 									::fast_io::details::p_write_all_bytes_norm(
 										child_sink, ptrs[s], ptrs[s] + byte_lens[s],
 										::fast_io::details::positioned_offset_add(
-											static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offs[s]));
+											static_cast<::fast_io::intfpos_t>(dst_byte_offset), byte_offs[s]),
+										::fast_io::seekdir::beg);
 								}
 							}
 						}
@@ -4821,8 +4848,8 @@ inline void consume_contiguous_itranscoder_leaf(Leaf &raw_leaf, bool consume_ibu
 	}
 }
 
-template <bool AllowPositionedSink = false, typename Dst>
-inline void emit_tail_bytes_to_sink(Dst &dst, ::std::size_t &dst_off, ::std::byte const *data, ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
+template <bool AllowPositionedSink = false, typename Dst, typename DstOffT>
+inline void emit_tail_bytes_to_sink(Dst &dst, DstOffT &dst_off, ::std::byte const *data, ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (len == 0u)
 	{
@@ -4832,48 +4859,50 @@ inline void emit_tail_bytes_to_sink(Dst &dst, ::std::size_t &dst_off, ::std::byt
 	if constexpr (::fast_io::contiguous_output_region<clean_dst>)
 	{
 		::std::size_t const rsize{region_size_define(dst)};
-		if (dst_off > rsize) [[unlikely]]
+		::std::size_t const reg_off{static_cast<::std::size_t>(dst_off)};
+		if (reg_off > rsize) [[unlikely]]
 		{
 			::fast_io::details::raise_region_overflow();
 		}
-		::std::size_t const rem{rsize - dst_off};
+		::std::size_t const rem{rsize - reg_off};
 		if (len > rem) [[unlikely]]
 		{
 			if (rem != 0u)
 			{
 				::fast_io::details::non_overlapped_copy_n(
-					data, rem, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_off);
+					data, rem, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + reg_off);
 			}
 			::fast_io::details::raise_region_overflow();
 		}
 		::fast_io::details::non_overlapped_copy_n(
-			data, len, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + dst_off);
+			data, len, ::fast_io::details::region_as_byte_ptr(region_output_data_define(dst)) + reg_off);
 		dst_off += len;
 	}
 	else if constexpr (::fast_io::region_byte_output_device<clean_dst>)
 	{
 		::std::size_t const rsize{region_size_define(dst)};
-		if (dst_off > rsize) [[unlikely]]
+		::std::size_t const reg_off{static_cast<::std::size_t>(dst_off)};
+		if (reg_off > rsize) [[unlikely]]
 		{
 			::fast_io::details::raise_region_overflow();
 		}
-		::std::size_t const rem{rsize - dst_off};
+		::std::size_t const rem{rsize - reg_off};
 		if (len > rem) [[unlikely]]
 		{
 			if (rem != 0u)
 			{
-				::fast_io::details::r_write_all_bytes_impl(dst, dst_off, data, data + rem);
+				::fast_io::details::r_write_all_bytes_impl(dst, reg_off, data, data + rem);
 			}
 			::fast_io::details::raise_region_overflow();
 		}
-		::fast_io::details::r_write_all_bytes_impl(dst, dst_off, data, data + len);
+		::fast_io::details::r_write_all_bytes_impl(dst, reg_off, data, data + len);
 		dst_off += len;
 	}
 	else if constexpr (AllowPositionedSink && ::fast_io::positioned_byte_output_device<clean_dst>)
 	{
 		::fast_io::intfpos_t const cur_pos{::fast_io::details::positioned_offset_add(static_cast<::fast_io::intfpos_t>(dst_off), 0u)};
 		(void)::fast_io::details::positioned_offset_add(cur_pos, len);
-		::fast_io::details::p_write_all_bytes_norm(dst, data, data + len, cur_pos);
+		::fast_io::details::p_write_all_bytes_norm(dst, data, data + len, cur_pos, ::fast_io::seekdir::beg);
 		dst_off += len;
 	}
 	else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<clean_dst>)
@@ -4969,12 +4998,12 @@ inline consteval bool sink_accepts_direct_parallel_transcode() noexcept
 	}
 }
 
-template <bool AllowPositionedSink = false, typename Eng, typename Dst>
+template <bool AllowPositionedSink = false, typename Eng, typename Dst, typename DstOffT>
 inline void drain_single_engine_tail_to_sink(
 	Eng &eng,
 	typename ::std::remove_cvref_t<Eng>::from_value_type const *tail_p,
 	typename ::std::remove_cvref_t<Eng>::from_value_type const *tail_end,
-	Dst &dst, ::std::size_t &dst_off, bool call_finish = true) FAST_IO_HERBCEPTIONS_THROWS
+	Dst &dst, DstOffT &dst_off, bool call_finish = true) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using eng_t = ::std::remove_cvref_t<Eng>;
 	using to_t = typename eng_t::to_value_type;
@@ -6029,7 +6058,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::fast_io::transmit_result transmit_parallel_9w
 					   Mode == mode_t::until_eof &&
 					   ::fast_io::contiguous_input_region<clean_in>)
 	{
-		auto const sub{::fast_io::operations::subregion(in, static_cast<::std::size_t>(in_off), region_size_define(in) - static_cast<::std::size_t>(in_off))};
+		auto const sub{::fast_io::operations::subregion(in, ::fast_io::mnp::beg(static_cast<::std::size_t>(in_off)), region_size_define(in) - static_cast<::std::size_t>(in_off))};
 		if (sub.size_bytes() >= 131072u)
 		{
 			return {static_cast<::fast_io::uintfpos_t>(
@@ -8834,7 +8863,7 @@ inline OutIt parallel_merge(It1 first1, It1 last1, It2 first2, It2 last2, OutIt 
 template <::fast_io::parallel::scheduler S, typename InputStage, typename TransformStage, typename OutputStage>
 FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 	S &sched, ::std::size_t max_in_flight, InputStage &&input_stage,
-	TransformStage &&transform_stage, OutputStage &&output_stage)
+	TransformStage &&transform_stage, OutputStage &&output_stage) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using opt_in_t = ::std::remove_cvref_t<decltype(input_stage(::std::size_t{0u}))>;
 	using in_t = ::std::remove_cvref_t<decltype(*::std::declval<opt_in_t &>())>;
@@ -8877,7 +8906,9 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 			{
 				reset();
 			}
-			inline void emplace(out_t &&v) noexcept(::std::is_nothrow_move_constructible_v<out_t>)
+			inline void emplace(out_t &&v) FAST_IO_HERBCEPTIONS_THROWS_OR_NOEXCEPT(
+				(::std::is_herbceptions_throws_constructible_v<out_t, out_t &&>),
+				::std::is_nothrow_move_constructible_v<out_t>)
 			{
 				reset();
 				::new (static_cast<void *>(__builtin_addressof(value))) out_t(::std::move(v));
@@ -8902,26 +8933,34 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 			::std::size_t count{};
 		};
 		ping_pong_buf bufs[2]{};
+		::fast_io::details::parallel_error_latch err_latch{};
 
 		struct xform_ctx_t
 		{
 			ping_pong_buf *buf{};
 			::std::remove_reference_t<TransformStage> *xform{};
+			::fast_io::details::parallel_error_latch *latch{};
 		};
 		auto const xform_leaf = +[](void *raw, ::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 			auto *c{static_cast<xform_ctx_t *>(raw)};
-			auto &bf{*c->buf};
-			auto &xf{*c->xform};
-			for (::std::size_t k{b}; k != e; ++k)
-			{
-				bf.out_slots[k].emplace(xf(bf.base_seq + k, ::std::move(*bf.in_slots[k])));
-				bf.in_slots[k] = opt_in_t{};
-			}
+			c->latch->invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				auto &bf{*c->buf};
+				auto &xf{*c->xform};
+				for (::std::size_t k{b}; k != e; ++k)
+				{
+					if (c->latch->has_failed()) [[unlikely]]
+					{
+						return;
+					}
+					bf.out_slots[k].emplace(xf(bf.base_seq + k, ::std::move(*bf.in_slots[k])));
+					bf.in_slots[k] = opt_in_t{};
+				}
+			});
 		};
 
 		::std::size_t seq{};
 		bool reached_eof{};
-		auto fill_buf = [&](ping_pong_buf &bf) {
+		auto fill_buf = [&](ping_pong_buf &bf) FAST_IO_HERBCEPTIONS_THROWS {
 			bf.base_seq = seq;
 			bf.count = 0u;
 			while (!reached_eof && bf.count != half_win)
@@ -8936,7 +8975,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 				++seq;
 			}
 		};
-		auto drain_buf = [&](ping_pong_buf &bf) {
+		auto drain_buf = [&](ping_pong_buf &bf) FAST_IO_HERBCEPTIONS_THROWS {
 			for (::std::size_t k{}; k != bf.count; ++k)
 			{
 				output_stage(bf.base_seq + k, ::std::move(bf.out_slots[k].value));
@@ -8952,8 +8991,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 		}
 
 		xform_ctx_t ctxs[2]{
-			{__builtin_addressof(bufs[0]), __builtin_addressof(transform_stage)},
-			{__builtin_addressof(bufs[1]), __builtin_addressof(transform_stage)}};
+			{__builtin_addressof(bufs[0]), __builtin_addressof(transform_stage), __builtin_addressof(err_latch)},
+			{__builtin_addressof(bufs[1]), __builtin_addressof(transform_stage), __builtin_addressof(err_latch)}};
 		auto active_handle{sched.start_async_range(0u, bufs[0].count, 1u, xform_leaf, __builtin_addressof(ctxs[0]))};
 		unsigned cur_idx{0u};
 
@@ -8986,6 +9025,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 			// Wait for `bufs[cur_idx]` (often already done!) and immediately launch `bufs[next_idx]`!
 			sched.finish_async_range(active_handle);
 			active_handle = {};
+			err_latch.rethrow_if_failed();
 			if (bufs[next_idx].count != 0u)
 			{
 				active_handle = sched.start_async_range(
@@ -9017,7 +9057,9 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 		{
 			reset();
 		}
-		inline void emplace(out_t &&v) noexcept(::std::is_nothrow_move_constructible_v<out_t>)
+		inline void emplace(out_t &&v) FAST_IO_HERBCEPTIONS_THROWS_OR_NOEXCEPT(
+			(::std::is_herbceptions_throws_constructible_v<out_t, out_t &&>),
+			::std::is_nothrow_move_constructible_v<out_t>)
 		{
 			reset();
 			::new (static_cast<void *>(__builtin_addressof(value))) out_t(::std::move(v));
@@ -9057,16 +9099,24 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 		{
 			break;
 		}
+		::fast_io::details::parallel_error_latch err_latch{};
 		parallel_for(
 			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch_n, 1u},
 			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-				for (::std::size_t k{b}; k != e; ++k)
-				{
-					out_slots[k].emplace(transform_stage(base_seq + k, ::std::move(*in_slots[k])));
-					in_slots[k] = opt_in_t{};
-				}
+				err_latch.invoke_guarded([&]() FAST_IO_HERBCEPTIONS_THROWS {
+					for (::std::size_t k{b}; k != e; ++k)
+					{
+						if (err_latch.has_failed()) [[unlikely]]
+						{
+							return;
+						}
+						out_slots[k].emplace(transform_stage(base_seq + k, ::std::move(*in_slots[k])));
+						in_slots[k] = opt_in_t{};
+					}
+				});
 			},
 			::fast_io::parallel::schedule_kind::work_stealing);
+		err_latch.rethrow_if_failed();
 		for (::std::size_t k{}; k != batch_n; ++k)
 		{
 			output_stage(base_seq + k, ::std::move(out_slots[k].value));
@@ -9079,7 +9129,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t parallel_pipeline(
 template <typename InputStage, typename TransformStage, typename OutputStage>
 inline ::std::size_t parallel_pipeline(
 	::std::size_t max_in_flight, InputStage &&input_stage,
-	TransformStage &&transform_stage, OutputStage &&output_stage)
+	TransformStage &&transform_stage, OutputStage &&output_stage) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return parallel_pipeline(
 		::fast_io::parallel::global_scheduler(), max_in_flight,
@@ -9472,11 +9522,11 @@ parallel_pipeline(
 		::std::forward<MoreStages>(more)...);
 }
 
-/** @brief Stream-scanning TBB-style pipeline for `io::scan(in, mnp::parallel_pipeline(max_tokens, chunk_bytes, parse_fn, commit_fn))`! */
+/** @brief Stream-scanning TBB-style pipeline for `io::scan(in, mnp::parallel_scan_pipeline(max_tokens, chunk_bytes, parse_fn, commit_fn))`! */
 template <typename ParseShardFn, typename CommitStageFn>
 [[nodiscard]] inline constexpr basic_parallel_scan_pipeline_descriptor<
 	::std::remove_cvref_t<ParseShardFn>, ::std::remove_cvref_t<CommitStageFn>>
-parallel_pipeline(
+parallel_scan_pipeline(
 	::std::size_t max_in_flight, ::std::size_t chunk_bytes,
 	ParseShardFn &&parse_fn, CommitStageFn &&commit_fn,
 	::std::byte delim = static_cast<::std::byte>('\n')) noexcept
@@ -9580,6 +9630,21 @@ consteval bool arg_needs_parallel_dispatch() noexcept
 		return arg_needs_parallel_dispatch<S, CleanOut, typename clean_arg::alias_type1>() ||
 			   arg_needs_parallel_dispatch<S, CleanOut, typename clean_arg::alias_type2>();
 	}
+	else if constexpr (!::fast_io::details::any_otranscoder_wrapper<CleanOut> &&
+					   !::fast_io::details::is_tx_endpoint_v<CleanOut> &&
+					   requires(S &s, CleanOut &o, clean_arg const &a) {
+						   ::fast_io::io_print_alias(a);
+					   })
+	{
+		using aliased_t = ::std::remove_cvref_t<decltype(::fast_io::io_print_alias(::std::declval<clean_arg const &>()))>;
+		return requires(S &s, CleanOut &o, aliased_t const &al) {
+			parallel_rprint_item_define(s, o, ::std::size_t{0u}, al);
+		} || requires(S &s, CleanOut &o, aliased_t const &al) {
+			parallel_pprint_item_define(s, o, ::fast_io::intfpos_t{0}, al);
+		} || requires(S &s, CleanOut &o, aliased_t const &al) {
+			parallel_print_item_define(s, o, al);
+		};
+	}
 	else
 	{
 		return false;
@@ -9613,15 +9678,21 @@ template <typename R>
 	}
 }
 
+template <::fast_io::details::transmit_endpoint_model EndpointM>
+using endpoint_offset_t = ::std::conditional_t<
+	EndpointM == ::fast_io::details::transmit_endpoint_model::positioned,
+	::fast_io::uintfpos_t, ::std::size_t>;
+
 template <bool Line, ::std::integral DefaultChar = char, ::fast_io::details::transmit_endpoint_model EndpointM,
 		  ::fast_io::parallel::scheduler S, typename RawOut, typename RawArg>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_item(
-	S &sched, RawOut &&out, ::std::size_t dst_offset, RawArg &&arg,
+FAST_IO_PARALLEL_NOINLINE inline endpoint_offset_t<EndpointM> dispatch_single_parallel_print_item(
+	S &sched, RawOut &&out, endpoint_offset_t<EndpointM> dst_offset, RawArg &&arg,
 	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_out = ::std::remove_cvref_t<RawOut>;
 	using clean_arg = ::std::remove_cvref_t<RawArg>;
 	using model_t = ::fast_io::details::transmit_endpoint_model;
+	using off_t = endpoint_offset_t<EndpointM>;
 	constexpr bool out_is_region{EndpointM == model_t::region};
 	constexpr bool out_is_positioned{EndpointM == model_t::positioned};
 	constexpr bool out_is_stream{EndpointM == model_t::stream};
@@ -9634,19 +9705,19 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		}
 	}
 
-	auto emit_newline_for_model = [&](::std::size_t cur) FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+	auto emit_newline_for_model = [&](off_t cur) FAST_IO_HERBCEPTIONS_THROWS -> off_t {
 		if constexpr (!Line)
 		{
 			return cur;
 		}
 		else if constexpr (out_is_region)
 		{
-			return ::fast_io::io::rprintln<DefaultChar>(out, cur);
+			return ::fast_io::io::rprintln<DefaultChar>(out, ::fast_io::mnp::beg(cur));
 		}
 		else if constexpr (out_is_positioned)
 		{
-			return static_cast<::std::size_t>(
-				::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(cur)));
+			return static_cast<off_t>(
+				::fast_io::io::pprintln<DefaultChar>(out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(cur))));
 		}
 		else if constexpr (::fast_io::parallel::absorbable_sink<S, clean_out>)
 		{
@@ -9710,8 +9781,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 	// 0a. Semantic `mnp::pack(...)` containing any parallelizable payload/descriptor: flatten in order!
 	else if constexpr (is_pack_t_v<clean_arg> && arg_needs_parallel_dispatch<S, clean_out, clean_arg>())
 	{
-		::std::size_t cur{dst_offset};
-		[&]<::std::size_t... I>(::std::index_sequence<I...>) {
+		off_t cur{dst_offset};
+		[&]<::std::size_t... I>(::std::index_sequence<I...>) FAST_IO_HERBCEPTIONS_THROWS {
 			((cur = dispatch_single_parallel_print_item<false, DefaultChar, EndpointM>(
 				  sched, out, cur, ::fast_io::containers::get<I>(static_cast<RawArg &&>(arg).storage), opts)),
 			 ...);
@@ -9740,7 +9811,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		}
 		else if constexpr (out_is_positioned)
 		{
-			::std::size_t const end_off{static_cast<::std::size_t>(
+			off_t const end_off{static_cast<off_t>(
 				positioned_fill(sched, out, static_cast<::fast_io::intfpos_t>(dst_offset), arg.count, arg.byte_val, opts))};
 			return emit_newline_for_model(end_off);
 		}
@@ -9794,7 +9865,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 									::fast_io::details::p_write_all_bytes_norm(
 										out, sp.src, sp.src + sp.len,
 										::fast_io::details::positioned_offset_add(
-											static_cast<::fast_io::intfpos_t>(sp.dst_offset), 0u));
+											static_cast<::fast_io::intfpos_t>(sp.dst_offset), 0u),
+										::fast_io::seekdir::beg);
 								}
 							}
 						});
@@ -9856,13 +9928,13 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			if constexpr (out_is_region)
 			{
 				::std::size_t const end_off{::fast_io::io::rprint<DefaultChar>(
-					out, dst_offset, ::fast_io::manipulators::strvw(sp_c, sp_c + elem_n))};
+					out, ::fast_io::mnp::beg(dst_offset), ::fast_io::manipulators::strvw(sp_c, sp_c + elem_n))};
 				return emit_newline_for_model(end_off);
 			}
 			else
 			{
 				::std::size_t const end_off{static_cast<::std::size_t>(::fast_io::io::pprint<DefaultChar>(
-					out, static_cast<::fast_io::intfpos_t>(dst_offset),
+					out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(dst_offset)),
 					::fast_io::manipulators::strvw(sp_c, sp_c + elem_n)))};
 				return emit_newline_for_model(end_off);
 			}
@@ -9888,10 +9960,10 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 	{
 		using rec_ch = typename clean_arg::char_type;
 		::std::size_t const n{static_cast<::std::size_t>(arg.last - arg.first)};
-		auto idx_fn = [&](auto &view, ::std::size_t idx) {
+		auto idx_fn = [&](auto &view, ::std::size_t idx) FAST_IO_HERBCEPTIONS_THROWS {
 			arg.format_fn(view, *(arg.first + static_cast<::std::ptrdiff_t>(idx)), idx);
 		};
-		auto idx_fn_2arg = [&](auto &view, ::std::size_t idx) {
+		auto idx_fn_2arg = [&](auto &view, ::std::size_t idx) FAST_IO_HERBCEPTIONS_THROWS {
 			arg.format_fn(view, *(arg.first + static_cast<::std::ptrdiff_t>(idx)));
 		};
 		if constexpr (requires(::fast_io::basic_obuffer_view<rec_ch> &v) { arg.format_fn(v, *arg.first, ::std::size_t{0u}); })
@@ -9905,7 +9977,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			}
 			else if constexpr (out_is_positioned)
 			{
-				::std::size_t const end_off{static_cast<::std::size_t>(positioned_print_records<rec_ch>(
+				off_t const end_off{static_cast<off_t>(positioned_print_records<rec_ch>(
 					sched, ::std::forward<RawOut>(out), static_cast<::fast_io::intfpos_t>(dst_offset),
 					n, arg.max_bytes_per_item, idx_fn, opts))};
 				return emit_newline_for_model(end_off);
@@ -9931,7 +10003,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			}
 			else if constexpr (out_is_positioned)
 			{
-				::std::size_t const end_off{static_cast<::std::size_t>(positioned_print_records<rec_ch>(
+				off_t const end_off{static_cast<off_t>(positioned_print_records<rec_ch>(
 					sched, ::std::forward<RawOut>(out), static_cast<::fast_io::intfpos_t>(dst_offset),
 					n, arg.max_bytes_per_item, idx_fn_2arg, opts))};
 				return emit_newline_for_model(end_off);
@@ -9955,10 +10027,10 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 						   arg.output_stage;
 					   })
 	{
-		::std::size_t cur_off{dst_offset};
+		off_t cur_off{dst_offset};
 		::fast_io::operations::parallel_pipeline(
 			sched, arg.max_in_flight, arg.input_stage, arg.transform_stage,
-			[&](::std::size_t seq, auto &&tok) {
+			[&](::std::size_t seq, auto &&tok) FAST_IO_HERBCEPTIONS_THROWS {
 				if constexpr (requires { arg.output_stage(out, seq, ::std::forward<decltype(tok)>(tok)); })
 				{
 					arg.output_stage(out, seq, ::std::forward<decltype(tok)>(tok));
@@ -9977,19 +10049,19 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 						   arg.transform_stage;
 					   })
 	{
-		::std::size_t cur_off{dst_offset};
+		off_t cur_off{dst_offset};
 		::fast_io::operations::parallel_pipeline(
 			sched, arg.max_in_flight, arg.input_stage, arg.transform_stage,
 			[&](::std::size_t, auto &&tok) FAST_IO_HERBCEPTIONS_THROWS {
 				if constexpr (out_is_region)
 				{
 					cur_off = ::fast_io::io::rprint<DefaultChar>(
-						out, cur_off, ::std::forward<decltype(tok)>(tok));
+						out, ::fast_io::mnp::beg(cur_off), ::std::forward<decltype(tok)>(tok));
 				}
 				else if constexpr (out_is_positioned)
 				{
-					cur_off = static_cast<::std::size_t>(::fast_io::io::pprint<DefaultChar>(
-						out, static_cast<::fast_io::intfpos_t>(cur_off), ::std::forward<decltype(tok)>(tok)));
+					cur_off = static_cast<off_t>(::fast_io::io::pprint<DefaultChar>(
+						out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(cur_off)), ::std::forward<decltype(tok)>(tok)));
 				}
 				else
 				{
@@ -10127,7 +10199,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			::std::size_t const total_u{span.len / sizeof(from_u)};
 			auto eng{::std::move(arg.engine)};
 			auto const *in_p{reinterpret_cast<from_u const *>(span.ptr)};
-			::std::size_t end_off{dst_offset};
+			off_t end_off{dst_offset};
 			if constexpr ((::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>) &&
 						  (sizeof(from_u) == 1u || alignof(::std::byte) <= alignof(from_u)))
 			{
@@ -10151,8 +10223,8 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			if constexpr (out_is_region)
 			{
 				auto const res{::fast_io::operations::rtranscode(
-					::fast_io::byte_iregion_view{span.ptr, span.len}, 0u, span.len,
-					out, dst_offset, ::std::move(eng))};
+					::fast_io::byte_iregion_view{span.ptr, span.len}, ::fast_io::mnp::beg(0u), span.len,
+					out, ::fast_io::mnp::beg(dst_offset), ::std::move(eng))};
 				commit_region_if_capable(out, res.new_out_offset);
 				return emit_newline_for_model(res.new_out_offset);
 			}
@@ -10174,18 +10246,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		else
 		{
 			::std::size_t const written{emit_region_sequence(sched, out, dst_offset, arg, opts)};
-			if constexpr (out_is_region)
-			{
-				return emit_newline_for_model(dst_offset + written);
-			}
-			else if constexpr (out_is_positioned)
-			{
-				return emit_newline_for_model(dst_offset + written);
-			}
-			else
-			{
-				return emit_newline_for_model(dst_offset + written);
-			}
+			return emit_newline_for_model(dst_offset + written);
 		}
 	}
 #ifndef FAST_IO_DISABLE_CODECVT
@@ -10196,7 +10257,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		auto const *last{first + arg.reference.n};
 		if constexpr (out_is_region || out_is_positioned)
 		{
-			::std::size_t end_off{region_or_positioned_codecvt<out_is_region, clean_arg::src_encoding, clean_arg::dst_encoding, DefaultChar>(
+			off_t const end_off{region_or_positioned_codecvt<out_is_region, clean_arg::src_encoding, clean_arg::dst_encoding, DefaultChar>(
 				sched, out, dst_offset, first, last, opts)};
 			return emit_newline_for_model(end_off);
 		}
@@ -10262,7 +10323,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 			region_or_positioned_copy<out_is_region, true>(
 				sched, out, dst_offset, ::fast_io::byte_iregion_view{span.ptr, span.len}, 0u, span.len, opts);
 		}
-		::std::size_t end_off{dst_offset + span.len};
+		off_t const end_off{dst_offset + span.len};
 		if constexpr (out_is_region)
 		{
 			commit_region_if_capable(out, end_off);
@@ -10280,23 +10341,52 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 		}
 		return emit_newline_for_model(dst_offset + arg.len);
 	}
+	// 13b. ADL parallel S/P/R item customization (`parallel_rprint_item_define` / `parallel_pprint_item_define` / `parallel_print_item_define`)
+	else if constexpr (out_is_region &&
+					   requires(S &s, clean_out &o) {
+						   parallel_rprint_item_define(s, o, dst_offset, ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg))));
+					   })
+	{
+		::std::size_t const end_off{
+			parallel_rprint_item_define(sched, out, dst_offset, ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg))))};
+		::std::size_t const final_off{emit_newline_for_model(end_off)};
+		commit_region_if_capable(::std::forward<RawOut>(out), final_off);
+		return final_off;
+	}
+	else if constexpr (out_is_positioned &&
+					   requires(S &s, clean_out &o) {
+						   parallel_pprint_item_define(s, o, static_cast<::fast_io::intfpos_t>(dst_offset), ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg))));
+					   })
+	{
+		off_t const end_off{static_cast<off_t>(
+			parallel_pprint_item_define(sched, out, static_cast<::fast_io::intfpos_t>(dst_offset), ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg)))))};
+		return emit_newline_for_model(end_off);
+	}
+	else if constexpr (out_is_stream &&
+					   requires(S &s, clean_out &o) {
+						   parallel_print_item_define(s, o, ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg))));
+					   })
+	{
+		parallel_print_item_define(sched, out, ::fast_io::io_print_alias(strip_hints(::std::forward<RawArg>(arg))));
+		return emit_newline_for_model(dst_offset);
+	}
 	// 14. General fallback strictly per access model (`R`, `P`, or `S`)
 	else if constexpr (out_is_region)
 	{
 		return Line
-				   ? ::fast_io::io::rprintln<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)))
-				   : ::fast_io::io::rprint<DefaultChar>(out, dst_offset, strip_hints(::std::forward<RawArg>(arg)));
+				   ? ::fast_io::io::rprintln<DefaultChar>(out, ::fast_io::mnp::beg(dst_offset), strip_hints(::std::forward<RawArg>(arg)))
+				   : ::fast_io::io::rprint<DefaultChar>(out, ::fast_io::mnp::beg(dst_offset), strip_hints(::std::forward<RawArg>(arg)));
 	}
 	else if constexpr (out_is_positioned)
 	{
-		return static_cast<::std::size_t>(
+		return static_cast<off_t>(
 			Line
-				? ::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(dst_offset), strip_hints(::std::forward<RawArg>(arg)))
-				: ::fast_io::io::pprint<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(dst_offset), strip_hints(::std::forward<RawArg>(arg))));
+				? ::fast_io::io::pprintln<DefaultChar>(out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(dst_offset)), strip_hints(::std::forward<RawArg>(arg)))
+				: ::fast_io::io::pprint<DefaultChar>(out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(dst_offset)), strip_hints(::std::forward<RawArg>(arg))));
 	}
 	else
 	{
-		::fast_io::operations::print_freestanding<Line>(out, strip_hints(::std::forward<RawArg>(arg)));
+		::fast_io::details::print_snapshot_fields<Line>(out, strip_hints(::std::forward<RawArg>(arg)));
 		return dst_offset;
 	}
 }
@@ -10304,7 +10394,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_print_it
 template <bool Line, ::std::integral DefaultChar = char, ::fast_io::details::transmit_endpoint_model EndpointM,
 		  ::fast_io::parallel::scheduler S, typename RawOut, typename... RawArgs>
 inline auto execute_parallel_print(
-	S &sched, RawOut &&out, ::std::size_t start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	S &sched, RawOut &&out, endpoint_offset_t<EndpointM> start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_out = ::std::remove_cvref_t<RawOut>;
 	using model_t = ::fast_io::details::transmit_endpoint_model;
@@ -10319,14 +10409,14 @@ inline auto execute_parallel_print(
 		{
 			if constexpr (Line)
 			{
-				cur = ::fast_io::io::rprintln<DefaultChar>(out, cur);
+				cur = ::fast_io::io::rprintln<DefaultChar>(out, ::fast_io::mnp::beg(cur));
 			}
 		}
 		else if constexpr (!(arg_needs_parallel_dispatch<S, clean_out, RawArgs>() || ...))
 		{
 			cur = Line
-					  ? ::fast_io::io::rprintln<DefaultChar>(out, cur, strip_hints(::std::forward<RawArgs>(args))...)
-					  : ::fast_io::io::rprint<DefaultChar>(out, cur, strip_hints(::std::forward<RawArgs>(args))...);
+					  ? ::fast_io::io::rprintln<DefaultChar>(out, ::fast_io::mnp::beg(cur), strip_hints(::std::forward<RawArgs>(args))...)
+					  : ::fast_io::io::rprint<DefaultChar>(out, ::fast_io::mnp::beg(cur), strip_hints(::std::forward<RawArgs>(args))...);
 		}
 		else if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out> ||
 						   ::fast_io::details::is_tx_endpoint_v<clean_out>)
@@ -10351,7 +10441,7 @@ inline auto execute_parallel_print(
 			execute_parallel_print<Line, pub_c, model_t::stream>(
 				sched, sref, 0u, opts, ::std::forward<RawArgs>(args)...);
 			cur = ::fast_io::io::rprint<pub_c>(
-				out, cur, ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
+				out, ::fast_io::mnp::beg(cur), ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
 		}
 		else if constexpr (sizeof...(RawArgs) == 1u)
 		{
@@ -10365,7 +10455,7 @@ inline auto execute_parallel_print(
 			 ...);
 			if constexpr (Line)
 			{
-				cur = ::fast_io::io::rprintln<DefaultChar>(out, cur);
+				cur = ::fast_io::io::rprintln<DefaultChar>(out, ::fast_io::mnp::beg(cur));
 			}
 		}
 		commit_region_if_capable(::std::forward<RawOut>(out), cur);
@@ -10378,20 +10468,20 @@ inline auto execute_parallel_print(
 		{
 			::fast_io::details::raise_region_invalid();
 		}
-		::std::size_t cur{start_offset};
+		::fast_io::uintfpos_t cur{start_offset};
 		if constexpr (sizeof...(RawArgs) == 0u)
 		{
 			if constexpr (Line)
 			{
-				cur = static_cast<::std::size_t>(::fast_io::io::pprintln<DefaultChar>(out, raw_pos));
+				cur = static_cast<::fast_io::uintfpos_t>(::fast_io::io::pprintln<DefaultChar>(out, ::fast_io::mnp::beg(raw_pos)));
 			}
 			return static_cast<::fast_io::intfpos_t>(cur);
 		}
 		else if constexpr (!(arg_needs_parallel_dispatch<S, clean_out, RawArgs>() || ...))
 		{
 			return Line
-					   ? ::fast_io::io::pprintln<DefaultChar>(out, raw_pos, strip_hints(::std::forward<RawArgs>(args))...)
-					   : ::fast_io::io::pprint<DefaultChar>(out, raw_pos, strip_hints(::std::forward<RawArgs>(args))...);
+					   ? ::fast_io::io::pprintln<DefaultChar>(out, ::fast_io::mnp::beg(raw_pos), strip_hints(::std::forward<RawArgs>(args))...)
+					   : ::fast_io::io::pprint<DefaultChar>(out, ::fast_io::mnp::beg(raw_pos), strip_hints(::std::forward<RawArgs>(args))...);
 		}
 		else if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_out> ||
 						   ::fast_io::details::is_tx_endpoint_v<clean_out>)
@@ -10416,7 +10506,7 @@ inline auto execute_parallel_print(
 			execute_parallel_print<Line, pub_c, model_t::stream>(
 				sched, sref, 0u, opts, ::std::forward<RawArgs>(args)...);
 			return ::fast_io::io::pprint<pub_c>(
-				out, raw_pos, ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
+				out, ::fast_io::mnp::beg(raw_pos), ::fast_io::manipulators::strvw(staged.data(), staged.data() + staged.size()));
 		}
 		else if constexpr (sizeof...(RawArgs) == 1u)
 		{
@@ -10431,7 +10521,7 @@ inline auto execute_parallel_print(
 			 ...);
 			if constexpr (Line)
 			{
-				return ::fast_io::io::pprintln<DefaultChar>(out, static_cast<::fast_io::intfpos_t>(cur));
+				return ::fast_io::io::pprintln<DefaultChar>(out, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(cur)));
 			}
 			return static_cast<::fast_io::intfpos_t>(cur);
 		}
@@ -10490,8 +10580,8 @@ inline auto execute_parallel_print(
 
 template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar = char,
 		  ::fast_io::parallel::scheduler S, typename RawIn, typename RawArg>
-FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_item(
-	S &sched, RawIn &&in, ::std::size_t src_offset, RawArg &&arg,
+FAST_IO_PARALLEL_NOINLINE inline endpoint_offset_t<EndpointM> dispatch_single_parallel_scan_item(
+	S &sched, RawIn &&in, endpoint_offset_t<EndpointM> src_offset, RawArg &&arg,
 	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using clean_in = ::std::remove_cvref_t<RawIn>;
@@ -10554,7 +10644,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 			::std::size_t const tot{region_size_define(in)};
 			::std::size_t const rem{tot - src_offset};
 			region_scan_lines(
-				sched, ::fast_io::operations::subregion(in, src_offset, rem), arg.scan_fn, arg.delim, opts);
+				sched, ::fast_io::operations::subregion(in, ::fast_io::mnp::beg(src_offset), rem), arg.scan_fn, arg.delim, opts);
 			return tot;
 		}
 		else if constexpr (EndpointM == model_t::stream)
@@ -10575,7 +10665,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 			::std::size_t const tot{region_size_define(in)};
 			::std::size_t const rem{tot - src_offset};
 			region_scan_lines_ordered(
-				sched, ::fast_io::operations::subregion(in, src_offset, rem),
+				sched, ::fast_io::operations::subregion(in, ::fast_io::mnp::beg(src_offset), rem),
 				arg.parse_fn, arg.commit_fn, arg.delim, opts);
 			return tot;
 		}
@@ -10603,7 +10693,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 			::std::size_t const tot{region_size_define(in)};
 			::std::size_t const rem{tot - src_offset};
 			region_scan_lines_ordered(
-				sched, ::fast_io::operations::subregion(in, src_offset, rem),
+				sched, ::fast_io::operations::subregion(in, ::fast_io::mnp::beg(src_offset), rem),
 				arg.parse_fn, arg.commit_fn, arg.delim, pipe_opts);
 			return tot;
 		}
@@ -10628,7 +10718,7 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 			if constexpr (::fast_io::sliceable_input_region<clean_in>)
 			{
 				scan_chunks_parallel(
-					sched, ::fast_io::operations::subregion(in, src_offset, rem), arg.chunk_bytes, arg.chunk_fn, opts);
+					sched, ::fast_io::operations::subregion(in, ::fast_io::mnp::beg(src_offset), rem), arg.chunk_bytes, arg.chunk_fn, opts);
 			}
 			else
 			{
@@ -10659,12 +10749,12 @@ FAST_IO_PARALLEL_NOINLINE inline ::std::size_t dispatch_single_parallel_scan_ite
 	}
 	else if constexpr (EndpointM == model_t::region)
 	{
-		return ::fast_io::io::rscan<DefaultChar>(in, src_offset, strip_hints(::std::forward<RawArg>(arg)));
+		return ::fast_io::io::rscan<DefaultChar>(in, ::fast_io::mnp::beg(src_offset), strip_hints(::std::forward<RawArg>(arg)));
 	}
 	else if constexpr (EndpointM == model_t::positioned)
 	{
-		return static_cast<::std::size_t>(
-			::fast_io::io::pscan<DefaultChar>(in, static_cast<::fast_io::intfpos_t>(src_offset), strip_hints(::std::forward<RawArg>(arg))));
+		return static_cast<endpoint_offset_t<EndpointM>>(
+			::fast_io::io::pscan<DefaultChar>(in, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(src_offset)), strip_hints(::std::forward<RawArg>(arg))));
 	}
 	else
 	{
@@ -10698,7 +10788,7 @@ consteval bool scan_arg_needs_parallel_dispatch() noexcept
 template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar = char,
 		  ::fast_io::parallel::scheduler S, typename RawIn, typename... RawArgs>
 inline auto execute_parallel_scan(
-	S &sched, RawIn &&in, ::std::size_t start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	S &sched, RawIn &&in, endpoint_offset_t<EndpointM> start_offset, ::fast_io::parallel::io_options const &opts, RawArgs &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using model_t = ::fast_io::details::transmit_endpoint_model;
 	constexpr bool any_par_scan{(scan_arg_needs_parallel_dispatch<RawArgs>() || ...)};
@@ -10711,7 +10801,7 @@ inline auto execute_parallel_scan(
 		}
 		if constexpr (!any_par_scan)
 		{
-			return ::fast_io::io::rscan<DefaultChar>(in, cur, strip_hints(::std::forward<RawArgs>(args))...);
+			return ::fast_io::io::rscan<DefaultChar>(in, ::fast_io::mnp::beg(cur), strip_hints(::std::forward<RawArgs>(args))...);
 		}
 		else
 		{
@@ -10728,11 +10818,11 @@ inline auto execute_parallel_scan(
 		}
 		if constexpr (!any_par_scan)
 		{
-			return ::fast_io::io::pscan<DefaultChar>(in, raw_pos, strip_hints(::std::forward<RawArgs>(args))...);
+			return ::fast_io::io::pscan<DefaultChar>(in, ::fast_io::mnp::beg(raw_pos), strip_hints(::std::forward<RawArgs>(args))...);
 		}
 		else
 		{
-			::std::size_t cur{start_offset};
+			::fast_io::uintfpos_t cur{start_offset};
 			((cur = dispatch_single_parallel_scan_item<model_t::positioned, DefaultChar>(sched, in, cur, ::std::forward<RawArgs>(args), opts)), ...);
 			return static_cast<::fast_io::intfpos_t>(cur);
 		}
@@ -10799,7 +10889,7 @@ inline consteval bool is_parallel_positioned_input_target() noexcept
 	else if constexpr (::fast_io::details::any_itranscoder_wrapper<stripped_t>)
 	{
 		return ::fast_io::positioned_byte_input_device<
-			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+			decltype(::fast_io::details::region_itranscoder_root(::std::declval<stripped_t &>()))>;
 	}
 	else
 	{
@@ -10841,7 +10931,7 @@ inline consteval bool is_parallel_region_input_target() noexcept
 	else if constexpr (::fast_io::details::any_itranscoder_wrapper<stripped_t>)
 	{
 		return ::fast_io::region_input_device<
-			decltype(::fast_io::details::region_otranscoder_root(::std::declval<stripped_t &>()))>;
+			decltype(::fast_io::details::region_itranscoder_root(::std::declval<stripped_t &>()))>;
 	}
 	else
 	{
@@ -10939,13 +11029,7 @@ template <typename Dev>
 concept par_only_pos_out = par_only_intent<Dev> && ::fast_io::positioned_output_device<stripped_parallel_t<Dev>>;
 
 template <typename Reg>
-concept par_only_reg_byte_in = par_only_intent<Reg> && ::fast_io::region_byte_input_device<stripped_parallel_t<Reg>>;
-
-template <typename Reg>
 concept par_only_reg_in = par_only_intent<Reg> && ::fast_io::region_input_device<stripped_parallel_t<Reg>>;
-
-template <typename Reg>
-concept par_only_reg_byte_out = par_only_intent<Reg> && ::fast_io::region_byte_output_device<stripped_parallel_t<Reg>>;
 
 template <typename Reg>
 concept par_only_reg_out = par_only_intent<Reg> && ::fast_io::region_output_device<stripped_parallel_t<Reg>>;
@@ -10986,22 +11070,657 @@ concept par_sprint_endpoint = is_parallel_stream_output_endpoint<O>();
 template <typename I>
 concept par_sscan_endpoint = is_parallel_stream_input_endpoint<I>();
 
+template <bool IsWrite, typename Dev, ::fast_io::positioned_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::intfpos_t
+resolve_par_pos_offset(Dev &dev, Pos const &pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw{strip_hints(dev)};
+	if constexpr (IsWrite)
+	{
+		return ::fast_io::details::resolve_pprint_endpoint_offset(raw, pos);
+	}
+	else
+	{
+		return ::fast_io::details::resolve_pscan_endpoint_offset(raw, pos);
+	}
+}
+
+template <bool IsWrite, typename Reg, ::fast_io::region_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::size_t
+resolve_par_reg_offset(Reg &reg, Pos const &pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) raw{strip_hints(reg)};
+	if constexpr (IsWrite)
+	{
+		return ::fast_io::details::resolve_rprint_endpoint_offset(raw, pos);
+	}
+	else if constexpr (::fast_io::details::any_itranscoder_wrapper<::std::remove_cvref_t<decltype(raw)>>)
+	{
+		return ::fast_io::details::resolve_region_offset(
+			region_size_define(::fast_io::details::region_itranscoder_root(raw)), pos);
+	}
+	else
+	{
+		return ::fast_io::details::resolve_region_offset(region_size_define(raw), pos);
+	}
+}
+
 template <::fast_io::details::transmit_completion_mode Mode,
 		  ::fast_io::details::transmit_endpoint_model InModel,
 		  ::fast_io::details::transmit_endpoint_model OutModel,
-		  typename InEp, typename OutEp>
-FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::transmit_result dispatch_parallel_9way(
-	InEp &&in_ep, ::std::uint_least64_t in_off,
-	OutEp &&out_ep, ::std::uint_least64_t out_off,
+		  typename InEp, typename InPos, typename OutEp, typename OutPos>
+inline ::fast_io::transmit_result dispatch_parallel_9way(
+	InEp &&in_ep, InPos in_pos,
+	OutEp &&out_ep, OutPos out_pos,
 	::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{extract_parallel_scheduler(in_ep, out_ep)};
 	auto const opts{extract_parallel_options(in_ep, out_ep)};
-	return transmit_parallel_9way<Mode, InModel, OutModel>(
-		sched,
-		strip_hints(::std::forward<InEp>(in_ep)), in_off,
-		strip_hints(::std::forward<OutEp>(out_ep)), out_off,
-		bytes, opts);
+	decltype(auto) raw_in{strip_hints(::std::forward<InEp>(in_ep))};
+	decltype(auto) raw_out{strip_hints(::std::forward<OutEp>(out_ep))};
+	::fast_io::details::positioned_intfpos_pair in_pair{};
+	if constexpr (InModel == ::fast_io::details::transmit_endpoint_model::positioned)
+	{
+		in_pair = ::fast_io::details::pin_pscan_endpoint_pair(raw_in, in_pos);
+	}
+	else if constexpr (InModel == ::fast_io::details::transmit_endpoint_model::region)
+	{
+		in_pair = {static_cast<::fast_io::intfpos_t>(resolve_par_reg_offset<false>(raw_in, in_pos)),
+				   ::fast_io::seekdir::beg};
+	}
+	else
+	{
+		static_cast<void>(in_pos);
+	}
+	::fast_io::details::positioned_intfpos_pair out_pair{};
+	if constexpr (OutModel == ::fast_io::details::transmit_endpoint_model::positioned)
+	{
+		out_pair = ::fast_io::details::pin_pprint_endpoint_pair(raw_out, out_pos);
+	}
+	else if constexpr (OutModel == ::fast_io::details::transmit_endpoint_model::region)
+	{
+		out_pair = {static_cast<::fast_io::intfpos_t>(resolve_par_reg_offset<true>(raw_out, out_pos)),
+					::fast_io::seekdir::beg};
+	}
+	else
+	{
+		static_cast<void>(out_pos);
+	}
+	bool const can_par{
+		(InModel != ::fast_io::details::transmit_endpoint_model::positioned || in_pair.sdir == ::fast_io::seekdir::beg) &&
+		(OutModel != ::fast_io::details::transmit_endpoint_model::positioned || out_pair.sdir == ::fast_io::seekdir::beg)};
+	if (can_par)
+	{
+		return transmit_parallel_9way<Mode, InModel, OutModel>(
+			sched,
+			raw_in,
+			InModel == ::fast_io::details::transmit_endpoint_model::stream
+				? 0u
+				: static_cast<::std::uint_least64_t>(in_pair.off),
+			raw_out,
+			OutModel == ::fast_io::details::transmit_endpoint_model::stream
+				? 0u
+				: static_cast<::std::uint_least64_t>(out_pair.off),
+			bytes, opts);
+	}
+	int const dummy_eng{};
+	auto const step{::fast_io::details::transmit_mnp::run_one_transmit_segment<Mode, InModel, OutModel, false>(
+		raw_in, in_pair, raw_out, out_pair, bytes, dummy_eng)};
+	return {step.transmitted};
+}
+
+template <typename... Args>
+inline consteval int classify_par_region_args() noexcept
+{
+	if constexpr (::fast_io::details::r_err_loose_seekdir_v<Args...>)
+	{
+		return 1;
+	}
+	else if constexpr (::fast_io::details::r_err_dev_cur_v<Args...>)
+	{
+		return 2;
+	}
+	else if constexpr (sizeof...(Args) == 0u)
+	{
+		return 5;
+	}
+	else
+	{
+		constexpr ::std::size_t n{sizeof...(Args)};
+		bool const is_dir[n]{::fast_io::details::is_parallel_enter_marker_v<::std::remove_cvref_t<Args>>...};
+		bool const is_reg_c[n]{::fast_io::region_coordinate<::std::remove_cvref_t<Args>>...};
+		bool const is_task_c[n]{::fast_io::task_cur_coordinate<::std::remove_cvref_t<Args>>...};
+		bool const is_io_c[n]{::fast_io::io_coordinate<::std::remove_cvref_t<Args>>...};
+		::std::size_t k{};
+		while (k != n && is_dir[k])
+		{
+			++k;
+		}
+		if (k == n)
+		{
+			return 5;
+		}
+		if (is_reg_c[k])
+		{
+			return 0;
+		}
+		if (is_task_c[k])
+		{
+			return 3;
+		}
+		for (::std::size_t j{k + 1u}; j != n; ++j)
+		{
+			if (is_io_c[j])
+			{
+				return 4;
+			}
+		}
+		return 5;
+	}
+}
+
+template <typename Marker>
+inline void apply_leading_parallel_enter_marker(Marker const &arg) noexcept
+{
+	auto const next_ref{::fast_io::parallel::make_executor_ref(*arg.backend_ptr)};
+	if constexpr (::std::remove_cvref_t<Marker>::persist_global)
+	{
+		if constexpr (::std::remove_cvref_t<Marker>::resets_native_default)
+		{
+			::fast_io::details::clear_global_parallel_backend_ref();
+		}
+		else
+		{
+			::fast_io::details::set_global_parallel_backend_ref(next_ref);
+		}
+	}
+}
+
+template <bool Line, ::std::integral DefaultChar, ::std::size_t SegI, typename... Args, typename Sched, typename RawDst, typename Tuple>
+inline void run_one_parallel_pprint_seg(
+	Sched &sched, RawDst &raw_dst, ::fast_io::parallel::io_options const &opts,
+	::fast_io::details::positioned_intfpos_pair &active, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	constexpr auto seg{plan.segments[SegI]};
+	constexpr bool seg_line{Line && (SegI + 1u == plan.segment_count)};
+	if constexpr (seg.has_anchor)
+	{
+		decltype(auto) anc{::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup)};
+		if constexpr (SegI == 0u && ::fast_io::task_cur_coordinate<decltype(anc)>)
+		{
+			auto const base_pair{::fast_io::details::pin_pprint_endpoint_pair(raw_dst, ::fast_io::mnp::dev_cur(0))};
+			active = ::fast_io::details::advance_pprint_endpoint_pair(raw_dst, base_pair, anc);
+		}
+		else
+		{
+			active = ::fast_io::details::advance_pprint_endpoint_pair(raw_dst, active, anc);
+		}
+	}
+	active.off = ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+		[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+			if (active.sdir == ::fast_io::seekdir::beg)
+			{
+				return execute_parallel_print<seg_line, DefaultChar, ::fast_io::details::transmit_endpoint_model::positioned>(
+					sched, raw_dst, static_cast<::fast_io::uintfpos_t>(active.off), opts,
+					::std::forward<decltype(pargs)>(pargs)...);
+			}
+			if constexpr (requires {
+							  ::fast_io::io::pprint<DefaultChar>(
+								  raw_dst, ::fast_io::fpos(active.off, active.sdir),
+								  strip_hints(::std::forward<decltype(pargs)>(pargs))...);
+						  })
+			{
+				return seg_line
+						   ? ::fast_io::io::pprintln<DefaultChar>(
+								 raw_dst, ::fast_io::fpos(active.off, active.sdir),
+								 strip_hints(::std::forward<decltype(pargs)>(pargs))...)
+						   : ::fast_io::io::pprint<DefaultChar>(
+								 raw_dst, ::fast_io::fpos(active.off, active.sdir),
+								 strip_hints(::std::forward<decltype(pargs)>(pargs))...);
+			}
+			else
+			{
+				::fast_io::containers::basic_string<DefaultChar, ::fast_io::native_global_allocator> staged{};
+				::fast_io::containers::basic_ostring_ref_fast_io<DefaultChar, ::fast_io::native_global_allocator> staged_ref{__builtin_addressof(staged)};
+				(void)execute_parallel_print<seg_line, DefaultChar, ::fast_io::details::transmit_endpoint_model::stream>(
+					sched, staged_ref, 0u, opts, ::std::forward<decltype(pargs)>(pargs)...);
+				auto const *const sb{reinterpret_cast<::std::byte const *>(staged.data())};
+				::std::size_t const sn{staged.size() * sizeof(DefaultChar)};
+				::fast_io::details::p_write_all_bytes_norm(
+					raw_dst, sb, sb + sn, active.off, active.sdir);
+				return ::fast_io::details::positioned_offset_add(active.off, sn);
+			}
+		},
+		tup);
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Dst, typename... Args>
+inline ::fast_io::intfpos_t execute_segmented_parallel_pprint(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{extract_endpoint_parallel_scheduler(dst, args...)};
+	auto const opts{extract_parallel_options(dst, args...)};
+	decltype(auto) raw_dst{strip_hints(::std::forward<Dst>(dst))};
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+	::fast_io::details::positioned_intfpos_pair active{};
+	if constexpr (!plan.segments[0].has_anchor)
+	{
+		active = ::fast_io::details::pin_pprint_endpoint_pair(raw_dst, ::fast_io::mnp::dev_cur(0));
+	}
+	[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+		(run_one_parallel_pprint_seg<Line, DefaultChar, SegI, Args...>(sched, raw_dst, opts, active, tup), ...);
+	}(::std::make_index_sequence<plan.segment_count>{});
+	return active.off;
+}
+
+template <::std::integral DefaultChar, ::std::size_t SegI, typename... Args, typename Sched, typename RawSrc, typename Tuple>
+inline void run_one_parallel_pscan_seg(
+	Sched &sched, RawSrc &raw_src, ::fast_io::parallel::io_options const &opts,
+	::fast_io::details::positioned_intfpos_pair &active, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	constexpr auto seg{plan.segments[SegI]};
+	if constexpr (seg.has_anchor)
+	{
+		decltype(auto) anc{::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup)};
+		if constexpr (SegI == 0u && ::fast_io::task_cur_coordinate<decltype(anc)>)
+		{
+			auto const base_pair{::fast_io::details::pin_pscan_endpoint_pair(raw_src, ::fast_io::mnp::dev_cur(0))};
+			active = ::fast_io::details::advance_pscan_endpoint_pair(raw_src, base_pair, anc);
+		}
+		else
+		{
+			active = ::fast_io::details::advance_pscan_endpoint_pair(raw_src, active, anc);
+		}
+	}
+	if constexpr (seg.payload_len != 0u)
+	{
+		active.off = ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+			[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+				if (active.sdir == ::fast_io::seekdir::beg)
+				{
+					return execute_parallel_scan<::fast_io::details::transmit_endpoint_model::positioned, DefaultChar>(
+						sched, raw_src, static_cast<::fast_io::uintfpos_t>(active.off), opts,
+						::std::forward<decltype(pargs)>(pargs)...);
+				}
+				if constexpr (requires {
+								  ::fast_io::io::pscan<DefaultChar>(
+									  raw_src, ::fast_io::fpos(active.off, active.sdir),
+									  strip_hints(::std::forward<decltype(pargs)>(pargs))...);
+							  })
+				{
+					return ::fast_io::io::pscan<DefaultChar>(
+						raw_src, ::fast_io::fpos(active.off, active.sdir),
+						strip_hints(::std::forward<decltype(pargs)>(pargs))...);
+				}
+				else
+				{
+					::fast_io::details::raise_region_invalid();
+				}
+			},
+			tup);
+	}
+}
+
+template <::std::integral DefaultChar, typename Src, typename... Args>
+inline ::fast_io::intfpos_t execute_segmented_parallel_pscan(Src &&src, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{extract_endpoint_parallel_scheduler(src, args...)};
+	auto const opts{extract_parallel_options(src, args...)};
+	decltype(auto) raw_src{strip_hints(::std::forward<Src>(src))};
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+	::fast_io::details::positioned_intfpos_pair active{};
+	if constexpr (!plan.segments[0].has_anchor)
+	{
+		active = ::fast_io::details::pin_pscan_endpoint_pair(raw_src, ::fast_io::mnp::dev_cur(0));
+	}
+	[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+		(run_one_parallel_pscan_seg<DefaultChar, SegI, Args...>(sched, raw_src, opts, active, tup), ...);
+	}(::std::make_index_sequence<plan.segment_count>{});
+	return active.off;
+}
+
+template <bool Line, ::std::integral DefaultChar, ::std::size_t SegI, typename... AllArgs, typename Sched, typename RawReg, typename Tuple>
+inline void run_one_parallel_rprint_seg(
+	Sched &sched, RawReg &raw_reg, ::fast_io::parallel::io_options const &opts,
+	::std::size_t &cur_off, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<AllArgs...>};
+	constexpr auto seg{plan.segments[SegI]};
+	constexpr bool seg_line{Line && (SegI + 1u == plan.segment_count)};
+	if constexpr (SegI == 0u)
+	{
+		cur_off = ::fast_io::details::resolve_rprint_endpoint_offset(
+			raw_reg, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	else
+	{
+		cur_off = ::fast_io::details::resolve_rprint_endpoint_mid_offset(
+			raw_reg, cur_off, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	cur_off = ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+		[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+			return execute_parallel_print<seg_line, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
+				sched, raw_reg, cur_off, opts, ::std::forward<decltype(pargs)>(pargs)...);
+		},
+		tup);
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Reg, ::fast_io::region_coordinate Pos, typename... Rest>
+inline ::std::size_t execute_anchored_parallel_rprint(Reg &&reg, Pos &&pos, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{extract_endpoint_parallel_scheduler(reg, rest...)};
+	auto const opts{extract_parallel_options(reg, rest...)};
+	decltype(auto) raw_reg{strip_hints(::std::forward<Reg>(reg))};
+	if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Rest...>)
+	{
+		::std::size_t const offset{::fast_io::details::resolve_rprint_endpoint_offset(raw_reg, pos)};
+		return execute_parallel_print<Line, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
+			sched, raw_reg, offset, opts, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Pos, Rest...>};
+		auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Pos>(pos), ::std::forward<Rest>(rest)...)};
+		::std::size_t cur_off{};
+		[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+			(run_one_parallel_rprint_seg<Line, DefaultChar, SegI, Pos, Rest...>(sched, raw_reg, opts, cur_off, tup), ...);
+		}(::std::make_index_sequence<plan.segment_count>{});
+		return cur_off;
+	}
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Reg, typename First, typename... Rest>
+inline ::std::size_t dispatch_parallel_rprint_entry(Reg &&reg, First &&first, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::details::is_parallel_enter_marker_v<::std::remove_cvref_t<First>>)
+	{
+		apply_leading_parallel_enter_marker(first);
+		auto exec{::fast_io::parallel::make_executor_ref(*first.backend_ptr)};
+		auto const prev_opts{extract_parallel_options(reg)};
+		decltype(auto) raw_reg{strip_hints(::std::forward<Reg>(reg))};
+		::fast_io::manipulators::basic_parallel_hint<decltype(exec) *, decltype(raw_reg)> bound_reg{
+			__builtin_addressof(exec), static_cast<decltype(raw_reg)>(raw_reg), prev_opts};
+		return dispatch_parallel_rprint_entry<Line, DefaultChar>(
+			bound_reg, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		return execute_anchored_parallel_rprint<Line, DefaultChar>(
+			::std::forward<Reg>(reg), ::std::forward<First>(first), ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <::std::integral DefaultChar, ::std::size_t SegI, typename... AllArgs, typename Sched, typename RawReg, typename Tuple>
+inline void run_one_parallel_rscan_seg(
+	Sched &sched, RawReg &raw_reg, ::std::size_t rsize, ::fast_io::parallel::io_options const &opts,
+	::std::size_t &cur_off, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<AllArgs...>};
+	constexpr auto seg{plan.segments[SegI]};
+	if constexpr (SegI == 0u)
+	{
+		cur_off = ::fast_io::details::resolve_region_offset(
+			rsize, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	else
+	{
+		cur_off = ::fast_io::details::resolve_region_mid_offset(
+			rsize, cur_off, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	if constexpr (seg.payload_len != 0u)
+	{
+		cur_off = ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+			[&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+				return execute_parallel_scan<::fast_io::details::transmit_endpoint_model::region, DefaultChar>(
+					sched, raw_reg, cur_off, opts, ::std::forward<decltype(pargs)>(pargs)...);
+			},
+			tup);
+	}
+}
+
+template <::std::integral DefaultChar, typename Reg, ::fast_io::region_coordinate Pos, typename... Rest>
+inline ::std::size_t execute_anchored_parallel_rscan(Reg &&reg, Pos &&pos, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{extract_endpoint_parallel_scheduler(reg, rest...)};
+	auto const opts{extract_parallel_options(reg, rest...)};
+	decltype(auto) raw_reg{strip_hints(::std::forward<Reg>(reg))};
+	auto const query_in_rsize = [&]() noexcept -> ::std::size_t {
+		if constexpr (::fast_io::details::any_itranscoder_wrapper<::std::remove_cvref_t<decltype(raw_reg)>>)
+		{
+			return region_size_define(::fast_io::details::region_itranscoder_root(raw_reg));
+		}
+		else
+		{
+			return region_size_define(raw_reg);
+		}
+	};
+	::std::size_t const rsize{query_in_rsize()};
+	if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Rest...>)
+	{
+		::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
+		return execute_parallel_scan<::fast_io::details::transmit_endpoint_model::region, DefaultChar>(
+			sched, raw_reg, offset, opts, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Pos, Rest...>};
+		auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Pos>(pos), ::std::forward<Rest>(rest)...)};
+		::std::size_t cur_off{};
+		[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+			(run_one_parallel_rscan_seg<DefaultChar, SegI, Pos, Rest...>(sched, raw_reg, rsize, opts, cur_off, tup), ...);
+		}(::std::make_index_sequence<plan.segment_count>{});
+		return cur_off;
+	}
+}
+
+template <::std::integral DefaultChar, typename Reg, typename First, typename... Rest>
+inline ::std::size_t dispatch_parallel_rscan_entry(Reg &&reg, First &&first, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::details::is_parallel_enter_marker_v<::std::remove_cvref_t<First>>)
+	{
+		apply_leading_parallel_enter_marker(first);
+		auto exec{::fast_io::parallel::make_executor_ref(*first.backend_ptr)};
+		auto const prev_opts{extract_parallel_options(reg)};
+		decltype(auto) raw_reg{strip_hints(::std::forward<Reg>(reg))};
+		::fast_io::manipulators::basic_parallel_hint<decltype(exec) *, decltype(raw_reg)> bound_reg{
+			__builtin_addressof(exec), static_cast<decltype(raw_reg)>(raw_reg), prev_opts};
+		return dispatch_parallel_rscan_entry<DefaultChar>(
+			bound_reg, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		return execute_anchored_parallel_rscan<DefaultChar>(
+			::std::forward<Reg>(reg), ::std::forward<First>(first), ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  typename InEp, typename... Tail>
+inline constexpr auto parallel_transmit_plan_v{
+	::fast_io::details::transmit_mnp::transmit_plan_v<
+		DefaultMode, InM, OutM, stripped_parallel_t<InEp>, stripped_parallel_t<Tail>...>};
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  typename InEp, typename... Tail>
+[[nodiscard]] inline ::fast_io::transmit_result
+execute_parallel_io_transmit(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS
+{
+	namespace tmnp = ::fast_io::details::transmit_mnp;
+	using ::fast_io::details::transmit_completion_mode;
+	using ::fast_io::details::transmit_endpoint_model;
+	constexpr auto plan{parallel_transmit_plan_v<DefaultMode, InM, OutM, InEp, Tail...>};
+	static_assert(plan.error_code == 0);
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Tail>(tail)...)};
+	auto &wrapped_out{::fast_io::containers::get<plan.out_ep_idx>(tup)};
+	decltype(auto) sched{extract_parallel_scheduler(in_ep, wrapped_out)};
+	auto const opts{extract_parallel_options(in_ep, wrapped_out)};
+	decltype(auto) raw_in{strip_hints(::std::forward<InEp>(in_ep))};
+	decltype(auto) raw_out{strip_hints(wrapped_out)};
+
+	[[maybe_unused]] int const dummy_eng{};
+	auto get_eng = [&]() constexpr noexcept -> decltype(auto) {
+		if constexpr (plan.has_transcode)
+		{
+			return (::fast_io::containers::get<plan.transcode_idx>(tup).engine);
+		}
+		else
+		{
+			return (dummy_eng);
+		}
+	};
+
+	::fast_io::details::positioned_intfpos_pair in_active{};
+	::fast_io::details::positioned_intfpos_pair out_active{};
+	bool in_est{false};
+	bool out_est{false};
+	::fast_io::uintfpos_t total_tx{};
+
+	auto run_seg = [&]<transmit_completion_mode SegMode>(::std::uint_least64_t seg_bytes) FAST_IO_HERBCEPTIONS_THROWS {
+		if constexpr (!plan.has_transcode)
+		{
+			bool const can_par{
+				(InM != transmit_endpoint_model::positioned || in_active.sdir == ::fast_io::seekdir::beg) &&
+				(OutM != transmit_endpoint_model::positioned || out_active.sdir == ::fast_io::seekdir::beg)};
+			if (can_par)
+			{
+				auto const r{transmit_parallel_9way<SegMode, InM, OutM>(
+					sched, raw_in,
+					InM == transmit_endpoint_model::stream ? 0u : static_cast<::std::uint_least64_t>(in_active.off),
+					raw_out,
+					OutM == transmit_endpoint_model::stream ? 0u : static_cast<::std::uint_least64_t>(out_active.off),
+					seg_bytes, opts)};
+				if constexpr (InM == transmit_endpoint_model::positioned)
+				{
+					in_active.off = ::fast_io::details::positioned_offset_add(
+						in_active.off, static_cast<::std::size_t>(r.transmitted));
+				}
+				else if constexpr (InM == transmit_endpoint_model::region)
+				{
+					in_active.off += static_cast<::fast_io::intfpos_t>(r.transmitted);
+				}
+				if constexpr (OutM == transmit_endpoint_model::positioned)
+				{
+					out_active.off = ::fast_io::details::positioned_offset_add(
+						out_active.off, static_cast<::std::size_t>(r.transmitted));
+				}
+				else if constexpr (OutM == transmit_endpoint_model::region)
+				{
+					out_active.off += static_cast<::fast_io::intfpos_t>(r.transmitted);
+				}
+				total_tx += r.transmitted;
+				return;
+			}
+		}
+		auto const step{tmnp::run_one_transmit_segment<SegMode, InM, OutM, plan.has_transcode>(
+			raw_in, in_active, raw_out, out_active, seg_bytes, get_eng())};
+		in_active = step.next_in;
+		out_active = step.next_out;
+		total_tx += step.transmitted;
+	};
+
+	[&]<::std::size_t... S>(::std::index_sequence<S...>) FAST_IO_HERBCEPTIONS_THROWS {
+		(([&]() FAST_IO_HERBCEPTIONS_THROWS {
+			 constexpr auto seg{plan.segments[S]};
+			 if constexpr (seg.in_mode == tmnp::anchor_src_mode::direct_coord)
+			 {
+				 tmnp::apply_transmit_anchor<false, InM>(
+					 raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tup));
+			 }
+			 else if constexpr (seg.in_mode == tmnp::anchor_src_mode::wrapped_ctrl)
+			 {
+				 tmnp::apply_transmit_anchor<false, InM>(
+					 raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tup).coord);
+			 }
+			 else if constexpr (seg.in_mode == tmnp::anchor_src_mode::seg_desc)
+			 {
+				 tmnp::apply_transmit_anchor<false, InM>(
+					 raw_in, in_active, in_est, ::fast_io::containers::get<seg.in_idx>(tup).in_coord);
+			 }
+			 else if constexpr (InM == transmit_endpoint_model::positioned)
+			 {
+				 if (!in_est)
+				 {
+					 in_active = ::fast_io::details::pin_positioned_device_pair<false>(raw_in, ::fast_io::mnp::dev_cur(0));
+					 in_est = true;
+				 }
+			 }
+
+			 if constexpr (seg.out_mode == tmnp::anchor_src_mode::direct_coord)
+			 {
+				 tmnp::apply_transmit_anchor<true, OutM>(
+					 raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tup));
+			 }
+			 else if constexpr (seg.out_mode == tmnp::anchor_src_mode::wrapped_ctrl)
+			 {
+				 tmnp::apply_transmit_anchor<true, OutM>(
+					 raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tup).coord);
+			 }
+			 else if constexpr (seg.out_mode == tmnp::anchor_src_mode::seg_desc)
+			 {
+				 tmnp::apply_transmit_anchor<true, OutM>(
+					 raw_out, out_active, out_est, ::fast_io::containers::get<seg.out_idx>(tup).out_coord);
+			 }
+			 else if constexpr (OutM == transmit_endpoint_model::positioned)
+			 {
+				 if (!out_est)
+				 {
+					 out_active = ::fast_io::details::pin_positioned_device_pair<true>(raw_out, ::fast_io::mnp::dev_cur(0));
+					 out_est = true;
+				 }
+			 }
+
+			 if constexpr (seg.cnt_mode == tmnp::count_src_mode::until_eof_mode)
+			 {
+				 run_seg.template operator()<transmit_completion_mode::until_eof>(0u);
+			 }
+			 else if constexpr (seg.cnt_mode == tmnp::count_src_mode::direct_int)
+			 {
+				 auto const raw_n{::fast_io::containers::get<seg.cnt_idx>(tup)};
+				 if constexpr (::std::signed_integral<::std::remove_cvref_t<decltype(raw_n)>>)
+				 {
+					 if (raw_n < 0) [[unlikely]]
+					 {
+						 ::fast_io::details::raise_region_invalid();
+					 }
+				 }
+				 run_seg.template operator()<DefaultMode>(static_cast<::std::uint_least64_t>(raw_n));
+			 }
+			 else if constexpr (seg.cnt_mode == tmnp::count_src_mode::wrapped_ctrl_bytes)
+			 {
+				 constexpr transmit_completion_mode eff_mode{
+					 DefaultMode == transmit_completion_mode::some
+						 ? transmit_completion_mode::some
+						 : transmit_completion_mode::all};
+				 run_seg.template operator()<eff_mode>(::fast_io::containers::get<seg.cnt_idx>(tup).bytes);
+			 }
+			 else
+			 {
+				 auto const &sd{::fast_io::containers::get<seg.cnt_idx>(tup)};
+				 if (sd.until_eof)
+				 {
+					 run_seg.template operator()<transmit_completion_mode::until_eof>(0u);
+				 }
+				 else
+				 {
+					 constexpr transmit_completion_mode eff_mode{
+						 DefaultMode == transmit_completion_mode::some
+							 ? transmit_completion_mode::some
+							 : transmit_completion_mode::all};
+					 run_seg.template operator()<eff_mode>(sd.bytes);
+				 }
+			 }
+		 }()),
+		 ...);
+	}(::std::make_index_sequence<plan.num_segments>{});
+
+	return {total_tx};
 }
 
 } // namespace details::parallel_io_kernels
@@ -11009,37 +11728,42 @@ FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::transmit_result dispatch_parallel_9w
 namespace operations
 {
 
-// ---- Positioned (`P`) Primitives Quadrant (0, 1) ----
+// ---- Positioned (`P`) Primitives Quadrant (0, 1): Rigid Single-Argument `positioned_coordinate` ----
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::byte *
-pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
+pread_some_bytes(Dev &&dev, Pos pos, ::std::byte *first,
 				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
+pread_some_bytes(Dev &&dev, Pos pos, void *dst,
 				 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, dst, bytes);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
-inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pread_some_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pread_all_bytes(Dev &&dev, Pos pos, ::std::byte *first,
 							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
 	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	auto const [offset, sdir]{::fast_io::details::pin_positioned_device_pair<false>(raw_dev, pos)};
 	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
-	if (bytes >= 262144u)
+	if (bytes >= 262144u && sdir == ::fast_io::seekdir::beg)
 	{
 		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dev)};
 		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dev)};
@@ -11048,11 +11772,12 @@ inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte 
 			sched, dst_reg, 0u, raw_dev, static_cast<::std::uint_least64_t>(offset), bytes, opts);
 		return;
 	}
-	::fast_io::operations::pread_all_bytes(raw_dev, offset, first, last);
+	::fast_io::operations::pread_all_bytes(raw_dev, ::fast_io::fpos(offset, sdir), first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
-inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pread_all_bytes(Dev &&dev, Pos pos, void *dst,
 							::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto *p{static_cast<::std::byte *>(dst)};
@@ -11064,34 +11789,48 @@ inline void pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst,
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, p, p + bytes);
+	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), pos, p, p + bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pread_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline Elem *
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+pread_some(Dev &&dev, Pos pos, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pread_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+pread_some(Dev &&dev, Pos pos, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pread_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, dst, count);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, dst, count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+pread_some(Dev &&dev, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::pread_some_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
+	return ::fast_io::operations::pread_some_bytes(::std::forward<Dev>(dev), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, ::std::integral Elem>
-inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pread_some(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_some requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
+inline void pread_all(Dev &&dev, Pos pos, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
 	using raw_t = ::std::remove_cvref_t<decltype(raw_dev)>;
@@ -11110,15 +11849,16 @@ inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem 
 		if (req_bytes >= 262144u)
 		{
 			auto *bfirst{reinterpret_cast<::std::byte *>(first)};
-			::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, bfirst, bfirst + req_bytes);
+			::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), pos, bfirst, bfirst + req_bytes);
 			return;
 		}
 	}
-	::fast_io::operations::pread_all(raw_dev, offset, first, last);
+	::fast_io::operations::pread_all(raw_dev, pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, ::std::integral Elem>
-inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
+inline void pread_all(Dev &&dev, Pos pos, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && dst == nullptr) [[unlikely]]
 	{
@@ -11128,44 +11868,55 @@ inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::pread_all(::std::forward<Dev>(dev), offset, dst, dst + count);
+	::fast_io::operations::pread_all(::std::forward<Dev>(dev), pos, dst, dst + count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
-inline void pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pread_all(Dev &&dev, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
+	::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pread_all(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_all requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::byte const *
-pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
+pwrite_some_bytes(Dev &&dev, Pos pos, ::std::byte const *first,
 				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
+pwrite_some_bytes(Dev &&dev, Pos pos, void const *src,
 				  ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, src, bytes);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
-inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pwrite_some_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pwrite_all_bytes(Dev &&dev, Pos pos, ::std::byte const *first,
 							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
 	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
+	auto const [offset, sdir]{::fast_io::details::pin_positioned_device_pair<true>(raw_dev, pos)};
 	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
-	if (bytes >= 262144u)
+	if (bytes >= 262144u && sdir == ::fast_io::seekdir::beg)
 	{
 		decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dev)};
 		auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dev)};
@@ -11174,11 +11925,12 @@ inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte
 			sched, raw_dev, static_cast<::std::uint_least64_t>(offset), src_reg, 0u, bytes, opts);
 		return;
 	}
-	::fast_io::operations::pwrite_all_bytes(raw_dev, offset, first, last);
+	::fast_io::operations::pwrite_all_bytes(raw_dev, ::fast_io::fpos(offset, sdir), first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
-inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pwrite_all_bytes(Dev &&dev, Pos pos, void const *src,
 							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *p{static_cast<::std::byte const *>(src)};
@@ -11190,34 +11942,48 @@ inline void pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const 
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, p, p + bytes);
+	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), pos, p, p + bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pwrite_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline Elem const *
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+pwrite_some(Dev &&dev, Pos pos, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pwrite_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+pwrite_some(Dev &&dev, Pos pos, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::pwrite_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, src, count);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, src, count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+pwrite_some(Dev &&dev, Pos pos, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::pwrite_some_bytes(::std::forward<Dev>(dev), offset, src, bytes);
+	return ::fast_io::operations::pwrite_some_bytes(::std::forward<Dev>(dev), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, ::std::integral Elem>
-inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pwrite_some(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
+inline void pwrite_all(Dev &&dev, Pos pos, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_dev{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev))};
 	using raw_t = ::std::remove_cvref_t<decltype(raw_dev)>;
@@ -11236,15 +12002,16 @@ inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first
 		if (req_bytes >= 262144u)
 		{
 			auto const *bfirst{reinterpret_cast<::std::byte const *>(first)};
-			::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, bfirst, bfirst + req_bytes);
+			::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), pos, bfirst, bfirst + req_bytes);
 			return;
 		}
 	}
-	::fast_io::operations::pwrite_all(raw_dev, offset, first, last);
+	::fast_io::operations::pwrite_all(raw_dev, pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, ::std::integral Elem>
-inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev,
+		  ::fast_io::positioned_coordinate Pos, ::std::integral Elem>
+inline void pwrite_all(Dev &&dev, Pos pos, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && src == nullptr) [[unlikely]]
 	{
@@ -11254,50 +12021,80 @@ inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, 
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::pwrite_all(::std::forward<Dev>(dev), offset, src, src + count);
+	::fast_io::operations::pwrite_all(::std::forward<Dev>(dev), pos, src, src + count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
-inline void pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void pwrite_all(Dev &&dev, Pos pos, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, src, bytes);
+	::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pwrite_all(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+scatter_pread_some_bytes(Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters,
 						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::scatter_pread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev>
-inline void scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_pread_some_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void scatter_pread_all_bytes(Dev &&dev, Pos pos,
 									::fast_io::io_scatter_t const *scatters,
 									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::operations::scatter_pread_all_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_in Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_pread_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters,
+scatter_pwrite_some_bytes(Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters,
 						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::scatter_pwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev>
-inline void scatter_pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_pwrite_some_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev,
+		  ::fast_io::positioned_coordinate Pos>
+inline void scatter_pwrite_all_bytes(Dev &&dev, Pos pos,
 									 ::fast_io::io_scatter_t const *scatters,
 									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::operations::scatter_pwrite_all_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dev>(dev)), pos, scatters, n);
 }
+
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dev, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_pwrite_all_bytes(Dev &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");
 
 } // namespace operations
 
@@ -11306,95 +12103,102 @@ inline namespace io
 
 template <::std::integral DefaultChar = char, typename Dst, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Dst, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst>)
-inline ::fast_io::intfpos_t pprint(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline ::fast_io::intfpos_t pprint(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(dst, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		false, DefaultChar, ::fast_io::details::transmit_endpoint_model::positioned>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		static_cast<::std::size_t>(offset),
-		opts,
-		::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_io_kernels::execute_segmented_parallel_pprint<false, DefaultChar>(
+		::std::forward<Dst>(dst), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Dst, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Dst, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst>)
-inline ::fast_io::intfpos_t pprintln(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline void pprint(Dst &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprint error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
+
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline ::fast_io::intfpos_t pprintln(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(dst, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		true, DefaultChar, ::fast_io::details::transmit_endpoint_model::positioned>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		static_cast<::std::size_t>(offset),
-		opts,
-		::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_io_kernels::execute_segmented_parallel_pprint<true, DefaultChar>(
+		::std::forward<Dst>(dst), ::std::forward<Args>(args)...);
+}
+
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_pprint_endpoint<Dst> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline void pprintln(Dst &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprintln error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
+
+template <::std::integral DefaultChar = char, typename Src, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Src, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_pscan_endpoint<Src> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Src, Args...>)
+inline ::fast_io::intfpos_t pscan(Src &&src, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::details::parallel_io_kernels::execute_segmented_parallel_pscan<DefaultChar>(
+		::std::forward<Src>(src), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Src, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Src, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_pscan_endpoint<Src>)
-inline ::fast_io::intfpos_t pscan(Src &&src, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	if (!::fast_io::details::positioned_offset_valid(offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(src, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(src, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<
-		::fast_io::details::transmit_endpoint_model::positioned, DefaultChar>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src)),
-		static_cast<::std::size_t>(offset),
-		opts,
-		::std::forward<Args>(args)...);
-}
+			 ::fast_io::details::parallel_io_kernels::par_pscan_endpoint<Src> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Src, Args...>)
+inline void pscan(Src &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pscan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
 } // namespace io
 
 namespace operations
 {
 
-template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dst>
-inline ::fast_io::intfpos_t pfill(Dst &&dst, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dst,
+		  ::fast_io::positioned_coordinate Pos>
+inline ::fast_io::intfpos_t pfill(Dst &&dst, Pos pos, ::std::size_t byte_count,
 								  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
+	decltype(auto) raw_dst{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst))};
+	auto const [offset, sdir]{::fast_io::details::pin_positioned_device_pair<true>(raw_dst, pos)};
+	if (sdir != ::fast_io::seekdir::beg)
+	{
+		return ::fast_io::operations::pfill(raw_dst, ::fast_io::fpos(offset, sdir), byte_count, value);
+	}
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst)};
 	return ::fast_io::details::parallel_io_kernels::positioned_fill(
-		sched, ::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst)),
-		offset, byte_count, value, opts);
+		sched, raw_dst, offset, byte_count, value, opts);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InDev,
-		  ::fast_io::details::parallel_io_kernels::par_ep_p_out OutDev, typename Engine>
+template <::fast_io::details::parallel_io_kernels::par_only_pos_byte_out Dst, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pfill(Dst &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pfill requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_ep_p_in InDev, ::fast_io::positioned_coordinate InPos,
+		  ::fast_io::details::parallel_io_kernels::par_ep_p_out OutDev, ::fast_io::positioned_coordinate OutPos,
+		  typename Engine>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InDev, OutDev> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 inline ::fast_io::positioned_transcode_result
-ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
-		   OutDev &&out, ::fast_io::intfpos_t out_offset, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+ptranscode(InDev &&in, InPos in_pos, ::std::size_t in_bytes,
+		   OutDev &&out, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::intfpos_t const end_in{::fast_io::details::positioned_offset_add(in_offset, in_bytes)};
-	if (!::fast_io::details::positioned_offset_valid(out_offset)) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
 	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InDev>(in))};
 	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutDev>(out))};
+	auto const [in_offset, in_sdir]{::fast_io::details::pin_positioned_device_pair<false>(raw_in, in_pos)};
+	auto const [out_offset, out_sdir]{::fast_io::details::pin_positioned_device_pair<true>(raw_out, out_pos)};
+	if (in_sdir != ::fast_io::seekdir::beg || out_sdir != ::fast_io::seekdir::beg)
+	{
+		return ::fast_io::operations::ptranscode(
+			raw_in, ::fast_io::fpos(in_offset, in_sdir), in_bytes,
+			raw_out, ::fast_io::fpos(out_offset, out_sdir), ::std::forward<Engine>(engine));
+	}
+	::fast_io::intfpos_t const end_in{::fast_io::details::positioned_offset_add(in_offset, in_bytes)};
 	using eng_t = ::std::remove_cvref_t<Engine>;
 	if constexpr (::fast_io::region_block_transcoder<eng_t> || ::fast_io::boundary_synchronizable_transcoder<eng_t>)
 	{
@@ -11479,7 +12283,8 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 											::std::size_t const ob{cnt * out_blk_bytes};
 											::fast_io::details::p_read_all_bytes_norm(
 												raw_in, tg_in.p, tg_in.p + ib,
-												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + cur_b * in_blk_bytes));
+												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + cur_b * in_blk_bytes),
+												::fast_io::seekdir::beg);
 											transcode_at_block_define(
 												eng, static_cast<::std::uint_least64_t>(cur_b),
 												reinterpret_cast<from_u const *>(tg_in.p),
@@ -11488,7 +12293,8 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 												reinterpret_cast<to_u *>(tg_out.p) + cnt * ratio.to_units);
 											::fast_io::details::p_write_all_bytes_norm(
 												raw_out, tg_out.p, tg_out.p + ob,
-												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(out_offset) + cur_b * out_blk_bytes));
+												static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(out_offset) + cur_b * out_blk_bytes),
+												::fast_io::seekdir::beg);
 										}
 									}
 								});
@@ -11509,7 +12315,8 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 							::fast_io::details::p_read_all_bytes_norm(
 								raw_in, reinterpret_cast<::std::byte *>(tail_in),
 								reinterpret_cast<::std::byte *>(tail_in) + tail_bytes,
-								static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + used_u * sizeof(from_u)));
+								static_cast<::fast_io::intfpos_t>(static_cast<::std::uint_least64_t>(in_offset) + used_u * sizeof(from_u)),
+								::fast_io::seekdir::beg);
 							::fast_io::details::parallel_io_kernels::drain_single_engine_tail_to_sink<true>(
 								eng, tail_in, tail_in + rem_u, raw_out, end_out, true);
 						}
@@ -11540,35 +12347,58 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 			return {in_bytes, total_out, end_in, ::fast_io::details::positioned_offset_add(out_offset, total_out)};
 		}
 	}
-	return ::fast_io::operations::ptranscode(raw_in, in_offset, in_bytes, raw_out, out_offset, ::std::forward<Engine>(engine));
+	return ::fast_io::operations::ptranscode(
+		raw_in, ::fast_io::mnp::beg(in_offset), in_bytes,
+		raw_out, ::fast_io::mnp::beg(out_offset), ::std::forward<Engine>(engine));
 }
 
-// ---- Bounded Region (`R`) Quadrant (0, 1) ----
+template <::fast_io::details::parallel_io_kernels::par_ep_p_in InDev, typename A0, typename A1,
+		  typename A2, typename A3, typename... Rest>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InDev, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::positioned_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::details::parallel_io_kernels::par_ep_p_out<A2> &&
+			   ::fast_io::positioned_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void ptranscode(InDev &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::ptranscode requires mandatory single-argument positioned_coordinate anchors for both endpoints: operations::ptranscode(in, in_pos, in_bytes, out, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
+// ---- Bounded Region (`R`) Primitives Quadrant (0, 1): Rigid Single-Argument `region_coordinate` ----
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::byte *
-rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
+rread_some_bytes(Reg &&reg, Pos pos, ::std::byte *first,
 				 ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+rread_some_bytes(Reg &&reg, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, dst, bytes);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
-inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rread_some_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rread_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rread_all_bytes(Reg &&reg, Pos pos, ::std::byte *first,
 							::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
-	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
 	::std::size_t const rsize{region_size_define(raw_reg)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
+	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
 	if (!::fast_io::details::region_range_valid(rsize, offset, bytes)) [[unlikely]]
 	{
 		if (offset > rsize)
@@ -11586,11 +12416,12 @@ inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first,
 			sched, dst_reg, 0u, raw_reg, offset, bytes, opts);
 		return;
 	}
-	::fast_io::operations::rread_all_bytes(raw_reg, offset, first, last);
+	::fast_io::operations::rread_all_bytes(raw_reg, ::fast_io::mnp::beg(offset), first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
-inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rread_all_bytes(Reg &&reg, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto *p{static_cast<::std::byte *>(dst)};
 	if (bytes != 0u && p == nullptr) [[unlikely]]
@@ -11601,34 +12432,48 @@ inline void rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::s
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, p, p + bytes);
+	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), pos, p, p + bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rread_all_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rread_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline Elem *
-rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+rread_some(Reg &&reg, Pos pos, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rread_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
-rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+rread_some(Reg &&reg, Pos pos, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rread_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, dst, count);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, dst, count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+rread_some(Reg &&reg, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::rread_some_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
+	return ::fast_io::operations::rread_some_bytes(::std::forward<Reg>(reg), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, ::std::integral Elem>
-inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rread_some(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rread_some requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
+inline void rread_all(Reg &&reg, Pos pos, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
 	::std::size_t req_bytes{};
@@ -11639,15 +12484,16 @@ inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) 
 	if (req_bytes >= 262144u)
 	{
 		auto *bfirst{reinterpret_cast<::std::byte *>(first)};
-		::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, bfirst, bfirst + req_bytes);
+		::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), pos, bfirst, bfirst + req_bytes);
 		return;
 	}
 	::fast_io::operations::rread_all(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, ::std::integral Elem>
-inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
+inline void rread_all(Reg &&reg, Pos pos, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && dst == nullptr) [[unlikely]]
 	{
@@ -11657,39 +12503,55 @@ inline void rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t 
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::rread_all(::std::forward<Reg>(reg), offset, dst, dst + count);
+	::fast_io::operations::rread_all(::std::forward<Reg>(reg), pos, dst, dst + count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
-inline void rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rread_all(Reg &&reg, Pos pos, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
+	::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), pos, dst, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rread_all(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rread_all requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::byte const *
-rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
+rwrite_some_bytes(Reg &&reg, Pos pos, ::std::byte const *first,
 				  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+rwrite_some_bytes(Reg &&reg, Pos pos, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, src, bytes);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
-inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rwrite_some_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rwrite_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rwrite_all_bytes(Reg &&reg, Pos pos, ::std::byte const *first,
 							 ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	::std::size_t const rsize{region_size_define(raw_reg)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
 	::std::size_t const bytes{static_cast<::std::size_t>(last - first)};
-	if (!::fast_io::details::region_range_valid(region_size_define(raw_reg), offset, bytes)) [[unlikely]]
+	if (!::fast_io::details::region_range_valid(rsize, offset, bytes)) [[unlikely]]
 	{
 		::fast_io::details::raise_region_overflow();
 	}
@@ -11703,11 +12565,12 @@ inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const 
 		::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_reg, offset + bytes);
 		return;
 	}
-	::fast_io::operations::rwrite_all_bytes(raw_reg, offset, first, last);
+	::fast_io::operations::rwrite_all_bytes(raw_reg, ::fast_io::mnp::beg(offset), first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
-inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rwrite_all_bytes(Reg &&reg, Pos pos, void const *src,
 							 ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *p{static_cast<::std::byte const *>(src)};
@@ -11719,34 +12582,48 @@ inline void rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src,
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, p, p + bytes);
+	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), pos, p, p + bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rwrite_all_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rwrite_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline Elem const *
-rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+rwrite_some(Reg &&reg, Pos pos, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rwrite_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, ::std::integral Elem>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
 [[nodiscard]] inline ::std::size_t
-rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+rwrite_some(Reg &&reg, Pos pos, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::rwrite_some(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, src, count);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, src, count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::std::size_t
-rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+rwrite_some(Reg &&reg, Pos pos, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::rwrite_some_bytes(::std::forward<Reg>(reg), offset, src, bytes);
+	return ::fast_io::operations::rwrite_some_bytes(::std::forward<Reg>(reg), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, ::std::integral Elem>
-inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rwrite_some(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rwrite_some requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
+inline void rwrite_all(Reg &&reg, Pos pos, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::size_t const req_elems{static_cast<::std::size_t>(last - first)};
 	::std::size_t req_bytes{};
@@ -11757,15 +12634,16 @@ inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem 
 	if (req_bytes >= 262144u)
 	{
 		auto const *bfirst{reinterpret_cast<::std::byte const *>(first)};
-		::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, bfirst, bfirst + req_bytes);
+		::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), pos, bfirst, bfirst + req_bytes);
 		return;
 	}
 	::fast_io::operations::rwrite_all(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, first, last);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, first, last);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, ::std::integral Elem>
-inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos, ::std::integral Elem>
+inline void rwrite_all(Reg &&reg, Pos pos, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if (count != 0u && src == nullptr) [[unlikely]]
 	{
@@ -11775,48 +12653,78 @@ inline void rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	::fast_io::operations::rwrite_all(::std::forward<Reg>(reg), offset, src, src + count);
+	::fast_io::operations::rwrite_all(::std::forward<Reg>(reg), pos, src, src + count);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
-inline void rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void rwrite_all(Reg &&reg, Pos pos, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, src, bytes);
+	::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), pos, src, bytes);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rwrite_all(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rwrite_all requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+scatter_rread_some_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters,
 						 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::scatter_rread_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_in Reg>
-inline void scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void scatter_rread_some_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_rread_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void scatter_rread_all_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters,
 									::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::operations::scatter_rread_all_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_in Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void scatter_rread_all_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_rread_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+scatter_rwrite_some_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters,
 						  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	return ::fast_io::operations::scatter_rwrite_some_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, scatters, n);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
-inline void scatter_rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void scatter_rwrite_some_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_rwrite_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
+inline void scatter_rwrite_all_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters,
 									 ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::operations::scatter_rwrite_all_bytes(
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), offset, scatters, n);
+		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)), pos, scatters, n);
 }
+
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void scatter_rwrite_all_bytes(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_rwrite_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");
 
 } // namespace operations
 
@@ -11825,77 +12733,172 @@ inline namespace io
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg>)
-inline ::std::size_t rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
+inline ::std::size_t rprint(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		false, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
-		offset,
-		opts,
-		::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_rprint_entry<false, DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg>)
-inline ::std::size_t rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
+inline ::std::size_t rprintln(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		true, DefaultChar, ::fast_io::details::transmit_endpoint_model::region>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
-		offset,
-		opts,
-		::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_rprint_entry<true, DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg>)
-inline ::std::size_t rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rprint_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
+inline ::std::size_t rscan(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, args...)};
-	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, args...)};
-	return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<
-		::fast_io::details::transmit_endpoint_model::region, DefaultChar>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg)),
-		offset,
-		opts,
-		::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_rscan_entry<DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_rscan_endpoint<Reg> &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
 
 } // namespace io
 
 namespace operations
 {
 
-template <::fast_io::details::parallel_io_kernels::par_only_reg_byte_out Reg>
-inline ::std::size_t rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
+inline ::std::size_t rfill(Reg &&reg, Pos pos, ::std::size_t byte_count,
 						   ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
 	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(region_size_define(raw_reg), pos)};
 	::std::size_t const end_off{::fast_io::details::parallel_io_kernels::region_fill(
 		sched, raw_reg, offset, byte_count, value, opts)};
 	::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_reg, end_off);
 	return end_off;
 }
 
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InReg,
-		  ::fast_io::details::parallel_io_kernels::par_ep_r_out OutReg, typename Engine>
+template <::fast_io::details::parallel_io_kernels::par_only_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rfill(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rfill requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_io_kernels::par_ep_r_in InReg, ::fast_io::region_coordinate InPos,
+		  ::fast_io::details::parallel_io_kernels::par_ep_r_out OutReg, ::fast_io::region_coordinate OutPos,
+		  typename Engine>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InReg, OutReg> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 inline ::fast_io::region_transcode_result
-rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
-		   OutReg &&out_reg, ::std::size_t out_off, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+rtranscode(InReg &&in_reg, InPos in_pos, ::std::size_t in_bytes,
+		   OutReg &&out_reg, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InReg>(in_reg))};
 	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutReg>(out_reg))};
@@ -11903,6 +12906,8 @@ rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 	using eng_t = ::std::remove_cvref_t<Engine>;
 	::std::size_t const in_size{region_size_define(raw_in)};
 	::std::size_t const out_size{region_size_define(raw_out)};
+	::std::size_t const in_off{::fast_io::details::resolve_region_offset(in_size, in_pos)};
+	::std::size_t const out_off{::fast_io::details::resolve_region_offset(out_size, out_pos)};
 	if (!::fast_io::details::region_range_valid(in_size, in_off, in_bytes)) [[unlikely]]
 	{
 		if (in_off > in_size)
@@ -11943,10 +12948,201 @@ rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 			}
 		}
 	}
-	auto const res{::fast_io::operations::rtranscode(raw_in, in_off, in_bytes, raw_out, out_off, ::std::forward<Engine>(engine))};
+	auto const res{::fast_io::operations::rtranscode(
+		raw_in, ::fast_io::mnp::beg(in_off), in_bytes,
+		raw_out, ::fast_io::mnp::beg(out_off), ::std::forward<Engine>(engine))};
 	::fast_io::details::parallel_io_kernels::commit_region_if_capable(raw_out, res.new_out_offset);
 	return res;
 }
+
+template <::fast_io::details::parallel_io_kernels::par_ep_r_in InReg, typename A0, typename A1,
+		  typename A2, typename A3, typename... Rest>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InReg, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::region_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::details::parallel_io_kernels::par_ep_r_out<A2> &&
+			   ::fast_io::region_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void rtranscode(InReg &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rtranscode requires mandatory single-argument region_coordinate anchors for both endpoints: operations::rtranscode(in_reg, in_pos, in_bytes, out_reg, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
+
+// ---- Rigid Single-Segment `operations::*transmit*` Primitives Quadrant (0, 1) ----
+
+#define FAST_IO_PAR_OPS_TRANSMIT_1POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, POS_CON, IS_OUT_POS)                                                            \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                 \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                       \
+	inline ::fast_io::transmit_result NAME(InEp &&in_ep, OutEp &&out_ep, Pos pos) FAST_IO_HERBCEPTIONS_THROWS                                                 \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, 0u);                                                                         \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, typename... Bad>                                                                        \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp, Bad...> && (IS_OUT_POS) &&                                             \
+				 !(sizeof...(Bad) == 1u && (::fast_io::POS_CON<::std::remove_cvref_t<Bad>> && ...)))                                                          \
+	inline void NAME(InEp &&, OutEp &&, Bad &&...)                                                                                                            \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor for the destination.");               \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                 \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                       \
+	inline ::fast_io::transmit_result NAME##_some(                                                                                                            \
+		InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                       \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, typename BadPos, typename... Rest>                                                      \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp, BadPos, Rest...> &&                                                    \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_some(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                         \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor before the byte count.");        \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                                 \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && (IS_OUT_POS))                                                       \
+	inline ::fast_io::transmit_result NAME##_all(                                                                                                             \
+		InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                       \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp,                                                                                           \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, typename BadPos, typename... Rest>                                                      \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp, BadPos, Rest...> &&                                                    \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_all(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor before the byte count.");         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                   \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp>                                                                                         \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                      \
+	inline ::fast_io::transmit_result NAME(InEp &&in_ep, Pos pos, OutEp &&out_ep) FAST_IO_HERBCEPTIONS_THROWS                                                 \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, 0u);                                                                         \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                        \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, BadPos, Rest...> &&                                                           \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME(InEp &&, BadPos &&, Rest &&...)                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor immediately after the source.");      \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                   \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp>                                                                                         \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                      \
+	inline ::fast_io::transmit_result NAME##_some(                                                                                                            \
+		InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                       \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                        \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, BadPos, Rest...> &&                                                           \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_some(InEp &&, BadPos &&, Rest &&...)                                                                                                   \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor immediately after the source."); \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                                   \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp>                                                                                         \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp> && !(IS_OUT_POS))                                                      \
+	inline ::fast_io::transmit_result NAME##_all(                                                                                                             \
+		InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                       \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                               \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                        \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, BadPos, Rest...> &&                                                           \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_all(InEp &&, BadPos &&, Rest &&...)                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor immediately after the source.")
+
+FAST_IO_PAR_OPS_TRANSMIT_1POS(sptransmit, par_ep_s_in, par_ep_p_out, stream, positioned, positioned_coordinate, true);
+FAST_IO_PAR_OPS_TRANSMIT_1POS(srtransmit, par_ep_s_in, par_ep_r_out, stream, region, region_coordinate, true);
+FAST_IO_PAR_OPS_TRANSMIT_1POS(pstransmit, par_ep_p_in, par_ep_s_out, positioned, stream, positioned_coordinate, false);
+FAST_IO_PAR_OPS_TRANSMIT_1POS(rstransmit, par_ep_r_in, par_ep_s_out, region, stream, region_coordinate, false);
+
+#undef FAST_IO_PAR_OPS_TRANSMIT_1POS
+
+#define FAST_IO_PAR_OPS_TRANSMIT_2POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, IN_POS_CON, OUT_POS_CON, IN_IS_REG, OUT_IS_REG)                                                                                   \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp>)                                                                                                                         \
+	inline ::fast_io::transmit_result NAME(                                                                                                                                                                     \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                 \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                                                                                 \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                                                                            \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, 0u);                                                                                                                   \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Bad...> &&                                                                                                                      \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, false, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                       \
+	inline void NAME(InEp &&, Bad &&...)                                                                                                                                                                        \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires mandatory single-argument anchors for both source and destination: operations::" #NAME "(in, in_pos, out, out_pos).");                  \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp>)                                                                                                                         \
+	inline ::fast_io::transmit_result NAME##_some(                                                                                                                                                              \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                    \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                                                                                 \
+			::fast_io::details::transmit_completion_mode::some,                                                                                                                                                 \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Bad...> &&                                                                                                                      \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                        \
+	inline void NAME##_some(InEp &&, Bad &&...)                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_some(in, in_pos, out, out_pos, bytes)."); \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                                \
+			  ::fast_io::details::parallel_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, OutEp>)                                                                                                                         \
+	inline ::fast_io::transmit_result NAME##_all(                                                                                                                                                               \
+		InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                    \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<                                                                                                                                 \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                                                                  \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                            \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Bad...> &&                                                                                                                      \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                        \
+	inline void NAME##_all(InEp &&, Bad &&...)                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_all(in, in_pos, out, out_pos, bytes).")
+
+FAST_IO_PAR_OPS_TRANSMIT_2POS(pptransmit, par_ep_p_in, par_ep_p_out, positioned, positioned, positioned_coordinate, positioned_coordinate, false, false);
+FAST_IO_PAR_OPS_TRANSMIT_2POS(prtransmit, par_ep_p_in, par_ep_r_out, positioned, region, positioned_coordinate, region_coordinate, false, true);
+FAST_IO_PAR_OPS_TRANSMIT_2POS(rptransmit, par_ep_r_in, par_ep_p_out, region, positioned, region_coordinate, positioned_coordinate, true, false);
+FAST_IO_PAR_OPS_TRANSMIT_2POS(rrtransmit, par_ep_r_in, par_ep_r_out, region, region, region_coordinate, region_coordinate, true, true);
+
+#undef FAST_IO_PAR_OPS_TRANSMIT_2POS
 
 } // namespace operations
 
@@ -11957,54 +13153,212 @@ inline namespace io
 
 template <typename O, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O>)
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>()))
 inline void print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(out, args...)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out, args...)};
-	::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		false, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out)),
-		0u,
-		opts,
-		::std::forward<Args>(args)...);
+	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out))};
+	using raw_out_ret_t = decltype(raw_out);
+	using clean_raw_out = ::std::remove_cvref_t<raw_out_ret_t>;
+	if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Args...>)
+	{
+		::fast_io::details::parallel_io_kernels::execute_parallel_print<
+			false, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+			sched, static_cast<raw_out_ret_t>(raw_out), 0u, opts, ::std::forward<Args>(args)...);
+	}
+	else
+	{
+		constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+		auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+		[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+			(([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				 constexpr auto seg{plan.segments[SegI]};
+				 if constexpr (seg.has_anchor)
+				 {
+					 ::fast_io::details::transmit_mnp::seek_stream_output_for_transmit(
+						 raw_out, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+				 }
+				 if constexpr (seg.payload_len != 0u)
+				 {
+					 ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+						 [&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS {
+							 ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+								 false, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+								 sched, raw_out, 0u, opts, ::std::forward<decltype(pargs)>(pargs)...);
+						 },
+						 tup);
+				 }
+			 }()),
+			 ...);
+		}(::std::make_index_sequence<plan.segment_count>{});
+		if constexpr (!::std::is_lvalue_reference_v<raw_out_ret_t> &&
+					  ::fast_io::temporary_output_finish_enabled<clean_raw_out> &&
+					  requires { raw_out.finish(); })
+		{
+			raw_out.finish();
+		}
+	}
 }
 
 template <typename O, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O>)
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...>)
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>())
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: position anchors on a stream (S) require a seekable output stream.");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>()))
 inline void println(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(out, args...)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out, args...)};
-	::fast_io::details::parallel_io_kernels::execute_parallel_print<
-		true, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out)),
-		0u,
-		opts,
-		::std::forward<Args>(args)...);
+	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out))};
+	using raw_out_ret_t = decltype(raw_out);
+	using clean_raw_out = ::std::remove_cvref_t<raw_out_ret_t>;
+	if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Args...>)
+	{
+		::fast_io::details::parallel_io_kernels::execute_parallel_print<
+			true, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+			sched, static_cast<raw_out_ret_t>(raw_out), 0u, opts, ::std::forward<Args>(args)...);
+	}
+	else
+	{
+		constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+		auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+		[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+			(([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				 constexpr auto seg{plan.segments[SegI]};
+				 constexpr bool seg_line{SegI + 1u == plan.segment_count};
+				 if constexpr (seg.has_anchor)
+				 {
+					 ::fast_io::details::transmit_mnp::seek_stream_output_for_transmit(
+						 raw_out, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+				 }
+				 if constexpr (seg.payload_len != 0u || seg_line)
+				 {
+					 ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+						 [&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS {
+							 ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+								 seg_line, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+								 sched, raw_out, 0u, opts, ::std::forward<decltype(pargs)>(pargs)...);
+						 },
+						 tup);
+				 }
+			 }()),
+			 ...);
+		}(::std::make_index_sequence<plan.segment_count>{});
+		if constexpr (!::std::is_lvalue_reference_v<raw_out_ret_t> &&
+					  ::fast_io::temporary_output_finish_enabled<clean_raw_out> &&
+					  requires { raw_out.finish(); })
+		{
+			raw_out.finish();
+		}
+	}
 }
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...>)
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sprint_endpoint<O> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>())
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: position anchors on a stream (S) require a seekable output stream.");
 
 template <typename I, typename... Args>
 	requires(::fast_io::details::parallel_io_kernels::par_only_intent<I, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::par_sscan_endpoint<I>)
+			 ::fast_io::details::parallel_io_kernels::par_sscan_endpoint<I> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_in_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<I>>()))
 inline void scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using in_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_input_char_t<I>;
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(in, args...)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, args...)};
-	::fast_io::details::parallel_io_kernels::execute_parallel_scan<
-		::fast_io::details::transmit_endpoint_model::stream, in_ch>(
-		sched,
-		::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<I>(in)),
-		0u,
-		opts,
-		::std::forward<Args>(args)...);
+	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<I>(in))};
+	if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Args...>)
+	{
+		::fast_io::details::parallel_io_kernels::execute_parallel_scan<
+			::fast_io::details::transmit_endpoint_model::stream, in_ch>(
+			sched, raw_in, 0u, opts, ::std::forward<Args>(args)...);
+	}
+	else
+	{
+		constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+		auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+		[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+			(([&]() FAST_IO_HERBCEPTIONS_THROWS {
+				 constexpr auto seg{plan.segments[SegI]};
+				 if constexpr (seg.has_anchor)
+				 {
+					 ::fast_io::details::transmit_mnp::seek_stream_input_for_transmit(
+						 raw_in, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+				 }
+				 if constexpr (seg.payload_len != 0u)
+				 {
+					 ::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+						 [&](auto &&...pargs) FAST_IO_HERBCEPTIONS_THROWS {
+							 ::fast_io::details::parallel_io_kernels::execute_parallel_scan<
+								 ::fast_io::details::transmit_endpoint_model::stream, in_ch>(
+								 sched, raw_in, 0u, opts, ::std::forward<decltype(pargs)>(pargs)...);
+						 },
+						 tup);
+				 }
+			 }()),
+			 ...);
+		}(::std::make_index_sequence<plan.segment_count>{});
+	}
 }
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<I, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sscan_endpoint<I> &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...>)
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::parallel_io_kernels::par_only_intent<I, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::par_sscan_endpoint<I> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_in_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<I>>())
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: position anchors on a stream (S) require a seekable input stream.");
 
 template <typename I, typename O>
 	requires(!::fast_io::async::details::has_async_intent<I, O> &&
@@ -12022,362 +13376,118 @@ inline ::std::uintmax_t transmit(I &&in, O &&out) FAST_IO_HERBCEPTIONS_THROWS
 		opts);
 }
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutS>)
-inline ::fast_io::transmit_result transmit_some(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(::std::forward<InS>(in_s), 0u, ::std::forward<OutS>(out_s), 0u, bytes);
-}
+// ---- Unified `mnp`-Driven 9-Way `io::*transmit*` Quadrant (0, 1) ----
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutS>)
-inline ::fast_io::transmit_result transmit_all(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(::std::forward<InS>(in_s), 0u, ::std::forward<OutS>(out_s), 0u, bytes);
-}
+#define FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(FUNC_NAME, DEF_MODE, IN_CON, IN_MODEL, OUT_MODEL, EXCLUDE_2ARG_SS)                                                                                                                                                                                                                                            \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 !(EXCLUDE_2ARG_SS && sizeof...(Tail) == 1u &&                                                                                                                                                                                                                                                                                          \
+				   (::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<Tail>() && ...)) &&                                                                                                                                                                                                                                     \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 0)                                                                                                                                                                                                                                                                                                              \
+	inline ::fast_io::transmit_result FUNC_NAME(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                               \
+	{                                                                                                                                                                                                                                                                                                                                                   \
+		return ::fast_io::details::parallel_io_kernels::execute_parallel_io_transmit<                                                                                                                                                                                                                                                                   \
+			::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                                     \
+			::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                                      \
+			::fast_io::details::transmit_endpoint_model::OUT_MODEL>(                                                                                                                                                                                                                                                                                    \
+			::std::forward<InEp>(in_ep), ::std::forward<Tail>(tail)...);                                                                                                                                                                                                                                                                                \
+	}                                                                                                                                                                                                                                                                                                                                                   \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 1)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");                                                                             \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 3)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) from segment 2 onward.");                                                                                                      \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 4)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid from segment 2 onward.");                                                                                                         \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 5)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) endpoints require a mandatory single-argument region_coordinate anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");                                                                                                                                 \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 6)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: malformed transmit arguments (bare integer offsets are forbidden — wrap offsets in mnp::beg/dev_cur/task_cur/end/fpos; mid-call single anchors on 2-positioned pairs must use mnp::src_pos/mnp::dst_pos or paired (in_pos, out_pos); *_some/*_all segments require a byte count)."); \
+	template <::fast_io::details::parallel_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                                   \
+		requires(::fast_io::details::parallel_io_kernels::par_only_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                             \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 7)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: position anchors on a stream (S) endpoint require a seekable stream.")
 
-// ---- Cross-Model 9-Way Transmit Quadrant (0, 1) ----
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(transmit, until_eof, par_ep_s_in, stream, stream, true);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(transmit_some, some, par_ep_s_in, stream, stream, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(transmit_all, all, par_ep_s_in, stream, stream, false);
 
-// 2. S -> P
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutP>)
-inline ::fast_io::transmit_result sptransmit(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit, until_eof, par_ep_s_in, stream, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit_some, some, par_ep_s_in, stream, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit_all, all, par_ep_s_in, stream, positioned, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutP>)
-inline ::fast_io::transmit_result sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit, until_eof, par_ep_s_in, stream, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit_some, some, par_ep_s_in, stream, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit_all, all, par_ep_s_in, stream, region, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutP>)
-inline ::fast_io::transmit_result sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit, until_eof, par_ep_p_in, positioned, stream, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit_some, some, par_ep_p_in, positioned, stream, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit_all, all, par_ep_p_in, positioned, stream, false);
 
-// 3. S -> R
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutR>)
-inline ::fast_io::transmit_result srtransmit(InS &&in_s, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, 0u);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit, until_eof, par_ep_p_in, positioned, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit_some, some, par_ep_p_in, positioned, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit_all, all, par_ep_p_in, positioned, positioned, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutR>)
-inline ::fast_io::transmit_result srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit, until_eof, par_ep_p_in, positioned, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit_some, some, par_ep_p_in, positioned, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit_all, all, par_ep_p_in, positioned, region, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_s_in InS, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InS, OutR>)
-inline ::fast_io::transmit_result srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit, until_eof, par_ep_r_in, region, stream, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit_some, some, par_ep_r_in, region, stream, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit_all, all, par_ep_r_in, region, stream, false);
 
-// 4. P -> S
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutS>)
-inline ::fast_io::transmit_result pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, 0u);
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit, until_eof, par_ep_r_in, region, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit_some, some, par_ep_r_in, region, positioned, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit_all, all, par_ep_r_in, region, positioned, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutS>)
-inline ::fast_io::transmit_result pstransmit(InP &&in_p, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::pstransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutS>(out_s));
-}
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit, until_eof, par_ep_r_in, region, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit_some, some, par_ep_r_in, region, region, false);
+FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit_all, all, par_ep_r_in, region, region, false);
 
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutS>)
-inline ::fast_io::transmit_result pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutS>)
-inline ::fast_io::transmit_result pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-// 5. P -> P
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutP>)
-inline ::fast_io::transmit_result pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutP>)
-inline ::fast_io::transmit_result pptransmit(InP &&in_p, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::pptransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutP>(out_p), 0);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutP>)
-inline ::fast_io::transmit_result pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutP>)
-inline ::fast_io::transmit_result pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-// 6. P -> R
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutR>)
-inline ::fast_io::transmit_result prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutR>)
-inline ::fast_io::transmit_result prtransmit(InP &&in_p, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::prtransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutR>(out_r), 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutR>)
-inline ::fast_io::transmit_result prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_p_in InP, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InP, OutR>)
-inline ::fast_io::transmit_result prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-// 7. R -> S
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutS>)
-inline ::fast_io::transmit_result rstransmit(InR &&in_r, ::std::size_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutS>)
-inline ::fast_io::transmit_result rstransmit(InR &&in_r, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rstransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutS>(out_s));
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutS>)
-inline ::fast_io::transmit_result rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_s_out OutS>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutS>)
-inline ::fast_io::transmit_result rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-// 8. R -> P
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutP>)
-inline ::fast_io::transmit_result rptransmit(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutP>)
-inline ::fast_io::transmit_result rptransmit(InR &&in_r, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rptransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutP>(out_p), 0);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutP>)
-inline ::fast_io::transmit_result rptransmit_some(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_p_out OutP>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutP>)
-inline ::fast_io::transmit_result rptransmit_all(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-// 9. R -> R
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit(InR &&in_r, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit(InR &&in_r, OutR &&out_r, ::std::size_t out_offset) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), out_offset);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit_some(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit_some(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit_some(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit_all(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_io_kernels::dispatch_parallel_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_io_kernels::par_ep_r_in InR, ::fast_io::details::parallel_io_kernels::par_ep_r_out OutR>
-	requires(::fast_io::details::parallel_io_kernels::par_only_intent<InR, OutR>)
-inline ::fast_io::transmit_result rrtransmit_all(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit_all(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
-}
+#undef FAST_IO_PAR_IO_MNP_TRANSMIT_ENTRY
 
 } // namespace io
 

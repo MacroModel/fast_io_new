@@ -70,7 +70,7 @@ inline constexpr auto Maj(auto x, auto y, auto z) noexcept
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void sha256_scalar_round(::std::uint_least32_t T1k, ::std::uint_least32_t a, ::std::uint_least32_t b,
@@ -174,17 +174,17 @@ inline
 	}
 }
 
-#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__SSE2__) && !defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && \
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__SSE2__) && !defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) &&  \
 	__has_cpp_attribute(__gnu__::__target__) && defined(__GNUC__) && !defined(__clang__) && defined(__ELF__) && \
 	defined(FAST_IO_RUNTIME_DISPATCH)
 #define FAST_IO_DETAIL_SHA256_DISPATCH
 #include "sha256_x86_sha_extensions.h"
 #include "sha256_simd16.h"
 #undef FAST_IO_DETAIL_SHA256_DISPATCH
-#elif defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256rnds2) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufd) && \
+#elif defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) &&                                                         \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256rnds2) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufd) &&    \
 	FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg1) && FAST_IO_HAS_BUILTIN(__builtin_ia32_sha256msg2) && \
-	(FAST_IO_HAS_BUILTIN(__builtin_shufflevector) || \
+	(FAST_IO_HAS_BUILTIN(__builtin_shufflevector) ||                                                    \
 	 (defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr128) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128)))
 #include "sha256_x86_sha_extensions.h"
 #elif defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA2)
@@ -209,7 +209,7 @@ public:
 									   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 	inline
 #if __cpp_if_consteval >= 202106L || __cpp_lib_is_constant_evaluated >= 201811L
-	constexpr
+		constexpr
 #endif
 		void
 		update_blocks(::std::byte const *blocks_start, ::std::byte const *blocks_last) noexcept
@@ -257,5 +257,8 @@ using sha224_context =
 using sha256_context =
 	::fast_io::details::basic_md5_sha_context_impl<::fast_io::details::sha256::sha256,
 												   ::fast_io::details::sha256::sha256_initializer, 64>;
-inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha256_context>) noexcept { return {}; }
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha256_context>) noexcept
+{
+	return {};
+}
 } // namespace fast_io

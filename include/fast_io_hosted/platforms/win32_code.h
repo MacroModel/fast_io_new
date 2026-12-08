@@ -137,7 +137,16 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, wi
 	return details::print_reserve_define_win32_error_impl<win32_family::native>(iter, e.ec);
 }
 
-[[noreturn]] inline void throw_win32_error()
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_win32_error()
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -149,7 +158,16 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, wi
 	fast_terminate();
 #endif
 }
-[[noreturn]] inline void throw_win32_error([[maybe_unused]] ::std::uint_least32_t err)
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_win32_error([[maybe_unused]] ::std::uint_least32_t err)
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -159,6 +177,42 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, wi
 #endif
 #else
 	fast_terminate();
+#endif
+}
+
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_win32_error() FAST_IO_HERBCEPTIONS_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::win32_errc>(win32::GetLastError());
+#else
+	throw_win32_error();
+#endif
+}
+
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_win32_error([[maybe_unused]] ::std::uint_least32_t err) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::win32_errc>(err);
+#else
+	throw_win32_error(err);
 #endif
 }
 

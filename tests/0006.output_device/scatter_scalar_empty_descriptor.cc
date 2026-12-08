@@ -7,6 +7,12 @@
 
 #include <fast_io_core.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_TEST_THROWS throws
+#else
+#define FAST_IO_TEST_THROWS
+#endif
+
 namespace
 {
 
@@ -107,7 +113,7 @@ inline ::std::byte const *write_some_bytes_overflow_define(
 template <typename char_type>
 inline void pwrite_all_overflow_define(
 	scalar_sink<char_type, scalar_primitive::character_pwrite_all> sink,
-	char_type const *first, char_type const *last, ::fast_io::intfpos_t offset)
+	char_type const *first, char_type const *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	record_scalar_call(*sink.state, first, last, offset);
 }
@@ -115,7 +121,7 @@ inline void pwrite_all_overflow_define(
 template <typename char_type>
 inline char_type const *pwrite_some_overflow_define(
 	scalar_sink<char_type, scalar_primitive::character_pwrite_some> sink,
-	char_type const *first, char_type const *last, ::fast_io::intfpos_t offset)
+	char_type const *first, char_type const *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	record_scalar_call(*sink.state, first, last, offset);
 	return last;
@@ -124,7 +130,7 @@ inline char_type const *pwrite_some_overflow_define(
 template <typename char_type>
 inline void pwrite_all_bytes_overflow_define(
 	scalar_sink<char_type, scalar_primitive::byte_pwrite_all> sink,
-	::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t offset)
+	::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	record_scalar_call(*sink.state, first, last, offset);
 }
@@ -132,7 +138,7 @@ inline void pwrite_all_bytes_overflow_define(
 template <typename char_type>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(
 	scalar_sink<char_type, scalar_primitive::byte_pwrite_some> sink,
-	::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t offset)
+	::std::byte const *first, ::std::byte const *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	record_scalar_call(*sink.state, first, last, offset);
 	return last;
@@ -152,7 +158,7 @@ consteval bool scalar_range_normalization_is_pointer_domain_safe()
 static_assert(scalar_range_normalization_is_pointer_domain_safe());
 
 inline void verify_character_state(scalar_call_state const &state, char const *preserved_empty_base,
-								bool positional)
+								   bool positional)
 {
 	assert(state.sizes == (::std::vector<::std::size_t>{0u, 1u, 0u, 1u, 0u}));
 	assert(state.bytes == "AB");
@@ -186,21 +192,21 @@ inline void verify_character_nonpositional(
 template <scalar_primitive primitive>
 inline void verify_character_positional(
 	::std::array<::fast_io::basic_io_scatter_t<char>, 5u> const &scatters,
-	char const *preserved_empty_base)
+	char const *preserved_empty_base) FAST_IO_TEST_THROWS
 {
 	scalar_call_state state;
 	scalar_sink<char, primitive> sink{&state};
 	auto const status{::fast_io::operations::scatter_pwrite_some(
-		sink, scatters.data(), scatters.size(), 37)};
+		sink, ::fast_io::mnp::beg(37), scatters.data(), scatters.size())};
 	assert(status.position == scatters.size() && status.position_in_scatter == 0u);
 	verify_character_state(state, preserved_empty_base, true);
 	state = {};
-	::fast_io::operations::scatter_pwrite_all(sink, scatters.data(), scatters.size(), 37);
+	::fast_io::operations::scatter_pwrite_all(sink, ::fast_io::mnp::beg(37), scatters.data(), scatters.size());
 	verify_character_state(state, preserved_empty_base, true);
 }
 
 inline void verify_byte_state(scalar_call_state const &state, void const *preserved_empty_base,
-							 bool positional)
+							  bool positional)
 {
 	assert(state.sizes == (::std::vector<::std::size_t>{0u, 1u, 0u, 1u, 0u}));
 	assert(state.bytes == "AB");
@@ -234,28 +240,27 @@ inline void verify_byte_nonpositional(
 template <scalar_primitive primitive>
 inline void verify_byte_positional(
 	::std::array<::fast_io::io_scatter_t, 5u> const &scatters,
-	void const *preserved_empty_base)
+	void const *preserved_empty_base) FAST_IO_TEST_THROWS
 {
 	scalar_call_state state;
 	scalar_sink<char, primitive> sink{&state};
 	auto const status{::fast_io::operations::scatter_pwrite_some_bytes(
-		sink, scatters.data(), scatters.size(), 37)};
+		sink, ::fast_io::mnp::beg(37), scatters.data(), scatters.size())};
 	assert(status.position == scatters.size() && status.position_in_scatter == 0u);
 	verify_byte_state(state, preserved_empty_base, true);
 	state = {};
-	::fast_io::operations::scatter_pwrite_all_bytes(sink, scatters.data(), scatters.size(), 37);
+	::fast_io::operations::scatter_pwrite_all_bytes(sink, ::fast_io::mnp::beg(37), scatters.data(), scatters.size());
 	verify_byte_state(state, preserved_empty_base, true);
 }
 
 template <scalar_primitive primitive, bool positional>
 inline void verify_wide_typed_to_byte(
 	::std::array<::fast_io::basic_io_scatter_t<char16_t>, 4u> const &scatters,
-	char16_t const *preserved_empty_base)
+	char16_t const *preserved_empty_base) FAST_IO_TEST_THROWS
 {
 	scalar_call_state state;
 	scalar_sink<char16_t, primitive> sink{&state};
-	auto const verify_state{[&]
-	{
+	auto const verify_state{[&] {
 		assert(state.sizes ==
 			   (::std::vector<::std::size_t>{0u, sizeof(char16_t), 0u, 0u}));
 		assert(state.bytes.size() == sizeof(char16_t));
@@ -271,11 +276,11 @@ inline void verify_wide_typed_to_byte(
 	if constexpr (positional)
 	{
 		auto const status{::fast_io::operations::scatter_pwrite_some(
-			sink, scatters.data(), scatters.size(), 7)};
+			sink, ::fast_io::mnp::beg(7), scatters.data(), scatters.size())};
 		assert(status.position == scatters.size() && status.position_in_scatter == 0u);
 		verify_state();
 		state = {};
-		::fast_io::operations::scatter_pwrite_all(sink, scatters.data(), scatters.size(), 7);
+		::fast_io::operations::scatter_pwrite_all(sink, ::fast_io::mnp::beg(7), scatters.data(), scatters.size());
 	}
 	else
 	{
@@ -289,9 +294,7 @@ inline void verify_wide_typed_to_byte(
 	verify_state();
 }
 
-} // namespace
-
-int main()
+inline void run_test() FAST_IO_TEST_THROWS
 {
 	char payload[]{'A', 'B'};
 	::std::array<::fast_io::basic_io_scatter_t<char>, 5u> const character_scatters{
@@ -324,4 +327,22 @@ int main()
 	verify_wide_typed_to_byte<scalar_primitive::byte_some, false>(wide_scatters, &wide_payload);
 	verify_wide_typed_to_byte<scalar_primitive::byte_pwrite_all, true>(wide_scatters, &wide_payload);
 	verify_wide_typed_to_byte<scalar_primitive::byte_pwrite_some, true>(wide_scatters, &wide_payload);
+}
+
+} // namespace
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	run_test();
+#endif
 }

@@ -16,7 +16,7 @@ ax::task<void> sort_and_write(par::work_stealing_pool &pool, fast_io::native_fil
 		par::parallel_sort(pool, values.begin(), values.end());
 		return values.back();
 	})};
-	co_await io::pprint(mnp::async(out), 0, largest);
+	co_await io::pprint(mnp::async(out), mnp::beg(0), largest);
 }
 
 int main()
@@ -30,6 +30,6 @@ int main()
 	}
 	sort_and_write(pool, file, values).get();
 	char text[5];
-	::fast_io::operations::pread_all(file, 0, text, sizeof text);
+	::fast_io::operations::pread_all(file, mnp::beg(0), text, sizeof text);
 	return std::string_view(text, sizeof text) != "65536" || values.front() != 1;
 }

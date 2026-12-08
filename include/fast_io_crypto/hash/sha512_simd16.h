@@ -2,7 +2,7 @@
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline void
@@ -25,7 +25,7 @@ sha512_simd16_byte_swap_message_2rounds(::fast_io::intrinsics::simd_vector<::std
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline void
@@ -68,6 +68,11 @@ sha512_simd16_compute_message_2rounds(::fast_io::intrinsics::simd_vector<::std::
 [[__gnu__::__flatten__]]
 #elif __has_cpp_attribute(msvc::flatten)
 [[msvc::flatten]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
 #endif
 inline void sha512_runtime_routine(::std::uint_least64_t *__restrict state, ::std::byte const *__restrict blocks_start,
 								   ::std::byte const *__restrict blocks_last) noexcept

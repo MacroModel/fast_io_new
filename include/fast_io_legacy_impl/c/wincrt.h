@@ -493,7 +493,7 @@ inline void obuffer_set_curr(basic_c_io_observer_unlocked<char_type> ciob, char_
 }
 
 template <::std::integral char_type>
-inline void obuffer_overflow(basic_c_io_observer_unlocked<char_type> ciob, char_type ch)
+inline void output_stream_char_put_overflow_define(basic_c_io_observer_unlocked<char_type> ciob, char_type ch)
 {
 	details::wincrt_fp_overflow_impl(ciob.fp, ch);
 }

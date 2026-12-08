@@ -34,7 +34,8 @@ no ::std::array, ::std::copy and others
 #if defined(_LIBCPP_VERSION) && __has_include(<__memory/allocator.h>)
 #include <__memory/allocator.h>
 #include "std_allocator.h"
-#elif defined(__GLIBCXX__) && __has_include(<bits/allocator.h>) && __has_include(<bits/new_allocator.h>)
+#elif defined(__GLIBCXX__) && __has_include(<bits/allocator.h>) && \
+	(__has_include(<bits/new_allocator.h>) || __has_include(<ext/new_allocator.h>))
 #if _GLIBCXX_HOSTED == 1
 #include <bits/allocator.h>
 #include "std_allocator.h"

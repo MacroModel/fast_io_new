@@ -275,245 +275,482 @@ template <typename instmtype>
 inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
 pread_some_decay_borrowed(instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
 						  typename read_decay_stream_t<instmtype>::input_char_type *last,
-						  ::fast_io::intfpos_t off)
+						  ::fast_io::intfpos_t off,
+						  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::pread_some_impl(insm, first, last, off);
+	return ::fast_io::details::pread_some_impl(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
+pread_some_decay_borrowed(instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+						  typename read_decay_stream_t<instmtype>::input_char_type *last,
+						  Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::pread_some_impl(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
 pread_some_decay(instmtype insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
 				 typename read_decay_stream_t<instmtype>::input_char_type *last,
-				 ::fast_io::intfpos_t off)
+				 ::fast_io::intfpos_t off,
+				 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::pread_some_decay_borrowed(insm, first, last, off);
+	return ::fast_io::operations::decay::pread_some_decay_borrowed(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
+pread_some_decay(instmtype insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+				 typename read_decay_stream_t<instmtype>::input_char_type *last,
+				 Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pread_some_decay_borrowed(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
 pread_some_decay_dispatch(instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
 						  typename read_decay_stream_t<instmtype>::input_char_type *last,
-						  ::fast_io::intfpos_t off)
+						  ::fast_io::intfpos_t off,
+						  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		return ::fast_io::operations::decay::pread_some_decay(insm, first, last, off);
+		return ::fast_io::operations::decay::pread_some_decay(insm, first, last, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::pread_some_decay_borrowed(insm, first, last, off);
+		return ::fast_io::operations::decay::pread_some_decay_borrowed(insm, first, last, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr typename read_decay_stream_t<instmtype>::input_char_type *
+pread_some_decay_dispatch(instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+						  typename read_decay_stream_t<instmtype>::input_char_type *last,
+						  Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pread_some_decay_dispatch(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_decay_borrowed(
 	instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
-	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off)
+	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::pread_all_impl(insm, first, last, off);
+	::fast_io::details::pread_all_impl(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pread_all_decay_borrowed(
+	instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+	typename read_decay_stream_t<instmtype>::input_char_type *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::pread_all_impl(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_decay(
 	instmtype insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
-	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off)
+	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::pread_all_decay_borrowed(insm, first, last, off);
+	::fast_io::operations::decay::pread_all_decay_borrowed(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pread_all_decay(
+	instmtype insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+	typename read_decay_stream_t<instmtype>::input_char_type *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pread_all_decay_borrowed(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pread_all_decay_dispatch(
 	instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
-	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off)
+	typename read_decay_stream_t<instmtype>::input_char_type *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		::fast_io::operations::decay::pread_all_decay(insm, first, last, off);
+		::fast_io::operations::decay::pread_all_decay(insm, first, last, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::pread_all_decay_borrowed(insm, first, last, off);
+		::fast_io::operations::decay::pread_all_decay_borrowed(insm, first, last, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pread_all_decay_dispatch(
+	instmtype &insm, typename read_decay_stream_t<instmtype>::input_char_type *first,
+	typename read_decay_stream_t<instmtype>::input_char_type *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pread_all_decay_dispatch(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr ::std::byte *pread_some_bytes_decay_borrowed(
-	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::pread_some_bytes_impl(insm, first, last, off);
+	return ::fast_io::details::pread_some_bytes_impl(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr ::std::byte *pread_some_bytes_decay_borrowed(
+	instmtype &insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::pread_some_bytes_impl(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr ::std::byte *pread_some_bytes_decay(
-	instmtype insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::pread_some_bytes_decay_borrowed(insm, first, last, off);
+	return ::fast_io::operations::decay::pread_some_bytes_decay_borrowed(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr ::std::byte *pread_some_bytes_decay(
+	instmtype insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pread_some_bytes_decay_borrowed(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::byte *pread_some_bytes_decay_dispatch(
-	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		return ::fast_io::operations::decay::pread_some_bytes_decay(insm, first, last, off);
+		return ::fast_io::operations::decay::pread_some_bytes_decay(insm, first, last, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::pread_some_bytes_decay_borrowed(insm, first, last, off);
+		return ::fast_io::operations::decay::pread_some_bytes_decay_borrowed(insm, first, last, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::byte *pread_some_bytes_decay_dispatch(
+	instmtype &insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::pread_some_bytes_decay_dispatch(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_bytes_decay_borrowed(
-	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::pread_all_bytes_impl(insm, first, last, off);
+	::fast_io::details::pread_all_bytes_impl(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pread_all_bytes_decay_borrowed(
+	instmtype &insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::pread_all_bytes_impl(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void pread_all_bytes_decay(
-	instmtype insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::pread_all_bytes_decay_borrowed(insm, first, last, off);
+	::fast_io::operations::decay::pread_all_bytes_decay_borrowed(insm, first, last, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void pread_all_bytes_decay(
+	instmtype insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pread_all_bytes_decay_borrowed(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pread_all_bytes_decay_dispatch(
-	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off)
+	instmtype &insm, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		::fast_io::operations::decay::pread_all_bytes_decay(insm, first, last, off);
+		::fast_io::operations::decay::pread_all_bytes_decay(insm, first, last, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::pread_all_bytes_decay_borrowed(insm, first, last, off);
+		::fast_io::operations::decay::pread_all_bytes_decay_borrowed(insm, first, last, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void pread_all_bytes_decay_dispatch(
+	instmtype &insm, ::std::byte *first, ::std::byte *last, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::pread_all_bytes_decay_dispatch(insm, first, last, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr io_scatter_status_t scatter_pread_some_decay_borrowed(
 	instmtype &insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::scatter_pread_some_impl(insm, pscatters, n, off);
+	return ::fast_io::details::scatter_pread_some_impl(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_decay_borrowed(
+	instmtype &insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::scatter_pread_some_impl(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr io_scatter_status_t scatter_pread_some_decay(
 	instmtype insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::scatter_pread_some_decay_borrowed(insm, pscatters, n, off);
+	return ::fast_io::operations::decay::scatter_pread_some_decay_borrowed(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_decay(
+	instmtype insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pread_some_decay_borrowed(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pread_some_decay_dispatch(
 	instmtype &insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		return ::fast_io::operations::decay::scatter_pread_some_decay(insm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pread_some_decay(insm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::scatter_pread_some_decay_borrowed(insm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pread_some_decay_borrowed(insm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pread_some_decay_dispatch(
+	instmtype &insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pread_some_decay_dispatch(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay_borrowed(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::scatter_pread_some_bytes_impl(insm, pscatters, n, off);
+	return ::fast_io::details::scatter_pread_some_bytes_impl(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay_borrowed(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::details::scatter_pread_some_bytes_impl(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay(
-	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_borrowed(insm, pscatters, n, off);
+	return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay(
+	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay_dispatch(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		return ::fast_io::operations::decay::scatter_pread_some_bytes_decay(insm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pread_some_bytes_decay(insm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_borrowed(insm, pscatters, n, off);
+		return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr io_scatter_status_t scatter_pread_some_bytes_decay_dispatch(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_dispatch(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void scatter_pread_all_decay_borrowed(
 	instmtype &insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::scatter_pread_all_impl(insm, pscatters, n, off);
+	::fast_io::details::scatter_pread_all_impl(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_decay_borrowed(
+	instmtype &insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::scatter_pread_all_impl(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void scatter_pread_all_decay(
 	instmtype insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::scatter_pread_all_decay_borrowed(insm, pscatters, n, off);
+	::fast_io::operations::decay::scatter_pread_all_decay_borrowed(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_decay(
+	instmtype insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pread_all_decay_borrowed(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pread_all_decay_dispatch(
 	instmtype &insm,
 	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t off)
+	::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		::fast_io::operations::decay::scatter_pread_all_decay(insm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pread_all_decay(insm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::scatter_pread_all_decay_borrowed(insm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pread_all_decay_borrowed(insm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pread_all_decay_dispatch(
+	instmtype &insm,
+	basic_io_scatter_t<typename read_decay_stream_t<instmtype>::input_char_type> const *pscatters,
+	::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pread_all_decay_dispatch(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void scatter_pread_all_bytes_decay_borrowed(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::details::scatter_pread_all_bytes_impl(insm, pscatters, n, off);
+	::fast_io::details::scatter_pread_all_bytes_impl(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_bytes_decay_borrowed(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::details::scatter_pread_all_bytes_impl(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 inline constexpr void scatter_pread_all_bytes_decay(
-	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	::fast_io::operations::decay::scatter_pread_all_bytes_decay_borrowed(insm, pscatters, n, off);
+	::fast_io::operations::decay::scatter_pread_all_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_bytes_decay(
+	instmtype insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pread_all_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
 }
 
 template <typename instmtype>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pread_all_bytes_decay_dispatch(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off)
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t off,
+	::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (::fast_io::operations::defines::abi_value_input_stream_ref_result<instmtype &>)
 	{
-		::fast_io::operations::decay::scatter_pread_all_bytes_decay(insm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pread_all_bytes_decay(insm, pscatters, n, off, sdir);
 	}
 	else
 	{
-		::fast_io::operations::decay::scatter_pread_all_bytes_decay_borrowed(insm, pscatters, n, off);
+		::fast_io::operations::decay::scatter_pread_all_bytes_decay_borrowed(insm, pscatters, n, off, sdir);
 	}
+}
+
+template <typename instmtype, ::fast_io::positioned_coordinate Pos>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scatter_pread_all_bytes_decay_dispatch(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, Pos pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
+	::fast_io::operations::decay::scatter_pread_all_bytes_decay_dispatch(insm, pscatters, n, off, sdir);
 }
 
 } // namespace fast_io::operations::decay

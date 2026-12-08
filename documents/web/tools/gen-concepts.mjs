@@ -267,17 +267,26 @@ function classify(c) {
   if (/fast_io_dsal\//.test(f)) return 'dsal';
   if (/allocation\//.test(f)) return 'alloc';
   if (/fast_io_format\//.test(f)) return 'format';
-  if (/concepts\/random_io\.h|operations\/random\//.test(f)) return 'random';
+  if (/concepts\/transactional_io\.h|operations\/transactional\//.test(f)) return 'tx';
+  if (/concepts\/region_io\.h|operations\/region\/|region_view\.h/.test(f)) {
+    if (/positioned|pread|pwrite/.test(n)) return 'positioned';
+    if (/stream|ibuffer|obuffer/.test(n)) return 'stream';
+    return 'region';
+  }
+  if (/readimpl\/pbasis|readimpl\/scatterp|writeimpl\/pbasis|writeimpl\/scatterp/.test(f)) return 'positioned';
   if (/concepts\/parallel_io\.h|operations\/parallel\/|threads\/|parallel/.test(f)) return 'parallel';
   if (/async/.test(f)) return 'async';
   if (/transcode|codecvt|decofilter|semantic_composition/.test(f)) return 'transcode';
   if (/platform_strategy|prfch\/|fast_io_hosted\/|socket\/|white_hole|fast_io_legacy_impl\//.test(f)) return 'platform';
   if (/fast_io_driver\/|fast_io_secure\//.test(f)) return 'other';
-  if (/operations\/refs\/|operations\/seek|readimpl|writeimpl|transmitimpl|io_buffer|operations\/(decay|stream|ptrops)|concepts\/type\.h|range_view/.test(f)) return 'io';
+  if (/operations\/refs\/|operations\/seek|readimpl|writeimpl|transmitimpl|io_buffer|operations\/(decay|stream|ptrops)|concepts\/type\.h|range_view/.test(f)) {
+    return /pread|pwrite/.test(n) ? 'positioned' : 'stream';
+  }
   if (/strlike|manipulators\/|printimpl|integers\/|fast_io_unit\/|concat|\/to\.h|scan_|fast_io_i18n\/|fast_io_crypto\/|concepts\/parse_code/.test(f)) return 'value';
   if (/concepts\/operation(_details)?\.h|operations\//.test(f)) {
     if (/(print|scan|printable|scannable|manip|strlike|reserve|alias|context|dynamic|precise|fragment|format|to_|_to\b|width|parse|sign|status)/.test(n)) return 'value';
-    if (/(stream|buffer|ibuffer|obuffer|input|output|device|seek|terminal|put_area|scatter|zero_copy|flush|io_|lock|mutex|transmit|byte|char)/.test(n)) return 'io';
+    if (/(pread|pwrite)/.test(n)) return 'positioned';
+    if (/(stream|buffer|ibuffer|obuffer|input|output|device|seek|terminal|put_area|scatter|zero_copy|flush|io_|lock|mutex|transmit|byte|char)/.test(n)) return 'stream';
     return 'value';
   }
   if (/utils\.h|alias\.h|freestanding\.h/.test(f)) return 'value';
@@ -488,34 +497,38 @@ for (const c of cpos.values()) {
 /* ------------------------------------------------ operations & hubs */
 const LAYERS = [
   ['value', { en: 'Value domain (V)', 'zh-CN': '值域 (V)', 'zh-TW': '值域 (V)', ja: '値ドメイン (V)', de: 'Wertdomäne (V)' }],
-  ['io', { en: 'io · stream layer', 'zh-CN': 'io · 流式层', 'zh-TW': 'io · 串流層', ja: 'io · ストリーム層', de: 'io · Stream-Schicht' }],
-  ['random', { en: 'random · random access', 'zh-CN': 'random · 随机访问', 'zh-TW': 'random · 隨機存取', ja: 'random · ランダムアクセス', de: 'random · Wahlfreier Zugriff' }],
-  ['parallel', { en: 'parallel · multithreading', 'zh-CN': 'parallel · 多线程', 'zh-TW': 'parallel · 多執行緒', ja: 'parallel · マルチスレッド', de: 'parallel · Multithreading' }],
-  ['async', { en: 'async · asynchronous', 'zh-CN': 'async · 异步', 'zh-TW': 'async · 非同步', ja: 'async · 非同期', de: 'async · Asynchron' }],
-  ['transcode', { en: 'transcode · codecs & filters', 'zh-CN': 'transcode · 转码与过滤', 'zh-TW': 'transcode · 轉碼與過濾', ja: 'transcode · 変換とフィルタ', de: 'transcode · Transkodierung & Filter' }],
+  ['stream', { en: 'S · Stream I/O', 'zh-CN': 'S · 流式语义', 'zh-TW': 'S · 串流語義', ja: 'S · ストリーム', de: 'S · Stream-E/A' }],
+  ['positioned', { en: 'P · Positioned I/O', 'zh-CN': 'P · 定位语义', 'zh-TW': 'P · 定位語義', ja: 'P · 位置指定', de: 'P · Positioniert' }],
+  ['region', { en: 'R · Region I/O', 'zh-CN': 'R · 区域语义', 'zh-TW': 'R · 區域語義', ja: 'R · 領域 E/A', de: 'R · Region-E/A' }],
+  ['tx', { en: 'tx · Transactional I/O', 'zh-CN': 'tx · 事务性 I/O', 'zh-TW': 'tx · 交易性 I/O', ja: 'tx · トランザクション', de: 'tx · Transaktional' }],
+  ['parallel', { en: 'parallel · Multithreading', 'zh-CN': 'parallel · 多线程', 'zh-TW': 'parallel · 多執行緒', ja: 'parallel · マルチスレッド', de: 'parallel · Multithreading' }],
+  ['async', { en: 'async · Asynchronous', 'zh-CN': 'async · 异步', 'zh-TW': 'async · 非同步', ja: 'async · 非同期', de: 'async · Asynchron' }],
+  ['transcode', { en: 'transcode · Codecs & Filters', 'zh-CN': 'transcode · 转码与过滤', 'zh-TW': 'transcode · 轉碼與過濾', ja: 'transcode · 変換とフィルタ', de: 'transcode · Transkodierung & Filter' }],
   ['format', { en: 'format · fast_io_format', 'zh-CN': 'format · 格式化', 'zh-TW': 'format · 格式化', ja: 'format · フォーマット', de: 'format · Formatierung' }],
-  ['alloc', { en: 'alloc · allocators', 'zh-CN': 'alloc · 分配器', 'zh-TW': 'alloc · 配置器', ja: 'alloc · アロケータ', de: 'alloc · Allokatoren' }],
-  ['dsal', { en: 'dsal · containers', 'zh-CN': 'dsal · 容器', 'zh-TW': 'dsal · 容器', ja: 'dsal · コンテナ', de: 'dsal · Container' }],
-  ['platform', { en: 'platform · OS & hardware', 'zh-CN': 'platform · 平台与硬件', 'zh-TW': 'platform · 平台與硬體', ja: 'platform · OS とハードウェア', de: 'platform · OS & Hardware' }],
-  ['other', { en: 'other · drivers & misc', 'zh-CN': 'other · 驱动与其他', 'zh-TW': 'other · 驅動與其他', ja: 'other · ドライバ等', de: 'other · Treiber & Sonstiges' }]
+  ['alloc', { en: 'alloc · Allocators', 'zh-CN': 'alloc · 分配器', 'zh-TW': 'alloc · 配置器', ja: 'alloc · アロケータ', de: 'alloc · Allokatoren' }],
+  ['dsal', { en: 'dsal · Containers', 'zh-CN': 'dsal · 容器', 'zh-TW': 'dsal · 容器', ja: 'dsal · コンテナ', de: 'dsal · Container' }],
+  ['platform', { en: 'platform · OS & Hardware', 'zh-CN': 'platform · 平台与硬件', 'zh-TW': 'platform · 平台與硬體', ja: 'platform · OS とハードウェア', de: 'platform · OS & Hardware' }],
+  ['other', { en: 'other · Drivers & Misc', 'zh-CN': 'other · 驱动与其他', 'zh-TW': 'other · 驅動與其他', ja: 'other · ドライバ等', de: 'other · Treiber & Sonstiges' }]
 ];
 const extra = [];
 const hubV = { id: 'hub:V', kind: 'hub', name: 'V', layer: 'value', vis: 'public', title: { en: 'Value domain V (V_out / V_in / V_str)', 'zh-CN': '值域 V（V_out / V_in / V_str）', 'zh-TW': '值域 V（V_out / V_in / V_str）', ja: '値ドメイン V（V_out / V_in / V_str）', de: 'Wertdomäne V (V_out / V_in / V_str)' }, file: 'include/fast_io_concept.h', line: 1 };
-const hubS = { id: 'hub:S', kind: 'hub', name: 'S', layer: 'io', vis: 'public', title: { en: 'Stream domain S (S_out / S_in)', 'zh-CN': '流域 S（S_out / S_in）', 'zh-TW': '串流域 S（S_out / S_in）', ja: 'ストリームドメイン S（S_out / S_in）', de: 'Stream-Domäne S (S_out / S_in)' }, file: 'include/fast_io_concept.h', line: 1 };
-extra.push(hubV, hubS);
+const hubS = { id: 'hub:S', kind: 'hub', name: 'S', layer: 'stream', vis: 'public', title: { en: 'Stream domain S (S_out / S_in)', 'zh-CN': '流式域 S（S_out / S_in）', 'zh-TW': '串流域 S（S_out / S_in）', ja: 'ストリーム領域 S（S_out / S_in）', de: 'Stream-Domäne S (S_out / S_in)' }, file: 'include/fast_io_core_impl/concepts/region_io.h', line: 446 };
+const hubP = { id: 'hub:P', kind: 'hub', name: 'P', layer: 'positioned', vis: 'public', title: { en: 'Positioned domain P (explicit offset)', 'zh-CN': '定位域 P（显式偏移）', 'zh-TW': '定位域 P（顯式偏移）', ja: '位置指定領域 P（明示オフセット）', de: 'Positionierte Domäne P (expliziter Offset)' }, file: 'include/fast_io_core_impl/concepts/region_io.h', line: 455 };
+const hubR = { id: 'hub:R', kind: 'hub', name: 'R', layer: 'region', vis: 'public', title: { en: 'Region domain R (bounded [0, size))', 'zh-CN': '区域域 R（有界 [0, size)）', 'zh-TW': '區域域 R（有界 [0, size)）', ja: '領域ドメイン R（有界 [0, size)）', de: 'Regions-Domäne R (begrenzt [0, size))' }, file: 'include/fast_io_core_impl/concepts/region_io.h', line: 487 };
+extra.push(hubV, hubS, hubP, hubR);
 for (const [id, title] of LAYERS) extra.push({ id: 'layer:' + id, kind: 'hub', name: id, layer: id, vis: 'public', title, file: 'include/fast_io_concept.h', line: 1 });
 const OPS = {
-  print: { sig: 'print : V_out × S_out → S_out', domain: ['printable', 'reserve_printable', 'dynamic_reserve_printable', 'precise_reserve_printable', 'scatter_printable', 'context_printable', 'printable_internal_shift', 'output_stream', 'buffer_output_stream', 'contiguous_output_stream', 'manipulator_printable'] },
-  scan: { sig: 'scan : S_in × V_in → S_in × bool', domain: ['scannable', 'contiguous_scannable', 'context_scannable', 'input_stream', 'buffer_input_stream', 'contiguous_input_stream'] },
-  transmit: { sig: 'transmit : S_in × S_out → S_in × S_out × size', domain: ['input_stream', 'output_stream', 'buffer_input_stream', 'buffer_output_stream', 'zero_copy_input_stream', 'zero_copy_output_stream'] },
-  to: { sig: 'to<T> : V_out* → T', domain: ['printable', 'scannable', 'context_scannable', 'reserve_printable'] }
+  print: { sig: 'print/pprint/rprint : V_out* × (S|P|R) → pos|void', domain: ['printable', 'reserve_printable', 'dynamic_reserve_printable', 'precise_reserve_printable', 'scatter_printable', 'context_printable', 'printable_internal_shift', 'output_device', 'stream_output_device', 'positioned_output_device', 'region_output_device'] },
+  scan: { sig: 'scan/pscan/rscan : (S|P|R) × V_in* → bool|pos', domain: ['contiguous_scannable', 'context_scannable', 'precise_reserve_scannable', 'terminal_scannable', 'input_device', 'stream_input_device', 'positioned_input_device', 'region_input_device'] },
+  transmit: { sig: 'xytransmit : (S|P|R)_in × (S|P|R)_out → result', domain: ['input_device', 'output_device', 'stream_input_device', 'stream_output_device', 'positioned_input_device', 'positioned_output_device', 'region_input_device', 'region_output_device', 'direct_transcodable_region_pair'] },
+  to: { sig: 'to<T> : V_out* → T', domain: ['printable', 'contiguous_scannable', 'context_scannable', 'precise_reserve_scannable', 'reserve_printable', 'strlike'] }
 };
 const opNodes = [];
 for (const [op, d] of Object.entries(OPS)) {
-  const node = { id: 'op:' + op, kind: 'op', name: op, layer: op === 'to' ? 'value' : 'io', vis: 'public', sig: d.sig, file: 'include/fast_io_concept.h', line: 1 };
+  const node = { id: 'op:' + op, kind: 'op', name: op, layer: op === 'to' ? 'value' : 'stream', vis: 'public', sig: d.sig, file: 'include/fast_io_concept.h', line: 1 };
   extra.push(node); opNodes.push(node);
   addEdge(hubV.id, node.id, 'op_domain');
-  if (op !== 'to') addEdge(hubS.id, node.id, 'op_domain');
+  if (op !== 'to') { addEdge(hubS.id, node.id, 'op_domain'); addEdge(hubP.id, node.id, 'op_domain'); addEdge(hubR.id, node.id, 'op_domain'); }
   for (const cname of d.domain) {
     const cands = (byName.get(cname) || []).filter((c) => c.vis === 'public');
     if (cands.length) addEdge(node.id, cands[0].id, 'op_domain');
@@ -533,7 +546,9 @@ for (const n of nodes) {
   if (!parents.length) addEdge('layer:' + n.layer, n.id, 'layer');
 }
 addEdge('layer:value', hubV.id, 'layer');
-addEdge('layer:io', hubS.id, 'layer');
+addEdge('layer:stream', hubS.id, 'layer');
+addEdge('layer:positioned', hubP.id, 'layer');
+addEdge('layer:region', hubR.id, 'layer');
 
 /* --------------------------------------------- dependency depth */
 const depthMemo = new Map();
@@ -584,8 +599,14 @@ const outNodes = all.map((n) => {
   } else if (n.kind === 'op') { o.sig = n.sig; }
   else if (n.kind === 'hub') { o.title = n.title; }
   const key = n.kind === 'concept' ? n.name : n.kind === 'cpo' ? n.name : n.id;
-  const sum = i18n[n.id] || i18n[key];
-  if (sum) { o.s = sum; usedI18n.add(i18n[n.id] ? n.id : key); }
+  const matchedKey = i18n[n.id] ? n.id : (n.qual && i18n[n.qual]) ? n.qual : i18n[key] ? key : null;
+  if (matchedKey) {
+    const raw = i18n[matchedKey];
+    const clean = {};
+    for (const l of LANGS) if (typeof raw[l] === 'string' && raw[l]) clean[l] = raw[l];
+    o.s = clean;
+    usedI18n.add(matchedKey);
+  }
   return o;
 });
 for (const k of Object.keys(i18n)) if (!k.startsWith('_') && !usedI18n.has(k)) console.warn('  warn: i18n entry without node: ' + k);

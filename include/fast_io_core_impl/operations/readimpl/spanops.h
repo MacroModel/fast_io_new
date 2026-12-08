@@ -21,7 +21,7 @@ namespace fast_io::operations
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::containers::span<char_type> read_some_span(outstmtype &&outstm, ::fast_io::containers::span<char_type> sp)
@@ -36,7 +36,7 @@ inline constexpr ::fast_io::containers::span<char_type> read_some_span(outstmtyp
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void read_all_span(outstmtype &&outstm, ::fast_io::containers::span<char_type> sp)
@@ -51,7 +51,7 @@ inline constexpr void read_all_span(outstmtype &&outstm, ::fast_io::containers::
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::containers::span<::std::byte> read_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte> sp)
@@ -69,7 +69,7 @@ inline constexpr ::fast_io::containers::span<::std::byte> read_some_bytes_span(o
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void read_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte> sp)
@@ -136,96 +136,144 @@ inline constexpr void scatter_read_all_span(outstmtype &&outstm, ::fast_io::cont
 		insmref, reinterpret_cast<io_scatter_may_alias_const_ptr>(sp.data()), sp.size());
 }
 
-/** @brief Partially fills a typed span from an explicit input offset. */
-template <typename outstmtype, ::std::integral char_type>
+/** @brief Partially fills a typed span from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::fast_io::containers::span<char_type> pread_some_span(outstmtype &&outstm, ::fast_io::containers::span<char_type> sp, ::fast_io::intfpos_t off)
+inline constexpr ::fast_io::containers::span<char_type> pread_some_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<char_type> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	auto first{sp.data()};
 	auto last{first + sp.size()};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	return ::fast_io::containers::span<char_type>(first, ::fast_io::details::pread_some_impl(insmref, first, last, off));
+	return ::fast_io::containers::span<char_type>(first, ::fast_io::details::pread_some_impl(insmref, first, last, off, sdir));
 }
 
-/** @brief Fills a typed span completely from an explicit input offset. */
-template <typename outstmtype, ::std::integral char_type>
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos, ::std::integral char_type>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pread_some_span(outstmtype &&, BadPos, ::fast_io::containers::span<char_type>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_some_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Fills a typed span completely from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pread_all_span(outstmtype &&outstm, ::fast_io::containers::span<char_type> sp, ::fast_io::intfpos_t off)
+inline constexpr void pread_all_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<char_type> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	auto first{sp.data()};
 	auto last{first + sp.size()};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	::fast_io::details::pread_all_impl(insmref, first, last, off);
+	::fast_io::details::pread_all_impl(insmref, first, last, off, sdir);
 }
 
-/** @brief Partially fills a byte span from an explicit input offset. */
-template <typename outstmtype>
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos, ::std::integral char_type>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pread_all_span(outstmtype &&, BadPos, ::fast_io::containers::span<char_type>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_all_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Partially fills a byte span from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::fast_io::containers::span<::std::byte> pread_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte> sp, ::fast_io::intfpos_t off)
+inline constexpr ::fast_io::containers::span<::std::byte> pread_some_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::std::byte> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	auto first{sp.data()};
 	auto last{first + sp.size()};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	return ::fast_io::containers::span<::std::byte>(first, ::fast_io::details::pread_some_bytes_impl(insmref, first, last, off));
+	return ::fast_io::containers::span<::std::byte>(first, ::fast_io::details::pread_some_bytes_impl(insmref, first, last, off, sdir));
 }
 
-/** @brief Fills a byte span completely from an explicit input offset. */
-template <typename outstmtype>
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pread_some_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::std::byte>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_some_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Fills a byte span completely from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pread_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::std::byte> sp, ::fast_io::intfpos_t off)
+inline constexpr void pread_all_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::std::byte> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	auto first{sp.data()};
 	auto last{first + sp.size()};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	::fast_io::details::pread_all_bytes_impl(insmref, first, last, off);
+	::fast_io::details::pread_all_bytes_impl(insmref, first, last, off, sdir);
 }
 
-/** @brief Partially fills byte scatters from an explicit input offset. */
-template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pread_some_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void pread_all_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::std::byte>)
+	FAST_IO_DELETED_REASON("fast_io::operations::pread_all_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Partially fills byte scatters from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	return ::fast_io::details::scatter_pread_some_bytes_impl(insmref, sp.data(), sp.size(), off);
+	return ::fast_io::details::scatter_pread_some_bytes_impl(insmref, sp.data(), sp.size(), off, sdir);
 }
 
-/** @brief Fills all byte scatters from an explicit input offset. */
-template <typename outstmtype>
-inline constexpr void scatter_pread_all_bytes_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pread_some_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::fast_io::io_scatter_t const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_some_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Fills all byte scatters from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_bytes_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::io_scatter_t const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	::fast_io::details::scatter_pread_all_bytes_impl(insmref, sp.data(), sp.size(), off);
+	::fast_io::details::scatter_pread_all_bytes_impl(insmref, sp.data(), sp.size(), off, sdir);
 }
 
-/** @brief Partially fills typed scatters from an explicit input offset. */
-template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pread_some_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pread_all_bytes_span(outstmtype &&, BadPos, ::fast_io::containers::span<::fast_io::io_scatter_t const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_all_bytes_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Partially fills typed scatters from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr io_scatter_status_t scatter_pread_some_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	return ::fast_io::details::scatter_pread_some_impl(insmref, sp.data(), sp.size(), off);
+	return ::fast_io::details::scatter_pread_some_impl(insmref, sp.data(), sp.size(), off, sdir);
 }
 
-/** @brief Fills all typed scatters from an explicit input offset. */
-template <typename outstmtype>
-inline constexpr void scatter_pread_all_span(outstmtype &&outstm, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const> sp, ::fast_io::intfpos_t off)
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pread_some_span(outstmtype &&outstm, BadPos, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_some_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Fills all typed scatters from an explicit leading input position anchor. */
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
+inline constexpr void scatter_pread_all_span(outstmtype &&outstm, Pos pos, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const> sp) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	decltype(auto) insmref = ::fast_io::operations::input_stream_ref(outstm);
-	::fast_io::details::scatter_pread_all_impl(insmref, sp.data(), sp.size(), off);
+	::fast_io::details::scatter_pread_all_impl(insmref, sp.data(), sp.size(), off, sdir);
 }
+
+template <::fast_io::details::sync_input_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pread_all_span(outstmtype &&outstm, BadPos, ::fast_io::containers::span<::fast_io::basic_io_scatter_t<typename ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(outstm))>::input_char_type> const>)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pread_all_span requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
 
 } // namespace fast_io::operations

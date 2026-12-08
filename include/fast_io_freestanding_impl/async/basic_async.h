@@ -18,8 +18,8 @@ struct operation_publications
 
 	/** @brief Exposes the same classification to a snapshot with a compile-time graph index. */
 	template <typename History>
-	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE static point_state inspect_known(observable_point p, History const *h,
-																			 bool terminal, bool error, bool local) noexcept
+	[[nodiscard]] static point_state inspect_known(observable_point p, History const *h,
+												   bool terminal, bool error, bool local) noexcept
 	{
 		if (Graph::index(p) == Graph::count)
 		{

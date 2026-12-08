@@ -371,4 +371,119 @@ inline constexpr decltype(auto) io_stream_unlocked_ref_define(::fast_io::basic_g
 	return io_stream_ref_define(mtx.ptr->handle);
 }
 
+namespace details
+{
+
+template <typename MutexRef>
+struct io_lockable_tx_raii_guard
+{
+	MutexRef mutex;
+
+	inline explicit constexpr io_lockable_tx_raii_guard(MutexRef m) noexcept(noexcept(m.lock()))
+		: mutex(m)
+	{
+		mutex.lock();
+	}
+	io_lockable_tx_raii_guard(io_lockable_tx_raii_guard const &) = delete;
+	io_lockable_tx_raii_guard &operator=(io_lockable_tx_raii_guard const &) = delete;
+	inline constexpr ~io_lockable_tx_raii_guard() noexcept
+	{
+		mutex.unlock();
+	}
+};
+
+template <typename T>
+using io_lockable_unlocked_out_obs_t =
+	::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(::std::declval<T &>()))>;
+
+} // namespace details
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::durable_sync_device<::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void device_sync_define(::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx,
+										 ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	device_sync_define(uobs, dm);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::range_durable_device<::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void device_sync_range_define(::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx,
+											   ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+											   ::std::size_t bytes,
+											   ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	device_sync_range_define(uobs, off, sdir, bytes, dm);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 requires(::fast_io::details::io_lockable_unlocked_out_obs_t<T> const &cu) {
+				 { atomic_write_granularity_define(cu) } noexcept -> ::std::same_as<::fast_io::tx::atomic_write_granularity>;
+			 })
+[[nodiscard]] inline constexpr ::fast_io::tx::atomic_write_granularity
+atomic_write_granularity_define(::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx) noexcept
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	return atomic_write_granularity_define(uobs);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::atomic_positioned_output_device<::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void atomic_pwrite_all_bytes_define(
+	::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	atomic_pwrite_all_bytes_define(uobs, first, last, off, sdir, dm);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::vectored_atomic_positioned_output_device<
+				 ::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void scatter_atomic_pwrite_all_bytes_define(
+	::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	scatter_atomic_pwrite_all_bytes_define(uobs, scs, n, off, sdir, dm);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::fused_durable_positioned_output_device<
+				 ::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void durable_pwrite_all_bytes_define(
+	::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx, ::std::byte const *first, ::std::byte const *last,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	durable_pwrite_all_bytes_define(uobs, first, last, off, sdir, dm);
+}
+
+template <typename T, typename Mutex>
+	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T &> &&
+			 ::fast_io::tx::vectored_fused_durable_positioned_output_device<
+				 ::fast_io::details::io_lockable_unlocked_out_obs_t<T>>)
+inline constexpr void durable_scatter_pwrite_all_bytes_define(
+	::fast_io::basic_general_io_lockable_ref<T, Mutex> mtx, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::fast_io::tx::durability_mode dm) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_lockable_tx_raii_guard lg{io_stream_mutex_ref_define(mtx)};
+	decltype(auto) uobs{output_stream_unlocked_ref_define(mtx)};
+	durable_scatter_pwrite_all_bytes_define(uobs, scs, n, off, sdir, dm);
+}
+
 } // namespace fast_io

@@ -46,29 +46,62 @@ inline constexpr void write_all_bytes_overflow_define(basic_black_hole<ch_type>,
 
 template <::std::integral ch_type>
 inline constexpr ch_type *pread_some_underflow_define(basic_black_hole<ch_type>, ch_type *first, ch_type *,
-													  ::fast_io::intfpos_t) noexcept
+													  ::fast_io::intfpos_t off,
+													  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	return first;
 }
 
 template <::std::integral ch_type>
 inline constexpr void pwrite_all_overflow_define(basic_black_hole<ch_type>, ch_type const *, ch_type const *,
-												 ::fast_io::intfpos_t) noexcept
+												 ::fast_io::intfpos_t off,
+												 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 }
 
 template <::std::integral ch_type>
 inline constexpr ::std::byte *pread_some_bytes_underflow_define(basic_black_hole<ch_type>, ::std::byte *first,
-																::std::byte *, ::fast_io::intfpos_t) noexcept
+																::std::byte *, ::fast_io::intfpos_t off,
+																::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 	return first;
 }
 
 template <::std::integral ch_type>
 inline constexpr void pwrite_all_bytes_overflow_define(basic_black_hole<ch_type>, ::std::byte const *,
-													   ::std::byte const *, ::fast_io::intfpos_t) noexcept
+													   ::std::byte const *, ::fast_io::intfpos_t off,
+													   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
 }
+
+namespace details
+{
+
+template <::std::integral ch_type>
+struct nonmutating_stream_offset_traits<::fast_io::basic_black_hole<ch_type>>
+{
+	static inline constexpr bool available = true;
+
+	static inline constexpr bool try_query_cur_bytes(::fast_io::basic_black_hole<ch_type>,
+													 ::fast_io::intfpos_t &out) noexcept
+	{
+		out = 0;
+		return true;
+	}
+
+	static inline constexpr bool try_query_end_bytes(::fast_io::basic_black_hole<ch_type>,
+													 ::fast_io::intfpos_t &out) noexcept
+	{
+		out = 0;
+		return true;
+	}
+};
+
+} // namespace details
 
 template <::std::integral ch_type>
 inline constexpr basic_black_hole<ch_type> io_stream_ref_define(basic_black_hole<ch_type> other) noexcept

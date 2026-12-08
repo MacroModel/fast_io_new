@@ -242,6 +242,100 @@ template <typename RawDev, typename S>
 // Issue-Time Print Argument Freezing & Producer Capture (with Descriptor Passthrough)
 // =========================================================================
 
+template <typename T, bool TriviallyRelocatable = ::std::is_trivially_copyable_v<T>>
+struct coro_relocatable_box
+{
+	T val;
+
+	template <typename... U>
+		requires ::std::constructible_from<T, U...>
+	inline explicit constexpr coro_relocatable_box(U &&...u) noexcept(::std::is_nothrow_constructible_v<T, U...>)
+		: val(static_cast<U &&>(u)...)
+	{}
+
+	[[nodiscard]] inline constexpr T &get() noexcept
+	{
+		return val;
+	}
+	[[nodiscard]] inline constexpr T const &get() const noexcept
+	{
+		return val;
+	}
+};
+
+template <typename T>
+struct coro_relocatable_box<T, false>
+{
+	using alloc_t = ::fast_io::typed_generic_allocator_adapter<::fast_io::native_global_allocator, T>;
+	T *ptr{};
+
+	coro_relocatable_box() noexcept = default;
+
+	template <typename U>
+		requires(!::std::same_as<::std::remove_cvref_t<U>, coro_relocatable_box> &&
+				 ::std::constructible_from<T, U>)
+	inline explicit coro_relocatable_box(U &&u)
+	{
+		ptr = alloc_t::allocate(1u);
+		::new (static_cast<void *>(ptr)) T(static_cast<U &&>(u));
+	}
+
+	coro_relocatable_box(coro_relocatable_box const &) = delete;
+	coro_relocatable_box &operator=(coro_relocatable_box const &) = delete;
+
+	inline constexpr coro_relocatable_box(coro_relocatable_box &&other) noexcept : ptr(other.ptr)
+	{
+		other.ptr = nullptr;
+	}
+
+	inline constexpr coro_relocatable_box &operator=(coro_relocatable_box &&other) noexcept
+	{
+		if (this != __builtin_addressof(other))
+		{
+			if (ptr != nullptr)
+			{
+				ptr->~T();
+				if constexpr (alloc_t::has_deallocate)
+				{
+					alloc_t::deallocate(ptr);
+				}
+				else
+				{
+					alloc_t::deallocate_n(ptr, 1u);
+				}
+			}
+			ptr = other.ptr;
+			other.ptr = nullptr;
+		}
+		return *this;
+	}
+
+	inline ~coro_relocatable_box() noexcept
+	{
+		if (ptr != nullptr)
+		{
+			ptr->~T();
+			if constexpr (alloc_t::has_deallocate)
+			{
+				alloc_t::deallocate(ptr);
+			}
+			else
+			{
+				alloc_t::deallocate_n(ptr, 1u);
+			}
+		}
+	}
+
+	[[nodiscard]] inline constexpr T &get() noexcept
+	{
+		return *ptr;
+	}
+	[[nodiscard]] inline constexpr T const &get() const noexcept
+	{
+		return *ptr;
+	}
+};
+
 template <::std::integral Char>
 struct frozen_print_arg
 {
@@ -251,7 +345,7 @@ struct frozen_print_arg
 template <::std::integral Char, typename Capture>
 struct captured_async_producer_arg
 {
-	Capture capture;
+	coro_relocatable_box<Capture> capture;
 	::fast_io::async::details::print_record<Char> scratch{};
 };
 
@@ -322,7 +416,7 @@ template <::std::integral DefaultChar, typename T>
 				::fast_io::io_reserve_type<DefaultChar, ::std::remove_cvref_t<val_t>>,
 				::fast_io::async::details::value_operand(static_cast<T &&>(arg)))};
 			using cap_t = decltype(cap);
-			return captured_async_producer_arg<DefaultChar, cap_t>{::std::move(cap), {}};
+			return captured_async_producer_arg<DefaultChar, cap_t>{coro_relocatable_box<cap_t>{::std::move(cap)}, {}};
 		}
 		else
 		{
@@ -353,6 +447,11 @@ template <::std::integral DefaultChar, typename T>
 		auto c2{capture_coro_print_arg<DefaultChar>(static_cast<T &&>(arg).t2)};
 		return preserved_cond_print_arg<decltype(c1), decltype(c2)>{arg.pred, ::std::move(c1), ::std::move(c2)};
 	}
+	else if constexpr (::fast_io::io_coordinate<clean_t> ||
+					   ::fast_io::details::is_parallel_enter_marker_v<clean_t>)
+	{
+		return ::fast_io::async::details::make_capture(clean_t(static_cast<T &&>(arg)));
+	}
 	else
 	{
 		frozen_print_arg<DefaultChar> out{};
@@ -372,14 +471,14 @@ template <::std::integral DefaultChar, typename Cap>
 	}
 	else if constexpr (requires { cap.capture; cap.scratch; })
 	{
-		using cap_obj_t = ::std::remove_cvref_t<decltype(cap.capture)>;
+		using cap_obj_t = ::std::remove_cvref_t<decltype(cap.capture.get())>;
 		::fast_io::async::details::print_cursor_type<DefaultChar, cap_obj_t> cursor{};
 		typename ::fast_io::async::details::print_record<DefaultChar>::base tmp_buf;
 		for (;;)
 		{
 			DefaultChar chunk[256];
 			auto step{async_print_step_define(
-				::fast_io::io_reserve_type<DefaultChar, cap_obj_t>, cursor, cap.capture, chunk, chunk + 256u)};
+				::fast_io::io_reserve_type<DefaultChar, cap_obj_t>, cursor, cap.capture.get(), chunk, chunk + 256u)};
 			if (step.iter != chunk)
 			{
 				auto ref{::fast_io::operations::output_stream_ref(tmp_buf)};
@@ -429,7 +528,7 @@ template <::std::integral DefaultChar, typename Cap>
 template <::std::integral Char, typename Binding>
 struct captured_async_consumer_arg
 {
-	Binding binding;
+	coro_relocatable_box<Binding> binding;
 };
 
 template <typename SchedBind, typename Inner>
@@ -486,13 +585,18 @@ template <::std::integral DefaultChar, typename T>
 				::fast_io::io_reserve_type<DefaultChar, ::std::remove_cvref_t<val_t>>,
 				::fast_io::async::details::value_operand(static_cast<T &&>(arg)))};
 			using bind_t = decltype(binding);
-			return tagged_captured_async_consumer_arg<DefaultChar, bind_t>{{::std::move(binding)}};
+			return tagged_captured_async_consumer_arg<DefaultChar, bind_t>{{coro_relocatable_box<bind_t>{::std::move(binding)}}};
 		}
 		else
 		{
 			return capture_coro_scan_arg<DefaultChar>(
 				::fast_io::async::details::value_operand(static_cast<T &&>(arg)));
 		}
+	}
+	else if constexpr (::fast_io::io_coordinate<clean_t> ||
+					   ::fast_io::details::is_parallel_enter_marker_v<clean_t>)
+	{
+		return ::fast_io::async::details::make_capture(clean_t(static_cast<T &&>(arg)));
 	}
 	else
 	{
@@ -518,18 +622,19 @@ template <typename Cap>
 }
 
 template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar,
-		  typename RawIn, typename ConsumerCap>
-inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
-										  ConsumerCap &cap) FAST_IO_HERBCEPTIONS_THROWS
+		  typename RawIn, typename OffsetState, typename ConsumerCap>
+inline void consume_bound_async_scan_item_state(
+	RawIn &in, OffsetState &cur_state, ConsumerCap &cap) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (requires { cap.inner; cap.sched_bind; cap.options; })
 	{
-		consume_bound_async_scan_item<EndpointM, DefaultChar>(in, cur_off, cap.inner);
+		consume_bound_async_scan_item_state<EndpointM, DefaultChar>(in, cur_state, cap.inner);
 	}
 	else
 	{
 		using model_t = ::fast_io::details::transmit_endpoint_model;
-		using bind_t = ::std::remove_cvref_t<decltype(cap.binding)>;
+		auto &bound{cap.binding.get()};
+		using bind_t = ::std::remove_cvref_t<decltype(bound)>;
 		::fast_io::async::details::scan_cursor_type<DefaultChar, bind_t> state{};
 		if constexpr (EndpointM == model_t::stream)
 		{
@@ -558,13 +663,13 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 						auto const *cf{reinterpret_cast<DefaultChar const *>(first)};
 						auto const *cl{reinterpret_cast<DefaultChar const *>(last)};
 						auto res{::fast_io::async::details::advance_bound_scan<DefaultChar>(
-							state, cap.binding, cf, cl, eof)};
+							state, bound, cf, cl, eof)};
 						::std::size_t const used_units{static_cast<::std::size_t>(res.iter - cf)};
 						ibuffer_set_curr(inref, first + used_units);
 						if (res.code == ::fast_io::parse_code::ok)
 						{
 							async_scan_commit_define(
-								::fast_io::io_reserve_type<DefaultChar, bind_t>, state, cap.binding);
+								::fast_io::io_reserve_type<DefaultChar, bind_t>, state, bound);
 							return;
 						}
 						if (res.code != ::fast_io::parse_code::partial)
@@ -610,7 +715,7 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 						}
 					}
 					auto res{::fast_io::async::details::advance_bound_scan<DefaultChar>(
-						state, cap.binding, buf, buf + fill_n, eof)};
+						state, bound, buf, buf + fill_n, eof)};
 					::std::size_t const used{static_cast<::std::size_t>(res.iter - buf)};
 					if (used != 0u)
 					{
@@ -624,7 +729,7 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 					if (res.code == ::fast_io::parse_code::ok)
 					{
 						async_scan_commit_define(
-							::fast_io::io_reserve_type<DefaultChar, bind_t>, state, cap.binding);
+							::fast_io::io_reserve_type<DefaultChar, bind_t>, state, bound);
 						return;
 					}
 					if (res.code != ::fast_io::parse_code::partial)
@@ -639,21 +744,17 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 				}
 			}
 		}
-		else
+		else if constexpr (EndpointM == model_t::region)
 		{
 			constexpr ::std::size_t win_bytes{4096u};
 			::std::byte buf[win_bytes];
 			::std::size_t buf_curr{};
 			::std::size_t buf_end{};
-			::std::size_t next_fetch_off{cur_off};
-			::std::size_t rsize{};
-			if constexpr (EndpointM == model_t::region)
+			::std::size_t next_fetch_off{cur_state};
+			::std::size_t const rsize{region_size_define(in)};
+			if (cur_state > rsize) [[unlikely]]
 			{
-				rsize = region_size_define(in);
-				if (cur_off > rsize) [[unlikely]]
-				{
-					::fast_io::details::raise_region_overflow();
-				}
+				::fast_io::details::raise_region_overflow();
 			}
 			bool eof{false};
 			auto refill = [&]() FAST_IO_HERBCEPTIONS_THROWS -> bool {
@@ -667,36 +768,20 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 				}
 				buf_curr = 0u;
 				buf_end = 0u;
-				::std::size_t want{win_bytes};
-				if constexpr (EndpointM == model_t::region)
+				::std::size_t const avail{next_fetch_off < rsize ? (rsize - next_fetch_off) : 0u};
+				if (avail == 0u)
 				{
-					::std::size_t const avail{next_fetch_off < rsize ? (rsize - next_fetch_off) : 0u};
-					if (avail == 0u)
-					{
-						eof = true;
-						return false;
-					}
-					if (want > avail)
-					{
-						want = avail;
-					}
-					::std::byte *const end_p{::fast_io::operations::rread_some_bytes(in, next_fetch_off, buf, buf + want)};
-					::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
-					next_fetch_off += got;
-					buf_end = got;
-					eof = (got == 0u);
-					return !eof;
+					eof = true;
+					return false;
 				}
-				else
-				{
-					::std::byte *const end_p{::fast_io::operations::pread_some_bytes(
-						in, static_cast<::fast_io::intfpos_t>(next_fetch_off), buf, buf + want)};
-					::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
-					next_fetch_off += got;
-					buf_end = got;
-					eof = (got == 0u);
-					return !eof;
-				}
+				::std::size_t const want{win_bytes < avail ? win_bytes : avail};
+				::std::byte *const end_p{::fast_io::operations::rread_some_bytes(
+					in, ::fast_io::mnp::beg(next_fetch_off), buf, buf + want)};
+				::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
+				next_fetch_off += got;
+				buf_end = got;
+				eof = (got == 0u);
+				return !eof;
 			};
 			for (;;)
 			{
@@ -709,14 +794,14 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 				auto const *const first{reinterpret_cast<DefaultChar const *>(buf + buf_curr)};
 				auto const *const last{first + avail_units};
 				auto res{::fast_io::async::details::advance_bound_scan<DefaultChar>(
-					state, cap.binding, first, last, eof && avail_units == 0u)};
+					state, bound, first, last, eof && avail_units == 0u)};
 				::std::size_t const used_b{static_cast<::std::size_t>(res.iter - first) * sizeof(DefaultChar)};
 				buf_curr += used_b;
-				cur_off += used_b;
+				cur_state += used_b;
 				if (res.code == ::fast_io::parse_code::ok)
 				{
 					async_scan_commit_define(
-						::fast_io::io_reserve_type<DefaultChar, bind_t>, state, cap.binding);
+						::fast_io::io_reserve_type<DefaultChar, bind_t>, state, bound);
 					return;
 				}
 				if (res.code == ::fast_io::parse_code::partial && !(eof && avail_units == 0u))
@@ -731,40 +816,101 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 					if (rem < win_bytes && !eof)
 					{
 						::std::size_t want{win_bytes - rem};
-						if constexpr (EndpointM == model_t::region)
+						::std::size_t const avail{next_fetch_off < rsize ? (rsize - next_fetch_off) : 0u};
+						if (want > avail)
 						{
-							::std::size_t const avail{next_fetch_off < rsize ? (rsize - next_fetch_off) : 0u};
-							if (want > avail)
-							{
-								want = avail;
-							}
-							if (want == 0u)
-							{
-								eof = true;
-								continue;
-							}
-							::std::byte *const end_p{::fast_io::operations::rread_some_bytes(
-								in, next_fetch_off, buf + rem, buf + rem + want)};
-							::std::size_t const got{static_cast<::std::size_t>(end_p - (buf + rem))};
-							next_fetch_off += got;
-							buf_end = rem + got;
-							if (got == 0u)
-							{
-								eof = true;
-							}
+							want = avail;
 						}
-						else
+						if (want == 0u)
 						{
-							::std::byte *const end_p{::fast_io::operations::pread_some_bytes(
-								in, static_cast<::fast_io::intfpos_t>(next_fetch_off),
-								buf + rem, buf + rem + want)};
-							::std::size_t const got{static_cast<::std::size_t>(end_p - (buf + rem))};
-							next_fetch_off += got;
-							buf_end = rem + got;
-							if (got == 0u)
-							{
-								eof = true;
-							}
+							eof = true;
+							continue;
+						}
+						::std::byte *const end_p{::fast_io::operations::rread_some_bytes(
+							in, ::fast_io::mnp::beg(next_fetch_off), buf + rem, buf + rem + want)};
+						::std::size_t const got{static_cast<::std::size_t>(end_p - (buf + rem))};
+						next_fetch_off += got;
+						buf_end = rem + got;
+						if (got == 0u)
+						{
+							eof = true;
+						}
+					}
+					continue;
+				}
+				::fast_io::details::raise_scan_error(
+					res.code == ::fast_io::parse_code::partial ? ::fast_io::parse_code::invalid : res.code);
+			}
+		}
+		else
+		{
+			constexpr ::std::size_t win_bytes{4096u};
+			::std::byte buf[win_bytes];
+			::std::size_t buf_curr{};
+			::std::size_t buf_end{};
+			::fast_io::intfpos_t next_fetch_off{cur_state.off};
+			::fast_io::seekdir const sdir{cur_state.sdir};
+			bool eof{false};
+			auto refill = [&]() FAST_IO_HERBCEPTIONS_THROWS -> bool {
+				if (buf_curr < buf_end)
+				{
+					return true;
+				}
+				if (eof)
+				{
+					return false;
+				}
+				buf_curr = 0u;
+				buf_end = 0u;
+				::std::byte *const end_p{::fast_io::operations::pread_some_bytes(
+					in, ::fast_io::fpos(next_fetch_off, sdir), buf, buf + win_bytes)};
+				::std::size_t const got{static_cast<::std::size_t>(end_p - buf)};
+				next_fetch_off = ::fast_io::details::positioned_offset_step_add(next_fetch_off, sdir, got);
+				buf_end = got;
+				eof = (got == 0u);
+				return !eof;
+			};
+			for (;;)
+			{
+				if (!eof && buf_curr == buf_end)
+				{
+					(void)refill();
+				}
+				::std::size_t const avail_bytes{buf_end - buf_curr};
+				::std::size_t const avail_units{avail_bytes / sizeof(DefaultChar)};
+				auto const *const first{reinterpret_cast<DefaultChar const *>(buf + buf_curr)};
+				auto const *const last{first + avail_units};
+				auto res{::fast_io::async::details::advance_bound_scan<DefaultChar>(
+					state, bound, first, last, eof && avail_units == 0u)};
+				::std::size_t const used_b{static_cast<::std::size_t>(res.iter - first) * sizeof(DefaultChar)};
+				buf_curr += used_b;
+				cur_state.off = ::fast_io::details::positioned_offset_step_add(cur_state.off, sdir, used_b);
+				if (res.code == ::fast_io::parse_code::ok)
+				{
+					async_scan_commit_define(
+						::fast_io::io_reserve_type<DefaultChar, bind_t>, state, bound);
+					return;
+				}
+				if (res.code == ::fast_io::parse_code::partial && !(eof && avail_units == 0u))
+				{
+					::std::size_t const rem{buf_end - buf_curr};
+					if (rem != 0u && buf_curr != 0u)
+					{
+						__builtin_memmove(buf, buf + buf_curr, rem);
+					}
+					buf_curr = 0u;
+					buf_end = rem;
+					if (rem < win_bytes && !eof)
+					{
+						::std::size_t const want{win_bytes - rem};
+						::std::byte *const end_p{::fast_io::operations::pread_some_bytes(
+							in, ::fast_io::fpos(next_fetch_off, sdir), buf + rem, buf + rem + want)};
+						::std::size_t const got{static_cast<::std::size_t>(end_p - (buf + rem))};
+						next_fetch_off = ::fast_io::details::positioned_offset_step_add(next_fetch_off, sdir, got);
+						buf_end = rem + got;
+						if (got == 0u)
+						{
+							eof = true;
 						}
 					}
 					continue;
@@ -776,119 +922,142 @@ inline void consume_bound_async_scan_item(RawIn &in, ::std::size_t &cur_off,
 	}
 }
 
-template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar,
-		  ::fast_io::parallel::scheduler S, typename RawIn, typename CapArg>
-inline ::std::size_t dispatch_single_coro_scan_item(
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename CapArg>
+inline void dispatch_single_coro_scan_item_stream(
+	S &sched, RawIn &in, CapArg &cap, ::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+	::std::size_t dummy{};
+	if constexpr (is_captured_async_consumer_v<DefaultChar, CapArg>())
+	{
+		consume_bound_async_scan_item_state<model_t::stream, DefaultChar>(in, dummy, cap);
+	}
+	else
+	{
+		(void)::fast_io::details::parallel_io_kernels::dispatch_single_parallel_scan_item<model_t::stream, DefaultChar>(
+			sched, in, dummy, uncapture_coro_scan_arg(cap), opts);
+	}
+}
+
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename CapArg>
+inline void dispatch_single_coro_scan_item_pos(
+	S &sched, RawIn &in, ::fast_io::details::positioned_intfpos_pair &active, CapArg &cap,
+	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using model_t = ::fast_io::details::transmit_endpoint_model;
+	if constexpr (is_captured_async_consumer_v<DefaultChar, CapArg>())
+	{
+		consume_bound_async_scan_item_state<model_t::positioned, DefaultChar>(in, active, cap);
+	}
+	else if (active.sdir == ::fast_io::seekdir::beg)
+	{
+		active.off = static_cast<::fast_io::intfpos_t>(
+			::fast_io::details::parallel_io_kernels::dispatch_single_parallel_scan_item<model_t::positioned, DefaultChar>(
+				sched, in, static_cast<::fast_io::uintfpos_t>(active.off), uncapture_coro_scan_arg(cap), opts));
+	}
+	else
+	{
+		active.off = ::fast_io::io::pscan<DefaultChar>(
+			in, ::fast_io::fpos(active.off, active.sdir),
+			::fast_io::details::parallel_io_kernels::strip_hints(uncapture_coro_scan_arg(cap)));
+	}
+}
+
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename CapArg>
+inline ::std::size_t dispatch_single_coro_scan_item_reg(
 	S &sched, RawIn &in, ::std::size_t cur_off, CapArg &cap,
 	::fast_io::parallel::io_options const &opts) FAST_IO_HERBCEPTIONS_THROWS
 {
+	using model_t = ::fast_io::details::transmit_endpoint_model;
 	if constexpr (is_captured_async_consumer_v<DefaultChar, CapArg>())
 	{
 		::std::size_t next_off{cur_off};
-		consume_bound_async_scan_item<EndpointM, DefaultChar>(in, next_off, cap);
+		consume_bound_async_scan_item_state<model_t::region, DefaultChar>(in, next_off, cap);
 		return next_off;
 	}
 	else
 	{
-		return ::fast_io::details::parallel_io_kernels::dispatch_single_parallel_scan_item<EndpointM, DefaultChar>(
+		return ::fast_io::details::parallel_io_kernels::dispatch_single_parallel_scan_item<model_t::region, DefaultChar>(
 			sched, in, cur_off, uncapture_coro_scan_arg(cap), opts);
 	}
 }
 
-template <::fast_io::details::transmit_endpoint_model EndpointM>
-consteval auto scan_return_type_tag() noexcept
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename... SliceCaps>
+inline void execute_coro_scan_slice_stream(
+	S &sched, RawIn &raw_in, ::fast_io::parallel::io_options const &opts,
+	SliceCaps &...slice_caps) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using model_t = ::fast_io::details::transmit_endpoint_model;
-	if constexpr (EndpointM == model_t::region)
+	if constexpr (!(is_captured_async_consumer_v<DefaultChar, SliceCaps>() || ...))
 	{
-		return ::fast_io::io_type_t<::std::size_t>{};
-	}
-	else if constexpr (EndpointM == model_t::positioned)
-	{
-		return ::fast_io::io_type_t<::fast_io::intfpos_t>{};
+		::fast_io::details::parallel_io_kernels::execute_parallel_scan<model_t::stream, DefaultChar>(
+			sched, raw_in, 0u, opts, uncapture_coro_scan_arg(slice_caps)...);
 	}
 	else
 	{
-		return ::fast_io::io_type_t<void>{};
+		(dispatch_single_coro_scan_item_stream<DefaultChar>(sched, raw_in, slice_caps, opts), ...);
 	}
 }
 
-template <bool Line, ::std::integral DefaultChar, ::fast_io::details::transmit_endpoint_model EndpointM,
-		  ::fast_io::parallel::scheduler S, typename CapOut, typename... CapArgs>
-inline auto launch_coro_print(
-	S sched, bool force_inline, ::std::size_t start_offset, ::fast_io::parallel::io_options opts,
-	CapOut cap_out, CapArgs... cap_args) FAST_IO_ASYNC_THROWS
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename... SliceCaps>
+inline void execute_coro_scan_slice_pos(
+	S &sched, RawIn &raw_in, ::fast_io::details::positioned_intfpos_pair &active,
+	::fast_io::parallel::io_options const &opts, SliceCaps &...slice_caps) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using model_t = ::fast_io::details::transmit_endpoint_model;
-	using ret_t = ::std::conditional_t<
-		EndpointM == model_t::region, ::std::size_t,
-		::std::conditional_t<EndpointM == model_t::positioned, ::fast_io::intfpos_t, void>>;
-	return run_offloaded_parallel<ret_t>(
-		sched,
-		[sched, start_offset, opts, cap_out = ::std::move(cap_out),
-		 ... cap_args = ::std::move(cap_args)]() mutable FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::details::parallel_io_kernels::execute_parallel_print<
-				Line, DefaultChar, EndpointM>(
-				sched, uncapture_endpoint(cap_out), start_offset, opts,
-				uncapture_coro_print_arg<DefaultChar>(cap_args)...);
-		},
-		force_inline);
+	if constexpr (!(is_captured_async_consumer_v<DefaultChar, SliceCaps>() || ...))
+	{
+		if (active.sdir == ::fast_io::seekdir::beg)
+		{
+			active.off = ::fast_io::details::parallel_io_kernels::execute_parallel_scan<model_t::positioned, DefaultChar>(
+				sched, raw_in, static_cast<::fast_io::uintfpos_t>(active.off), opts,
+				uncapture_coro_scan_arg(slice_caps)...);
+		}
+		else
+		{
+			active.off = ::fast_io::io::pscan<DefaultChar>(
+				raw_in, ::fast_io::fpos(active.off, active.sdir),
+				::fast_io::details::parallel_io_kernels::strip_hints(uncapture_coro_scan_arg(slice_caps))...);
+		}
+	}
+	else
+	{
+		if (active.sdir == ::fast_io::seekdir::beg && !::fast_io::details::positioned_offset_valid(active.off)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+		(dispatch_single_coro_scan_item_pos<DefaultChar>(sched, raw_in, active, slice_caps, opts), ...);
+	}
 }
 
-template <::fast_io::details::transmit_endpoint_model EndpointM, ::std::integral DefaultChar,
-		  ::fast_io::parallel::scheduler S, typename CapIn, typename... CapArgs>
-inline auto launch_coro_scan(
-	S sched, bool force_inline, ::std::size_t start_offset, ::fast_io::parallel::io_options opts,
-	CapIn cap_in, CapArgs... cap_args) FAST_IO_ASYNC_THROWS
+template <::std::integral DefaultChar, ::fast_io::parallel::scheduler S, typename RawIn, typename... SliceCaps>
+inline ::std::size_t execute_coro_scan_slice_reg(
+	S &sched, RawIn &raw_in, ::std::size_t cur_off, ::fast_io::parallel::io_options const &opts,
+	SliceCaps &...slice_caps) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using model_t = ::fast_io::details::transmit_endpoint_model;
-	using ret_t = typename decltype(scan_return_type_tag<EndpointM>())::type;
-	constexpr bool has_consumers{(is_captured_async_consumer_v<DefaultChar, CapArgs>() || ...)};
-	return run_offloaded_parallel<ret_t>(
-		sched,
-		[sched, start_offset, opts, cap_in = ::std::move(cap_in),
-		 ... cap_args = ::std::move(cap_args)]() mutable FAST_IO_HERBCEPTIONS_THROWS {
-			if constexpr (!has_consumers)
-			{
-				return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<EndpointM, DefaultChar>(
-					sched, uncapture_endpoint(cap_in), start_offset, opts,
-					uncapture_coro_scan_arg(cap_args)...);
-			}
-			else
-			{
-				auto &raw_in{uncapture_lvalue(cap_in)};
-				::std::size_t cur{start_offset};
-				if constexpr (EndpointM == model_t::region)
-				{
-					if (cur > ::fast_io::details::parallel_io_kernels::region_any_byte_size(raw_in)) [[unlikely]]
-					{
-						::fast_io::details::raise_region_overflow();
-					}
-					((cur = dispatch_single_coro_scan_item<model_t::region, DefaultChar>(
-						  sched, raw_in, cur, cap_args, opts)),
-					 ...);
-					return cur;
-				}
-				else if constexpr (EndpointM == model_t::positioned)
-				{
-					if (!::fast_io::details::positioned_offset_valid(static_cast<::fast_io::intfpos_t>(cur))) [[unlikely]]
-					{
-						::fast_io::details::raise_region_invalid();
-					}
-					((cur = dispatch_single_coro_scan_item<model_t::positioned, DefaultChar>(
-						  sched, raw_in, cur, cap_args, opts)),
-					 ...);
-					return static_cast<::fast_io::intfpos_t>(cur);
-				}
-				else
-				{
-					((cur = dispatch_single_coro_scan_item<model_t::stream, DefaultChar>(
-						  sched, raw_in, cur, cap_args, opts)),
-					 ...);
-				}
-			}
-		},
-		force_inline);
+	if constexpr (!(is_captured_async_consumer_v<DefaultChar, SliceCaps>() || ...))
+	{
+		return ::fast_io::details::parallel_io_kernels::execute_parallel_scan<model_t::region, DefaultChar>(
+			sched, raw_in, cur_off, opts, uncapture_coro_scan_arg(slice_caps)...);
+	}
+	else
+	{
+		if (cur_off > ::fast_io::details::parallel_io_kernels::region_any_byte_size(raw_in)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		((cur_off = dispatch_single_coro_scan_item_reg<DefaultChar>(sched, raw_in, cur_off, slice_caps, opts)), ...);
+		return cur_off;
+	}
+}
+
+template <::std::size_t Begin, ::std::size_t Len, typename Fn, typename Tup>
+inline decltype(auto) invoke_coro_cap_slice(Fn &&fn, Tup &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return [&]<::std::size_t... I>(::std::index_sequence<I...>) FAST_IO_HERBCEPTIONS_THROWS -> decltype(auto) {
+		return fn(::fast_io::containers::get<Begin + I>(tup)...);
+	}(::std::make_index_sequence<Len>{});
 }
 
 template <::fast_io::parallel::scheduler S, typename CapIn, typename CapOut>
@@ -910,18 +1079,32 @@ template <::fast_io::details::transmit_completion_mode Mode,
 		  ::fast_io::parallel::scheduler S, typename CapIn, typename CapOut>
 inline ::fast_io::async::task<::fast_io::transmit_result> launch_coro_transmit_9way(
 	S sched, ::fast_io::parallel::io_options opts,
-	CapIn cap_in, ::std::uint_least64_t in_off,
-	CapOut cap_out, ::std::uint_least64_t out_off,
+	CapIn cap_in, ::fast_io::details::positioned_intfpos_pair in_pair,
+	CapOut cap_out, ::fast_io::details::positioned_intfpos_pair out_pair,
 	::std::uint_least64_t requested) FAST_IO_ASYNC_THROWS
 {
 	return run_offloaded_parallel<::fast_io::transmit_result>(
 		sched,
-		[sched, opts, cap_in = ::std::move(cap_in), in_off,
-		 cap_out = ::std::move(cap_out), out_off,
+		[sched, opts, cap_in = ::std::move(cap_in), in_pair,
+		 cap_out = ::std::move(cap_out), out_pair,
 		 requested]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::transmit_result {
-			return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<Mode, InM, OutM>(
-				sched, uncapture_endpoint(cap_in), in_off,
-				uncapture_endpoint(cap_out), out_off, requested, opts);
+			using model_t = ::fast_io::details::transmit_endpoint_model;
+			bool const can_par{
+				(InM != model_t::positioned || in_pair.sdir == ::fast_io::seekdir::beg) &&
+				(OutM != model_t::positioned || out_pair.sdir == ::fast_io::seekdir::beg)};
+			if (can_par)
+			{
+				return ::fast_io::details::parallel_io_kernels::transmit_parallel_9way<Mode, InM, OutM>(
+					sched, uncapture_endpoint(cap_in),
+					InM == model_t::stream ? 0u : static_cast<::std::uint_least64_t>(in_pair.off),
+					uncapture_endpoint(cap_out),
+					OutM == model_t::stream ? 0u : static_cast<::std::uint_least64_t>(out_pair.off),
+					requested, opts);
+			}
+			int const dummy_eng{};
+			auto const step{::fast_io::details::transmit_mnp::run_one_transmit_segment<Mode, InM, OutM, false>(
+				uncapture_lvalue(cap_in), in_pair, uncapture_lvalue(cap_out), out_pair, requested, dummy_eng)};
+			return {step.transmitted};
 		});
 }
 
@@ -960,6 +1143,80 @@ offload_single_endpoint_hinted(Ep &&ep, Fn fn) FAST_IO_HERBCEPTIONS_THROWS
 	});
 }
 
+template <bool IsWrite, typename Ret, typename Ep, ::fast_io::positioned_coordinate Pos, typename Fn>
+[[nodiscard]] inline ::fast_io::async::task<Ret>
+offload_pos_endpoint(Ep &&ep, Pos pos, Fn fn) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(ep)};
+	auto exec{::fast_io::parallel::make_executor_ref(sched)};
+	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Ep>(ep))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<Ret>>([&]() FAST_IO_ASYNC_THROWS {
+		auto const pinned{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+		return run_offloaded_parallel<Ret>(
+			exec,
+			[cap = capture_endpoint(static_cast<decltype(raw)>(raw)),
+			 pinned, fn = ::std::move(fn)]() mutable FAST_IO_HERBCEPTIONS_THROWS -> Ret {
+				return fn(uncapture_lvalue(cap), ::fast_io::fpos(pinned.off, pinned.sdir));
+			});
+	});
+}
+
+template <bool IsWrite, typename Ep, ::fast_io::positioned_coordinate Pos, typename Fn>
+[[nodiscard]] inline ::fast_io::async::task<void>
+offload_pos_endpoint_hinted(Ep &&ep, Pos pos, Fn fn) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(ep)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(ep)};
+	auto exec{::fast_io::parallel::make_executor_ref(sched)};
+	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Ep>(ep))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		auto const pinned{::fast_io::details::pin_positioned_device_pair<IsWrite>(raw, pos)};
+		return run_offloaded_parallel<void>(
+			exec,
+			[exec, opts, cap = capture_endpoint(static_cast<decltype(raw)>(raw)),
+			 pinned, fn = ::std::move(fn)]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+				fn(make_parallel_hint_ref(exec, opts, uncapture_lvalue(cap)), ::fast_io::fpos(pinned.off, pinned.sdir));
+			});
+	});
+}
+
+template <bool IsWrite, typename Ret, typename Ep, ::fast_io::region_coordinate Pos, typename Fn>
+[[nodiscard]] inline ::fast_io::async::task<Ret>
+offload_reg_endpoint(Ep &&ep, Pos pos, Fn fn) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(ep)};
+	auto exec{::fast_io::parallel::make_executor_ref(sched)};
+	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Ep>(ep))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<Ret>>([&]() FAST_IO_ASYNC_THROWS {
+		::std::size_t const eff_off{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+		return run_offloaded_parallel<Ret>(
+			exec,
+			[cap = capture_endpoint(static_cast<decltype(raw)>(raw)),
+			 eff_off, fn = ::std::move(fn)]() mutable FAST_IO_HERBCEPTIONS_THROWS -> Ret {
+				return fn(uncapture_lvalue(cap), ::fast_io::mnp::beg(eff_off));
+			});
+	});
+}
+
+template <bool IsWrite, typename Ep, ::fast_io::region_coordinate Pos, typename Fn>
+[[nodiscard]] inline ::fast_io::async::task<void>
+offload_reg_endpoint_hinted(Ep &&ep, Pos pos, Fn fn) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(ep)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(ep)};
+	auto exec{::fast_io::parallel::make_executor_ref(sched)};
+	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Ep>(ep))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		::std::size_t const eff_off{::fast_io::details::resolve_region_offset(region_size_define(raw), pos)};
+		return run_offloaded_parallel<void>(
+			exec,
+			[exec, opts, cap = capture_endpoint(static_cast<decltype(raw)>(raw)),
+			 eff_off, fn = ::std::move(fn)]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+				fn(make_parallel_hint_ref(exec, opts, uncapture_lvalue(cap)), ::fast_io::mnp::beg(eff_off));
+			});
+	});
+}
+
 template <typename Ptr, typename Cont>
 [[nodiscard]] inline ::fast_io::async::task<void>
 offload_checked_ptr_count_all(Ptr *ptr, ::std::size_t count, Cont &&cont) FAST_IO_HERBCEPTIONS_THROWS
@@ -982,10 +1239,10 @@ offload_checked_ptr_count_all(Ptr *ptr, ::std::size_t count, Cont &&cont) FAST_I
 template <::fast_io::details::transmit_completion_mode Mode,
 		  ::fast_io::details::transmit_endpoint_model InM,
 		  ::fast_io::details::transmit_endpoint_model OutM,
-		  typename InEp, typename OutEp>
+		  typename InEp, typename InPos, typename OutEp, typename OutPos>
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-offload_transmit_9way(InEp &&in_ep, ::std::uint_least64_t in_off,
-					  OutEp &&out_ep, ::std::uint_least64_t out_off,
+offload_transmit_9way(InEp &&in_ep, InPos in_pos,
+					  OutEp &&out_ep, OutPos out_pos,
 					  ::std::uint_least64_t requested) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_ep, out_ep)};
@@ -994,10 +1251,40 @@ offload_transmit_9way(InEp &&in_ep, ::std::uint_least64_t in_off,
 	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InEp>(in_ep))};
 	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutEp>(out_ep))};
 	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::transmit_result>>([&]() FAST_IO_ASYNC_THROWS {
+		::fast_io::details::positioned_intfpos_pair in_pair{};
+		if constexpr (InM == ::fast_io::details::transmit_endpoint_model::positioned)
+		{
+			in_pair = ::fast_io::details::pin_pscan_endpoint_pair(raw_in, in_pos);
+		}
+		else if constexpr (InM == ::fast_io::details::transmit_endpoint_model::region)
+		{
+			in_pair = {static_cast<::fast_io::intfpos_t>(
+						   ::fast_io::details::parallel_io_kernels::resolve_par_reg_offset<false>(raw_in, in_pos)),
+					   ::fast_io::seekdir::beg};
+		}
+		else
+		{
+			static_cast<void>(in_pos);
+		}
+		::fast_io::details::positioned_intfpos_pair out_pair{};
+		if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::positioned)
+		{
+			out_pair = ::fast_io::details::pin_pprint_endpoint_pair(raw_out, out_pos);
+		}
+		else if constexpr (OutM == ::fast_io::details::transmit_endpoint_model::region)
+		{
+			out_pair = {static_cast<::fast_io::intfpos_t>(
+							::fast_io::details::parallel_io_kernels::resolve_par_reg_offset<true>(raw_out, out_pos)),
+						::fast_io::seekdir::beg};
+		}
+		else
+		{
+			static_cast<void>(out_pos);
+		}
 		return launch_coro_transmit_9way<Mode, InM, OutM>(
 			exec, opts,
-			capture_endpoint(static_cast<decltype(raw_in)>(raw_in)), in_off,
-			capture_endpoint(static_cast<decltype(raw_out)>(raw_out)), out_off,
+			capture_endpoint(static_cast<decltype(raw_in)>(raw_in)), in_pair,
+			capture_endpoint(static_cast<decltype(raw_out)>(raw_out)), out_pair,
 			requested);
 	});
 }
@@ -1025,16 +1312,16 @@ template <typename Ep>
 concept par_pos_out_ep = ::fast_io::positioned_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
 
 template <typename Ep>
-concept par_reg_byte_in_ep = ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
-
-template <typename Ep>
 concept par_reg_in_ep = ::fast_io::region_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
 
 template <typename Ep>
-concept par_reg_byte_out_ep = ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
+concept par_reg_out_ep = ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
 
 template <typename Ep>
-concept par_reg_out_ep = ::fast_io::region_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
+concept par_reg_byte_in_ep = ::fast_io::region_byte_input_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
+
+template <typename Ep>
+concept par_reg_byte_out_ep = ::fast_io::region_byte_output_device<::fast_io::details::parallel_io_kernels::stripped_parallel_t<Ep>>;
 
 template <typename Dev>
 concept async_par_pos_byte_in = async_parallel_intent<Dev> && par_pos_byte_in_ep<Dev>;
@@ -1049,20 +1336,123 @@ template <typename Dev>
 concept async_par_pos_out = async_parallel_intent<Dev> && par_pos_out_ep<Dev>;
 
 template <typename Reg>
-concept async_par_reg_byte_in = async_parallel_intent<Reg> && par_reg_byte_in_ep<Reg>;
-
-template <typename Reg>
 concept async_par_reg_in = async_parallel_intent<Reg> && par_reg_in_ep<Reg>;
-
-template <typename Reg>
-concept async_par_reg_byte_out = async_parallel_intent<Reg> && par_reg_byte_out_ep<Reg>;
 
 template <typename Reg>
 concept async_par_reg_out = async_parallel_intent<Reg> && par_reg_out_ep<Reg>;
 
-template <bool Line, ::fast_io::details::transmit_endpoint_model Model, typename DefaultChar, typename Ret, typename Dst, typename... Args>
-[[nodiscard]] inline ::fast_io::async::task<Ret>
-offload_coro_print_dispatch(Dst &&dst, ::fast_io::intfpos_t pos_off, ::std::size_t reg_off, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+template <bool Line, typename O, typename... Args>
+[[nodiscard]] inline ::fast_io::async::task<void>
+offload_coro_stream_print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
+	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(out, args...)};
+	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(out, args...)};
+	bool const can_inline{::fast_io::operations::scheduler_is_single_threaded(any_sched)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(out, args...)};
+	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
+	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<O>(out))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		return run_offloaded_parallel<void>(
+			exec,
+			[exec, opts,
+			 cap_out = capture_endpoint(static_cast<decltype(raw_out)>(raw_out)),
+			 ... cap_args = capture_coro_print_arg<out_ch>(::std::forward<Args>(args))]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+				auto &ro{uncapture_lvalue(cap_out)};
+				if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Args...>)
+				{
+					::fast_io::details::parallel_io_kernels::execute_parallel_print<
+						Line, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+						exec, ro, 0u, opts, uncapture_coro_print_arg<out_ch>(cap_args)...);
+				}
+				else
+				{
+					constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+					auto cap_tup{::fast_io::containers::forward_as_tuple(cap_args...)};
+					auto run_one_seg = [&]<::std::size_t SegIdx>(::std::integral_constant<::std::size_t, SegIdx>)
+										   FAST_IO_HERBCEPTIONS_THROWS {
+											   constexpr auto seg{plan.segments[SegIdx]};
+											   constexpr bool seg_line{Line && (SegIdx + 1u == plan.segment_count)};
+											   if constexpr (seg.has_anchor)
+											   {
+												   ::fast_io::details::transmit_mnp::seek_stream_output_for_transmit(
+													   ro, uncapture_coro_print_arg<out_ch>(::fast_io::containers::get<seg.anchor_idx>(cap_tup)));
+											   }
+											   if constexpr (seg.payload_len != 0u || seg_line)
+											   {
+												   invoke_coro_cap_slice<seg.payload_begin, seg.payload_len>(
+													   [&](auto &...scaps) FAST_IO_HERBCEPTIONS_THROWS {
+														   ::fast_io::details::parallel_io_kernels::execute_parallel_print<
+															   seg_line, out_ch, ::fast_io::details::transmit_endpoint_model::stream>(
+															   exec, ro, 0u, opts, uncapture_coro_print_arg<out_ch>(scaps)...);
+													   },
+													   cap_tup);
+											   }
+										   };
+					[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+						(run_one_seg(::std::integral_constant<::std::size_t, SegI>{}), ...);
+					}(::std::make_index_sequence<plan.segment_count>{});
+				}
+			},
+			can_inline);
+	});
+}
+
+template <typename I, typename... Args>
+[[nodiscard]] inline ::fast_io::async::task<void>
+offload_coro_stream_scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using in_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_input_char_t<I>;
+	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(in, args...)};
+	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in, args...)};
+	bool const can_inline{::fast_io::operations::scheduler_is_single_threaded(any_sched)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, args...)};
+	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
+	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<I>(in))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<void>>([&]() FAST_IO_ASYNC_THROWS {
+		return run_offloaded_parallel<void>(
+			exec,
+			[exec, opts,
+			 cap_in = capture_endpoint(static_cast<decltype(raw_in)>(raw_in)),
+			 ... cap_args = capture_coro_scan_arg<in_ch>(::std::forward<Args>(args))]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+				auto &ri{uncapture_lvalue(cap_in)};
+				if constexpr (!::fast_io::details::pack_has_io_coordinate_v<Args...>)
+				{
+					execute_coro_scan_slice_stream<in_ch>(exec, ri, opts, cap_args...);
+				}
+				else
+				{
+					constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+					auto cap_tup{::fast_io::containers::forward_as_tuple(cap_args...)};
+					auto run_one_seg = [&]<::std::size_t SegIdx>(::std::integral_constant<::std::size_t, SegIdx>)
+										   FAST_IO_HERBCEPTIONS_THROWS {
+											   constexpr auto seg{plan.segments[SegIdx]};
+											   if constexpr (seg.has_anchor)
+											   {
+												   ::fast_io::details::transmit_mnp::seek_stream_input_for_transmit(
+													   ri, uncapture_coro_scan_arg(::fast_io::containers::get<seg.anchor_idx>(cap_tup)));
+											   }
+											   if constexpr (seg.payload_len != 0u)
+											   {
+												   invoke_coro_cap_slice<seg.payload_begin, seg.payload_len>(
+													   [&](auto &...scaps) FAST_IO_HERBCEPTIONS_THROWS {
+														   execute_coro_scan_slice_stream<in_ch>(exec, ri, opts, scaps...);
+													   },
+													   cap_tup);
+											   }
+										   };
+					[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+						(run_one_seg(::std::integral_constant<::std::size_t, SegI>{}), ...);
+					}(::std::make_index_sequence<plan.segment_count>{});
+				}
+			},
+			can_inline);
+	});
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Dst, typename... Args>
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+offload_coro_pprint(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(dst, args...)};
 	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst, args...)};
@@ -1070,34 +1460,23 @@ offload_coro_print_dispatch(Dst &&dst, ::fast_io::intfpos_t pos_off, ::std::size
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(dst, args...)};
 	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
 	decltype(auto) raw_dst{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst))};
-	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<Ret>>([&]() FAST_IO_ASYNC_THROWS {
-		::std::size_t eff_off{};
-		if constexpr (Model == ::fast_io::details::transmit_endpoint_model::positioned)
-		{
-			if (!::fast_io::details::positioned_offset_valid(pos_off)) [[unlikely]]
-			{
-				::fast_io::details::raise_region_invalid();
-			}
-			eff_off = static_cast<::std::size_t>(pos_off);
-		}
-		else if constexpr (Model == ::fast_io::details::transmit_endpoint_model::region)
-		{
-			if (reg_off > ::fast_io::details::parallel_io_kernels::region_any_byte_size(raw_dst)) [[unlikely]]
-			{
-				::fast_io::details::raise_region_overflow();
-			}
-			eff_off = reg_off;
-		}
-		return launch_coro_print<Line, DefaultChar, Model>(
-			exec, can_inline, eff_off, opts,
-			capture_endpoint(static_cast<decltype(raw_dst)>(raw_dst)),
-			capture_coro_print_arg<DefaultChar>(::std::forward<Args>(args))...);
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
+		return run_offloaded_parallel<::fast_io::intfpos_t>(
+			exec,
+			[exec, opts,
+			 cap_dst = capture_endpoint(static_cast<decltype(raw_dst)>(raw_dst)),
+			 ... cap_args = capture_coro_print_arg<DefaultChar>(::std::forward<Args>(args))]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+				return ::fast_io::details::parallel_io_kernels::execute_segmented_parallel_pprint<Line, DefaultChar>(
+					make_parallel_hint_ref(exec, opts, uncapture_lvalue(cap_dst)),
+					uncapture_coro_print_arg<DefaultChar>(cap_args)...);
+			},
+			can_inline);
 	});
 }
 
-template <::fast_io::details::transmit_endpoint_model Model, typename DefaultChar, typename Ret, typename Src, typename... Args>
-[[nodiscard]] inline ::fast_io::async::task<Ret>
-offload_coro_scan_dispatch(Src &&src, ::fast_io::intfpos_t pos_off, ::std::size_t reg_off, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+template <::std::integral DefaultChar, typename Src, typename... Args>
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+offload_coro_pscan(Src &&src, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(src, args...)};
 	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(src, args...)};
@@ -1105,28 +1484,257 @@ offload_coro_scan_dispatch(Src &&src, ::fast_io::intfpos_t pos_off, ::std::size_
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(src, args...)};
 	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
 	decltype(auto) raw_src{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Src>(src))};
-	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<Ret>>([&]() FAST_IO_ASYNC_THROWS {
-		::std::size_t eff_off{};
-		if constexpr (Model == ::fast_io::details::transmit_endpoint_model::positioned)
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
+		return run_offloaded_parallel<::fast_io::intfpos_t>(
+			exec,
+			[exec, opts,
+			 cap_src = capture_endpoint(static_cast<decltype(raw_src)>(raw_src)),
+			 ... cap_args = capture_coro_scan_arg<DefaultChar>(::std::forward<Args>(args))]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::intfpos_t {
+				constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Args...>};
+				auto &rs{uncapture_lvalue(cap_src)};
+				auto cap_tup{::fast_io::containers::forward_as_tuple(cap_args...)};
+				::fast_io::details::positioned_intfpos_pair active{};
+				if constexpr (!plan.segments[0].has_anchor)
+				{
+					active = ::fast_io::details::pin_pscan_endpoint_pair(rs, ::fast_io::mnp::dev_cur(0));
+				}
+				auto run_one_seg = [&]<::std::size_t SegIdx>(::std::integral_constant<::std::size_t, SegIdx>)
+									   FAST_IO_HERBCEPTIONS_THROWS {
+										   constexpr auto seg{plan.segments[SegIdx]};
+										   if constexpr (seg.has_anchor)
+										   {
+											   decltype(auto) anc{uncapture_coro_scan_arg(::fast_io::containers::get<seg.anchor_idx>(cap_tup))};
+											   if constexpr (SegIdx == 0u && ::fast_io::task_cur_coordinate<decltype(anc)>)
+											   {
+												   auto const base_pair{::fast_io::details::pin_pscan_endpoint_pair(rs, ::fast_io::mnp::dev_cur(0))};
+												   active = ::fast_io::details::advance_pscan_endpoint_pair(rs, base_pair, anc);
+											   }
+											   else
+											   {
+												   active = ::fast_io::details::advance_pscan_endpoint_pair(rs, active, anc);
+											   }
+										   }
+										   if constexpr (seg.payload_len != 0u)
+										   {
+											   invoke_coro_cap_slice<seg.payload_begin, seg.payload_len>(
+												   [&](auto &...scaps) FAST_IO_HERBCEPTIONS_THROWS {
+													   execute_coro_scan_slice_pos<DefaultChar>(exec, rs, active, opts, scaps...);
+												   },
+												   cap_tup);
+										   }
+									   };
+				[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+					(run_one_seg(::std::integral_constant<::std::size_t, SegI>{}), ...);
+				}(::std::make_index_sequence<plan.segment_count>{});
+				return active.off;
+			},
+			can_inline);
+	});
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Reg, ::fast_io::region_coordinate Pos, typename... Rest>
+[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
+offload_coro_anchored_rprint(Reg &&reg, Pos &&pos, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, rest...)};
+	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg, rest...)};
+	bool const can_inline{::fast_io::operations::scheduler_is_single_threaded(any_sched)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, rest...)};
+	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
+	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
+		(void)::fast_io::details::resolve_rprint_endpoint_offset(raw_reg, pos);
+		return run_offloaded_parallel<::std::size_t>(
+			exec,
+			[exec, opts,
+			 cap_reg = capture_endpoint(static_cast<decltype(raw_reg)>(raw_reg)),
+			 cap_pos = capture_coro_print_arg<DefaultChar>(::std::forward<Pos>(pos)),
+			 ... cap_rest = capture_coro_print_arg<DefaultChar>(::std::forward<Rest>(rest))]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+				return ::fast_io::details::parallel_io_kernels::execute_anchored_parallel_rprint<Line, DefaultChar>(
+					make_parallel_hint_ref(exec, opts, uncapture_lvalue(cap_reg)),
+					uncapture_coro_print_arg<DefaultChar>(cap_pos),
+					uncapture_coro_print_arg<DefaultChar>(cap_rest)...);
+			},
+			can_inline);
+	});
+}
+
+template <bool Line, ::std::integral DefaultChar, typename Reg, typename First, typename... Rest>
+[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
+offload_coro_rprint_entry(Reg &&reg, First &&first, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::details::is_parallel_enter_marker_v<::std::remove_cvref_t<First>>)
+	{
+		::fast_io::details::parallel_io_kernels::apply_leading_parallel_enter_marker(first);
+		auto exec{::fast_io::parallel::make_executor_ref(*first.backend_ptr)};
+		auto const prev_opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
+		decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+		::fast_io::manipulators::basic_parallel_hint<decltype(exec) *, decltype(raw_reg)> bound_reg{
+			__builtin_addressof(exec), static_cast<decltype(raw_reg)>(raw_reg), prev_opts};
+		return offload_coro_rprint_entry<Line, DefaultChar>(bound_reg, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		return offload_coro_anchored_rprint<Line, DefaultChar>(
+			::std::forward<Reg>(reg), ::std::forward<First>(first), ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <::std::integral DefaultChar, typename Reg, ::fast_io::region_coordinate Pos, typename... Rest>
+[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
+offload_coro_anchored_rscan(Reg &&reg, Pos &&pos, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) base_sched{::fast_io::details::parallel_io_kernels::extract_endpoint_parallel_scheduler(reg, rest...)};
+	decltype(auto) any_sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg, rest...)};
+	bool const can_inline{::fast_io::operations::scheduler_is_single_threaded(any_sched)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg, rest...)};
+	auto exec{::fast_io::parallel::make_executor_ref(base_sched)};
+	decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
+		(void)::fast_io::details::parallel_io_kernels::resolve_par_reg_offset<false>(raw_reg, pos);
+		return run_offloaded_parallel<::std::size_t>(
+			exec,
+			[exec, opts,
+			 cap_reg = capture_endpoint(static_cast<decltype(raw_reg)>(raw_reg)),
+			 cap_pos = capture_coro_scan_arg<DefaultChar>(::std::forward<Pos>(pos)),
+			 ... cap_rest = capture_coro_scan_arg<DefaultChar>(::std::forward<Rest>(rest))]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::std::size_t {
+				constexpr auto plan{::fast_io::details::segmented_io::io_segment_plan_v<Pos, Rest...>};
+				auto &rr{uncapture_lvalue(cap_reg)};
+				auto const query_in_rsize = [&]() noexcept -> ::std::size_t {
+					if constexpr (::fast_io::details::any_itranscoder_wrapper<::std::remove_cvref_t<decltype(rr)>>)
+					{
+						return region_size_define(::fast_io::details::region_itranscoder_root(rr));
+					}
+					else
+					{
+						return region_size_define(rr);
+					}
+				};
+				::std::size_t const rsize{query_in_rsize()};
+				auto cap_tup{::fast_io::containers::forward_as_tuple(cap_pos, cap_rest...)};
+				::std::size_t cur_off{};
+				auto run_one_seg = [&]<::std::size_t SegIdx>(::std::integral_constant<::std::size_t, SegIdx>)
+									   FAST_IO_HERBCEPTIONS_THROWS {
+										   constexpr auto seg{plan.segments[SegIdx]};
+										   if constexpr (SegIdx == 0u)
+										   {
+											   cur_off = ::fast_io::details::resolve_region_offset(
+												   rsize, uncapture_coro_scan_arg(::fast_io::containers::get<seg.anchor_idx>(cap_tup)));
+										   }
+										   else
+										   {
+											   cur_off = ::fast_io::details::resolve_region_mid_offset(
+												   rsize, cur_off, uncapture_coro_scan_arg(::fast_io::containers::get<seg.anchor_idx>(cap_tup)));
+										   }
+										   if constexpr (seg.payload_len != 0u)
+										   {
+											   invoke_coro_cap_slice<seg.payload_begin, seg.payload_len>(
+												   [&](auto &...scaps) FAST_IO_HERBCEPTIONS_THROWS {
+													   cur_off = execute_coro_scan_slice_reg<DefaultChar>(exec, rr, cur_off, opts, scaps...);
+												   },
+												   cap_tup);
+										   }
+									   };
+				[&]<::std::size_t... SegI>(::std::index_sequence<SegI...>) FAST_IO_HERBCEPTIONS_THROWS {
+					(run_one_seg(::std::integral_constant<::std::size_t, SegI>{}), ...);
+				}(::std::make_index_sequence<plan.segment_count>{});
+				return cur_off;
+			},
+			can_inline);
+	});
+}
+
+template <::std::integral DefaultChar, typename Reg, typename First, typename... Rest>
+[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
+offload_coro_rscan_entry(Reg &&reg, First &&first, Rest &&...rest) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::details::is_parallel_enter_marker_v<::std::remove_cvref_t<First>>)
+	{
+		::fast_io::details::parallel_io_kernels::apply_leading_parallel_enter_marker(first);
+		auto exec{::fast_io::parallel::make_executor_ref(*first.backend_ptr)};
+		auto const prev_opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(reg)};
+		decltype(auto) raw_reg{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
+		::fast_io::manipulators::basic_parallel_hint<decltype(exec) *, decltype(raw_reg)> bound_reg{
+			__builtin_addressof(exec), static_cast<decltype(raw_reg)>(raw_reg), prev_opts};
+		return offload_coro_rscan_entry<DefaultChar>(bound_reg, ::std::forward<Rest>(rest)...);
+	}
+	else
+	{
+		return offload_coro_anchored_rscan<DefaultChar>(
+			::std::forward<Reg>(reg), ::std::forward<First>(first), ::std::forward<Rest>(rest)...);
+	}
+}
+
+template <bool IsOutEp, typename T>
+[[nodiscard]] inline auto capture_coro_transmit_tail_elem(T &&arg) noexcept(
+	noexcept(capture_endpoint(::fast_io::details::parallel_io_kernels::strip_hints(static_cast<T &&>(arg)))))
+{
+	if constexpr (IsOutEp)
+	{
+		decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(static_cast<T &&>(arg))};
+		return capture_endpoint(static_cast<decltype(raw)>(raw));
+	}
+	else
+	{
+		decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(static_cast<T &&>(arg))};
+		using clean_t = ::std::remove_cvref_t<decltype(raw)>;
+		if constexpr (::fast_io::details::is_transmit_transcode_via_v<clean_t>)
 		{
-			if (!::fast_io::details::positioned_offset_valid(pos_off)) [[unlikely]]
-			{
-				::fast_io::details::raise_region_invalid();
-			}
-			eff_off = static_cast<::std::size_t>(pos_off);
+			return capture_endpoint(static_cast<decltype(raw)>(raw));
 		}
-		else if constexpr (Model == ::fast_io::details::transmit_endpoint_model::region)
+		else
 		{
-			if (reg_off > ::fast_io::details::parallel_io_kernels::region_any_byte_size(raw_src)) [[unlikely]]
-			{
-				::fast_io::details::raise_region_overflow();
-			}
-			eff_off = reg_off;
+			return ::fast_io::async::details::capture<clean_t>{static_cast<decltype(raw)>(raw)};
 		}
-		return launch_coro_scan<Model, DefaultChar>(
-			exec, can_inline, eff_off, opts,
-			capture_endpoint(static_cast<decltype(raw_src)>(raw_src)),
-			capture_coro_scan_arg<DefaultChar>(::std::forward<Args>(args))...);
+	}
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  ::std::size_t OutEpIdx,
+		  typename Exec, typename RawIn, typename Tup, ::std::size_t... I>
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
+offload_coro_mnp_transmit_indexed(
+	Exec exec, ::fast_io::parallel::io_options const &opts,
+	RawIn &&raw_in, Tup &tup, ::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS
+{
+	auto cap_tail_tup{::fast_io::containers::tuple{
+		capture_coro_transmit_tail_elem<(I == OutEpIdx)>(
+			::fast_io::details::segmented_io::forward_tuple_elem<I>(tup))...}};
+	return run_offloaded_parallel<::fast_io::transmit_result>(
+		exec,
+		[exec, opts,
+		 cap_in = capture_endpoint(static_cast<RawIn &&>(raw_in)),
+		 cap_tail_tup = ::fast_io::freestanding::move(cap_tail_tup)]() mutable FAST_IO_HERBCEPTIONS_THROWS -> ::fast_io::transmit_result {
+			return ::fast_io::details::parallel_io_kernels::execute_parallel_io_transmit<DefaultMode, InM, OutM>(
+				make_parallel_hint_ref(exec, opts, uncapture_lvalue(cap_in)),
+				uncapture_endpoint(::fast_io::containers::get<I>(cap_tail_tup))...);
+		});
+}
+
+template <::fast_io::details::transmit_completion_mode DefaultMode,
+		  ::fast_io::details::transmit_endpoint_model InM,
+		  ::fast_io::details::transmit_endpoint_model OutM,
+		  typename InEp, typename... Tail>
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
+offload_coro_mnp_transmit(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto plan{::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<
+		DefaultMode, InM, OutM, InEp, Tail...>};
+	static_assert(plan.error_code == 0);
+	constexpr ::std::size_t out_ep_idx{plan.out_ep_idx};
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Tail>(tail)...)};
+	auto &wrapped_out{::fast_io::containers::get<out_ep_idx>(tup)};
+	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_ep, wrapped_out)};
+	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_ep, wrapped_out)};
+	auto exec{::fast_io::parallel::make_executor_ref(sched)};
+	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InEp>(in_ep))};
+	return ::fast_io::async::details::task_materialize_access::call<
+		::fast_io::async::task<::fast_io::transmit_result>>([&]() FAST_IO_ASYNC_THROWS {
+		return offload_coro_mnp_transmit_indexed<DefaultMode, InM, OutM, out_ep_idx>(
+			exec, opts, static_cast<decltype(raw_in)>(raw_in), tup,
+			::std::make_index_sequence<sizeof...(Tail)>{});
 	});
 }
 
@@ -1140,255 +1748,159 @@ offload_coro_scan_dispatch(Src &&src, ::fast_io::intfpos_t pos_off, ::std::size_
 namespace operations
 {
 
-// ---- Positioned (`P`) Primitives Quadrant (1, 1) ----
+// ---- Positioned (`P`) Primitives Quadrant (1, 1): Rigid Single-Argument `positioned_coordinate` ----
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::byte *>
-pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::byte *>(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_some_bytes(ep, offset, first, last);
-		});
-}
+#define FAST_IO_ASYNC_PAR_POS_ELEM_OPS(IS_WRITE, BYTE_DEV, TYPED_DEV, OP_PREFIX, PTR_QUAL, VOID_PTR)                                                                                                                                                                \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::byte PTR_QUAL *>                                                                                                                                                                                             \
+	OP_PREFIX##_some_bytes(Dev &&dev, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last)                                                                                                                                                             \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<IS_WRITE, ::std::byte PTR_QUAL *>(                                                                                                                                               \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[first, last](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                     \
+				return ::fast_io::operations::OP_PREFIX##_some_bytes(ep, eff_pos, first, last);                                                                                                                                                                     \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                      \
+	OP_PREFIX##_some_bytes(Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<IS_WRITE, ::std::size_t>(                                                                                                                                                        \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[buf, bytes](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                      \
+				return ::fast_io::operations::OP_PREFIX##_some_bytes(ep, eff_pos, buf, bytes);                                                                                                                                                                      \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                       \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                               \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden."); \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	OP_PREFIX##_all_bytes(Dev &&dev, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last)                                                                                                                                                              \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint_hinted<IS_WRITE>(                                                                                                                                                                \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[first, last](auto &&ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                    \
+				::fast_io::operations::OP_PREFIX##_all_bytes(ep, eff_pos, first, last);                                                                                                                                                                             \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	OP_PREFIX##_all_bytes(Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                        \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(                                                                                                                                                                        \
+			static_cast<::std::byte PTR_QUAL *>(buf), bytes,                                                                                                                                                                                                        \
+			[&](::std::byte PTR_QUAL *f, ::std::byte PTR_QUAL *l) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                     \
+				return ::fast_io::operations::OP_PREFIX##_all_bytes(::std::forward<Dev>(dev), pos, f, l);                                                                                                                                                           \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                       \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");  \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                                 \
+	[[nodiscard]] inline ::fast_io::async::task<Elem PTR_QUAL *>                                                                                                                                                                                                    \
+	OP_PREFIX##_some(Dev &&dev, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                     \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<IS_WRITE, Elem PTR_QUAL *>(                                                                                                                                                      \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[first, last](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                     \
+				return ::fast_io::operations::OP_PREFIX##_some(ep, eff_pos, first, last);                                                                                                                                                                           \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                                 \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                      \
+	OP_PREFIX##_some(Dev &&dev, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                       \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<IS_WRITE, ::std::size_t>(                                                                                                                                                        \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[buf, count](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                      \
+				return ::fast_io::operations::OP_PREFIX##_some(ep, eff_pos, buf, count);                                                                                                                                                                            \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                      \
+	OP_PREFIX##_some(Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::operations::OP_PREFIX##_some_bytes(::std::forward<Dev>(dev), pos, buf, bytes);                                                                                                                                                            \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                      \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                     \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");       \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                                 \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	OP_PREFIX##_all(Dev &&dev, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                      \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint_hinted<IS_WRITE>(                                                                                                                                                                \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[first, last](auto &&ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                    \
+				::fast_io::operations::OP_PREFIX##_all(ep, eff_pos, first, last);                                                                                                                                                                                   \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, ::fast_io::positioned_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                                 \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	OP_PREFIX##_all(Dev &&dev, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                        \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(                                                                                                                                                                        \
+			buf, count,                                                                                                                                                                                                                                             \
+			[&](Elem PTR_QUAL *f, Elem PTR_QUAL *l) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                   \
+				return ::fast_io::operations::OP_PREFIX##_all(::std::forward<Dev>(dev), pos, f, l);                                                                                                                                                                 \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	OP_PREFIX##_all(Dev &&dev, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                              \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::operations::OP_PREFIX##_all_bytes(::std::forward<Dev>(dev), pos, buf, bytes);                                                                                                                                                             \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                      \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                                      \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");        \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>                                                                                                                                                                                     \
+	scatter_##OP_PREFIX##_some_bytes(Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n)                                                                                                                                                  \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<                                                                                                                                                                                 \
+			IS_WRITE, ::fast_io::io_scatter_status_t>(                                                                                                                                                                                                              \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[scatters, n](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                     \
+				return ::fast_io::operations::scatter_##OP_PREFIX##_some_bytes(ep, eff_pos, scatters, n);                                                                                                                                                           \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                       \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_some_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                     \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_some_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).");                                                                   \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, ::fast_io::positioned_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                               \
+	scatter_##OP_PREFIX##_all_bytes(Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n)                                                                                                                                                   \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                               \
+		return ::fast_io::details::parallel_async_io_kernels::offload_pos_endpoint<IS_WRITE, void>(                                                                                                                                                                 \
+			::std::forward<Dev>(dev), pos,                                                                                                                                                                                                                          \
+			[scatters, n](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                     \
+				::fast_io::operations::scatter_##OP_PREFIX##_all_bytes(ep, eff_pos, scatters, n);                                                                                                                                                                   \
+			});                                                                                                                                                                                                                                                     \
+	}                                                                                                                                                                                                                                                               \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_DEV Dev, typename BadPos, typename... Rest>                                                                                                                                                       \
+		requires(!::fast_io::positioned_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_all_bytes(Dev &&, BadPos &&, Rest &&...)                                                                                                                                                                                      \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos).")
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Dev>(dev),
-		[offset, dst, bytes](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_some_bytes(ep, offset, dst, bytes);
-		});
-}
+FAST_IO_ASYNC_PAR_POS_ELEM_OPS(false, async_par_pos_byte_in, async_par_pos_in, pread, , void *);
+FAST_IO_ASYNC_PAR_POS_ELEM_OPS(true, async_par_pos_byte_out, async_par_pos_out, pwrite, const, void const *);
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte *first, ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::pread_all_bytes(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		static_cast<::std::byte *>(dst), bytes,
-		[&](::std::byte *f, ::std::byte *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<Elem *>
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<Elem *>(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_some(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Dev>(dev),
-		[offset, dst, count](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_some(ep, offset, dst, count);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pread_some(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::pread_some_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::pread_all(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_in Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pread_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		dst, count,
-		[&](Elem *f, Elem *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pread_all(::std::forward<Dev>(dev), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pread_all(Dev &&dev, ::fast_io::intfpos_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::pread_all_bytes(::std::forward<Dev>(dev), offset, dst, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::byte const *>
-pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::byte const *>(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_some_bytes(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Dev>(dev),
-		[offset, src, bytes](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_some_bytes(ep, offset, src, bytes);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::pwrite_all_bytes(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		static_cast<::std::byte const *>(src), bytes,
-		[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<Elem const *>
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<Elem const *>(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_some(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Dev>(dev),
-		[offset, src, count](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_some(ep, offset, src, count);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-pwrite_some(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::pwrite_some_bytes(::std::forward<Dev>(dev), offset, src, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Dev>(dev),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::pwrite_all(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_out Dev, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		src, count,
-		[&](Elem const *f, Elem const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::pwrite_all(::std::forward<Dev>(dev), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-pwrite_all(Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::pwrite_all_bytes(::std::forward<Dev>(dev), offset, src, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>
-scatter_pread_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::fast_io::io_scatter_status_t>(
-		::std::forward<Dev>(dev),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::scatter_pread_some_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_in Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-scatter_pread_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<void>(
-		::std::forward<Dev>(dev),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::scatter_pread_all_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>
-scatter_pwrite_some_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::fast_io::io_scatter_status_t>(
-		::std::forward<Dev>(dev),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::scatter_pwrite_some_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dev>
-[[nodiscard]] inline ::fast_io::async::task<void>
-scatter_pwrite_all_bytes(Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<void>(
-		::std::forward<Dev>(dev),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::scatter_pwrite_all_bytes(ep, offset, scatters, n);
-		});
-}
+#undef FAST_IO_ASYNC_PAR_POS_ELEM_OPS
 
 } // namespace operations
 
@@ -1397,45 +1909,67 @@ inline namespace io
 
 template <::std::integral DefaultChar = char, typename Dst, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Dst, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>())
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprint(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+pprint(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		false, ::fast_io::details::transmit_endpoint_model::positioned, DefaultChar, ::fast_io::intfpos_t>(
-		::std::forward<Dst>(dst), offset, 0u, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_pprint<false, DefaultChar>(
+		::std::forward<Dst>(dst), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Dst, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Dst, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>())
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline void pprint(Dst &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprint error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
+
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprintln(Dst &&dst, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+pprintln(Dst &&dst, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		true, ::fast_io::details::transmit_endpoint_model::positioned, DefaultChar, ::fast_io::intfpos_t>(
-		::std::forward<Dst>(dst), offset, 0u, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_pprint<true, DefaultChar>(
+		::std::forward<Dst>(dst), ::std::forward<Args>(args)...);
+}
+
+template <::std::integral DefaultChar = char, typename Dst, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Dst, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_output_target<Dst>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dst, Args...>)
+inline void pprintln(Dst &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pprintln error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
+
+template <::std::integral DefaultChar = char, typename Src, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Src, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_input_target<Src>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Src, Args...>)
+[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
+pscan(Src &&src, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_pscan<DefaultChar>(
+		::std::forward<Src>(src), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Src, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Src, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_input_target<Src>())
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pscan(Src &&src, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_scan_dispatch<
-		::fast_io::details::transmit_endpoint_model::positioned, DefaultChar, ::fast_io::intfpos_t>(
-		::std::forward<Src>(src), offset, 0u, ::std::forward<Args>(args)...);
-}
+			 ::fast_io::details::parallel_io_kernels::is_parallel_positioned_input_target<Src>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Src, Args...>)
+inline void pscan(Src &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::pscan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos) or omit it to default to mnp::dev_cur(0).");
 
 } // namespace io
 
 namespace operations
 {
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dst>
+template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dst,
+		  ::fast_io::positioned_coordinate Pos>
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pfill(Dst &&dst, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
+pfill(Dst &&dst, Pos pos, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(dst)};
@@ -1443,28 +1977,41 @@ pfill(Dst &&dst, ::fast_io::intfpos_t offset, ::std::size_t byte_count,
 	auto exec{::fast_io::parallel::make_executor_ref(sched)};
 	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Dst>(dst))};
 	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::intfpos_t>>([&]() FAST_IO_ASYNC_THROWS {
-		(void)::fast_io::details::positioned_offset_add(offset, byte_count);
+		auto const pinned{::fast_io::details::pin_positioned_device_pair<true>(raw, pos)};
+		(void)::fast_io::details::positioned_offset_step_add(pinned.off, pinned.sdir, byte_count);
 		return ::fast_io::details::parallel_async_io_kernels::run_offloaded_parallel<::fast_io::intfpos_t>(
 			exec,
 			[exec, opts,
 			 cap = ::fast_io::details::parallel_async_io_kernels::capture_endpoint(
 				 static_cast<decltype(raw)>(raw)),
-			 offset, byte_count, value]() mutable FAST_IO_HERBCEPTIONS_THROWS {
-				return ::fast_io::details::parallel_io_kernels::positioned_fill(
-					exec, ::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(cap),
-					offset, byte_count, value, opts);
+			 pinned, byte_count, value]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+				auto &r{::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(cap)};
+				if (pinned.sdir == ::fast_io::seekdir::beg)
+				{
+					return ::fast_io::details::parallel_io_kernels::positioned_fill(
+						exec, r, pinned.off, byte_count, value, opts);
+				}
+				return ::fast_io::operations::pfill(
+					r, ::fast_io::fpos(pinned.off, pinned.sdir), byte_count, value);
 			});
 	});
 }
 
+template <::fast_io::details::parallel_async_io_kernels::async_par_pos_byte_out Dst, typename BadPos, typename... Rest>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void pfill(Dst &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::pfill requires a mandatory single-argument positioned_coordinate (mnp::beg, mnp::dev_cur, mnp::end, or fpos); bare integers, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
 template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InDev,
+		  ::fast_io::positioned_coordinate InPos,
 		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutDev,
+		  ::fast_io::positioned_coordinate OutPos,
 		  typename Engine>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InDev, OutDev> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::positioned_transcode_result>
-ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
-		   OutDev &&out, ::fast_io::intfpos_t out_offset, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+ptranscode(InDev &&in, InPos in_pos, ::std::size_t in_bytes,
+		   OutDev &&out, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in, out)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, out)};
@@ -1472,6 +2019,8 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 	decltype(auto) raw_in{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<InDev>(in))};
 	decltype(auto) raw_out{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<OutDev>(out))};
 	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::positioned_transcode_result>>([&]() FAST_IO_ASYNC_THROWS {
+		auto const in_pinned{::fast_io::details::pin_positioned_device_pair<false>(raw_in, in_pos)};
+		auto const out_pinned{::fast_io::details::pin_positioned_device_pair<true>(raw_out, out_pos)};
 		return ::fast_io::details::parallel_async_io_kernels::run_offloaded_parallel<
 			::fast_io::positioned_transcode_result>(
 			exec,
@@ -1481,266 +2030,182 @@ ptranscode(InDev &&in, ::fast_io::intfpos_t in_offset, ::std::size_t in_bytes,
 			 co = ::fast_io::details::parallel_async_io_kernels::capture_endpoint(
 				 static_cast<decltype(raw_out)>(raw_out)),
 			 eng = ::fast_io::freestanding::forward<Engine>(engine),
-			 in_offset, in_bytes, out_offset]() mutable FAST_IO_HERBCEPTIONS_THROWS {
+			 in_pinned, in_bytes, out_pinned]() mutable FAST_IO_HERBCEPTIONS_THROWS {
 				return ::fast_io::operations::ptranscode(
 					::fast_io::details::parallel_async_io_kernels::make_parallel_hint_ref(
 						exec, opts, ::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(ci)),
-					in_offset, in_bytes,
+					::fast_io::fpos(in_pinned.off, in_pinned.sdir), in_bytes,
 					::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(co),
-					out_offset, ::std::move(eng));
+					::fast_io::fpos(out_pinned.off, out_pinned.sdir), ::std::move(eng));
 			});
 	});
 }
 
-// ---- Bounded Region (`R`) Quadrant (1, 1) ----
+template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InDev,
+		  typename A0, typename A1, typename A2, typename A3, typename... Rest>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InDev, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::positioned_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep<A2> &&
+			   ::fast_io::positioned_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void ptranscode(InDev &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::ptranscode requires mandatory single-argument positioned_coordinate anchors for both endpoints: operations::ptranscode(in, in_pos, in_bytes, out, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::byte *>
-rread_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::byte *>(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_some_bytes(ep, offset, first, last);
-		});
-}
+// ---- Bounded Region (`R`) Primitives Quadrant (1, 1): Rigid Single-Argument `region_coordinate` ----
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rread_some_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Reg>(reg),
-		[offset, dst, bytes](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_some_bytes(ep, offset, dst, bytes);
-		});
-}
+#define FAST_IO_ASYNC_PAR_REG_ELEM_OPS(IS_WRITE, BYTE_REG, TYPED_REG, OP_PREFIX, PTR_QUAL, VOID_PTR)                                                                                                                                                            \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::byte PTR_QUAL *>                                                                                                                                                                                         \
+	OP_PREFIX##_some_bytes(Reg &&reg, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last)                                                                                                                                                         \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<IS_WRITE, ::std::byte PTR_QUAL *>(                                                                                                                                           \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[first, last](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                 \
+				return ::fast_io::operations::OP_PREFIX##_some_bytes(ep, eff_pos, first, last);                                                                                                                                                                 \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                  \
+	OP_PREFIX##_some_bytes(Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<IS_WRITE, ::std::size_t>(                                                                                                                                                    \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[buf, bytes](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                  \
+				return ::fast_io::operations::OP_PREFIX##_some_bytes(ep, eff_pos, buf, bytes);                                                                                                                                                                  \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                   \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                           \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden."); \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	OP_PREFIX##_all_bytes(Reg &&reg, Pos pos, ::std::byte PTR_QUAL *first, ::std::byte PTR_QUAL *last)                                                                                                                                                          \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint_hinted<IS_WRITE>(                                                                                                                                                            \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[first, last](auto &&ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                \
+				::fast_io::operations::OP_PREFIX##_all_bytes(ep, eff_pos, first, last);                                                                                                                                                                         \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	OP_PREFIX##_all_bytes(Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                    \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(                                                                                                                                                                    \
+			static_cast<::std::byte PTR_QUAL *>(buf), bytes,                                                                                                                                                                                                    \
+			[&](::std::byte PTR_QUAL *f, ::std::byte PTR_QUAL *l) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                 \
+				return ::fast_io::operations::OP_PREFIX##_all_bytes(::std::forward<Reg>(reg), pos, f, l);                                                                                                                                                       \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                   \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                            \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");  \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, ::fast_io::region_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<Elem PTR_QUAL *>                                                                                                                                                                                                \
+	OP_PREFIX##_some(Reg &&reg, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<IS_WRITE, Elem PTR_QUAL *>(                                                                                                                                                  \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[first, last](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                 \
+				return ::fast_io::operations::OP_PREFIX##_some(ep, eff_pos, first, last);                                                                                                                                                                       \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, ::fast_io::region_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                  \
+	OP_PREFIX##_some(Reg &&reg, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                   \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<IS_WRITE, ::std::size_t>(                                                                                                                                                    \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[buf, count](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                  \
+				return ::fast_io::operations::OP_PREFIX##_some(ep, eff_pos, buf, count);                                                                                                                                                                        \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                                                                                                                  \
+	OP_PREFIX##_some(Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                         \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::operations::OP_PREFIX##_some_bytes(::std::forward<Reg>(reg), pos, buf, bytes);                                                                                                                                                        \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                  \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_some(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_some requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");       \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, ::fast_io::region_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	OP_PREFIX##_all(Reg &&reg, Pos pos, Elem PTR_QUAL *first, Elem PTR_QUAL *last) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                  \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint_hinted<IS_WRITE>(                                                                                                                                                            \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[first, last](auto &&ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                \
+				::fast_io::operations::OP_PREFIX##_all(ep, eff_pos, first, last);                                                                                                                                                                               \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, ::fast_io::region_coordinate Pos,                                                                                                                                                   \
+			  ::std::integral Elem>                                                                                                                                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	OP_PREFIX##_all(Reg &&reg, Pos pos, Elem PTR_QUAL *buf, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                    \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(                                                                                                                                                                    \
+			buf, count,                                                                                                                                                                                                                                         \
+			[&](Elem PTR_QUAL *f, Elem PTR_QUAL *l) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                               \
+				return ::fast_io::operations::OP_PREFIX##_all(::std::forward<Reg>(reg), pos, f, l);                                                                                                                                                             \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	OP_PREFIX##_all(Reg &&reg, Pos pos, VOID_PTR buf, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                          \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::operations::OP_PREFIX##_all_bytes(::std::forward<Reg>(reg), pos, buf, bytes);                                                                                                                                                         \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::TYPED_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                  \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void OP_PREFIX##_all(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #OP_PREFIX "_all requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");        \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>                                                                                                                                                                                 \
+	scatter_##OP_PREFIX##_some_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n)                                                                                                                                              \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<                                                                                                                                                                             \
+			IS_WRITE, ::fast_io::io_scatter_status_t>(                                                                                                                                                                                                          \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[scatters, n](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                 \
+				return ::fast_io::operations::scatter_##OP_PREFIX##_some_bytes(ep, eff_pos, scatters, n);                                                                                                                                                       \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                   \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_some_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_some_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).");                                                                                 \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, ::fast_io::region_coordinate Pos>                                                                                                                                                    \
+	[[nodiscard]] inline ::fast_io::async::task<void>                                                                                                                                                                                                           \
+	scatter_##OP_PREFIX##_all_bytes(Reg &&reg, Pos pos, ::fast_io::io_scatter_t const *scatters, ::std::size_t n)                                                                                                                                               \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                             \
+	{                                                                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_reg_endpoint<IS_WRITE, void>(                                                                                                                                                             \
+			::std::forward<Reg>(reg), pos,                                                                                                                                                                                                                      \
+			[scatters, n](auto &ep, auto eff_pos) FAST_IO_HERBCEPTIONS_THROWS {                                                                                                                                                                                 \
+				::fast_io::operations::scatter_##OP_PREFIX##_all_bytes(ep, eff_pos, scatters, n);                                                                                                                                                               \
+			});                                                                                                                                                                                                                                                 \
+	}                                                                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::BYTE_REG Reg, typename BadPos, typename... Rest>                                                                                                                                                   \
+		requires(!::fast_io::region_coordinate<BadPos>)                                                                                                                                                                                                         \
+	inline void scatter_##OP_PREFIX##_all_bytes(Reg &&, BadPos &&, Rest &&...)                                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::scatter_" #OP_PREFIX "_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos).")
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rread_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte *first, ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::rread_all_bytes(ep, offset, first, last);
-		});
-}
+FAST_IO_ASYNC_PAR_REG_ELEM_OPS(false, async_par_reg_in, async_par_reg_in, rread, , void *);
+FAST_IO_ASYNC_PAR_REG_ELEM_OPS(true, async_par_reg_out, async_par_reg_out, rwrite, const, void const *);
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rread_all_bytes(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		static_cast<::std::byte *>(dst), bytes,
-		[&](::std::byte *f, ::std::byte *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<Elem *>
-rread_some(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<Elem *>(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_some(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rread_some(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Reg>(reg),
-		[offset, dst, count](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_some(ep, offset, dst, count);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rread_some(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::rread_some_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rread_all(Reg &&reg, ::std::size_t offset, Elem *first, Elem *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::rread_all(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_in Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rread_all(Reg &&reg, ::std::size_t offset, Elem *dst, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		dst, count,
-		[&](Elem *f, Elem *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rread_all(::std::forward<Reg>(reg), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rread_all(Reg &&reg, ::std::size_t offset, void *dst, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::rread_all_bytes(::std::forward<Reg>(reg), offset, dst, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::byte const *>
-rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::byte const *>(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_some_bytes(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rwrite_some_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Reg>(reg),
-		[offset, src, bytes](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_some_bytes(ep, offset, src, bytes);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::rwrite_all_bytes(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rwrite_all_bytes(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		static_cast<::std::byte const *>(src), bytes,
-		[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<Elem const *>
-rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<Elem const *>(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_some(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rwrite_some(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::std::size_t>(
-		::std::forward<Reg>(reg),
-		[offset, src, count](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_some(ep, offset, src, count);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rwrite_some(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::rwrite_some_bytes(::std::forward<Reg>(reg), offset, src, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *first, Elem const *last) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint_hinted(
-		::std::forward<Reg>(reg),
-		[offset, first, last](auto &&ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::rwrite_all(ep, offset, first, last);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg, ::std::integral Elem>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rwrite_all(Reg &&reg, ::std::size_t offset, Elem const *src, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_checked_ptr_count_all(
-		src, count,
-		[&](Elem const *f, Elem const *l) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::rwrite_all(::std::forward<Reg>(reg), offset, f, l);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-rwrite_all(Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::operations::rwrite_all_bytes(::std::forward<Reg>(reg), offset, src, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>
-scatter_rread_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::fast_io::io_scatter_status_t>(
-		::std::forward<Reg>(reg),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::scatter_rread_some_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_in Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-scatter_rread_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<void>(
-		::std::forward<Reg>(reg),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::scatter_rread_all_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::io_scatter_status_t>
-scatter_rwrite_some_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<::fast_io::io_scatter_status_t>(
-		::std::forward<Reg>(reg),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			return ::fast_io::operations::scatter_rwrite_some_bytes(ep, offset, scatters, n);
-		});
-}
-
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
-[[nodiscard]] inline ::fast_io::async::task<void>
-scatter_rwrite_all_bytes(Reg &&reg, ::std::size_t offset, ::fast_io::io_scatter_t const *scatters, ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_single_endpoint<void>(
-		::std::forward<Reg>(reg),
-		[offset, scatters, n](auto &ep) FAST_IO_HERBCEPTIONS_THROWS {
-			::fast_io::operations::scatter_rwrite_all_bytes(ep, offset, scatters, n);
-		});
-}
+#undef FAST_IO_ASYNC_PAR_REG_ELEM_OPS
 
 } // namespace operations
 
@@ -1749,45 +2214,151 @@ inline namespace io
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>())
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+rprint(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		false, ::fast_io::details::transmit_endpoint_model::region, DefaultChar, ::std::size_t>(
-		::std::forward<Reg>(reg), 0, offset, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_rprint_entry<false, DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>())
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rprint(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprint error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprintln(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+rprintln(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		true, ::fast_io::details::transmit_endpoint_model::region, DefaultChar, ::std::size_t>(
-		::std::forward<Reg>(reg), 0, offset, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_rprint_entry<true, DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
 
 template <::std::integral DefaultChar = char, typename Reg, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>())
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_output_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rprintln(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rprintln error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 0)
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rscan(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+rscan(Reg &&reg, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_scan_dispatch<
-		::fast_io::details::transmit_endpoint_model::region, DefaultChar, ::std::size_t>(
-		::std::forward<Reg>(reg), 0, offset, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_rscan_entry<DefaultChar>(
+		::std::forward<Reg>(reg), ::std::forward<Args>(args)...);
 }
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 1)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::end(off), mnp::task_cur(off) (mid-call), or fpos(off, sdir).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 2)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) for mid-call task-relative offsets.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 3)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid mid-call after an initial position is established.");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 4)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: I/O payload cannot appear before the initial region position anchor; place mnp::beg(off), mnp::end(off), or fpos(off, sdir) before any payload (only non-I/O execution directives may precede it).");
+
+template <::std::integral DefaultChar = char, typename Reg, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<Reg, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_region_input_target<Reg>() &&
+			 ::fast_io::details::parallel_io_kernels::classify_par_region_args<Args...>() == 5)
+inline void rscan(Reg &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::rscan error: bounded region I/O (R) requires a mandatory leading single-argument position anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");
 
 } // namespace io
 
 namespace operations
 {
 
-template <::fast_io::details::parallel_async_io_kernels::async_par_reg_byte_out Reg>
+template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg,
+		  ::fast_io::region_coordinate Pos>
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
+rfill(Reg &&reg, Pos pos, ::std::size_t byte_count,
 	  ::std::byte value = ::std::byte{}) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(reg)};
@@ -1795,7 +2366,9 @@ rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 	auto exec{::fast_io::parallel::make_executor_ref(sched)};
 	decltype(auto) raw{::fast_io::details::parallel_io_kernels::strip_hints(::std::forward<Reg>(reg))};
 	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::std::size_t>>([&]() FAST_IO_ASYNC_THROWS {
-		if (!::fast_io::details::region_range_valid(region_size_define(raw), offset, byte_count)) [[unlikely]]
+		::std::size_t const rsize{region_size_define(raw)};
+		::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
+		if (!::fast_io::details::region_range_valid(rsize, offset, byte_count)) [[unlikely]]
 		{
 			::fast_io::details::raise_region_overflow();
 		}
@@ -1814,14 +2387,21 @@ rfill(Reg &&reg, ::std::size_t offset, ::std::size_t byte_count,
 	});
 }
 
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InReg,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutReg,
+template <::fast_io::details::parallel_async_io_kernels::async_par_reg_out Reg, typename BadPos, typename... Rest>
+	requires(!::fast_io::region_coordinate<BadPos>)
+inline void rfill(Reg &&, BadPos &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rfill requires a mandatory single-argument region_coordinate (mnp::beg, mnp::end, or fpos); bare integers, mnp::dev_cur, mnp::task_cur, and two-argument (off, sdir) are forbidden.");
+
+template <::fast_io::details::parallel_async_io_kernels::par_reg_in_ep InReg,
+		  ::fast_io::region_coordinate InPos,
+		  ::fast_io::details::parallel_async_io_kernels::par_reg_out_ep OutReg,
+		  ::fast_io::region_coordinate OutPos,
 		  typename Engine>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InReg, OutReg> &&
 			 ::fast_io::bounded_transcoder<::std::remove_cvref_t<Engine>>)
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::region_transcode_result>
-rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
-		   OutReg &&out_reg, ::std::size_t out_off, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
+rtranscode(InReg &&in_reg, InPos in_pos, ::std::size_t in_bytes,
+		   OutReg &&out_reg, OutPos out_pos, Engine &&engine) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in_reg, out_reg)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in_reg, out_reg)};
@@ -1831,6 +2411,8 @@ rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 	return ::fast_io::async::details::task_materialize_access::call<::fast_io::async::task<::fast_io::region_transcode_result>>([&]() FAST_IO_ASYNC_THROWS {
 		::std::size_t const in_size{region_size_define(raw_in)};
 		::std::size_t const out_size{region_size_define(raw_out)};
+		::std::size_t const in_off{::fast_io::details::resolve_region_offset(in_size, in_pos)};
+		::std::size_t const out_off{::fast_io::details::resolve_region_offset(out_size, out_pos)};
 		if (!::fast_io::details::region_range_valid(in_size, in_off, in_bytes)) [[unlikely]]
 		{
 			if (in_off > in_size)
@@ -1856,12 +2438,206 @@ rtranscode(InReg &&in_reg, ::std::size_t in_off, ::std::size_t in_bytes,
 				return ::fast_io::operations::rtranscode(
 					::fast_io::details::parallel_async_io_kernels::make_parallel_hint_ref(
 						exec, opts, ::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(ci)),
-					in_off, in_bytes,
+					::fast_io::mnp::beg(in_off), in_bytes,
 					::fast_io::details::parallel_async_io_kernels::uncapture_lvalue(co),
-					out_off, ::std::move(eng));
+					::fast_io::mnp::beg(out_off), ::std::move(eng));
 			});
 	});
 }
+
+template <::fast_io::details::parallel_async_io_kernels::par_reg_in_ep InReg,
+		  typename A0, typename A1, typename A2, typename A3, typename... Rest>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InReg, A0, A1, A2, A3, Rest...> &&
+			 !(sizeof...(Rest) == 1u &&
+			   ::fast_io::region_coordinate<A0> &&
+			   ::fast_io::details::ops_tx_count_arg<A1> &&
+			   ::fast_io::details::parallel_async_io_kernels::par_reg_out_ep<A2> &&
+			   ::fast_io::region_coordinate<A3> &&
+			   (::fast_io::bounded_transcoder<::std::remove_cvref_t<Rest>> && ...)))
+inline void rtranscode(InReg &&, A0 &&, A1 &&, A2 &&, A3 &&, Rest &&...)
+	FAST_IO_DELETED_REASON("fast_io::operations::rtranscode requires mandatory single-argument region_coordinate anchors for both endpoints: operations::rtranscode(in_reg, in_pos, in_bytes, out_reg, out_pos, engine); two-argument (off, sdir) and bare integers are forbidden.");
+
+// ---- Rigid Single-Segment `operations::*transmit*` Primitives Quadrant (1, 1) ----
+
+#define FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, POS_CON, IS_OUT_POS)                                                      \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                           \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && (IS_OUT_POS))                                           \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME(InEp &&in_ep, OutEp &&out_ep, Pos pos) FAST_IO_HERBCEPTIONS_THROWS                                                                                   \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, 0u);                                                                         \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, typename... Bad>                                                                  \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp, Bad...> &&                                                 \
+				 (IS_OUT_POS) &&                                                                                                                              \
+				 !(sizeof...(Bad) == 1u && (::fast_io::POS_CON<::std::remove_cvref_t<Bad>> && ...)))                                                          \
+	inline void NAME(InEp &&, OutEp &&, Bad &&...)                                                                                                            \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor for the destination.");               \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                           \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && (IS_OUT_POS))                                           \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_some(InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, typename BadPos, typename... Rest>                                                \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp, BadPos, Rest...> &&                                        \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_some(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                         \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor before the byte count.");        \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::POS_CON Pos>                                                           \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && (IS_OUT_POS))                                           \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_all(InEp &&in_ep, OutEp &&out_ep, Pos pos, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), 0u, ::std::forward<OutEp>(out_ep), pos, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp,                                                                                     \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, typename BadPos, typename... Rest>                                                \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp, BadPos, Rest...> &&                                        \
+				 (IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                 \
+	inline void NAME##_all(InEp &&, OutEp &&, BadPos &&, Rest &&...)                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor before the byte count.");         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                             \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp>                                                                                   \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && !(IS_OUT_POS))                                          \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME(InEp &&in_ep, Pos pos, OutEp &&out_ep) FAST_IO_HERBCEPTIONS_THROWS                                                                                   \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                          \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, 0u);                                                                         \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                  \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, BadPos, Rest...> &&                                               \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME(InEp &&, BadPos &&, Rest &&...)                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires a mandatory single-argument " #POS_CON " anchor immediately after the source.");      \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                             \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp>                                                                                   \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && !(IS_OUT_POS))                                          \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_some(InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::some,                                                                                               \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                  \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, BadPos, Rest...> &&                                               \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_some(InEp &&, BadPos &&, Rest &&...)                                                                                                   \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires a mandatory single-argument " #POS_CON " anchor immediately after the source."); \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::POS_CON Pos,                                                             \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp>                                                                                   \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp> && !(IS_OUT_POS))                                          \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                   \
+	NAME##_all(InEp &&in_ep, Pos pos, OutEp &&out_ep, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS                                                \
+	{                                                                                                                                                         \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                          \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                              \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                            \
+			::std::forward<InEp>(in_ep), pos, ::std::forward<OutEp>(out_ep), 0u, bytes);                                                                      \
+	}                                                                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename BadPos, typename... Rest>                                                  \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, BadPos, Rest...> &&                                               \
+				 !(IS_OUT_POS) && !::fast_io::POS_CON<BadPos>)                                                                                                \
+	inline void NAME##_all(InEp &&, BadPos &&, Rest &&...)                                                                                                    \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires a mandatory single-argument " #POS_CON " anchor immediately after the source.")
+
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS(sptransmit, par_stream_in_ep, par_pos_byte_out_ep, stream, positioned, positioned_coordinate, true);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS(srtransmit, par_stream_in_ep, par_reg_byte_out_ep, stream, region, region_coordinate, true);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS(pstransmit, par_pos_byte_in_ep, par_stream_out_ep, positioned, stream, positioned_coordinate, false);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS(rstransmit, par_reg_byte_in_ep, par_stream_out_ep, region, stream, region_coordinate, false);
+
+#undef FAST_IO_ASYNC_PAR_OPS_TRANSMIT_1POS
+
+#define FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS(NAME, IN_CON, OUT_CON, IN_MOD, OUT_MOD, IN_POS_CON, OUT_POS_CON, IN_IS_REG, OUT_IS_REG)                                                                             \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                          \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp>)                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                                                                     \
+	NAME(InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                                                                            \
+			::fast_io::details::transmit_completion_mode::until_eof,                                                                                                                                            \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, 0u);                                                                                                                   \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Bad...> &&                                                                                                          \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, false, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                       \
+	inline void NAME(InEp &&, Bad &&...)                                                                                                                                                                        \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME " requires mandatory single-argument anchors for both source and destination: operations::" #NAME "(in, in_pos, out, out_pos).");                  \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                          \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp>)                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                                                                     \
+	NAME##_some(InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes)                                                                                                        \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                             \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                                                                            \
+			::fast_io::details::transmit_completion_mode::some,                                                                                                                                                 \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Bad...> &&                                                                                                          \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                        \
+	inline void NAME##_some(InEp &&, Bad &&...)                                                                                                                                                                 \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_some requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_some(in, in_pos, out, out_pos, bytes)."); \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, ::fast_io::IN_POS_CON InPos,                                                                                                          \
+			  ::fast_io::details::parallel_async_io_kernels::OUT_CON OutEp, ::fast_io::OUT_POS_CON OutPos>                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, OutEp>)                                                                                                             \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                                                                     \
+	NAME##_all(InEp &&in_ep, InPos in_pos, OutEp &&out_ep, OutPos out_pos, ::std::uint_least64_t bytes)                                                                                                         \
+		FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                             \
+	{                                                                                                                                                                                                           \
+		return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<                                                                                                                            \
+			::fast_io::details::transmit_completion_mode::all,                                                                                                                                                  \
+			::fast_io::details::transmit_endpoint_model::IN_MOD,                                                                                                                                                \
+			::fast_io::details::transmit_endpoint_model::OUT_MOD>(                                                                                                                                              \
+			::std::forward<InEp>(in_ep), in_pos, ::std::forward<OutEp>(out_ep), out_pos, bytes);                                                                                                                \
+	}                                                                                                                                                                                                           \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Bad>                                                                                                                      \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Bad...> &&                                                                                                          \
+				 !::fast_io::details::valid_ops_2pos_pack_v<                                                                                                                                                    \
+					 IN_IS_REG, OUT_IS_REG, true, ::fast_io::details::parallel_io_kernels::stripped_parallel_t<Bad>...>)                                                                                        \
+	inline void NAME##_all(InEp &&, Bad &&...)                                                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::operations::" #NAME "_all requires mandatory single-argument anchors for both source and destination: operations::" #NAME "_all(in, in_pos, out, out_pos, bytes).")
+
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS(pptransmit, par_pos_byte_in_ep, par_pos_byte_out_ep, positioned, positioned, positioned_coordinate, positioned_coordinate, false, false);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS(prtransmit, par_pos_byte_in_ep, par_reg_byte_out_ep, positioned, region, positioned_coordinate, region_coordinate, false, true);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS(rptransmit, par_reg_byte_in_ep, par_pos_byte_out_ep, region, positioned, region_coordinate, positioned_coordinate, true, false);
+FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS(rrtransmit, par_reg_byte_in_ep, par_reg_byte_out_ep, region, region, region_coordinate, region_coordinate, true, true);
+
+#undef FAST_IO_ASYNC_PAR_OPS_TRANSMIT_2POS
 
 } // namespace operations
 
@@ -1872,42 +2648,99 @@ inline namespace io
 
 template <typename O, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
-inline ::fast_io::async::task<void> print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>()))
+[[nodiscard]] inline ::fast_io::async::task<void> print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		false, ::fast_io::details::transmit_endpoint_model::stream, out_ch, void>(
-		::std::forward<O>(out), 0, 0u, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_stream_print<false>(
+		::std::forward<O>(out), ::std::forward<Args>(args)...);
 }
 
 template <typename O, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
-inline ::fast_io::async::task<void> println(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...>)
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>())
+inline void print(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: position anchors on a stream (S) require a seekable output stream.");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>()))
+[[nodiscard]] inline ::fast_io::async::task<void> println(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	using out_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_output_char_t<O>;
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_print_dispatch<
-		true, ::fast_io::details::transmit_endpoint_model::stream, out_ch, void>(
-		::std::forward<O>(out), 0, 0u, ::std::forward<Args>(args)...);
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_stream_print<true>(
+		::std::forward<O>(out), ::std::forward<Args>(args)...);
+}
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...>)
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename O, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<O, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<O, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_out_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<O>>())
+inline void println(O &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: position anchors on a stream (S) require a seekable output stream.");
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<I, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 (!::fast_io::details::pack_has_io_coordinate_v<Args...> ||
+			  ::fast_io::details::transmit_mnp::is_seekable_in_stream<
+				  ::fast_io::details::parallel_io_kernels::stripped_parallel_t<I>>()))
+[[nodiscard]] inline ::fast_io::async::task<void> scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	return ::fast_io::details::parallel_async_io_kernels::offload_coro_stream_scan(
+		::std::forward<I>(in), ::std::forward<Args>(args)...);
 }
 
 template <typename I, typename... Args>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<I, Args...> &&
-			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>())
-inline ::fast_io::async::task<void> scan(I &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	using in_ch = ::fast_io::details::parallel_io_kernels::parallel_stream_input_char_t<I>;
-	return ::fast_io::details::parallel_async_io_kernels::offload_coro_scan_dispatch<
-		::fast_io::details::transmit_endpoint_model::stream, in_ch, void>(
-		::std::forward<I>(in), 0, 0u, ::std::forward<Args>(args)...);
-}
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>() &&
+			 ::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...>)
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, or fpos).");
+
+template <typename I, typename... Args>
+	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<I, Args...> &&
+			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>() &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<I, Args...> &&
+			 ::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::transmit_mnp::is_seekable_in_stream<
+				 ::fast_io::details::parallel_io_kernels::stripped_parallel_t<I>>())
+inline void scan(I &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: position anchors on a stream (S) require a seekable input stream.");
 
 template <typename I, typename O>
 	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<I, O> &&
 			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_input_endpoint<I>() &&
 			 ::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<O>())
-inline ::fast_io::async::task<::std::uintmax_t> transmit(I &&in, O &&out) FAST_IO_HERBCEPTIONS_THROWS
+[[nodiscard]] inline ::fast_io::async::task<::std::uintmax_t> transmit(I &&in, O &&out) FAST_IO_HERBCEPTIONS_THROWS
 {
 	decltype(auto) sched{::fast_io::details::parallel_io_kernels::extract_parallel_scheduler(in, out)};
 	auto const opts{::fast_io::details::parallel_io_kernels::extract_parallel_options(in, out)};
@@ -1922,454 +2755,119 @@ inline ::fast_io::async::task<::std::uintmax_t> transmit(I &&in, O &&out) FAST_I
 	});
 }
 
-// ---- Cross-Model 9-Way Transmit Quadrant (1, 1) ----
+// ---- Unified `mnp`-Driven 9-Way `io::*transmit*` Quadrant (1, 1) ----
 
-// 1. S -> S
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-transmit_some(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutS>(out_s), 0u, bytes);
-}
+#define FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(FUNC_NAME, DEF_MODE, IN_CON, IN_MODEL, OUT_MODEL, EXCLUDE_2ARG_SS)                                                                                                                                                                                                                                      \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 !(EXCLUDE_2ARG_SS && sizeof...(Tail) == 1u &&                                                                                                                                                                                                                                                                                          \
+				   (::fast_io::details::parallel_io_kernels::is_parallel_stream_output_endpoint<Tail>() && ...)) &&                                                                                                                                                                                                                                     \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 0)                                                                                                                                                                                                                                                                                                              \
+	[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>                                                                                                                                                                                                                                                                             \
+	FUNC_NAME(InEp &&in_ep, Tail &&...tail) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                                                                                                                                                                 \
+	{                                                                                                                                                                                                                                                                                                                                                   \
+		return ::fast_io::details::parallel_async_io_kernels::offload_coro_mnp_transmit<                                                                                                                                                                                                                                                                \
+			::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                                     \
+			::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                                      \
+			::fast_io::details::transmit_endpoint_model::OUT_MODEL>(                                                                                                                                                                                                                                                                                    \
+			::std::forward<InEp>(in_ep), ::std::forward<Tail>(tail)...);                                                                                                                                                                                                                                                                                \
+	}                                                                                                                                                                                                                                                                                                                                                   \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 1)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");                                                                             \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 3)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) has no underlying device cursor and forbids mnp::dev_cur; use mnp::beg(off) or mnp::end(off) initially, and mnp::task_cur(off) from segment 2 onward.");                                                                                                      \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 4)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: stateless bounded region I/O (R) requires mnp::beg(off), mnp::end(off), or fpos(off, sdir) as its initial anchor; mnp::task_cur(off) is only valid from segment 2 onward.");                                                                                                         \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 5)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: bounded region I/O (R) endpoints require a mandatory single-argument region_coordinate anchor (mnp::beg(off), mnp::end(off), or fpos(off, sdir)).");                                                                                                                                 \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 6)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: malformed transmit arguments (bare integer offsets are forbidden — wrap offsets in mnp::beg/dev_cur/task_cur/end/fpos; mid-call single anchors on 2-positioned pairs must use mnp::src_pos/mnp::dst_pos or paired (in_pos, out_pos); *_some/*_all segments require a byte count)."); \
+	template <::fast_io::details::parallel_async_io_kernels::IN_CON InEp, typename... Tail>                                                                                                                                                                                                                                                             \
+		requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InEp, Tail...> &&                                                                                                                                                                                                                                                 \
+				 ::fast_io::details::parallel_io_kernels::parallel_transmit_plan_v<                                                                                                                                                                                                                                                                     \
+					 ::fast_io::details::transmit_completion_mode::DEF_MODE,                                                                                                                                                                                                                                                                            \
+					 ::fast_io::details::transmit_endpoint_model::IN_MODEL,                                                                                                                                                                                                                                                                             \
+					 ::fast_io::details::transmit_endpoint_model::OUT_MODEL, InEp, Tail...>                                                                                                                                                                                                                                                             \
+						 .error_code == 7)                                                                                                                                                                                                                                                                                                              \
+	inline void FUNC_NAME(InEp &&, Tail &&...)                                                                                                                                                                                                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::io::" #FUNC_NAME " error: position anchors on a stream (S) endpoint require a seekable stream.")
 
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-transmit_all(InS &&in_s, OutS &&out_s, ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutS>(out_s), 0u, bytes);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(transmit, until_eof, par_stream_in_ep, stream, stream, true);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(transmit_some, some, par_stream_in_ep, stream, stream, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(transmit_all, all, par_stream_in_ep, stream, stream, false);
 
-// 2. S -> P
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit, until_eof, par_stream_in_ep, stream, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit_some, some, par_stream_in_ep, stream, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(sptransmit_all, all, par_stream_in_ep, stream, positioned, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit_some(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit, until_eof, par_stream_in_ep, stream, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit_some, some, par_stream_in_ep, stream, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(srtransmit_all, all, par_stream_in_ep, stream, region, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-sptransmit_all(InS &&in_s, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit, until_eof, par_pos_byte_in_ep, positioned, stream, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit_some, some, par_pos_byte_in_ep, positioned, stream, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pstransmit_all, all, par_pos_byte_in_ep, positioned, stream, false);
 
-// 3. S -> R
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit(InS &&in_s, OutR &&out_r, ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, 0u);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit, until_eof, par_pos_byte_in_ep, positioned, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit_some, some, par_pos_byte_in_ep, positioned, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(pptransmit_all, all, par_pos_byte_in_ep, positioned, positioned, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit_some(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit, until_eof, par_pos_byte_in_ep, positioned, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit_some, some, par_pos_byte_in_ep, positioned, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(prtransmit_all, all, par_pos_byte_in_ep, positioned, region, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_stream_in_ep InS,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InS, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-srtransmit_all(InS &&in_s, OutR &&out_r, ::std::size_t out_offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::stream,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InS>(in_s), 0u, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit, until_eof, par_reg_byte_in_ep, region, stream, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit_some, some, par_reg_byte_in_ep, region, stream, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rstransmit_all, all, par_reg_byte_in_ep, region, stream, false);
 
-// 4. P -> S
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, 0u);
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit, until_eof, par_reg_byte_in_ep, region, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit_some, some, par_reg_byte_in_ep, region, positioned, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rptransmit_all, all, par_reg_byte_in_ep, region, positioned, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit(InP &&in_p, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::pstransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutS>(out_s));
-}
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit, until_eof, par_reg_byte_in_ep, region, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit_some, some, par_reg_byte_in_ep, region, region, false);
+FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY(rrtransmit_all, all, par_reg_byte_in_ep, region, region, false);
 
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pstransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutS &&out_s,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-// 5. P -> P
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p,
-		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit(InP &&in_p, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::pptransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutP>(out_p), 0);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-pptransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::uint_least64_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset),
-		::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-// 6. P -> R
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r,
-		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit(InP &&in_p, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::prtransmit(::std::forward<InP>(in_p), 0, ::std::forward<OutR>(out_r), 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit_some(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_pos_byte_in_ep InP,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InP, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-prtransmit_all(InP &&in_p, ::fast_io::intfpos_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::positioned,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InP>(in_p), static_cast<::std::uint_least64_t>(in_offset), ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-// 7. R -> S
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit(InR &&in_r, ::std::size_t in_offset, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit(InR &&in_r, OutS &&out_s) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rstransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutS>(out_s));
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit_some(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_stream_out_ep OutS>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutS>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rstransmit_all(InR &&in_r, ::std::size_t in_offset, OutS &&out_s, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::stream>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutS>(out_s), 0u, bytes);
-}
-
-// 8. R -> P
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit(InR &&in_r, ::std::size_t in_offset, OutP &&out_p,
-		   ::fast_io::intfpos_t out_offset = 0) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit(InR &&in_r, OutP &&out_p) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rptransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutP>(out_p), 0);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit_some(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_pos_byte_out_ep OutP>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutP>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rptransmit_all(InR &&in_r, ::std::size_t in_offset, OutP &&out_p, ::fast_io::intfpos_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::positioned>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutP>(out_p), static_cast<::std::uint_least64_t>(out_offset), bytes);
-}
-
-// 9. R -> R
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit(InR &&in_r, ::std::size_t in_offset, OutR &&out_r,
-		   ::std::size_t out_offset = 0u) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::until_eof,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit(InR &&in_r, OutR &&out_r) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit(InR &&in_r, OutR &&out_r, ::std::size_t out_offset) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), out_offset);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit_some(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-				::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::some,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit_some(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit_some(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit_all(InR &&in_r, ::std::size_t in_offset, OutR &&out_r, ::std::size_t out_offset,
-			   ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::details::parallel_async_io_kernels::offload_transmit_9way<
-		::fast_io::details::transmit_completion_mode::all,
-		::fast_io::details::transmit_endpoint_model::region,
-		::fast_io::details::transmit_endpoint_model::region>(
-		::std::forward<InR>(in_r), in_offset, ::std::forward<OutR>(out_r), out_offset, bytes);
-}
-
-template <::fast_io::details::parallel_async_io_kernels::par_reg_byte_in_ep InR,
-		  ::fast_io::details::parallel_async_io_kernels::par_reg_byte_out_ep OutR>
-	requires(::fast_io::details::parallel_async_io_kernels::async_parallel_intent<InR, OutR>)
-[[nodiscard]] inline ::fast_io::async::task<::fast_io::transmit_result>
-rrtransmit_all(InR &&in_r, OutR &&out_r, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return ::fast_io::io::rrtransmit_all(::std::forward<InR>(in_r), 0u, ::std::forward<OutR>(out_r), 0u, bytes);
-}
+#undef FAST_IO_ASYNC_PAR_IO_MNP_TRANSMIT_ENTRY
 
 } // namespace io
 

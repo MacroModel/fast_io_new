@@ -4,6 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_HERBCEPTIONS_THROWS throws
+#else
+#define FAST_IO_HERBCEPTIONS_THROWS
+#endif
+
 // Parenthesized function names disable ADL. The fallback overload makes a
 // misplaced export detectable by ordinary namespace lookup.
 namespace hygiene_sentinel
@@ -91,8 +97,9 @@ namespace audit_io_scope
 using namespace ::fast_io::io;
 using namespace ::hygiene_sentinel;
 
-inline void verify_io_cleanliness()
+inline void verify_io_cleanliness() FAST_IO_HERBCEPTIONS_THROWS
 {
+	namespace mnp = ::fast_io::mnp;
 	char sbuf[32]{};
 	::fast_io::obuffer_view obuf{sbuf, sbuf + 32};
 	::fast_io::parallel::inline_serial_scheduler sched{};
@@ -109,27 +116,31 @@ inline void verify_io_cleanliness()
 
 	// Positive 1: High-level print/scan/9-way `*transmit*` facades ARE in `::fast_io::io`!
 	static_assert(::std::same_as<decltype((print)(obuf, "ok")), void>);
-	static_assert(::std::same_as<decltype((rprint)(arena, 0u, "x")), ::std::size_t>);
-	static_assert(::std::same_as<decltype((rprintln)(arena, 0u, "x")), ::std::size_t>);
+	static_assert(::std::same_as<decltype((rprint)(arena, mnp::beg(0u), "x")), ::std::size_t>);
+	static_assert(::std::same_as<decltype((rprintln)(arena, mnp::beg(0u), "x")), ::std::size_t>);
 	::std::uint_least64_t parsed{};
-	static_assert(::std::same_as<decltype((rscan)(cview, 0u, parsed)), ::std::size_t>);
-	static_assert(::std::same_as<decltype((pprint)(pfile, 0, "x")), ::fast_io::intfpos_t>);
-	static_assert(::std::same_as<decltype((pprintln)(pfile, 0, "x")), ::fast_io::intfpos_t>);
-	static_assert(::std::same_as<decltype((pscan)(pfile, 0, parsed)), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((rscan)(cview, mnp::beg(0u), parsed)), ::std::size_t>);
+	static_assert(::std::same_as<decltype((pprint)(pfile, mnp::beg(0), "x")), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((pprint)(pfile, "x")), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((pprintln)(pfile, mnp::beg(0), "x")), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((pprintln)(pfile, "x")), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((pscan)(pfile, mnp::beg(0), parsed)), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((pscan)(pfile, parsed)), ::fast_io::intfpos_t>);
 	::fast_io::ibuffer_view ibuf{sbuf, sbuf + 32};
-	static_assert(::std::same_as<decltype((sptransmit)(ibuf, pfile, 0)), ::fast_io::transmit_result>);
-	static_assert(::std::same_as<decltype((rrtransmit)(cview, arena)), ::fast_io::transmit_result>);
-	static_assert(::std::same_as<decltype((print_at)(arena, 0u, "x")), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((sptransmit)(ibuf, pfile, mnp::beg(0))), ::fast_io::transmit_result>);
+	static_assert(::std::same_as<decltype((sptransmit)(ibuf, pfile)), ::fast_io::transmit_result>);
+	static_assert(::std::same_as<decltype((rrtransmit)(cview, mnp::beg(0u), arena, mnp::beg(0u))), ::fast_io::transmit_result>);
+	static_assert(::std::same_as<decltype((print_at)(arena, mnp::beg(0u), "x")), ::hygiene_sentinel::absent_in_namespace_tag>);
 
 	// Negative 0: Primitive read/write/fill/transcode/subregion/commit operations MUST live in `::fast_io::operations`, NOT `::fast_io::io`!
-	static_assert(::std::same_as<decltype((rwrite_all)(arena, 0u, raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((rread_some)(cview, 0u, raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((rfill)(arena, 0u, 8u, ::std::byte{0})), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((subregion)(arena, 0u, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((rwrite_all)(arena, mnp::beg(0u), raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((rread_some)(cview, mnp::beg(0u), raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((rfill)(arena, mnp::beg(0u), 8u, ::std::byte{0})), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((subregion)(arena, mnp::beg(0u), 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
 	static_assert(::std::same_as<decltype((commit)(arena, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((pread_all)(pfile, 0, raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((pwrite_all)(pfile, 0, raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
-	static_assert(::std::same_as<decltype((pfill)(pfile, 0, 8u, ::std::byte{0})), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((pread_all)(pfile, mnp::beg(0), raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((pwrite_all)(pfile, mnp::beg(0), raw, 8u)), ::hygiene_sentinel::absent_in_namespace_tag>);
+	static_assert(::std::same_as<decltype((pfill)(pfile, mnp::beg(0), 8u, ::std::byte{0})), ::hygiene_sentinel::absent_in_namespace_tag>);
 
 	// Negative 1: CPO objects MUST NOT exist in `::fast_io::io`
 	static_assert(::std::same_as<decltype(parallel_for_cpo), ::hygiene_sentinel::absent_in_namespace_tag const>);
@@ -258,75 +269,87 @@ namespace audit_operations_scope
 using namespace ::fast_io::operations;
 using namespace ::hygiene_sentinel;
 
-inline void verify_operations_primitives()
+inline void verify_operations_primitives() FAST_IO_HERBCEPTIONS_THROWS
 {
+	namespace mnp = ::fast_io::mnp;
 	::std::byte raw[64]{};
 	::fast_io::byte_ioregion_view arena{raw, 64u};
 	::fast_io::byte_iregion_view cview{raw, 64u};
 	::fast_io::native_file pfile{::fast_io::io_temp};
 
-	static_assert(::std::same_as<decltype((rwrite_all)(arena, 0u, raw, 8u)), void>);
-	static_assert(::std::same_as<decltype((rread_some)(cview, 0u, raw, 8u)), ::std::size_t>);
-	static_assert(::std::same_as<decltype((rfill)(arena, 0u, 8u, ::std::byte{0})), ::std::size_t>);
-	static_assert(::std::same_as<decltype((subregion)(arena, 0u, 8u)), ::fast_io::byte_ioregion_view>);
-	static_assert(::std::same_as<decltype((pread_all)(pfile, 0, raw, 8u)), void>);
-	static_assert(::std::same_as<decltype((pwrite_all)(pfile, 0, raw, 8u)), void>);
-	static_assert(::std::same_as<decltype((pfill)(pfile, 0, 8u, ::std::byte{0})), ::fast_io::intfpos_t>);
+	static_assert(::std::same_as<decltype((rwrite_all)(arena, mnp::beg(0u), raw, 8u)), void>);
+	static_assert(::std::same_as<decltype((rread_some)(cview, mnp::beg(0u), raw, 8u)), ::std::size_t>);
+	static_assert(::std::same_as<decltype((rfill)(arena, mnp::beg(0u), 8u, ::std::byte{0})), ::std::size_t>);
+	static_assert(::std::same_as<decltype((subregion)(arena, mnp::beg(0u), 8u)), ::fast_io::byte_ioregion_view>);
+	static_assert(::std::same_as<decltype((pread_all)(pfile, mnp::beg(0), raw, 8u)), void>);
+	static_assert(::std::same_as<decltype((pwrite_all)(pfile, mnp::beg(0), raw, 8u)), void>);
+	static_assert(::std::same_as<decltype((pfill)(pfile, mnp::beg(0), 8u, ::std::byte{0})), ::fast_io::intfpos_t>);
 	static_assert(::std::same_as<decltype((print)(arena, "x")), ::hygiene_sentinel::absent_in_namespace_tag>);
 }
 } // namespace audit_operations_scope
 
 int main()
 {
-	audit_io_scope::verify_io_cleanliness();
-	audit_operations_scope::verify_operations_primitives();
-	audit_root_fast_io_scope::verify_parallel_is_not_inline();
-	audit_parallel_scope::verify_parallel_cleanliness();
-#if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-	audit_async_scope::verify_async_scope();
+#if defined(__HERBCEPTIONS__)
+	try
+	{
 #endif
-	audit_mnp_scope::verify_mnp_semantic_wrappers();
+		audit_io_scope::verify_io_cleanliness();
+		audit_operations_scope::verify_operations_primitives();
+		audit_root_fast_io_scope::verify_parallel_is_not_inline();
+		audit_parallel_scope::verify_parallel_cleanliness();
+#if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
+		audit_async_scope::verify_async_scope();
+#endif
+		audit_mnp_scope::verify_mnp_semantic_wrappers();
 
-	char stream_buf[64]{};
-	::fast_io::obuffer_view obuf{stream_buf, stream_buf + 64};
-	::fast_io::io::print(obuf, "42");
-	::fast_io::print(obuf, "!"); // inline `io`
+		char stream_buf[64]{};
+		::fast_io::obuffer_view obuf{stream_buf, stream_buf + 64};
+		::fast_io::io::print(obuf, "42");
+		::fast_io::print(obuf, "!"); // inline `io`
 
-	::std::byte rand_raw[64]{};
-	::fast_io::byte_ioregion_view arena{rand_raw, 64u};
-	::std::size_t const end1{::fast_io::io::rprint(arena, 0u, 12345u)};
-	::std::size_t const end2{::fast_io::rprintln(arena, end1, " ")}; // unified inline `io`!
-	::fast_io::byte_iregion_view const cview{rand_raw, end2};
-	::std::uint_least64_t v{};
-	(void)::fast_io::io::rscan(cview, 0u, v);
-	if (v != 12345u)
-	{
-		return 1;
-	}
-	auto const sub{::fast_io::operations::subregion(arena, 0u, 8u)};
-	if (sub.size() != 8u)
-	{
-		return 2;
-	}
+		::std::byte rand_raw[64]{};
+		::fast_io::byte_ioregion_view arena{rand_raw, 64u};
+		::std::size_t const end1{::fast_io::io::rprint(arena, ::fast_io::mnp::beg(0u), 12345u)};
+		::std::size_t const end2{::fast_io::rprintln(arena, ::fast_io::mnp::beg(end1), " ")}; // unified inline `io`!
+		::fast_io::byte_iregion_view const cview{rand_raw, end2};
+		::std::uint_least64_t v{};
+		(void)::fast_io::io::rscan(cview, ::fast_io::mnp::beg(0u), v);
+		if (v != 12345u)
+		{
+			return 1;
+		}
+		auto const sub{::fast_io::operations::subregion(arena, ::fast_io::mnp::beg(0u), 8u)};
+		if (sub.size() != 8u)
+		{
+			return 2;
+		}
 
-	::fast_io::parallel::inline_serial_scheduler sched{};
-	if (!::fast_io::operations::scheduler_is_single_threaded(sched))
-	{
-		return 3;
+		::fast_io::parallel::inline_serial_scheduler sched{};
+		if (!::fast_io::operations::scheduler_is_single_threaded(sched))
+		{
+			return 3;
+		}
+		int nums[6]{9, 4, 1, 7, 3, 8};
+		::fast_io::parallel::parallel_sort(sched, nums, nums + 6);
+		::fast_io::parallel::parallel_for(
+			sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 6u},
+			[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
+				for (::std::size_t i{b}; i != e; ++i)
+				{
+					nums[i] += 1;
+				}
+			});
+		if (nums[0] != 2 || nums[5] != 10)
+		{
+			return 4;
+		}
+#if defined(__HERBCEPTIONS__)
 	}
-	int nums[6]{9, 4, 1, 7, 3, 8};
-	::fast_io::parallel::parallel_sort(sched, nums, nums + 6);
-	::fast_io::parallel::parallel_for(
-		sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, 6u},
-		[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
-			for (::std::size_t i{b}; i != e; ++i)
-			{
-				nums[i] += 1;
-			}
-		});
-	if (nums[0] != 2 || nums[5] != 10)
+	catch throws(::std::error)
 	{
-		return 4;
+		return 99;
 	}
+#endif
 	return 0;
 }

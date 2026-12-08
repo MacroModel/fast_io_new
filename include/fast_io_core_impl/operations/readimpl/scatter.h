@@ -13,20 +13,6 @@
 namespace fast_io
 {
 
-
-namespace operations::decay
-{
-// These declarations name the explicit owner ABI. Internal decomposition uses
-// the borrowed/dispatch entries defined with the complete decay matrix.
-template <typename instmtype>
-inline constexpr ::std::byte *read_some_bytes_decay(instmtype insm, ::std::byte *first, ::std::byte *last);
-
-template <typename instmtype>
-inline constexpr ::std::byte *pread_some_bytes_decay(instmtype insm, ::std::byte *first, ::std::byte *last,
-													 ::fast_io::intfpos_t);
-
-} // namespace operations::decay
-
 namespace details
 {
 
@@ -55,24 +41,24 @@ scatter_read_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtyp
 						   ::std::size_t n);
 
 template <typename instmtype>
-inline constexpr io_scatter_status_t scatter_pread_some_cold_impl(
+inline constexpr io_scatter_status_t scatter_pread_some_seq_bridge_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t offset);
+	::std::size_t n, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr void scatter_pread_all_cold_impl(
+inline constexpr void scatter_pread_all_seq_bridge_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t offset);
+	::std::size_t n, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_cold_impl(
+inline constexpr io_scatter_status_t scatter_pread_some_typed_at_byte_offset_seq_bridge_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset);
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr void scatter_pread_all_typed_at_byte_offset_cold_impl(
+inline constexpr void scatter_pread_all_typed_at_byte_offset_seq_bridge_impl(
 	instmtype &insm, basic_io_scatter_t<typename instmtype::input_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset);
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir);
 
 /**
  * @brief Recognizes a value-safe observer with a prvalue-callable native byte-scatter read leaf.
@@ -349,7 +335,8 @@ scatter_read_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{scatter_pread_some_cold_impl(insm, pscatters, n, current_position)};
+		auto ret{scatter_pread_some_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		// Typed seek and pread concepts establish one character coordinate. The returned status is a prefix proof for the
 		// submitted descriptor range, so advancing current by its checked extent makes the synthesized operation
 		// observationally identical to a sequential scatter read at the queried origin.
@@ -362,8 +349,8 @@ scatter_read_some_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmty
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::scatter_pread_some_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, current_position)};
+		auto ret{::fast_io::details::scatter_pread_some_typed_at_byte_offset_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		// Byte seek gives no character-alignment proof. The byte-offset helper therefore preserves the exact origin and
 		// completes any partially initialized character before reporting typed scatter progress; converting that proven
 		// prefix once supplies the precise sequential byte delta.
@@ -520,7 +507,8 @@ scatter_read_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtyp
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		scatter_pread_all_cold_impl(insm, pscatters, n, current_position);
+		scatter_pread_all_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		// Positional all-read completion proves that every descriptor has been initialized at the queried character
 		// origin while current position remained unchanged. Advancing by the complete checked extent publishes exactly
 		// the sequential state transition.
@@ -532,8 +520,8 @@ scatter_read_all_cold_impl(instmtype &insm, basic_io_scatter_t<typename instmtyp
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::scatter_pread_all_typed_at_byte_offset_cold_impl(
-			insm, pscatters, n, current_position);
+		::fast_io::details::scatter_pread_all_typed_at_byte_offset_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		// The helper initializes the whole typed range from the exact byte origin, including unaligned origins. Positional
 		// reads do not mutate current position, and the complete status is implicit in normal return; one checked
 		// character-to-byte conversion is therefore the exact final seek delta.

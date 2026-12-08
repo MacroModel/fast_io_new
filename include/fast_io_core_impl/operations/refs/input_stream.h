@@ -17,27 +17,8 @@ namespace fast_io
 namespace operations::decay::defines
 {
 
-/// @brief Proves the coherent cursor protocol required by buffered scan dispatch.
-/// @details Read-only views legitimately expose `char_type const*`, while refill buffers expose `char_type*`; requiring
-///          either spelling globally would reject one valid family. Instead, the proof requires all three cursors to
-///          have one exact pointer type whose unqualified pointee is `input_char_type`, then passes that discovered type
-///          back to `ibuffer_set_curr`. This separation admits both ownership models without allowing a concept-positive
-///          stream whose real cursor cannot be committed. The exact bool underflow result is the progress/EOF contract.
-template <typename T>
-concept has_ibuffer_basic_operations = requires(T instm) {
-	requires ::std::is_pointer_v<decltype(ibuffer_curr(instm))>;
-	requires ::std::same_as<decltype(ibuffer_begin(instm)), decltype(ibuffer_curr(instm))>;
-	requires ::std::same_as<decltype(ibuffer_curr(instm)), decltype(ibuffer_end(instm))>;
-	requires ::std::same_as<
-		::std::remove_cv_t<::std::remove_pointer_t<decltype(ibuffer_curr(instm))>>,
-		typename decltype(instm)::input_char_type>;
-	requires(!::std::is_volatile_v<
-			 ::std::remove_pointer_t<decltype(ibuffer_curr(instm))>>);
-	{
-		ibuffer_set_curr(instm, ibuffer_curr(instm))
-	} -> ::std::same_as<void>;
-	{ ibuffer_underflow(instm) } -> ::std::same_as<bool>;
-};
+// `has_ibuffer_basic_operations` is defined canonically in `concepts/region_io.h`
+// so Layer 0 device concepts and Layer 1 operations share one C++20 atomic identity.
 
 /// @brief Detects the exact status-scan expression that the dispatcher will invoke.
 /// @details The former probe hard-coded an integer and a `<true>` template argument, while dispatch called an
@@ -49,54 +30,15 @@ concept has_status_scan_define = requires(T optstm, Args... args) {
 	{ status_scan_define(optstm, args...) } -> ::std::same_as<bool>;
 };
 
-// These result constraints are part of the primitive protocol. Scalar `some` returns the first unfilled pointer,
-// scatter `some` returns a descriptor-relative status, and `all` returns void because successful return itself proves
-// completion. Keeping that distinction in capability recognition prevents invalid customizations from selecting a
-// strategy whose body later attempts pointer arithmetic or structured binding on an unrelated result type.
-template <typename T>
-concept has_read_some_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
-	{ read_some_underflow_define(instm, ptr, ptr) } -> ::std::same_as<typename decltype(instm)::input_char_type *>;
-};
+// Scalar `some`, scatter `some`, and `all` atomic read/pread CPO concepts
+// (`has_read_*_define`, `has_pread_*_define`, `has_any_of_read_*`, `has_any_of_pread_*`)
+// are defined canonically in `concepts/region_io.h` so both Layer 0 device concepts
+// and Layer 1 operations share one C++20 atomic constraint identity.
 
-/**
- * @brief Admits a typed read that owns its resident buffer and refill.
- * @details Both paths commit a prefix and return the first unfilled pointer.
- * The implementation must handle an empty destination and report EOF as
- * zero progress. Generic reads still establish the normalized observer and
- * mutex scope before calling the primitive.
- */
 template <typename T>
 concept has_read_some_buffered_define = has_ibuffer_basic_operations<T> && requires(T &stream, typename T::input_char_type *ptr) {
 	{ read_some_buffered_define(stream, ptr, ptr) } -> ::std::same_as<typename T::input_char_type *>;
 };
-
-template <typename T>
-concept has_read_all_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
-	{ read_all_underflow_define(instm, ptr, ptr) } -> ::std::same_as<void>;
-};
-
-template <typename T>
-concept has_read_some_bytes_underflow_define = requires(T instm, ::std::byte *ptr) {
-	{ read_some_bytes_underflow_define(instm, ptr, ptr) } -> ::std::same_as<::std::byte *>;
-};
-
-template <typename T>
-concept has_read_all_bytes_underflow_define = requires(T instm, ::std::byte *ptr) {
-	{ read_all_bytes_underflow_define(instm, ptr, ptr) } -> ::std::same_as<void>;
-};
-
-template <typename T>
-concept has_scatter_read_some_bytes_underflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_read_some_bytes_underflow_define(instm, scatter, len) }
-		-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_read_all_bytes_underflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_read_all_bytes_underflow_define(instm, scatter, len) } -> ::std::same_as<void>;
-	};
 
 /// @brief Recognizes input buffers that can report whether their current end is terminal.
 /// @details The query is made on the already-decayed input observer. The old probe misspelled the customization
@@ -112,89 +54,17 @@ concept has_ibuffer_underflow_never_define = requires(T instm) {
 	} -> ::std::same_as<bool>;
 };
 
-template <typename T>
-concept has_pread_some_bytes_underflow_define =
-	requires(T instm, ::std::byte *ptr) {
-		{ pread_some_bytes_underflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<::std::byte *>;
-	};
-
-template <typename T>
-concept has_pread_all_bytes_underflow_define =
-	requires(T instm, ::std::byte *ptr) {
-		{ pread_all_bytes_underflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_scatter_pread_some_bytes_underflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_pread_some_bytes_underflow_define(instm, scatter, len, 0) }
-		-> ::std::same_as<::fast_io::io_scatter_status_t>;
-	};
-
-template <typename T>
-concept has_scatter_pread_all_bytes_underflow_define =
-	requires(T instm, ::fast_io::io_scatter_t const *scatter, ::std::size_t len) {
-		{ scatter_pread_all_bytes_underflow_define(instm, scatter, len, 0) } -> ::std::same_as<void>;
-	};
-
-template <typename T>
-concept has_pread_some_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
-	{ pread_some_underflow_define(instm, ptr, ptr, 0) }
-	-> ::std::same_as<typename decltype(instm)::input_char_type *>;
-};
-
-template <typename T>
-concept has_pread_all_underflow_define = requires(T instm, typename decltype(instm)::input_char_type *ptr) {
-	{ pread_all_underflow_define(instm, ptr, ptr, 0) } -> ::std::same_as<void>;
-};
-
-template <typename stmtype>
-concept has_any_of_read_bytes_operations =
-	::fast_io::operations::decay::defines::has_read_some_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_read_all_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_read_some_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_read_all_bytes_underflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_read_operations =
-	::fast_io::operations::decay::defines::has_read_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_read_all_underflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_pread_bytes_operations =
-	::fast_io::operations::decay::defines::has_pread_some_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pread_all_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pread_some_bytes_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_scatter_pread_all_bytes_underflow_define<stmtype>;
-
-template <typename stmtype>
-concept has_any_of_pread_operations =
-	::fast_io::operations::decay::defines::has_pread_some_underflow_define<stmtype> ||
-	::fast_io::operations::decay::defines::has_pread_all_underflow_define<stmtype>;
-
 template <typename stmtype>
 concept has_any_of_read_or_seek_pread_bytes_operations =
 	::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_input_stream_seek_bytes_define<stmtype> &&
+	(::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<stmtype> &&
 	 ::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<stmtype>);
-
-template <typename stmtype>
-concept has_any_of_pread_or_seek_read_bytes_operations =
-	::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_input_stream_seek_bytes_define<stmtype> &&
-	 ::fast_io::operations::decay::defines::has_any_of_read_bytes_operations<stmtype>);
 
 template <typename stmtype>
 concept has_any_of_read_or_seek_pread_operations =
 	::fast_io::operations::decay::defines::has_any_of_read_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_input_stream_seek_define<stmtype> &&
+	(::fast_io::operations::decay::defines::has_input_or_io_stream_seek_define<stmtype> &&
 	 ::fast_io::operations::decay::defines::has_any_of_pread_operations<stmtype>);
-
-template <typename stmtype>
-concept has_any_of_pread_or_seek_read_operations =
-	::fast_io::operations::decay::defines::has_any_of_pread_operations<stmtype> ||
-	(::fast_io::operations::decay::defines::has_input_stream_seek_define<stmtype> &&
-	 ::fast_io::operations::decay::defines::has_any_of_read_operations<stmtype>);
 
 template <typename stmtype>
 concept readable =
@@ -206,15 +76,26 @@ concept bytes_readable =
 	has_any_of_read_or_seek_pread_bytes_operations<stmtype> ||
 	(sizeof(typename stmtype::input_char_type) == 1 && has_any_of_read_or_seek_pread_operations<stmtype>);
 
+/**
+ * @brief Non-cursor-mutating Positioned (`P`) input capability on a normalized observer.
+ * @details Formal Invariant (Non-Cursor-Mutation & DAG Acyclicity):
+ *   - `P` (`pread_*`) MUST NEVER synthesize via `(seek + read + seek)`, which mutates the
+ *     persistent device cursor (`dev_cur`), races under concurrent multi-threaded `P` access,
+ *     leaves a corrupted cursor on exception, and creates a cycle with `S`-from-`(seek + P)`.
+ *   - Therefore `preadable` / `bytes_preadable` depend strictly on genuine non-mutating
+ *     5-argument `pread_*_define(obs, ..., off, sdir)` providers.
+ */
 template <typename stmtype>
 concept preadable =
-	has_any_of_pread_or_seek_read_operations<stmtype> ||
-	(sizeof(typename stmtype::input_char_type) == 1 && has_any_of_pread_or_seek_read_bytes_operations<stmtype>);
+	::fast_io::operations::decay::defines::has_any_of_pread_operations<stmtype> ||
+	(sizeof(typename stmtype::input_char_type) == 1 &&
+	 ::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<stmtype>);
 
 template <typename stmtype>
 concept bytes_preadable =
-	has_any_of_pread_or_seek_read_bytes_operations<stmtype> ||
-	(sizeof(typename stmtype::input_char_type) == 1 && has_any_of_pread_or_seek_read_operations<stmtype>);
+	::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<stmtype> ||
+	(sizeof(typename stmtype::input_char_type) == 1 &&
+	 ::fast_io::operations::decay::defines::has_any_of_pread_operations<stmtype>);
 
 /// @brief Recognizes a compile-time minimum input-window guarantee and its matching refill operation.
 /// @details Consumers use the reported value as a non-type constant before an input object exists. Exact `size_t`

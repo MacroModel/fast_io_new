@@ -179,15 +179,14 @@ template <typename io_buffer_type, ::std::integral char_type>
 				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
 					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr char_type *pread_some_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
-														char_type *first, char_type *last, ::fast_io::intfpos_t off)
+														char_type *first, char_type *last,
+														::fast_io::intfpos_t off,
+														::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	constexpr auto mode{io_buffer_type::traits_type::mode};
-	if constexpr ((mode & buffer_mode::out) == buffer_mode::out && (mode & buffer_mode::tie) == buffer_mode::tie)
-	{
-		output_stream_buffer_flush_define(iobref);
-	}
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_elem_offset<char_type>(iobref, off, sdir);
 	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
-	return ::fast_io::operations::decay::pread_some_decay_dispatch(inref, first, last, off);
+	return ::fast_io::operations::decay::pread_some_decay_dispatch(inref, first, last, off, sdir);
 }
 
 template <typename io_buffer_type, ::std::integral char_type>
@@ -198,15 +197,84 @@ template <typename io_buffer_type, ::std::integral char_type>
 				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
 					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
 inline constexpr void pread_all_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
-												 char_type *first, char_type *last, ::fast_io::intfpos_t off)
+												 char_type *first, char_type *last,
+												 ::fast_io::intfpos_t off,
+												 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	constexpr auto mode{io_buffer_type::traits_type::mode};
-	if constexpr ((mode & buffer_mode::out) == buffer_mode::out && (mode & buffer_mode::tie) == buffer_mode::tie)
-	{
-		output_stream_buffer_flush_define(iobref);
-	}
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_elem_offset<char_type>(iobref, off, sdir);
 	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
-	return ::fast_io::operations::decay::pread_all_decay_dispatch(inref, first, last, off);
+	::fast_io::operations::decay::pread_all_decay_dispatch(inref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr ::std::byte *
+pread_some_bytes_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+								  ::std::byte *first, ::std::byte *last,
+								  ::fast_io::intfpos_t off,
+								  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
+	return ::fast_io::operations::decay::pread_some_bytes_decay_dispatch(inref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr void pread_all_bytes_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+													   ::std::byte *first, ::std::byte *last,
+													   ::fast_io::intfpos_t off,
+													   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
+	::fast_io::operations::decay::pread_all_bytes_decay_dispatch(inref, first, last, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr ::fast_io::io_scatter_status_t
+scatter_pread_some_bytes_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+										  ::fast_io::io_scatter_t const *pscatters, ::std::size_t n,
+										  ::fast_io::intfpos_t off,
+										  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
+	return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_dispatch(inref, pscatters, n, off, sdir);
+}
+
+template <typename io_buffer_type>
+	requires((io_buffer_type::traits_type::mode & buffer_mode::in) == buffer_mode::in &&
+			 ::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename io_buffer_type::handle_type> &&
+			 ::fast_io::operations::decay::defines::bytes_preadable<
+				 ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+					 ::std::declval<typename io_buffer_type::handle_type &>()))>>)
+inline constexpr void scatter_pread_all_bytes_underflow_define(basic_io_buffer_ref<io_buffer_type> iobref,
+															   ::fast_io::io_scatter_t const *pscatters, ::std::size_t n,
+															   ::fast_io::intfpos_t off,
+															   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::io_buffer::io_buffer_flush_dirty_output_before_positioned_io(iobref);
+	off = ::fast_io::details::io_buffer::io_buffer_adjust_positioned_cur_byte_offset(iobref, off, sdir);
+	decltype(auto) inref = ::fast_io::operations::input_stream_ref(iobref.iobptr->handle);
+	::fast_io::operations::decay::scatter_pread_all_bytes_decay_dispatch(inref, pscatters, n, off, sdir);
 }
 
 template <typename io_buffer_type>
@@ -671,7 +739,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool tx_ranges_disjoint(
 }
 
 template <typename Char, typename Arg, typename Slot>
-FAST_IO_GNU_ALWAYS_INLINE inline bool tx_scan_parse_node(
+inline bool tx_scan_parse_node(
 	Char const *buf_begin, Char const *last, Char const *&cur, Arg &&arg, Slot &slot) noexcept;
 
 template <typename Char, typename PackArg, typename PackSlot, ::std::size_t... I>
@@ -728,7 +796,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool tx_scan_parse_cspace_string(
 }
 
 template <typename Char, typename Arg, typename Slot>
-FAST_IO_GNU_ALWAYS_INLINE inline bool tx_scan_parse_node(
+inline bool tx_scan_parse_node(
 	Char const *buf_begin, Char const *last, Char const *&cur, Arg &&arg, Slot &slot) noexcept
 {
 	using Clean = ::std::remove_cvref_t<Arg>;
@@ -873,7 +941,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline bool tx_scan_parse_node(
 }
 
 template <typename Char, typename Arg, typename Slot>
-FAST_IO_GNU_ALWAYS_INLINE inline void tx_scan_commit_node(Arg &&arg, Slot const &slot) noexcept;
+inline void tx_scan_commit_node(Arg &&arg, Slot const &slot) noexcept;
 
 template <typename Char, typename PackArg, typename PackSlot, ::std::size_t... I>
 FAST_IO_GNU_ALWAYS_INLINE inline void tx_scan_commit_pack(
@@ -886,7 +954,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void tx_scan_commit_pack(
 }
 
 template <typename Char, typename Arg, typename Slot>
-FAST_IO_GNU_ALWAYS_INLINE inline void tx_scan_commit_node(Arg &&arg, Slot const &slot) noexcept
+inline void tx_scan_commit_node(Arg &&arg, Slot const &slot) noexcept
 {
 	using Clean = ::std::remove_cvref_t<Arg>;
 	if constexpr (tx_is_parameter_v<Clean>)

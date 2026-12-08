@@ -342,6 +342,7 @@ using ::fast_io::manipulators::parallel_fill;
 using ::fast_io::manipulators::parallel_lines;
 using ::fast_io::manipulators::parallel_lines_ordered;
 using ::fast_io::manipulators::parallel_pipeline;
+using ::fast_io::manipulators::parallel_scan_pipeline;
 using ::fast_io::manipulators::parallel_range;
 using ::fast_io::manipulators::parallel_records;
 using ::fast_io::manipulators::parallel_scatter;
@@ -356,12 +357,10 @@ using ::fast_io::manipulators::serial_out_of_order;
 using ::fast_io::atomic_write_granularity_define;
 using ::fast_io::device_sync_define;
 using ::fast_io::device_sync_range_define;
-#if !defined(_WIN32) || defined(__CYGWIN__)
 using ::fast_io::atomic_pwrite_all_bytes_define;
 using ::fast_io::scatter_atomic_pwrite_all_bytes_define;
 using ::fast_io::durable_pwrite_all_bytes_define;
 using ::fast_io::durable_scatter_pwrite_all_bytes_define;
-#endif
 #endif
 #endif
 } // namespace fast_io

@@ -25,10 +25,7 @@ using ::fast_io::io::u16to;
 using ::fast_io::io::u16inplace_to;
 using ::fast_io::io::u32to;
 using ::fast_io::io::u32inplace_to;
-#if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-
 using ::fast_io::io::transmit;
-#endif
 using ::fast_io::io::transmit_some;
 using ::fast_io::io::transmit_all;
 using ::fast_io::io::sptransmit;
@@ -136,6 +133,20 @@ using ::fast_io::async::native_scatter_positioned_input;
 using ::fast_io::async::native_scatter_positioned_output;
 using ::fast_io::async::awaitable_input;
 using ::fast_io::async::awaitable_output;
+using ::fast_io::async::resumable_transcode_step;
+using ::fast_io::async::prefix_output;
+using ::fast_io::async::coalescible_transmit_output;
+using ::fast_io::async::completion_awaiter;
+using ::fast_io::async::issuer_record_output;
+using ::fast_io::async::issuer_range_output;
+using ::fast_io::async::kernel_byte_output;
+using ::fast_io::async::native_buffer_completion_required;
+using ::fast_io::async::composed_input;
+using ::fast_io::async::composed_output;
+using ::fast_io::async::issuer_prefix_output;
+using ::fast_io::async::native_input_sequence;
+using ::fast_io::async::native_output_sequence;
+using ::fast_io::async::native_transfer_request;
 using ::fast_io::async::task;
 using ::fast_io::async::invoke;
 using ::fast_io::async::wait_all;

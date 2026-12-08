@@ -143,19 +143,4 @@ template <auto format_literal, typename grammar_type,
 namespace fast_io::fmt
 {
 
-/**
- * Public proof that a rule can compile one exact literal.
- *
- * `format_grammar` is intentionally only the cheap tag gate used during
- * overload resolution.  This stronger concept requires the syntax compiler
- * CPO for the literal itself.  Frontends and third-party rules should constrain
- * on this concept so an unrelated marker type cannot accidentally reach the
- * emitter.  It says nothing about braces or percent signs: those are properties
- * of the two built-in CPO overloads, not of print/concat.
- */
-template <basic_fixed_string format_literal, typename grammar_type>
-concept format_rule_for =
-	::fast_io::fmt::details::compilable_format_grammar<
-		format_literal, grammar_type>;
-
 } // namespace fast_io::fmt

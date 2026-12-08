@@ -133,7 +133,7 @@ class uring
 			entry.opcode = request.write ? IORING_OP_WRITEV : IORING_OP_READV;
 			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
 			entry.len = request.iov_count;
-			entry.rw_flags = request.rw_flags;
+			entry.rw_flags = request.rw_flags & 0x47u;
 		}
 		else
 		{
@@ -141,7 +141,7 @@ class uring
 			entry.addr = reinterpret_cast<::std::uintptr_t>(request.buffer);
 			// Bound the length to the signed completion domain.
 			entry.len = static_cast<unsigned>(request.size > 0x7fff'ffffu ? 0x7fff'ffffu : request.size);
-			entry.rw_flags = request.rw_flags;
+			entry.rw_flags = request.rw_flags & 0x47u;
 		}
 		entry.user_data = reinterpret_cast<::std::uintptr_t>(::fast_io::freestanding::addressof(request));
 		entries[index] = entry;

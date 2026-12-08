@@ -19,7 +19,7 @@ template <typename phase_t, ::std::integral char_type>
 struct ip_scan_state_t
 {
 	// to find out why +1 is needed here:
-	
+
 	// Reserve one extra character beyond the maximum decimal length of
 	// uint_least16_t so that the streaming integer scanner
 	// (scan_context_define_parse_impl / sc_int_ctx_digit_phase) can
@@ -328,7 +328,7 @@ inline constexpr parse_result<char_type const *> scn_ctx_define_port_impl(ip_por
 template <typename state_t, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -402,7 +402,7 @@ scn_cnt_define_in6addr_words_impl(char_type const *begin, char_type const *end, 
 	constexpr auto colon{char_literal_v<u8':', char_type>};
 	auto field_separator = [](char_type ch) noexcept {
 		return ::fast_io::char_category::is_c_space(ch) || ch == char_literal_v<u8',', char_type> ||
-			ch == char_literal_v<u8';', char_type>;
+			   ch == char_literal_v<u8';', char_type>;
 	};
 
 	::std::uint_least16_t words[8]{};
@@ -510,7 +510,7 @@ scn_cnt_define_in6addr_words_impl(char_type const *begin, char_type const *end, 
 				++cur;
 				*cur = ::fast_io::big_endian(lo);
 				++cur;
-				
+
 				used_ipv4_suffix = true;
 				break;
 			}
@@ -723,7 +723,7 @@ inline constexpr mnp::ip_scan_manip_t<mnp::ip_scan_flags{0,1,1,0,0}, posix_in6_a
 template <::fast_io::details::iptypesimpl iptype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::manipulators::ip_scan_manip_t<::fast_io::details::inaddrimpl<iptype>
@@ -738,11 +738,6 @@ scan_alias_define(io_alias_t, iptype &t) noexcept
 
 template <::std::integral char_type, ::fast_io::manipulators::ip_scan_flags flags,
 		  ::fast_io::details::iptypesimpl iptype>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr parse_result<char_type const *>
 scan_contiguous_define(io_reserve_type_t<char_type, manipulators::ip_scan_manip_t<flags, iptype *>>,
 					   char_type const *begin, char_type const *end,
@@ -983,7 +978,7 @@ scan_context_type(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T
 template <::std::integral Char, manipulators::ip_scan_flags flags, details::buffered_ip_scan_target T>
 inline constexpr Char const *
 scan_context_try_terminal_define(io_reserve_type_t<Char, manipulators::ip_scan_manip_t<flags, T *>> tag,
-	Char const *first, Char const *last, manipulators::ip_scan_manip_t<flags, T *> target) noexcept
+								 Char const *first, Char const *last, manipulators::ip_scan_manip_t<flags, T *> target) noexcept
 {
 	if (first == last || last - first >= static_cast<::std::ptrdiff_t>(ipv6_scan_state_t<Char>::capacity))
 	{
@@ -991,7 +986,7 @@ scan_context_try_terminal_define(io_reserve_type_t<Char, manipulators::ip_scan_m
 	}
 	T value{};
 	auto const result{scan_contiguous_define(tag, first, last,
-		manipulators::ip_scan_manip_t<flags, T *>{__builtin_addressof(value)})};
+											 manipulators::ip_scan_manip_t<flags, T *>{__builtin_addressof(value)})};
 	if (result.code != parse_code::ok || result.iter != last)
 	{
 		return nullptr;

@@ -145,20 +145,24 @@ inline constexpr ::std::size_t obuffer_remaining_size(
 
 template <typename outstmtype>
 inline constexpr typename outstmtype::output_char_type const *
-pwrite_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type const *first,
-					  typename outstmtype::output_char_type const *last, ::fast_io::intfpos_t);
+pwrite_some_seq_bridge_impl(outstmtype &outsm, typename outstmtype::output_char_type const *first,
+							typename outstmtype::output_char_type const *last, ::fast_io::intfpos_t off,
+							::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr ::std::byte const *pwrite_some_bytes_cold_impl(outstmtype &outsm, ::std::byte const *first,
-																::std::byte const *last, ::fast_io::intfpos_t off);
+inline constexpr ::std::byte const *pwrite_some_bytes_seq_bridge_impl(outstmtype &outsm, ::std::byte const *first,
+																	  ::std::byte const *last, ::fast_io::intfpos_t off,
+																	  ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr void pwrite_all_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type const *first,
-										   typename outstmtype::output_char_type const *last, ::fast_io::intfpos_t off);
+inline constexpr void pwrite_all_seq_bridge_impl(outstmtype &outsm, typename outstmtype::output_char_type const *first,
+												 typename outstmtype::output_char_type const *last,
+												 ::fast_io::intfpos_t off, ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr void pwrite_all_bytes_cold_impl(outstmtype &outsm, ::std::byte const *first, ::std::byte const *last,
-												 ::fast_io::intfpos_t);
+inline constexpr void pwrite_all_bytes_seq_bridge_impl(outstmtype &outsm, ::std::byte const *first,
+													   ::std::byte const *last, ::fast_io::intfpos_t off,
+													   ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
 inline constexpr ::std::byte const *write_some_bytes_cold_impl(outstmtype &outsm, ::std::byte const *first,
@@ -274,7 +278,8 @@ write_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type co
 						::fast_io::operations::decay::defines::has_pwrite_some_overflow_define<outstmtype>))
 	{
 		auto current_position{::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pwrite_some_cold_impl(outsm, first, last, current_position)};
+		auto ret{::fast_io::details::pwrite_some_seq_bridge_impl(
+			outsm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(
 			outsm,
 			::fast_io::details::output_pointer_distance(first, ret) + current_position,
@@ -294,7 +299,8 @@ write_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type co
 		::std::byte const *const first_bytes{reinterpret_cast<::std::byte const *>(first)};
 		::std::byte const *const last_bytes{reinterpret_cast<::std::byte const *>(last)};
 		::std::byte const *written{
-			::fast_io::details::pwrite_some_bytes_cold_impl(outsm, first_bytes, last_bytes, current_position)};
+			::fast_io::details::pwrite_some_bytes_seq_bridge_impl(
+				outsm, first_bytes, last_bytes, current_position, ::fast_io::seekdir::beg)};
 		::std::ptrdiff_t const byte_difference{
 			::fast_io::details::output_pointer_distance(first_bytes, written)};
 		::std::size_t const complete_characters{
@@ -307,8 +313,8 @@ write_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type co
 			::std::size_t const remaining_bytes{sizeof(char_type) - partial_bytes};
 			auto const continuation_position{
 				::fast_io::fposoffadd_nonegative(current_position, byte_difference)};
-			::fast_io::details::pwrite_all_bytes_cold_impl(
-				outsm, written, written + remaining_bytes, continuation_position);
+			::fast_io::details::pwrite_all_bytes_seq_bridge_impl(
+				outsm, written, written + remaining_bytes, continuation_position, ::fast_io::seekdir::beg);
 			++character_progress;
 		}
 		// The selected concepts prove an exact byte seek result and at least one byte-positional output primitive.
@@ -321,6 +327,13 @@ write_some_cold_impl(outstmtype &outsm, typename outstmtype::output_char_type co
 		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(
 			outsm, byte_progress, ::fast_io::seekdir::cur);
 		return ::fast_io::details::output_pointer_advance(first, character_progress);
+	}
+	else
+	{
+		static_assert(::fast_io::operations::decay::defines::writable<outstmtype> ||
+						  ::fast_io::operations::decay::defines::has_obuffer_basic_operations<outstmtype>,
+					  "sequential output (write_some) requires a write provider, obuffer cursor, or seek+pwrite provider");
+		return first;
 	}
 }
 
@@ -391,7 +404,8 @@ inline constexpr ::std::byte const *write_some_bytes_cold_impl(outstmtype &outsm
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pwrite_some_bytes_cold_impl(outsm, first, last, current_position)};
+		auto ret{::fast_io::details::pwrite_some_bytes_seq_bridge_impl(
+			outsm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(first, ret),
 			::fast_io::seekdir::cur);
@@ -404,7 +418,8 @@ inline constexpr ::std::byte const *write_some_bytes_cold_impl(outstmtype &outsm
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::pwrite_some_bytes_cold_impl(outsm, first, last, current_position)};
+		auto ret{::fast_io::details::pwrite_some_bytes_seq_bridge_impl(
+			outsm, first, last, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(first, ret),
 			::fast_io::seekdir::cur);
@@ -482,7 +497,8 @@ inline constexpr void write_all_cold_impl(outstmtype &outsm, typename outstmtype
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pwrite_all_cold_impl(outsm, first, last, current_position);
+		::fast_io::details::pwrite_all_seq_bridge_impl(
+			outsm, first, last, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(first, last),
 			::fast_io::seekdir::cur);
@@ -499,7 +515,8 @@ inline constexpr void write_all_cold_impl(outstmtype &outsm, typename outstmtype
 		auto lastbptr{reinterpret_cast<::std::byte const *>(last)};
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pwrite_all_bytes_cold_impl(outsm, firstbptr, lastbptr, current_position);
+		::fast_io::details::pwrite_all_bytes_seq_bridge_impl(
+			outsm, firstbptr, lastbptr, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(firstbptr, lastbptr),
 			::fast_io::seekdir::cur);
@@ -585,7 +602,8 @@ inline constexpr void write_all_bytes_cold_impl(outstmtype &outsm, ::std::byte c
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pwrite_all_bytes_cold_impl(outsm, first, last, current_position);
+		::fast_io::details::pwrite_all_bytes_seq_bridge_impl(
+			outsm, first, last, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(first, last),
 			::fast_io::seekdir::cur);
@@ -604,7 +622,8 @@ inline constexpr void write_all_bytes_cold_impl(outstmtype &outsm, ::std::byte c
 		char_type_const_ptr lastcptr{reinterpret_cast<char_type_const_ptr>(last)};
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::pwrite_all_cold_impl(outsm, firstcptr, lastcptr, current_position);
+		::fast_io::details::pwrite_all_seq_bridge_impl(
+			outsm, firstcptr, lastcptr, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::output_stream_seek_decay_dispatch(
 			outsm, ::fast_io::details::output_pointer_distance(firstcptr, lastcptr),
 			::fast_io::seekdir::cur);

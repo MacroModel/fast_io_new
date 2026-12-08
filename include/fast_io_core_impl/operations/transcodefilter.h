@@ -540,7 +540,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_input_or_io_stream_transcode_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)
@@ -582,7 +582,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_output_or_io_stream_transcode_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)
@@ -624,7 +624,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_io_stream_transcode_deco_filter_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)
@@ -712,7 +712,7 @@ template <typename T, typename Deco, typename... Args>
 			 ::fast_io::operations::defines::has_input_transcode_decos<T, Deco, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)
@@ -731,7 +731,7 @@ template <typename T, typename Deco, typename... Args>
 			 ::fast_io::operations::defines::has_output_transcode_decos<T, Deco, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)
@@ -750,7 +750,7 @@ template <typename T, typename Deco, typename... Args>
 			 ::fast_io::operations::defines::has_io_transcode_decos<T, Deco, Args...>())
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 #if __has_cpp_attribute(nodiscard)

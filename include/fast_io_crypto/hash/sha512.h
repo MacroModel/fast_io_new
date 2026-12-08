@@ -29,7 +29,7 @@ inline constexpr ::std::uint_least64_t K512[]{
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr auto Sigma0(auto x) noexcept
@@ -45,7 +45,7 @@ inline constexpr auto Sigma0(auto x) noexcept
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr auto Sigma1(auto x) noexcept
@@ -83,7 +83,7 @@ inline constexpr auto sigma1(auto x) noexcept
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr auto Ch(auto x, auto y, auto z) noexcept
@@ -98,7 +98,7 @@ inline constexpr auto Maj(auto x, auto y, auto z) noexcept
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void sha512_scalar_round(::std::uint_least64_t T1k, ::std::uint_least64_t a, ::std::uint_least64_t b,
@@ -201,7 +201,7 @@ inline constexpr void sha512_do_constexpr_function(::std::uint_least64_t *__rest
 #include "sha512_arm.h"
 #elif defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 256 && \
 	defined(__AVX__) && defined(__SHA512__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512rnds2) && \
+	FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512rnds2) &&                                        \
 	FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512msg1) && FAST_IO_HAS_BUILTIN(__builtin_ia32_vsha512msg2)
 #include "sha512_x86.h"
 #elif FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS == 0 || defined(__APX_F__)
@@ -209,7 +209,7 @@ inline constexpr void sha512_do_constexpr_function(::std::uint_least64_t *__rest
 #else
 #if !(defined(_MSC_VER) && !defined(__clang__))
 #if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 256 && defined(__SSE2__) && !defined(__AVX2__) && \
-	FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && \
+	FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                                          \
 	__has_cpp_attribute(__gnu__::__target__) && defined(__ELF__) && defined(FAST_IO_RUNTIME_DISPATCH)
 #define FAST_IO_DETAIL_SHA512_DISPATCH
 #include "sha512_simd32_shuffle.h"
@@ -330,5 +330,8 @@ using sha384_context =
 using sha512_context =
 	::fast_io::details::basic_md5_sha_context_impl<::fast_io::details::sha512::sha512,
 												   ::fast_io::details::sha512::sha512_initializer, 128>;
-inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha512_context>) noexcept { return {}; }
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<sha512_context>) noexcept
+{
+	return {};
+}
 } // namespace fast_io

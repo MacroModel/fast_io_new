@@ -58,7 +58,7 @@ namespace details
 template <::std::integral char_type, ::fast_io::details::my_unsigned_integral T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type *print_fixed_decimal_integral_define(char_type *, T) noexcept;
@@ -4002,7 +4002,7 @@ inline constexpr void print_single_pass_staging_flush(
 }
 
 template <::std::integral char_type, typename output_type>
-inline constexpr void obuffer_overflow(
+inline constexpr void output_stream_char_put_overflow_define(
 	print_single_pass_staging_ref<char_type, output_type> output,
 	char_type value)
 {
@@ -13346,12 +13346,7 @@ struct print_semantic_emit_unchecked_pack_continuation
 /// @param    t          the leaf to emit
 /// @return   char_type* a pointer one past the emitted leaf
 template <::std::integral char_type, bool bounded = false, bool exact_external = false, typename T>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, T &&t)
+inline constexpr char_type *print_semantic_emit_unchecked_leaf(char_type *iter, T &&t)
 {
 	using value_type = ::std::remove_cvref_t<T>;
 	if constexpr (::std::same_as<value_type, ::fast_io::io_null_t>)
@@ -14319,17 +14314,23 @@ inline constexpr ::std::size_t print_semantic_bounded_size_leaf(T &&t)
 		// Prefer the compile-time reserve maximum even when the leaf also exposes a run-time precise size.
 		return print_reserve_size(::fast_io::io_reserve_type<char_type, value_type>);
 	}
+	else if constexpr (::fast_io::static_precise_reserve_printable<char_type, value_type>)
+	{
+		return print_reserve_static_precise_size(::fast_io::io_reserve_type<char_type, value_type>);
+	}
+	else if constexpr (::fast_io::dynamic_reserve_printable<char_type, value_type>)
+	{
+		// Prefer the O(1) dynamic reserve upper bound over run-time precise_size (e.g. floating-point Dragonbox
+		// pre-pass) so bounded put-area emission formats each dynamic-reserve leaf in a single pass and matches
+		// the reserve scratch contract of `print_semantic_emit_unchecked<..., true>`.
+		return print_reserve_size(::fast_io::io_reserve_type<char_type, value_type>, ::std::forward<T>(t));
+	}
 	else if constexpr (::fast_io::details::decay::print_semantic_precise_leaf_size_ok_v<
 						   char_type, decltype(::std::forward<T>(t))>)
 	{
 		// Existing precise leaves already provide an exact bound. Preserve the forwarded expression because a scatter
 		// replay proof for an lvalue-only producer is not interchangeable with the public rvalue compatibility query.
 		return ::fast_io::operations::decay::print_semantic_precise_size_leaf<char_type>(::std::forward<T>(t));
-	}
-	else if constexpr (::fast_io::dynamic_reserve_printable<char_type, value_type>)
-	{
-		// Dynamic reserve leaves report the maximum buffer size needed for this object.
-		return print_reserve_size(::fast_io::io_reserve_type<char_type, value_type>, ::std::forward<T>(t));
 	}
 }
 
@@ -17145,9 +17146,6 @@ inline constexpr void print_semantic_emit_node(outputstmtype &optstm, T &&t)
 ///           a filtered-to-empty semantic record reject a valid immovable output before its zero-record continuation
 ///           can apply status, mutex, and line semantics.
 template <bool line, ::std::integral char_type, typename outputstmtype, typename continuation>
-#if __has_cpp_attribute(__gnu__::__flatten__)
-[[__gnu__::__flatten__]]
-#endif
 inline constexpr void print_semantic_emit_flat_impl(outputstmtype &, continuation &&cont)
 {
 	cont.template operator()<line>();
@@ -17176,7 +17174,9 @@ struct print_semantic_emit_flat_prefix_continuation
 
 /// @brief    Flattens a semantic print run until the next semantic node is reached.
 /// @details  Plain arguments are accumulated into the prefix continuation; once a node is found, the prefix is emitted,
-///           the node is handled, and flattening resumes for the remaining arguments.
+///           the node is handled, and flattening resumes for the remaining arguments. Ordinary `inline` matches
+///           `print_semantic_emit` and `print_freestanding_decay_impl`: `[[gnu::flatten]]` here recursively force-inlined
+///           200+ KiB multi-precision floating-point fallback graphs per width-aligned floating field on GCC.
 /// @tparam   line          true when the final flattened run appends a trailing newline
 /// @tparam   char_type     the character type of the output stream
 /// @tparam   outputstmtype the decayed output stream reference type
@@ -17185,9 +17185,6 @@ struct print_semantic_emit_flat_prefix_continuation
 /// @tparam   Args          the remaining argument types
 template <bool line, ::std::integral char_type, typename outputstmtype, typename continuation, typename T,
 		  typename... Args>
-#if __has_cpp_attribute(__gnu__::__flatten__)
-[[__gnu__::__flatten__]]
-#endif
 inline constexpr void print_semantic_emit_flat_impl(outputstmtype &optstm, continuation &&cont, T &&t, Args &&...args)
 {
 	if constexpr (
@@ -17624,11 +17621,7 @@ struct print_semantic_emit_flat_runtime_continuation
 	/// @tparam   FilteredArgs the filtered argument types
 	/// @param    filtered_args the filtered arguments
 	template <typename... FilteredArgs>
-#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	(defined(__clang__) && __clang_major__ >= 13)
-	FAST_IO_GNU_ALWAYS_INLINE
-#endif
-		inline constexpr void operator()(FilteredArgs &&...filtered_args) const
+	inline constexpr void operator()(FilteredArgs &&...filtered_args) const
 	{
 		constexpr bool has_remaining_semantic_node{
 			(false || ... ||
@@ -18484,6 +18477,232 @@ inline consteval bool print_semantic_linear_control_plan_available() noexcept
 #endif
 }
 
+template <::std::integral char_type, bool already_forwarded, typename T>
+inline consteval ::std::size_t print_semantic_condition_tree_count() noexcept
+{
+	using norm_t = ::std::conditional_t<
+		already_forwarded,
+		T,
+		::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, T>>;
+	if constexpr (!::fast_io::details::decay::print_semantic_execution_node_v<norm_t>)
+	{
+		return 0u;
+	}
+	else
+	{
+		using node_res = decltype(::fast_io::details::decay::print_semantic_node_ref(::std::declval<norm_t &>()));
+		using node_type = ::std::remove_cvref_t<node_res>;
+		using node_expr = ::std::add_lvalue_reference_t<::std::remove_reference_t<node_res>>;
+		if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_type>)
+		{
+			return 1u +
+				   print_semantic_condition_tree_count<char_type, false, decltype((::std::declval<node_expr>().t1))>() +
+				   print_semantic_condition_tree_count<char_type, false, decltype((::std::declval<node_expr>().t2))>();
+		}
+		else if constexpr (::fast_io::details::print_pack<node_type>)
+		{
+			return []<::std::size_t... I>(::std::index_sequence<I...>) consteval noexcept -> ::std::size_t {
+				return (::std::size_t{0u} + ... +
+						print_semantic_condition_tree_count<
+							char_type, false,
+							decltype(::fast_io::containers::get<I>(::std::declval<node_expr>().storage))>());
+			}(::std::make_index_sequence<node_type::size>{});
+		}
+		else
+		{
+			return 0u;
+		}
+	}
+}
+
+template <bool line, bool already_forwarded, ::std::integral char_type, typename outputstmtype, typename... TileArgs>
+inline constexpr void print_semantic_large_linear_emit_tile(outputstmtype &optstm, TileArgs &&...targs);
+
+template <bool line, bool already_forwarded, ::std::integral char_type, typename outputstmtype, typename Arg>
+inline constexpr void print_semantic_large_linear_emit_one(outputstmtype &optstm, Arg &&arg)
+{
+	auto emit_forwarded = [&](auto &fwd) constexpr {
+		auto &&node_ref{::fast_io::details::decay::print_semantic_node_ref(fwd)};
+		using node_type = ::std::remove_cvref_t<decltype(node_ref)>;
+		if constexpr (::std::same_as<node_type, ::fast_io::io_null_t>)
+		{
+			if constexpr (line)
+			{
+				::fast_io::operations::decay::char_put_decay_dispatch(
+					optstm, ::fast_io::char_literal_v<u8'\n', char_type>);
+			}
+		}
+		else if constexpr (::fast_io::details::print_pack<node_type>)
+		{
+			::fast_io::details::decay::print_semantic_pack_apply(
+				node_ref,
+				[&](auto &&...pargs) constexpr {
+					::fast_io::operations::decay::print_semantic_large_linear_emit_tile<line, false, char_type>(
+						optstm, ::std::forward<decltype(pargs)>(pargs)...);
+				});
+		}
+		else if constexpr (::fast_io::details::decay::print_semantic_condition_v<node_type>)
+		{
+			if (node_ref.pred)
+			{
+				::fast_io::operations::decay::print_semantic_large_linear_emit_one<line, false, char_type>(
+					optstm, node_ref.t1);
+			}
+			else
+			{
+				::fast_io::operations::decay::print_semantic_large_linear_emit_one<line, false, char_type>(
+					optstm, node_ref.t2);
+			}
+		}
+		else if constexpr (::fast_io::details::decay::print_semantic_width_v<node_type>)
+		{
+			::fast_io::operations::decay::print_semantic_emit_width<line, char_type>(optstm, fwd);
+		}
+		else
+		{
+			::fast_io::operations::decay::print_freestanding_decay_no_pack<line>(optstm, fwd);
+		}
+	};
+	if constexpr (already_forwarded)
+	{
+		emit_forwarded(arg);
+	}
+	else
+	{
+		decltype(auto) forwarded{
+			::fast_io::details::decay::print_semantic_input_forward<char_type>(::std::forward<Arg>(arg))};
+		emit_forwarded(forwarded);
+	}
+}
+
+template <bool tile_line, ::std::integral char_type, typename outputstmtype, typename First>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+print_semantic_large_linear_emit_forwarded_seq(outputstmtype &optstm, First &first)
+{
+	::fast_io::operations::decay::print_semantic_large_linear_emit_one<tile_line, true, char_type>(optstm, first);
+}
+
+template <bool tile_line, ::std::integral char_type, typename outputstmtype, typename First, typename Second, typename... Rest>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+print_semantic_large_linear_emit_forwarded_seq(outputstmtype &optstm, First &first, Second &second, Rest &...rest)
+{
+	::fast_io::operations::decay::print_semantic_large_linear_emit_one<false, true, char_type>(optstm, first);
+	::fast_io::operations::decay::print_semantic_large_linear_emit_forwarded_seq<tile_line, char_type>(optstm, second, rest...);
+}
+
+template <bool tile_line, ::std::integral char_type, typename outputstmtype, typename... FArgs>
+inline constexpr void print_semantic_large_linear_emit_forwarded_tile(outputstmtype &optstm, FArgs &...fargs)
+{
+	if constexpr (sizeof...(FArgs) == 0u)
+	{
+		if constexpr (tile_line)
+		{
+			::fast_io::operations::decay::char_put_decay_dispatch(
+				optstm, ::fast_io::char_literal_v<u8'\n', char_type>);
+		}
+		return;
+	}
+	else
+	{
+		if constexpr ((::fast_io::details::decay::print_semantic_bounded_size_ok<
+						   char_type, ::std::remove_cvref_t<FArgs>>::value &&
+					   ...))
+		{
+			constexpr bool has_overstore{
+				::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype> &&
+				(false || ... ||
+				 ::fast_io::details::decay::print_fixed_external_semantic_unhandled_overstore<
+					 char_type, ::std::remove_cvref_t<FArgs>>::value)};
+			if constexpr (!has_overstore &&
+						  ::fast_io::operations::decay::defines::has_obuffer_basic_operations<outputstmtype>)
+			{
+				::std::size_t required{tile_line ? 1u : 0u};
+				auto add_bound = [&required](auto &fa) constexpr {
+					if (required != SIZE_MAX)
+					{
+						required = ::fast_io::details::decay::print_contiguous_char_extent_add_or_unavailable<char_type>(
+							required, ::fast_io::operations::decay::print_semantic_bounded_size<char_type>(fa));
+					}
+				};
+				(add_bound(fargs), ...);
+				if (required == 0u)
+				{
+					return;
+				}
+				char_type *const curr{obuffer_curr(optstm)};
+				char_type *const end{obuffer_end(optstm)};
+				if (required != SIZE_MAX && curr != nullptr && end != nullptr &&
+					static_cast<::std::size_t>(end - curr) >= required) [[likely]]
+				{
+					constexpr bool exact_external{
+						::fast_io::direct_obuffer_copy_safe<char_type, outputstmtype>};
+					char_type *iter{curr};
+					((iter = ::fast_io::operations::decay::print_semantic_emit_unchecked<
+						  char_type, true, exact_external>(iter, fargs)),
+					 ...);
+					if constexpr (tile_line)
+					{
+						*iter++ = ::fast_io::char_literal_v<u8'\n', char_type>;
+					}
+					obuffer_set_curr(optstm, iter);
+					return;
+				}
+			}
+		}
+		::fast_io::operations::decay::print_semantic_large_linear_emit_forwarded_seq<tile_line, char_type>(
+			optstm, fargs...);
+	}
+}
+
+template <bool line, bool already_forwarded, ::std::integral char_type, typename outputstmtype, typename... TileArgs>
+inline constexpr void print_semantic_large_linear_emit_tile(outputstmtype &optstm, TileArgs &&...targs)
+{
+	if constexpr (sizeof...(TileArgs) == 0u)
+	{
+		if constexpr (line)
+		{
+			::fast_io::operations::decay::char_put_decay_dispatch(
+				optstm, ::fast_io::char_literal_v<u8'\n', char_type>);
+		}
+	}
+	else if constexpr (already_forwarded)
+	{
+		::fast_io::operations::decay::print_semantic_large_linear_emit_forwarded_tile<line, char_type>(
+			optstm, targs...);
+	}
+	else
+	{
+		[&](auto &&...fargs) constexpr {
+			::fast_io::operations::decay::print_semantic_large_linear_emit_forwarded_tile<line, char_type>(
+				optstm, fargs...);
+		}(::fast_io::details::decay::print_semantic_input_forward<char_type>(
+			::std::forward<TileArgs>(targs))...);
+	}
+}
+
+template <bool line, bool already_forwarded, ::std::integral char_type, typename outputstmtype, typename... Args>
+inline constexpr void print_semantic_large_linear_emit(outputstmtype &optstm, Args &&...args)
+{
+	if constexpr (sizeof...(Args) == 0u)
+	{
+		if constexpr (line)
+		{
+			::fast_io::operations::decay::char_put_decay_dispatch(
+				optstm, ::fast_io::char_literal_v<u8'\n', char_type>);
+		}
+	}
+	else
+	{
+		::fast_io::details::pack_indexing::for_each_pack_tile8(
+			[&]<bool IsLast, typename... TileArgs>(::std::bool_constant<IsLast>, TileArgs &&...targs) constexpr {
+				::fast_io::operations::decay::print_semantic_large_linear_emit_tile<
+					IsLast ? line : false, already_forwarded, char_type>(
+					optstm, ::std::forward<TileArgs>(targs)...);
+			},
+			::std::forward<Args>(args)...);
+	}
+}
+
 /// @brief    Emits a semantic-aware freestanding print run.
 /// @details  The entry expands semantic packs and nulls when needed, then routes the resulting flat run through
 ///           coalescing and semantic node emission. Ordinary `inline` is deliberate. A GCC 11--16 and Clang 17--23
@@ -18663,6 +18882,17 @@ inline constexpr void print_semantic_emit(outputstmtype &optstm, Args &&...args)
 		// top-level condition, pack, or null, independently of leaf protocols. An audited bounded source retains the lower
 		// threshold required by dynamic-precision floating records.
 		emit_flat(::std::forward<Args>(args)...);
+	}
+	else if constexpr (
+		!::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outputstmtype> &&
+		!::fast_io::operations::decay::defines::has_status_print_define<
+			line, outputstmtype, ::std::remove_reference_t<Args>...> &&
+		(sizeof...(Args) > 32u ||
+		 (::std::size_t{0u} + ... +
+		  ::fast_io::operations::decay::print_semantic_condition_tree_count<char_type, already_forwarded, Args>()) >= 5u))
+	{
+		::fast_io::operations::decay::print_semantic_large_linear_emit<line, already_forwarded, char_type>(
+			optstm, ::std::forward<Args>(args)...);
 	}
 	else if constexpr (already_forwarded && !has_pack_or_null)
 	{
@@ -20440,10 +20670,55 @@ FAST_IO_GNU_ALWAYS_INLINE
 		 ::fast_io::details::decay::print_semantic_input_argument_v<char_type, Args &&>)};
 	if constexpr (semantic_source_run)
 	{
-		::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
-			optstm,
-			::fast_io::details::decay::print_semantic_input_forward<char_type>(
-				::std::forward<Args>(args))...);
+		if constexpr (sizeof...(Args) > 32u)
+		{
+			if constexpr (::fast_io::operations::decay::defines::has_output_or_io_stream_mutex_ref_define<outputstmtype>)
+			{
+				static_assert(
+					::fast_io::operations::decay::defines::has_complete_output_stream_mutex_protocol<outputstmtype>,
+					"fast_io: an output mutex CPO requires a storable lock/unlock proxy and a type-progressing, "
+					"character-preserving unlocked output reference");
+				::fast_io::operations::decay::stream_ref_decay_lock_guard guard{
+					::fast_io::operations::decay::output_stream_mutex_ref_decay(optstm)};
+				decltype(auto) unlocked_output =
+					::fast_io::operations::decay::output_stream_unlocked_ref_decay(optstm);
+				if constexpr (::fast_io::operations::decay::defines::has_status_print_define<
+								  line, ::std::remove_cvref_t<decltype(unlocked_output)>,
+								  ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args>...>)
+				{
+					::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
+						unlocked_output,
+						::fast_io::details::decay::print_semantic_input_forward<char_type>(
+							::std::forward<Args>(args))...);
+				}
+				else
+				{
+					::fast_io::operations::decay::print_semantic_large_linear_emit<line, false, char_type>(
+						unlocked_output, ::std::forward<Args>(args)...);
+				}
+			}
+			else if constexpr (::fast_io::operations::decay::defines::has_status_print_define<
+								   line, outputstmtype,
+								   ::fast_io::details::decay::print_semantic_forwarded_arg_t<char_type, Args>...>)
+			{
+				::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
+					optstm,
+					::fast_io::details::decay::print_semantic_input_forward<char_type>(
+						::std::forward<Args>(args))...);
+			}
+			else
+			{
+				::fast_io::operations::decay::print_semantic_large_linear_emit<line, false, char_type>(
+					optstm, ::std::forward<Args>(args)...);
+			}
+		}
+		else
+		{
+			::fast_io::operations::decay::print_freestanding_decay_borrowed_output<line>(
+				optstm,
+				::fast_io::details::decay::print_semantic_input_forward<char_type>(
+					::std::forward<Args>(args))...);
+		}
 	}
 	else if constexpr (sizeof...(Args) > 32u)
 	{

@@ -33,7 +33,7 @@ inline constexpr Iter with_sign_prt_rsv_exponent_hex_impl(Iter iter, ::std::int_
 template <::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_hexfloat_digit(char_type ch, char8_t &digit) noexcept
@@ -51,7 +51,7 @@ template <::std::integral char_type>
 template <::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_hexfloat_decimal_digit(char_type ch, char8_t &digit) noexcept
@@ -83,7 +83,7 @@ template <::std::integral char_type>
 template <char8_t lower, char8_t upper, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_hexfloat_caseless_equal(char_type ch) noexcept
@@ -592,7 +592,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void scan_hexfloat_store_digits(
 template <::std::size_t stored_hex_digits_limit, typename state_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_hexfloat_append_digit(state_type &state, bool after_decimal,
@@ -624,7 +624,7 @@ inline constexpr void scan_hexfloat_append_digit(state_type &state, bool after_d
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_hexfloat_ascii8_pack(::std::uint_least64_t val, ::std::uint_least64_t &nibbles,
@@ -647,7 +647,7 @@ inline constexpr void scan_hexfloat_ascii8_pack(::std::uint_least64_t val, ::std
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr bool scan_hexfloat_ascii8_is_xdigits(::std::uint_least64_t val) noexcept
@@ -669,11 +669,6 @@ inline constexpr void scan_hexfloat_ascii8_pack(::std::uint_least64_t val, ::std
 }
 
 template <::std::size_t vec_size, ::std::integral char_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *
 scan_hexfloat_skip_after_storage_limit_simd(char_type const *first, char_type const *last,
 											bool &truncated_nonzero) noexcept
@@ -781,11 +776,6 @@ scan_hexfloat_skip_after_storage_limit_simd(char_type const *first, char_type co
 }
 
 template <::std::integral char_type, typename state_type>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type const *scan_hexfloat_skip_after_storage_limit_run(char_type const *first,
 																			 char_type const *last,
 																			 bool after_decimal,
@@ -856,7 +846,7 @@ inline constexpr char_type const *scan_hexfloat_skip_after_storage_limit_run(cha
 template <::std::size_t stored_hex_digits_limit, typename state_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scan_hexfloat_append_ascii8(state_type &state, bool after_decimal,
@@ -910,7 +900,7 @@ inline constexpr void scan_hexfloat_append_ascii8(state_type &state, bool after_
 template <::std::size_t stored_hex_digits_limit, ::std::integral char_type, typename state_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type const *scan_hexfloat_significand_run(char_type const *first, char_type const *last,
@@ -967,7 +957,7 @@ inline constexpr char_type const *scan_hexfloat_significand_run(char_type const 
 template <::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr ::fast_io::parse_result<char_type const *>
@@ -1018,7 +1008,7 @@ scan_hexfloat_exponent(char_type const *first, char_type const *last, ::std::int
 template <::fast_io::details::my_unsigned_integral storage_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr ::std::int_least64_t scan_hexfloat_bit_width(storage_type stored) noexcept
@@ -1051,7 +1041,7 @@ template <::fast_io::details::my_unsigned_integral storage_type>
 template <::fast_io::details::my_unsigned_integral storage_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]] inline constexpr storage_type scan_hexfloat_low_mask(::std::int_least64_t bits) noexcept
@@ -1078,11 +1068,6 @@ template <::std::same_as<scan_hexfloat_x87_storage> storage_type>
 
 template <::fast_io::manipulators::floating_rounding rounding, typename storage_type>
 	requires(::fast_io::details::my_unsigned_integral<storage_type> || ::std::same_as<storage_type, scan_hexfloat_x87_storage>)
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 [[nodiscard]] inline constexpr storage_type scan_hexfloat_round_shift(storage_type stored,
 																	  ::std::int_least64_t remaining_bits,
 																	  bool truncated_nonzero,
@@ -1184,11 +1169,6 @@ template <typename T, typename storage_type,
 		  ::fast_io::manipulators::floating_rounding rounding =
 			  ::fast_io::manipulators::floating_rounding::nearest_to_even>
 	requires(::fast_io::details::my_unsigned_integral<storage_type> || ::std::same_as<storage_type, scan_hexfloat_x87_storage>)
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::parse_code scan_hexfloat_assign_ieee_result(T &value, bool negative,
 																		storage_type stored,
 																		::std::size_t stored_hex_digits,
@@ -1440,11 +1420,6 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::fast_io::parse_code scan_hexfloat_a
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  ::fast_io::details::my_floating_point T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_hexfloat_contiguous_scalar_define_impl(char_type const *begin, char_type const *end, T &value) noexcept
 {
@@ -1534,11 +1509,6 @@ scan_hexfloat_contiguous_scalar_define_impl(char_type const *begin, char_type co
 
 template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags,
 		  ::fast_io::details::my_floating_point T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::fast_io::parse_result<char_type const *>
 scan_hexfloat_contiguous_define_impl(char_type const *begin, char_type const *end, T &value) noexcept
 {
@@ -3078,7 +3048,7 @@ template <::std::integral char_type, ::fast_io::manipulators::scalar_flags flags
 	requires(flags.floating == ::fast_io::manipulators::floating_format::hexfloat)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::parse_result<char_type const *>
@@ -3141,7 +3111,7 @@ template <::std::integral Char, ::fast_io::manipulators::scalar_flags flags,
 				 sizeof(::std::remove_cvref_t<T>))
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::parse_result<Char const *>

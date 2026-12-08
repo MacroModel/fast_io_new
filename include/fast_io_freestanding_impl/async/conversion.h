@@ -479,7 +479,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline C *emit_frozen_field(C *out, A &&source) FAST_I
  * area in C units with at least one writable slot remaining for a terminal zero-byte step.
  */
 template <typename C, bool Fits, typename Record, typename Cursor, typename Saved>
-FAST_IO_GNU_ALWAYS_INLINE inline value_print_step<C *> conversion_field_step(Record &text, Cursor &cursor, Saved &saved) FAST_IO_ASYNC_THROWS
+inline value_print_step<C *> conversion_field_step(Record &text, Cursor &cursor, Saved &saved) FAST_IO_ASYNC_THROWS
 {
 	if constexpr (::std::same_as<Saved, print_record<C>>)
 	{
@@ -579,7 +579,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline Result scan_conversion_spelling(D &destination,
 	}
 	else
 	{
-		return ::fast_io::basic_to<C, Result>(::fast_io::details::to_materialized_source<Result, Maximum>(spelling));
+		auto res{::fast_io::basic_to<C, Result>(::fast_io::details::to_materialized_source<Result, Maximum>(spelling))};
+		::fast_io::details::ensure_herb_sret_relocatable(res);
+		return res;
 	}
 }
 
@@ -622,7 +624,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void drive_conversion_exclusive_step(
 /** @brief Non-coroutine inline driver for exclusive conversion joins (`!independent`), eliminating coroutine frame overhead. */
 template <typename C, typename Result, typename Binding, bool ScanTarget, ::std::size_t Maximum, typename Destination, typename... Saved,
 		  typename Issuer, ::std::size_t... I, ::std::size_t... Position>
-FAST_IO_GNU_ALWAYS_INLINE inline void drive_conversion_exclusive(
+inline void drive_conversion_exclusive(
 	Issuer &issuer,
 	Destination &destination,
 	::fast_io::containers::tuple<Saved...> &values,
@@ -657,12 +659,16 @@ FAST_IO_GNU_ALWAYS_INLINE inline void drive_conversion_exclusive(
 						  })
 			{
 				issuer.return_value(task_value_factory{[&]() FAST_IO_ASYNC_THROWS {
-					return ::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling);
+					auto res{::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling)};
+					::fast_io::details::ensure_herb_sret_relocatable(res);
+					return res;
 				}});
 			}
 			else
 			{
-				issuer.return_value(::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling));
+				auto res{::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling)};
+				::fast_io::details::ensure_herb_sret_relocatable(res);
+				issuer.return_value(static_cast<Result &&>(res));
 			}
 		}
 		else if constexpr (!::std::is_void_v<Result>)
@@ -914,12 +920,16 @@ inline auto drive_conversion(Storage &, frame_alignment_hint<conversion_frame_al
 					  })
 		{
 			co_return task_value_factory{[&]() FAST_IO_ASYNC_THROWS {
-				return ::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling);
+				auto res{::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling)};
+				::fast_io::details::ensure_herb_sret_relocatable(res);
+				return res;
 			}};
 		}
 		else
 		{
-			co_return ::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling);
+			auto res{::fast_io::basic_general_concat<Destination::append_line, C, Result>(spelling)};
+			::fast_io::details::ensure_herb_sret_relocatable(res);
+			co_return static_cast<Result &&>(res);
 		}
 	}
 	else if constexpr (!::std::is_void_v<Result>)
@@ -1278,7 +1288,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline typename conversion_capture<C, T>::type capture
 
 /** @brief Captures at issue, deferring the frame's storage decision until the operation's lifetime is known. */
 template <typename C, typename Result, typename Graph, typename Request, typename T, typename Lower>
-FAST_IO_GNU_ALWAYS_INLINE inline auto issue_conversion_with(T &&target, Lower lower)
+inline auto issue_conversion_with(T &&target, Lower lower)
 {
 	using binding = bound_points<Request, Graph>;
 	using observed = observed_graph<Graph, binding>;

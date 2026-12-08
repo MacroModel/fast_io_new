@@ -138,7 +138,8 @@ void run_part1_in_memory_and_bounded()
 	for (auto const &d : data)
 	{
 		::fast_io::oregion_view reg{scratch, sizeof(scratch)};
-		total_bytes += ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(reg, 0u, d.ts, d.code, d.latency, d.route);
+		total_bytes += ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(
+			reg, ::fast_io::mnp::beg(0u), d.ts, d.code, d.latency, d.route);
 	}
 	::std::size_t const avg_bytes{total_bytes / N};
 
@@ -146,7 +147,7 @@ void run_part1_in_memory_and_bounded()
 		char b_fio[256]{}, b_std[256]{};
 		::fast_io::oregion_view r_fio{b_fio, sizeof(b_fio)};
 		auto const n_fio{::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(
-			r_fio, 0u, data[0].ts, data[0].code, data[0].latency, data[0].route)};
+			r_fio, ::fast_io::mnp::beg(0u), data[0].ts, data[0].code, data[0].latency, data[0].route)};
 		auto const r_std{::std::format_to_n(
 			b_std, sizeof(b_std), "{} {:#010x} {:.3f} {}\n", data[0].ts, data[0].code, data[0].latency, data[0].route)};
 		if (n_fio != static_cast<::std::size_t>(r_std.size) || ::std::memcmp(b_fio, b_std, n_fio) != 0)
@@ -227,7 +228,7 @@ void run_part1_in_memory_and_bounded()
 		for (auto const &d : data)
 		{
 			sum += ::fast_io::io::rprintln(
-				reg, 0u, d.ts, " ", ::fast_io::mnp::internal(::fast_io::mnp::hex0x(d.code), 10u, '0'),
+				reg, ::fast_io::mnp::beg(0u), d.ts, " ", ::fast_io::mnp::internal(::fast_io::mnp::hex0x(d.code), 10u, '0'),
 				" ", ::fast_io::mnp::fixed(d.latency, 3u), " ", d.route);
 			do_not_optimize(scratch[0]);
 		}
@@ -239,7 +240,8 @@ void run_part1_in_memory_and_bounded()
 		::fast_io::oregion_view reg{scratch, sizeof(scratch)};
 		for (auto const &d : data)
 		{
-			sum += ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(reg, 0u, d.ts, d.code, d.latency, d.route);
+			sum += ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(
+				reg, ::fast_io::mnp::beg(0u), d.ts, d.code, d.latency, d.route);
 			do_not_optimize(scratch[0]);
 		}
 		do_not_optimize(sum);
@@ -250,7 +252,8 @@ void run_part1_in_memory_and_bounded()
 		::fast_io::oregion_view reg{scratch, sizeof(scratch)};
 		for (auto const &d : data)
 		{
-			sum += ::fast_io::fmt::rprintf<"%lld %#010x %.3f %s\n">(reg, 0u, static_cast<long long>(d.ts), d.code, d.latency, d.route);
+			sum += ::fast_io::fmt::rprintf<"%lld %#010x %.3f %s\n">(
+				reg, ::fast_io::mnp::beg(0u), static_cast<long long>(d.ts), d.code, d.latency, d.route);
 			do_not_optimize(scratch[0]);
 		}
 		do_not_optimize(sum);
@@ -347,7 +350,7 @@ void run_part1_in_memory_and_bounded()
 	{
 		::fast_io::oregion_view reg{scratch, sizeof(scratch)};
 		sym_bytes = ::fast_io::fmt::rprint<"{:016x} {:>8d} {:<24} {:#06x}\n">(
-			reg, 0u, static_cast<::std::uint_least64_t>(data[0].ts), data[0].code & 0xffffu, data[0].route, 0x2au);
+			reg, ::fast_io::mnp::beg(0u), static_cast<::std::uint_least64_t>(data[0].ts), data[0].code & 0xffffu, data[0].route, 0x2au);
 	}
 	::fast_io::io::println(
 		"\n========================================================================================================\n"
@@ -361,7 +364,7 @@ void run_part1_in_memory_and_bounded()
 		for (auto const &d : data)
 		{
 			sum += ::fast_io::fmt::rprint<"{:016x} {:>8d} {:<24} {:#06x}\n">(
-				reg, 0u, static_cast<::std::uint_least64_t>(d.ts), d.code & 0xffffu, d.route, 0x2au);
+				reg, ::fast_io::mnp::beg(0u), static_cast<::std::uint_least64_t>(d.ts), d.code & 0xffffu, d.route, 0x2au);
 			do_not_optimize(scratch[0]);
 		}
 		do_not_optimize(sum);
@@ -373,7 +376,7 @@ void run_part1_in_memory_and_bounded()
 		for (auto const &d : data)
 		{
 			sum += ::fast_io::io::rprintln(
-				reg, 0u,
+				reg, ::fast_io::mnp::beg(0u),
 				::fast_io::mnp::hex<false, true>(static_cast<::std::uint_least64_t>(d.ts)), " ",
 				::fast_io::mnp::right(d.code & 0xffffu, 8u), " ",
 				::fast_io::mnp::left(d.route, 24u), " ",
@@ -454,7 +457,7 @@ void run_part2_realworld_file_scenarios()
 	constexpr char const pos_file[]{".tmp/bench_positioned_slots.dat"};
 	{
 		::fast_io::posix_file pf{pos_file, ::fast_io::open_mode::out | ::fast_io::open_mode::in | ::fast_io::open_mode::creat | ::fast_io::open_mode::trunc};
-		(void)::fast_io::operations::pfill(pf, 0, N_pos * 64u, ::std::byte{0});
+		(void)::fast_io::operations::pfill(pf, ::fast_io::mnp::beg(0), N_pos * 64u, ::std::byte{0});
 
 		::fast_io::io::println(
 			"\n========================================================================================================\n"
@@ -470,7 +473,7 @@ void run_part2_realworld_file_scenarios()
 					{
 						auto const &d{data_etl[i]};
 						(void)::fast_io::fmt::pprint<"{:016x}|{:#010x}|{:.2f}\n">(
-							pf, static_cast<::fast_io::intfpos_t>(i * 64u),
+							pf, ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(i * 64u)),
 							static_cast<::std::uint_least64_t>(d.ts), d.code, d.latency);
 					}
 				});
@@ -547,7 +550,7 @@ void run_part2_realworld_file_scenarios()
 	double const ns_w_rwriter_mt{measure_median_ns(5, N_etl, [&] {
 		::fast_io::native_region_file_writer writer{log_file, 24u * 1024u * 1024u};
 		::std::size_t const end_off{::fast_io::io::rprint(
-			::fast_io::mnp::parallel(pool, writer), 0u,
+			::fast_io::mnp::parallel(pool, writer), ::fast_io::mnp::beg(0u),
 			::fast_io::mnp::parallel_records<char>(
 				N_etl, 80u,
 				[&](::fast_io::basic_obuffer_view<char> &v, ::std::size_t i) {
@@ -564,7 +567,8 @@ void run_part2_realworld_file_scenarios()
 		::std::size_t off{};
 		for (auto const &d : data_etl)
 		{
-			off = ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(writer, off, d.ts, d.code, d.latency, d.route);
+			off = ::fast_io::fmt::rprint<"{} {:#010x} {:.3f} {}\n">(
+				writer, ::fast_io::mnp::beg(off), d.ts, d.code, d.latency, d.route);
 		}
 		::fast_io::operations::commit(writer, off);
 		writer.close_async_unmap();
@@ -661,7 +665,7 @@ void run_part2_realworld_file_scenarios()
 	{
 		::fast_io::native_region_file_writer writer{log_file, 24u * 1024u * 1024u};
 		::std::size_t const end_off{::fast_io::io::rprint(
-			::fast_io::mnp::parallel(pool, writer), 0u,
+			::fast_io::mnp::parallel(pool, writer), ::fast_io::mnp::beg(0u),
 			::fast_io::mnp::parallel_records<char>(
 				N_etl, 80u,
 				[&](::fast_io::basic_obuffer_view<char> &v, ::std::size_t i) {
@@ -687,7 +691,7 @@ void run_part2_realworld_file_scenarios()
 		::fast_io::native_file_loader loader{mopts, log_file};
 		::std::uint_least64_t total_acc{};
 		(void)::fast_io::io::rscan(
-			::fast_io::mnp::parallel(pool, loader), 0u,
+			::fast_io::mnp::parallel(pool, loader), ::fast_io::mnp::beg(0u),
 			::fast_io::mnp::parallel_lines_ordered(
 				[](auto shard, ::std::size_t) {
 					::std::uint_least64_t acc{};
@@ -714,7 +718,8 @@ void run_part2_realworld_file_scenarios()
 				}));
 		expected_hash = total_acc;
 		::fast_io::allocation_region_file_writer idx_w{idx_file, 512u};
-		auto const off{::fast_io::fmt::rprint<"ETL_OK records={} acc={:#018x}\n">(idx_w, 0u, N_etl, total_acc)};
+		auto const off{::fast_io::fmt::rprint<"ETL_OK records={} acc={:#018x}\n">(
+			idx_w, ::fast_io::mnp::beg(0u), N_etl, total_acc)};
 		::fast_io::operations::commit(idx_w, off);
 		idx_w.close();
 		do_not_optimize(total_acc);
@@ -745,7 +750,8 @@ void run_part2_realworld_file_scenarios()
 			::fast_io::fast_terminate();
 		}
 		::fast_io::allocation_region_file_writer idx_w{idx_file, 512u};
-		auto const off{::fast_io::fmt::rprint<"ETL_OK records={} acc={:#018x}\n">(idx_w, 0u, N_etl, acc)};
+		auto const off{::fast_io::fmt::rprint<"ETL_OK records={} acc={:#018x}\n">(
+			idx_w, ::fast_io::mnp::beg(0u), N_etl, acc)};
 		::fast_io::operations::commit(idx_w, off);
 		idx_w.close();
 		do_not_optimize(acc);

@@ -326,7 +326,7 @@ inline constexpr void decimal_bid_digits(decimal_components<width> &out, decimal
 	// Expand each block into a complete nine-digit slot. Narrow coefficients
 	// get their own smaller buffer and never materialize a 128-bit quotient.
 	constexpr auto capacity{(decimal_layout<width>::precision + 9u) / 9u * 9u};
-	unsigned char digits[capacity];
+	unsigned char digits[capacity]{};
 	auto first{capacity};
 	do
 	{
@@ -731,28 +731,29 @@ inline constexpr T decimal_encode(decimal_components<decimal_interchange_binding
 	auto const finite{value.category == decimal_class::finite};
 	if constexpr (layout::encoding == decimal_encoding::bid)
 	{
+		auto const val_sz{value.size <= sizeof(value.digits) ? value.size : sizeof(value.digits)};
 		if constexpr (width < 128u)
 		{
-			for (::std::size_t i{}; i != value.size; ++i)
+			for (::std::size_t i{}; i != val_sz; ++i)
 			{
 				words.low = words.low * 10u + value.digits[i];
 			}
 		}
-		else
+		else if (val_sz != 0u)
 		{
 			// Every complete block after the leading partial block advances
 			// by the same power of ten.
-			auto const first{(value.size - 1u) % 9u + 1u};
+			auto const first{(val_sz - 1u) % 9u + 1u};
 			for (::std::size_t i{}; i != first; ++i)
 			{
 				words.low = words.low * 10u + value.digits[i];
 			}
-			for (auto i{first}; i != value.size;)
+			for (auto i{first}; i + 9u <= val_sz; i += 9u)
 			{
 				unsigned block{};
-				for (auto end{i + 9u}; i != end; ++i)
+				for (::std::size_t k{}; k != 9u; ++k)
 				{
-					block = block * 10u + value.digits[i];
+					block = block * 10u + value.digits[i + k];
 				}
 				decimal_multiply_add(words, 1000000000u, block);
 			}

@@ -1,0 +1,11 @@
+.w-api-bar { gap: 8px; }
+.w-api-q { flex: 1 1 220px; }
+.w-api-count { font-size: 12px; color: var(--fg-muted); margin-left: auto; }
+.w-api-body { padding: 12px; }
+.w-api-body .table-wrap { margin-bottom: 8px; max-height: 540px; overflow: auto; }
+.w-api-tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.w-api-tbl th, .w-api-tbl td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+.w-api-tbl th { position: sticky; top: 0; background: var(--bg-sunken); z-index: 1; font-size: 12.5px; }
+.w-api-ns-cell { font-size: 12px; color: var(--fg-muted); }
+.w-api-empty { text-align: center; color: var(--fg-subtle); padding: 24px !important; }
+.w-api-more { display: flex; justify-content: center; padding-top: 6px; }

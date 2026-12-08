@@ -9,6 +9,12 @@
 #include <fast_io_device.h>
 #include <fast_io_crypto.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_HERBCEPTIONS_THROWS throws
+#else
+#define FAST_IO_HERBCEPTIONS_THROWS
+#endif
+
 namespace
 {
 
@@ -143,14 +149,14 @@ inline void async_scan_commit_define(::fast_io::io_reserve_type_t<char, delimite
 static_assert(::fast_io::async::async_scan_consumer<char, delimited_consumer>);
 
 /* 1. 4 Quadrants x {S, P, R, cross-model transmit} + Participant Placement */
-void test_four_quadrants_and_participant_placement(::fast_io::parallel::work_stealing_pool &pool)
+void test_four_quadrants_and_participant_placement(::fast_io::parallel::work_stealing_pool &pool) FAST_IO_HERBCEPTIONS_THROWS
 {
 	namespace io = ::fast_io::io;
 	namespace mnp = ::fast_io::mnp;
 
 	::std::string const big(96u * 1024u, 'M');
 	::fast_io::cache_aligned_numa_buffer r_src(big.size());
-	::fast_io::operations::rwrite_all_bytes(r_src, 0u, big.data(), big.size());
+	::fast_io::operations::rwrite_all_bytes(r_src, mnp::beg(0u), big.data(), big.size());
 
 	/* R->R 4 quadrants */
 	for (int q{}; q != 4; ++q)
@@ -158,19 +164,19 @@ void test_four_quadrants_and_participant_placement(::fast_io::parallel::work_ste
 		::fast_io::cache_aligned_numa_buffer dst(big.size());
 		if (q == 0)
 		{
-			check(io::rrtransmit(r_src, dst).transmitted == big.size(), "Q00_rr");
+			check(io::rrtransmit(r_src, mnp::beg(0u), dst, mnp::beg(0u)).transmitted == big.size(), "Q00_rr");
 		}
 		else if (q == 1)
 		{
-			check(io::rrtransmit(r_src, mnp::parallel(pool, dst)).transmitted == big.size(), "Q01_rr");
+			check(io::rrtransmit(r_src, mnp::beg(0u), mnp::parallel(pool, dst), mnp::beg(0u)).transmitted == big.size(), "Q01_rr");
 		}
 		else if (q == 2)
 		{
-			check(io::rrtransmit(mnp::async(r_src), dst).get().transmitted == big.size(), "Q10_rr");
+			check(io::rrtransmit(mnp::async(r_src), mnp::beg(0u), dst, mnp::beg(0u)).get().transmitted == big.size(), "Q10_rr");
 		}
 		else
 		{
-			check(io::rrtransmit(mnp::async(r_src), mnp::parallel(pool, dst)).get().transmitted == big.size(),
+			check(io::rrtransmit(mnp::async(r_src), mnp::beg(0u), mnp::parallel(pool, dst), mnp::beg(0u)).get().transmitted == big.size(),
 				  "Q11_split_participant_rr");
 		}
 		check(::std::memcmp(dst.data(), big.data(), big.size()) == 0, "rr_4quad_data");
@@ -178,15 +184,15 @@ void test_four_quadrants_and_participant_placement(::fast_io::parallel::work_ste
 
 	/* P & Cross-model P->R, R->S across Quadrants (1,0) & (1,1) with placement on input/output independently */
 	::fast_io::native_file pf{::fast_io::io_temp};
-	::fast_io::operations::pwrite_all_bytes(mnp::async(mnp::parallel(pool, pf)), 16, big.data(), big.size()).get();
+	::fast_io::operations::pwrite_all_bytes(mnp::async(mnp::parallel(pool, pf)), mnp::beg(16), big.data(), big.size()).get();
 	::fast_io::cache_aligned_numa_buffer r_out(big.size());
-	check(io::prtransmit(pf, 16, mnp::async(mnp::parallel(pool, r_out)), 0u).get().transmitted == big.size(),
+	check(io::prtransmit(pf, mnp::beg(16), mnp::async(mnp::parallel(pool, r_out)), mnp::beg(0u)).get().transmitted == big.size(),
 		  "Q11_pr_output_nested");
 	check(::std::memcmp(r_out.data(), big.data(), big.size()) == 0, "Q11_pr_data");
 
 	::std::string s_dst(big.size(), '\0');
 	::fast_io::obuffer_view ob{s_dst.data(), s_dst.data() + s_dst.size()};
-	check(io::rstransmit(mnp::parallel(pool, mnp::async(r_out)), 0u, ob).get().transmitted == big.size(),
+	check(io::rstransmit(mnp::parallel(pool, mnp::async(r_out)), mnp::beg(0u), ob).get().transmitted == big.size(),
 		  "Q11_rs_input_nested");
 	check(s_dst == big, "Q11_rs_data");
 
@@ -218,7 +224,7 @@ void test_four_quadrants_and_participant_placement(::fast_io::parallel::work_ste
 }
 
 /* 2. Issue-Time `mnp::strvw` Freezing Before `co_await` Across S, P, R in Q(1,0) & Q(1,1) */
-void test_issue_time_freezing(::fast_io::parallel::work_stealing_pool &pool)
+void test_issue_time_freezing(::fast_io::parallel::work_stealing_pool &pool) FAST_IO_HERBCEPTIONS_THROWS
 {
 	namespace io = ::fast_io::io;
 	namespace mnp = ::fast_io::mnp;
@@ -244,13 +250,13 @@ void test_issue_time_freezing(::fast_io::parallel::work_stealing_pool &pool)
 		::fast_io::native_file pf1{::fast_io::io_temp};
 		::fast_io::native_file pf2{::fast_io::io_temp};
 		::std::string mutable_src{"FROZEN_POS_42"};
-		auto t10{io::pprint(mnp::async(pf1), 5, mnp::strvw(mutable_src))};
-		auto t11{io::pprint(mnp::async(pf2), 5, mnp::parallel(pool, mnp::strvw(mutable_src)))};
+		auto t10{io::pprint(mnp::async(pf1), mnp::beg(5), mnp::strvw(mutable_src))};
+		auto t11{io::pprint(mnp::async(pf2), mnp::beg(5), mnp::parallel(pool, mnp::strvw(mutable_src)))};
 		mutable_src.assign(mutable_src.size(), 'Y');
 		check(t10.get() == 18 && t11.get() == 18, "freeze_P_end_offset");
 		char rb1[13]{}, rb2[13]{};
-		::fast_io::operations::pread_all_bytes(pf1, 5, rb1, sizeof(rb1));
-		::fast_io::operations::pread_all_bytes(pf2, 5, rb2, sizeof(rb2));
+		::fast_io::operations::pread_all_bytes(pf1, mnp::beg(5), rb1, sizeof(rb1));
+		::fast_io::operations::pread_all_bytes(pf2, mnp::beg(5), rb2, sizeof(rb2));
 		check(::std::string_view(rb1, 13u) == "FROZEN_POS_42", "Q10_strvw_freeze_P");
 		check(::std::string_view(rb2, 13u) == "FROZEN_POS_42", "Q11_strvw_freeze_P");
 	}
@@ -261,8 +267,8 @@ void test_issue_time_freezing(::fast_io::parallel::work_stealing_pool &pool)
 		::fast_io::ioregion_view r1{b1.data(), b1.size()};
 		::fast_io::ioregion_view r2{b2.data(), b2.size()};
 		::std::string mutable_src{"FROZEN_REGION_99"};
-		auto t10{io::rprint(mnp::async(r1), 2u, mnp::strvw(mutable_src))};
-		auto t11{io::rprint(mnp::parallel(pool, mnp::async(r2)), 2u, mnp::strvw(mutable_src))};
+		auto t10{io::rprint(mnp::async(r1), mnp::beg(2u), mnp::strvw(mutable_src))};
+		auto t11{io::rprint(mnp::parallel(pool, mnp::async(r2)), mnp::beg(2u), mnp::strvw(mutable_src))};
 		mutable_src.assign(mutable_src.size(), 'Z');
 		check(t10.get() == 18u && t11.get() == 18u, "freeze_R_end_offset");
 		check(::std::string_view(b1.data() + 2u, 16u) == "FROZEN_REGION_99", "Q10_strvw_freeze_R");
@@ -271,7 +277,7 @@ void test_issue_time_freezing(::fast_io::parallel::work_stealing_pool &pool)
 }
 
 /* 3. `async_print_producer` & `async_scan_consumer` across S, P, R in Q(1,0) & Q(1,1) */
-void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &pool)
+void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &pool) FAST_IO_HERBCEPTIONS_THROWS
 {
 	namespace io = ::fast_io::io;
 	namespace mnp = ::fast_io::mnp;
@@ -298,13 +304,13 @@ void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &p
 		chunked_producer prod{"VAL123", 2u};
 		::fast_io::native_file pf10{::fast_io::io_temp};
 		::fast_io::native_file pf11{::fast_io::io_temp};
-		auto t_p10{io::pprint(mnp::async(pf10), 4, "HDR_", mnp::async(prod), "_END")};
-		auto t_p11{io::pprint(mnp::parallel(pool, pf11), 4, "HDR_", mnp::async(prod), "_END")};
+		auto t_p10{io::pprint(mnp::async(pf10), mnp::beg(4), "HDR_", mnp::async(prod), "_END")};
+		auto t_p11{io::pprint(mnp::parallel(pool, pf11), mnp::beg(4), "HDR_", mnp::async(prod), "_END")};
 		prod.payload = "MUTATED";
 		check(t_p10.get() == 19 && t_p11.get() == 19, "producer_P_len");
 		char rb10[15]{}, rb11[15]{};
-		::fast_io::operations::pread_all_bytes(pf10, 4, rb10, sizeof(rb10));
-		::fast_io::operations::pread_all_bytes(pf11, 4, rb11, sizeof(rb11));
+		::fast_io::operations::pread_all_bytes(pf10, mnp::beg(4), rb10, sizeof(rb10));
+		::fast_io::operations::pread_all_bytes(pf11, mnp::beg(4), rb11, sizeof(rb11));
 		check(::std::string_view(rb10, 15u) == expected, "Q10_producer_P");
 		check(::std::string_view(rb11, 15u) == expected, "Q11_producer_P");
 	}
@@ -314,8 +320,8 @@ void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &p
 		::std::array<char, 32> b10{}, b11{};
 		::fast_io::ioregion_view reg10{b10.data(), b10.size()};
 		::fast_io::ioregion_view reg11{b11.data(), b11.size()};
-		auto t_r10{io::rprint(mnp::async(reg10), 1u, "HDR_", mnp::async(prod), "_END")};
-		auto t_r11{io::rprint(mnp::parallel(pool, reg11), 1u, "HDR_", mnp::async(prod), "_END")};
+		auto t_r10{io::rprint(mnp::async(reg10), mnp::beg(1u), "HDR_", mnp::async(prod), "_END")};
+		auto t_r11{io::rprint(mnp::parallel(pool, reg11), mnp::beg(1u), "HDR_", mnp::async(prod), "_END")};
 		prod.payload = "MUTATED";
 		check(t_r10.get() == 16u && t_r11.get() == 16u, "producer_R_len");
 		check(::std::string_view(b10.data() + 1u, 15u) == expected, "Q10_producer_R");
@@ -339,11 +345,11 @@ void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &p
 
 	{
 		::fast_io::native_file pf{::fast_io::io_temp};
-		::fast_io::operations::pwrite_all_bytes(pf, 10, input_tok, input_len);
+		::fast_io::operations::pwrite_all_bytes(pf, mnp::beg(10), input_tok, input_len);
 		::std::string out10, out11;
 		int n10{}, n11{};
-		auto e10{io::pscan(mnp::async(pf), 10, mnp::async(delimited_consumer{&out10, ';'}), n10).get()};
-		auto e11{io::pscan(mnp::parallel(pool, pf), 10, mnp::async(delimited_consumer{&out11, ';'}), n11).get()};
+		auto e10{io::pscan(mnp::async(pf), mnp::beg(10), mnp::async(delimited_consumer{&out10, ';'}), n10).get()};
+		auto e11{io::pscan(mnp::parallel(pool, pf), mnp::beg(10), mnp::async(delimited_consumer{&out11, ';'}), n11).get()};
 		check(out10 == "hello_ortho" && n10 == 99 && e10 == 24, "Q10_consumer_P");
 		check(out11 == "hello_ortho" && n11 == 99 && e11 == 24, "Q11_consumer_P");
 	}
@@ -352,8 +358,8 @@ void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &p
 		::fast_io::iregion_view ireg{input_tok, input_len};
 		::std::string out10, out11;
 		int n10{}, n11{};
-		auto e10{io::rscan(mnp::async(ireg), 0u, mnp::async(delimited_consumer{&out10, ';'}), n10).get()};
-		auto e11{io::rscan(mnp::parallel(pool, ireg), 0u, mnp::async(delimited_consumer{&out11, ';'}), n11).get()};
+		auto e10{io::rscan(mnp::async(ireg), mnp::beg(0u), mnp::async(delimited_consumer{&out10, ';'}), n10).get()};
+		auto e11{io::rscan(mnp::parallel(pool, ireg), mnp::beg(0u), mnp::async(delimited_consumer{&out11, ';'}), n11).get()};
 		check(out10 == "hello_ortho" && n10 == 99 && e10 == 14u, "Q10_consumer_R");
 		check(out11 == "hello_ortho" && n11 == 99 && e11 == 14u, "Q11_consumer_R");
 	}
@@ -363,9 +369,20 @@ void test_async_producer_and_consumer(::fast_io::parallel::work_stealing_pool &p
 
 int main()
 {
-	::fast_io::parallel::work_stealing_pool pool{4u};
-	test_four_quadrants_and_participant_placement(pool);
-	test_issue_time_freezing(pool);
-	test_async_producer_and_consumer(pool);
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#endif
+		::fast_io::parallel::work_stealing_pool pool{4u};
+		test_four_quadrants_and_participant_placement(pool);
+		test_issue_time_freezing(pool);
+		test_async_producer_and_consumer(pool);
+#if defined(__HERBCEPTIONS__)
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#endif
 	return 0;
 }

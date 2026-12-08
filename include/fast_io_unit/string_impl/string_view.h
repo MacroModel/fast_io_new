@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../../fast_io_dsal/impl/misc/push_warnings.h"
+#include "../../fast_io_dsal/impl/misc/push_macros.h"
+
 namespace fast_io
 {
 namespace details
@@ -277,3 +280,6 @@ print_compiler_constant_eligible_implies_compact_size(
 }
 #endif
 } // namespace fast_io
+
+#include "../../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../fast_io_dsal/impl/misc/pop_warnings.h"

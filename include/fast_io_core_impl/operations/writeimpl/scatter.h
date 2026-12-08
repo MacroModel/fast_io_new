@@ -37,24 +37,24 @@ inline constexpr void scatter_write_all_cold_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters, ::std::size_t n);
 
 template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pwrite_some_cold_impl(
+inline constexpr io_scatter_status_t scatter_pwrite_some_seq_bridge_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t offset);
+	::std::size_t n, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr void scatter_pwrite_all_cold_impl(
+inline constexpr void scatter_pwrite_all_seq_bridge_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t offset);
+	::std::size_t n, ::fast_io::intfpos_t offset, ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr io_scatter_status_t scatter_pwrite_some_typed_at_byte_offset_cold_impl(
+inline constexpr io_scatter_status_t scatter_pwrite_some_typed_at_byte_offset_seq_bridge_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset);
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir);
 
 template <typename outstmtype>
-inline constexpr void scatter_pwrite_all_typed_at_byte_offset_cold_impl(
+inline constexpr void scatter_pwrite_all_typed_at_byte_offset_seq_bridge_impl(
 	outstmtype &outsm, basic_io_scatter_t<typename outstmtype::output_char_type> const *pscatters,
-	::std::size_t n, ::fast_io::intfpos_t byte_offset);
+	::std::size_t n, ::fast_io::intfpos_t byte_offset, ::fast_io::seekdir sdir);
 
 /**
  * @brief Recognizes a value-safe observer with a prvalue-callable native byte-scatter write leaf.
@@ -461,7 +461,8 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		auto ret{scatter_pwrite_some_cold_impl(outsm, pscatters, n, current_position)};
+		auto ret{scatter_pwrite_some_seq_bridge_impl(
+			outsm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		// Seek capability supplies the logical character origin, while the positional concepts prove that the matching
 		// typed request does not consume that origin. The scatter status contract denotes a prefix of `pscatters`; hence
 		// `fposoffadd_scatters` is the exact sequential delta and the final relative seek publishes precisely that prefix.
@@ -479,8 +480,8 @@ inline constexpr io_scatter_status_t scatter_write_some_cold_impl(
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		auto ret{::fast_io::details::scatter_pwrite_some_typed_at_byte_offset_cold_impl(
-			outsm, pscatters, n, current_position)};
+		auto ret{::fast_io::details::scatter_pwrite_some_typed_at_byte_offset_seq_bridge_impl(
+			outsm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		// Both the seek and positional primitive operate in bytes. Keeping the queried origin in that unit avoids an
 		// unjustified divisibility assumption for wide characters; the helper completes partial character objects before
 		// returning typed progress, so checked scatter accumulation yields the exact byte delta published here.
@@ -626,7 +627,8 @@ scatter_write_all_cold_impl(outstmtype &outsm,
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		scatter_pwrite_all_cold_impl(outsm, pscatters, n, current_position);
+		scatter_pwrite_all_seq_bridge_impl(
+			outsm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		// A positional all-operation consumes the complete descriptor range without changing current position. The seek
 		// result and typed positional offset share character units; advancing by the checked total therefore reproduces
 		// one ordinary sequential scatter write at the queried origin.
@@ -643,8 +645,8 @@ scatter_write_all_cold_impl(outstmtype &outsm,
 	{
 		auto const current_position{
 			::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outsm, 0, ::fast_io::seekdir::cur)};
-		::fast_io::details::scatter_pwrite_all_typed_at_byte_offset_cold_impl(
-			outsm, pscatters, n, current_position);
+		::fast_io::details::scatter_pwrite_all_typed_at_byte_offset_seq_bridge_impl(
+			outsm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		// The byte-offset helper preserves an arbitrary byte origin and consumes every typed descriptor completely. Since
 		// positional I/O leaves current position unchanged, the only state publication required is the complete typed
 		// extent converted once to bytes by the saturating helper.

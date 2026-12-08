@@ -71,7 +71,7 @@ inline constexpr void obuffer_set_curr(
 	sink.state->current = current;
 }
 
-inline void obuffer_overflow(spoofed_buffered_sink, char) noexcept
+inline void output_stream_char_put_overflow_define(spoofed_buffered_sink, char) noexcept
 {
 	::fast_io::fast_terminate();
 }

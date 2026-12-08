@@ -58,7 +58,16 @@ inline constexpr bool equivalent_define(error_type_t<transcode_stream_errc>,
 }
 
 /** @brief Raises a structured adapter error or terminates without exceptions. */
-[[noreturn]] inline void throw_transcode_stream_error(
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_transcode_stream_error(
 	transcode_stream_errc code)
 {
 	// Match fast_io's global no-exception policy: the same protocol failure

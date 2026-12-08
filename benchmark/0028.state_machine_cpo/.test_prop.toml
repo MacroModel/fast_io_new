@@ -9,3 +9,6 @@ ignore = true
 
 ["to_protocol_case.cc"] # Manual one-source-pack/one-front-door/one-target old/new protocol benchmark.
 ignore = true
+
+["to_decay_abi_probe.cc"] # Manual cross-target inplace-to ABI lowering probe with no standalone main function.
+ignore = true

@@ -10,6 +10,12 @@
 #include <fast_io_crypto/primitives.h>
 #include <fast_io_unit/encoding.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_HERBCEPTIONS_THROWS throws
+#else
+#define FAST_IO_HERBCEPTIONS_THROWS
+#endif
+
 consteval ::std::uint_least64_t compile_time_parallel_pipeline()
 {
 	::fast_io::parallel::inline_serial_scheduler sched{};
@@ -67,7 +73,7 @@ consteval ::std::uint_least64_t compile_time_parallel_pipeline()
 
 static_assert(compile_time_parallel_pipeline() == 168u);
 
-int main()
+int run_work_stealing_region_parallel_tests() FAST_IO_HERBCEPTIONS_THROWS
 {
 	::fast_io::native_numa_allocator numa_alloc{};
 	static_assert(::fast_io::numa_allocator_device<::fast_io::native_numa_allocator>);
@@ -294,14 +300,14 @@ int main()
 	constexpr ::std::size_t arena_sz{2u * 1024u * 1024u + 64u};
 	::fast_io::cache_aligned_numa_buffer src_buf(arena_sz);
 	::fast_io::cache_aligned_numa_buffer dst_buf(arena_sz);
-	(void)::fast_io::operations::rfill(::fast_io::mnp::parallel_streaming(pool, src_buf), 0u, arena_sz, static_cast<::std::byte>(0x5Au));
-	(void)::fast_io::io::rrtransmit_all(src_buf, 0u, ::fast_io::mnp::parallel_static(pool, dst_buf), 0u, arena_sz);
+	(void)::fast_io::operations::rfill(::fast_io::mnp::parallel_streaming(pool, src_buf), ::fast_io::mnp::beg(0u), arena_sz, static_cast<::std::byte>(0x5Au));
+	(void)::fast_io::io::rrtransmit_all(src_buf, ::fast_io::mnp::beg(0u), ::fast_io::mnp::parallel_static(pool, dst_buf), ::fast_io::mnp::beg(0u), arena_sz);
 	if (dst_buf[0u] != static_cast<::std::byte>(0x5Au) || dst_buf[arena_sz - 1u] != static_cast<::std::byte>(0x5Au))
 	{
 		return 13;
 	}
 #if (__cplusplus >= 202302L) && defined(__cpp_multidimensional_subscript) && __cpp_multidimensional_subscript >= 202110L
-	auto slice{dst_buf[512u, 1024u]};
+	auto slice{dst_buf[::fast_io::mnp::beg(512u), 1024u]};
 	if (slice.size() != 1024u || slice[0u] != static_cast<::std::byte>(0x5Au))
 	{
 		return 14;
@@ -311,7 +317,7 @@ int main()
 	// `mnp::parallel_records` + `mnp::parallel_lines` + `mnp::parallel_lines_ordered` + `io::rscan`
 	constexpr ::std::uint_least64_t base16{1000000000000000ULL};
 	::std::size_t const written{::fast_io::io::rprint(
-		::fast_io::mnp::parallel(pool, dst_buf), 0u,
+		::fast_io::mnp::parallel(pool, dst_buf), ::fast_io::mnp::beg(0u),
 		::fast_io::mnp::parallel_records(
 			5000u, 32u,
 			[](auto &view, ::std::size_t idx) noexcept {
@@ -321,16 +327,16 @@ int main()
 	::std::atomic<::std::size_t> scanned_cnt{0u};
 	::fast_io::byte_iregion_view const written_view{dst_buf.data(), written};
 	(void)::fast_io::io::rscan(
-		::fast_io::mnp::parallel(pool, written_view), 0u,
+		::fast_io::mnp::parallel(pool, written_view), ::fast_io::mnp::beg(0u),
 		::fast_io::mnp::parallel_lines(
-			[&](::fast_io::byte_iregion_view shard, ::std::size_t) noexcept {
+			[&](::fast_io::byte_iregion_view shard, ::std::size_t) FAST_IO_HERBCEPTIONS_THROWS {
 				::std::uint_least64_t local_sum{};
 				::std::size_t local_cnt{};
 				::std::size_t pos{};
 				while (pos < shard.size())
 				{
 					::std::uint_least64_t val{};
-					pos = ::fast_io::io::rscan(shard, pos, val);
+					pos = ::fast_io::io::rscan(shard, ::fast_io::mnp::beg(pos), val);
 					local_sum += (val - base16);
 					++local_cnt;
 					while (pos < shard.size() &&
@@ -357,13 +363,13 @@ int main()
 	::fast_io::io::scan(
 		::fast_io::mnp::parallel(pool, stm_in),
 		::fast_io::mnp::parallel_lines_ordered(
-			[&](::fast_io::byte_iregion_view shard, ::std::size_t) noexcept -> ::std::uint_least64_t {
+			[&](::fast_io::byte_iregion_view shard, ::std::size_t) FAST_IO_HERBCEPTIONS_THROWS -> ::std::uint_least64_t {
 				::std::uint_least64_t acc{};
 				::std::size_t pos{};
 				while (pos < shard.size())
 				{
 					::std::uint_least64_t val{};
-					pos = ::fast_io::io::rscan(shard, pos, val);
+					pos = ::fast_io::io::rscan(shard, ::fast_io::mnp::beg(pos), val);
 					acc += (val - base16);
 					while (pos < shard.size() && shard[pos] == ::std::byte{'\n'})
 					{
@@ -384,9 +390,9 @@ int main()
 		return 16;
 	}
 
-	// `io::rrtransmit(in, out)` (`in` first, `out` second!) with `mnp::parallel`
+	// `io::rrtransmit(in, in_pos, out, out_pos)` with `mnp::parallel`
 	::fast_io::byte_ioregion_view tx_dst{src_buf.data(), written};
-	if (::fast_io::io::rrtransmit(::fast_io::mnp::parallel(pool, written_view), tx_dst).transmitted != written ||
+	if (::fast_io::io::rrtransmit(::fast_io::mnp::parallel(pool, written_view), ::fast_io::mnp::beg(0u), tx_dst, ::fast_io::mnp::beg(0u)).transmitted != written ||
 		::std::memcmp(src_buf.data(), dst_buf.data(), written) != 0)
 	{
 		return 17;
@@ -447,7 +453,7 @@ int main()
 	::fast_io::cache_aligned_numa_buffer xof_par(xof_len);
 	b3_ser.read_at(0u, xof_ser.data(), xof_ser.data() + xof_len);
 	(void)::fast_io::io::rprint(
-		::fast_io::mnp::parallel(pool, xof_par), 0u,
+		::fast_io::mnp::parallel(pool, xof_par), ::fast_io::mnp::beg(0u),
 		::fast_io::mnp::blake3_xof(b3_par, xof_len));
 	if (::std::memcmp(xof_ser.data(), xof_par.data(), xof_len) != 0)
 	{
@@ -559,4 +565,20 @@ int main()
 	}
 
 	return 0;
+}
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		return run_work_stealing_region_parallel_tests();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	return run_work_stealing_region_parallel_tests();
+#endif
 }

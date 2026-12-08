@@ -58,15 +58,25 @@ enum class sync_op_kind : unsigned char
 {
 	constexpr unsigned rwf_dsync_bit{0x00000002u};
 	constexpr unsigned rwf_sync_bit{0x00000004u};
+#if defined(__APPLE__)
+	constexpr unsigned rwf_fullfsync_bit{0x00000008u};
+#endif
 	constexpr unsigned rwf_atomic_bit{0x00000040u};
 	unsigned flags{torn_safe ? rwf_atomic_bit : 0u};
 	if (dm == durability_mode::data_only)
 	{
 		flags |= rwf_dsync_bit;
 	}
-	else if (dm == durability_mode::full_metadata || dm == durability_mode::full_physical)
+	else if (dm == durability_mode::full_metadata)
 	{
 		flags |= rwf_sync_bit;
+	}
+	else if (dm == durability_mode::full_physical)
+	{
+		flags |= rwf_sync_bit;
+#if defined(__APPLE__)
+		flags |= rwf_fullfsync_bit;
+#endif
 	}
 	return flags;
 }
@@ -154,6 +164,50 @@ struct tx_spec
 // ============================================================================
 // Layer 1–3 Transactional & Durable Capability Concepts
 // ============================================================================
+/*
+ * ============================================================================
+ * STRUCTURED FORMAL PROOF: TRANSACTIONAL & DURABLE LATTICE (L_tx, <=)
+ * ============================================================================
+ * 1. Bounded Join-Semilattice of Transactional Intents (`tx_spec`, `operator|`):
+ *    - Carrier: `{0, 1}^2 x {none < pmem_persist < data_only < full_metadata < full_physical}`.
+ *    - Algebraic Laws (verified `consteval` for all `a, b, c in tx_spec`):
+ *        Idempotence:   `a | a == a`
+ *        Commutativity: `a | b == b | a`
+ *        Associativity: `(a | b) | c == a | (b | c)`
+ *        Identity:      `a | tx_spec{} == a`
+ *    - Nested Decorator Flattening (`tx_endpoint_wrap_traits`):
+ *        `wrap<S1>(wrap<S2>(ep)) == wrap<S1 | S2>(ep)` (homomorphism into 1 wrapper).
+ *
+ * 2. Positive-Atom Subsumption Hasse Diagram (`C1 < C2` under ISO C++20):
+ *    - Positioned Atomic & Fused-Durable Chains:
+ *        `vectored_atomic_positioned_output_device<D>`
+ *            < `atomic_positioned_output_device<D>`
+ *            < `positioned_byte_output_device<D>`
+ *            < `positioned_output_device<D>`
+ *        `vectored_fused_durable_positioned_output_device<D>`
+ *            < `fused_durable_positioned_output_device<D>`
+ *            < `positioned_byte_output_device<D>`
+ *            < `positioned_output_device<D>`
+ *    - Region Atomic & Persistent-Memory Chains:
+ *        `atomic_region_output_device<R>`
+ *            < `region_byte_output_device<R>` == `region_output_device<R>`
+ *            < `region_size_measurable<R>`
+ *        `persistent_memory_region<R>`
+ *            < `contiguous_output_region<R>`
+ *            < `region_output_device<R>`
+ *            < `region_size_measurable<R>`
+ *    - Durability Barrier Chain:
+ *        `range_durable_device<D>` < `durable_sync_device<D>`
+ *    - Rollback Chain:
+ *        `rollbackable_output_device<D>` (`output_rollback_define` is `noexcept`).
+ *
+ * 3. Mandatory Explicit Coordinate Law:
+ *    Every low-level `P` and `R` transactional CPO (`atomic_pwrite_all_bytes_define`,
+ *    `scatter_atomic_pwrite_all_bytes_define`, `atomic_rwrite_all_bytes_define`,
+ *    `device_sync_range_define`, `region_persist_define`, `durable_pwrite_all_bytes_define`,
+ *    `durable_scatter_pwrite_all_bytes_define`) requires explicit `(off, sdir)` with NO
+ *    default `seekdir`.
+ */
 
 template <typename D>
 concept rollbackable_output_device = requires(D &d) {
@@ -165,25 +219,26 @@ template <typename D>
 concept atomic_positioned_output_device =
 	::fast_io::positioned_byte_output_device<D> &&
 	requires(D &d, D const &cd, ::std::byte const *f, ::std::byte const *l,
-			 ::fast_io::intfpos_t off, durability_mode dm) {
+			 ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, durability_mode dm) {
 		{ atomic_write_granularity_define(cd) } noexcept -> ::std::same_as<atomic_write_granularity>;
-		atomic_pwrite_all_bytes_define(d, f, l, off, dm);
+		atomic_pwrite_all_bytes_define(d, f, l, off, sdir, dm);
 	};
 
 template <typename D>
 concept vectored_atomic_positioned_output_device =
 	atomic_positioned_output_device<D> &&
 	requires(D &d, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
-			 ::fast_io::intfpos_t off, durability_mode dm) {
-		scatter_atomic_pwrite_all_bytes_define(d, scs, n, off, dm);
+			 ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, durability_mode dm) {
+		scatter_atomic_pwrite_all_bytes_define(d, scs, n, off, sdir, dm);
 	};
 
 template <typename R>
 concept atomic_region_output_device =
 	::fast_io::region_byte_output_device<R> &&
-	requires(R &r, R const &cr, ::std::size_t off, ::std::byte const *f, ::std::byte const *l, durability_mode dm) {
+	requires(R &r, R const &cr, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::byte const *f,
+			 ::std::byte const *l, durability_mode dm) {
 		{ atomic_write_granularity_define(cr) } noexcept -> ::std::same_as<atomic_write_granularity>;
-		atomic_rwrite_all_bytes_define(r, off, f, l, dm);
+		atomic_rwrite_all_bytes_define(r, off, sdir, f, l, dm);
 	};
 
 template <typename D>
@@ -192,29 +247,33 @@ concept durable_sync_device = requires(D &d, durability_mode dm) {
 };
 
 template <typename D>
-concept range_durable_device = requires(D &d, ::fast_io::intfpos_t off, ::std::size_t len, durability_mode dm) {
-	device_sync_range_define(d, off, len, dm);
-};
+concept range_durable_device =
+	durable_sync_device<D> &&
+	requires(D &d, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len, durability_mode dm) {
+		device_sync_range_define(d, off, sdir, len, dm);
+	};
 
 template <typename R>
 concept persistent_memory_region =
 	::fast_io::contiguous_output_region<R> &&
-	requires(R &r, ::std::size_t off, ::std::size_t len) {
-		{ region_persist_define(r, off, len) } noexcept;
+	requires(R &r, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len) {
+		{ region_persist_define(r, off, sdir, len) } noexcept;
 	};
 
 template <typename D>
 concept fused_durable_positioned_output_device =
 	::fast_io::positioned_byte_output_device<D> &&
-	requires(D &d, ::std::byte const *f, ::std::byte const *l, ::fast_io::intfpos_t off, durability_mode dm) {
-		durable_pwrite_all_bytes_define(d, f, l, off, dm);
+	requires(D &d, ::std::byte const *f, ::std::byte const *l, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir,
+			 durability_mode dm) {
+		durable_pwrite_all_bytes_define(d, f, l, off, sdir, dm);
 	};
 
 template <typename D>
 concept vectored_fused_durable_positioned_output_device =
 	fused_durable_positioned_output_device<D> &&
-	requires(D &d, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off, durability_mode dm) {
-		durable_scatter_pwrite_all_bytes_define(d, scs, n, off, dm);
+	requires(D &d, ::fast_io::io_scatter_t const *scs, ::std::size_t n, ::fast_io::intfpos_t off,
+			 ::fast_io::seekdir sdir, durability_mode dm) {
+		durable_scatter_pwrite_all_bytes_define(d, scs, n, off, sdir, dm);
 	};
 
 } // namespace transactional

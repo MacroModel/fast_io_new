@@ -183,8 +183,7 @@ inline consteval bool output_buffer_strlike_reserve_nothrow() noexcept
 /// @brief Exposes the writable-begin cursor through the string adapter family proved by its output concept.
 template <::std::integral char_type, typename T>
 	requires output_buffer_strlike<char_type, T>
-inline constexpr char_type *obuffer_begin(io_strlike_reference_wrapper<char_type, T> bref)
-	noexcept(::fast_io::details::output_buffer_strlike_begin_nothrow<char_type, T>())
+inline constexpr char_type *obuffer_begin(io_strlike_reference_wrapper<char_type, T> bref) noexcept(::fast_io::details::output_buffer_strlike_begin_nothrow<char_type, T>())
 {
 	// Ordinary buffers expose their portable cursor CPO; runtime-only adapters use the audited implementation CPO.
 	if constexpr (buffer_strlike<char_type, T>)
@@ -200,8 +199,7 @@ inline constexpr char_type *obuffer_begin(io_strlike_reference_wrapper<char_type
 /// @brief Exposes the logical output cursor through the active ordinary or runtime string protocol.
 template <::std::integral char_type, typename T>
 	requires output_buffer_strlike<char_type, T>
-inline constexpr char_type *obuffer_curr(io_strlike_reference_wrapper<char_type, T> bref)
-	noexcept(::fast_io::details::output_buffer_strlike_curr_nothrow<char_type, T>())
+inline constexpr char_type *obuffer_curr(io_strlike_reference_wrapper<char_type, T> bref) noexcept(::fast_io::details::output_buffer_strlike_curr_nothrow<char_type, T>())
 {
 	// Read the logical cursor from the same adapter family selected during exception probing.
 	if constexpr (buffer_strlike<char_type, T>)
@@ -217,8 +215,7 @@ inline constexpr char_type *obuffer_curr(io_strlike_reference_wrapper<char_type,
 /// @brief Exposes the writable-capacity endpoint through the active string adapter protocol.
 template <::std::integral char_type, typename T>
 	requires output_buffer_strlike<char_type, T>
-inline constexpr char_type *obuffer_end(io_strlike_reference_wrapper<char_type, T> bref)
-	noexcept(::fast_io::details::output_buffer_strlike_end_nothrow<char_type, T>())
+inline constexpr char_type *obuffer_end(io_strlike_reference_wrapper<char_type, T> bref) noexcept(::fast_io::details::output_buffer_strlike_end_nothrow<char_type, T>())
 {
 	// Read writable capacity through the portable protocol when present and the runtime protocol otherwise.
 	if constexpr (buffer_strlike<char_type, T>)
@@ -234,8 +231,7 @@ inline constexpr char_type *obuffer_end(io_strlike_reference_wrapper<char_type, 
 /// @brief Publishes a new logical cursor through exactly the protocol that supplied the put area.
 template <::std::integral char_type, typename T>
 	requires output_buffer_strlike<char_type, T>
-inline constexpr void obuffer_set_curr(io_strlike_reference_wrapper<char_type, T> bref, char_type *i)
-	noexcept(::fast_io::details::output_buffer_strlike_set_curr_nothrow<char_type, T>())
+inline constexpr void obuffer_set_curr(io_strlike_reference_wrapper<char_type, T> bref, char_type *i) noexcept(::fast_io::details::output_buffer_strlike_set_curr_nothrow<char_type, T>())
 {
 	// Publish through exactly one adapter family so the string's logical size and terminator remain synchronized.
 	if constexpr (buffer_strlike<char_type, T>)
@@ -252,11 +248,9 @@ inline constexpr void obuffer_set_curr(io_strlike_reference_wrapper<char_type, T
 template <::std::integral char_type, typename T>
 	requires output_buffer_strlike<char_type, T>
 inline constexpr void obuffer_flush_reserve_define(
-	io_strlike_reference_wrapper<char_type, T> bref, ::std::size_t to_reserve)
-	noexcept(
-		::fast_io::details::output_buffer_strlike_begin_nothrow<char_type, T>() &&
-		::fast_io::details::output_buffer_strlike_curr_nothrow<char_type, T>() &&
-		::fast_io::details::output_buffer_strlike_reserve_nothrow<char_type, T>())
+	io_strlike_reference_wrapper<char_type, T> bref, ::std::size_t to_reserve) noexcept(::fast_io::details::output_buffer_strlike_begin_nothrow<char_type, T>() &&
+																						::fast_io::details::output_buffer_strlike_curr_nothrow<char_type, T>() &&
+																						::fast_io::details::output_buffer_strlike_reserve_nothrow<char_type, T>())
 {
 	// String growth is an allocation boundary and may throw. Mirroring all queried CPOs keeps a throwing allocator or
 	// user adapter observable to the caller instead of converting an ordinary reserve failure into termination.
@@ -321,11 +315,10 @@ inline constexpr void output_stream_publish_define(io_strlike_reference_wrapper<
 /// @brief Refills a string-backed output area while preserving its ordinary-versus-runtime growth protocol.
 template <::std::integral ch_type, typename T>
 	requires output_buffer_strlike<ch_type, T>
-inline constexpr void output_stream_buffer_flush_define(io_strlike_reference_wrapper<ch_type, T> bref)
-	noexcept(
-		::fast_io::details::output_buffer_strlike_begin_nothrow<ch_type, T>() &&
-		::fast_io::details::output_buffer_strlike_end_nothrow<ch_type, T>() &&
-		::fast_io::details::output_buffer_strlike_reserve_nothrow<ch_type, T>())
+inline constexpr void output_stream_buffer_flush_define(io_strlike_reference_wrapper<ch_type, T> bref) noexcept(
+	::fast_io::details::output_buffer_strlike_begin_nothrow<ch_type, T>() &&
+	::fast_io::details::output_buffer_strlike_end_nothrow<ch_type, T>() &&
+	::fast_io::details::output_buffer_strlike_reserve_nothrow<ch_type, T>())
 {
 	// The refill protocol has the same exception boundary as explicit reserve above; cursor inspection and growth are
 	// all represented in the conditional specification so concept dispatch never invents a stronger guarantee.
@@ -343,43 +336,6 @@ inline constexpr void output_stream_buffer_flush_define(io_strlike_reference_wra
 	else
 	{
 		strlike_runtime_reserve(::fast_io::io_strlike_type<ch_type, T>, strref, new_capacity);
-	}
-}
-
-/// @brief Handles one-character overflow through public append support or audited private-capacity growth.
-template <::std::integral ch_type, typename T>
-	requires output_buffer_strlike<ch_type, T>
-#if __has_cpp_attribute(__gnu__::__cold__)
-[[__gnu__::__cold__]]
-#endif
-inline constexpr void obuffer_overflow(io_strlike_reference_wrapper<ch_type, T> bref, ch_type ch)
-{
-	auto &strref{*bref.ptr};
-	// Auxiliary strings own a public push-back protocol and do not require private put-area growth.
-	if constexpr (auxiliary_strlike<ch_type, T>)
-	{
-		strlike_push_back(::fast_io::io_strlike_type<ch_type, T>, strref, ch);
-	}
-	else
-	{
-		auto bptr{obuffer_begin(bref)};
-		auto eptr{obuffer_end(bref)};
-		auto cap{static_cast<::std::size_t>(eptr - bptr)};
-		auto const new_capacity{
-			::fast_io::details::cal_new_cap_io_strlike<sizeof(ch_type)>(cap)};
-		// Non-auxiliary buffers retain their ordinary-versus-runtime reserve distinction on overflow.
-		if constexpr (buffer_strlike<ch_type, T>)
-		{
-			strlike_reserve(::fast_io::io_strlike_type<ch_type, T>, strref, new_capacity);
-		}
-		else
-		{
-			strlike_runtime_reserve(::fast_io::io_strlike_type<ch_type, T>, strref, new_capacity);
-		}
-		auto curr_ptr{obuffer_curr(bref)};
-		*curr_ptr = ch;
-		++curr_ptr;
-		obuffer_set_curr(bref, curr_ptr);
 	}
 }
 

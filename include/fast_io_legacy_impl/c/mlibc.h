@@ -111,7 +111,7 @@ inline constexpr void obuffer_set_curr(c_io_observer_unlocked ciob, char *ptr) n
 	details::mlibc_hack::hack_obuffer_set_curr_impl(ciob.fp, ptr);
 }
 
-inline void obuffer_overflow(c_io_observer_unlocked ciob, char ch)
+inline void output_stream_char_put_overflow_define(c_io_observer_unlocked ciob, char ch)
 {
 	details::mlibc_hack::hack_overflow_impl(ciob.fp, static_cast<char unsigned>(ch));
 }
@@ -145,7 +145,7 @@ inline void obuffer_set_curr(u8c_io_observer_unlocked ciob, char8_t *ptr) noexce
 	details::mlibc_hack::hack_obuffer_set_curr_impl(ciob.fp, reinterpret_cast<char *>(ptr));
 }
 
-inline void obuffer_overflow(u8c_io_observer_unlocked ciob, char8_t ch)
+inline void output_stream_char_put_overflow_define(u8c_io_observer_unlocked ciob, char8_t ch)
 {
 	details::mlibc_hack::hack_overflow_impl(ciob.fp, static_cast<char unsigned>(ch));
 }

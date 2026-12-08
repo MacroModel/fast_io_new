@@ -30,15 +30,34 @@ namespace fast_io
 
 inline namespace io
 {
+/*
+ * ============================================================================
+ * STRUCTURED FORMAL PROOF: BASE HANDLE-PROJECTION LATTICE (L_handle, <=)
+ * ============================================================================
+ * - Atomic Basis:
+ *     H_in(T)  := `!is_void_v<T> && !is_function_v<remove_reference_t<T>>` and
+ *                 (`input_stream_ref_define(v)` or `io_stream_ref_define(v)::input_char_type`).
+ *     H_out(T) := `!is_void_v<T> && !is_function_v<remove_reference_t<T>>` and
+ *                 (`output_stream_ref_define(v)` or `io_stream_ref_define(v)::output_char_type`).
+ * - Subsumption Partial Order:
+ *     `stream_input_device<T>`  < `input_device<T>`  < `device<T>`
+ *     `stream_output_device<T>` < `output_device<T>` < `device<T>`
+ *   Async-only devices (e.g. `serial_output` providing `output_stream_ref_define` +
+ *   `async_write_some_define` without synchronous `write_*`) satisfy `output_device<T>`
+ *   while remaining excluded from synchronous `stream_output_device<T>`.
+ */
+
 /** @brief Recognizes an input projection independently of coroutine and scheduler headers. */
 template <typename T>
-concept input_device = requires(T &value) { input_stream_ref_define(value); } ||
-					   requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::input_char_type; };
+concept input_device =
+	!::std::is_void_v<T> && !::std::is_function_v<::std::remove_reference_t<T>> &&
+	(requires(::std::remove_reference_t<T> &value) { input_stream_ref_define(value); } || requires(::std::remove_reference_t<T> &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::input_char_type; });
 
 /** @brief Recognizes an output projection independently of coroutine and scheduler headers. */
 template <typename T>
-concept output_device = requires(T &value) { output_stream_ref_define(value); } ||
-						requires(T &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::output_char_type; };
+concept output_device =
+	!::std::is_void_v<T> && !::std::is_function_v<::std::remove_reference_t<T>> &&
+	(requires(::std::remove_reference_t<T> &value) { output_stream_ref_define(value); } || requires(::std::remove_reference_t<T> &value) { typename ::std::remove_cvref_t<decltype(io_stream_ref_define(value))>::output_char_type; });
 
 /** @brief Recognizes either direction of an input/output object. */
 template <typename T>

@@ -13,6 +13,7 @@ ctx.FIO.page = (l, id, def) => { (ctx.FIO.pages[l] = ctx.FIO.pages[l] || {})[id]
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(WEB, 'pages/manifest.js'), 'utf8'), ctx);
 const ids = ctx.FIO.manifest.flatMap((s) => s.pages.map((p) => p.id));
+const pageToPart = Object.fromEntries(ctx.FIO.manifest.flatMap((s) => s.pages.map((p) => [p.id, s.part || 'guide'])));
 const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#96;/g, '`').replace(/&#36;/g, '$').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const text = (h) => decode(h.replace(/<script type="text\/x-code"[\s\S]*?<\/script>/g, ' ').replace(/<div class="fio-widget"[^>]*><\/div>/g, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 const out = {};
@@ -28,11 +29,11 @@ for (const l of LANGS) {
     const title = def.title || id;
     const parts = html.split(/(?=<h[23][\s>])/);
     const first = parts[0];
-    out[l].push({ page: id, title, text: (text(def.lead || '') + ' ' + text(first)).slice(0, 600) });
+    out[l].push({ page: id, part: pageToPart[id], title, text: (text(def.lead || '') + ' ' + text(first)).slice(0, 600) });
     for (const p of parts.slice(1)) {
       const m = p.match(/^<h[23][^>]*?(?:id="([^"]+)")?[^>]*>([\s\S]*?)<\/h[23]>/);
       if (!m) continue;
-      out[l].push({ page: id, title, anchor: m[1] || undefined, heading: text(m[2]), text: text(p.slice(m[0].length)).slice(0, 500) });
+      out[l].push({ page: id, part: pageToPart[id], title, anchor: m[1] || undefined, heading: text(m[2]), text: text(p.slice(m[0].length)).slice(0, 500) });
     }
   }
 }

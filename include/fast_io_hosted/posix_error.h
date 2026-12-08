@@ -21,7 +21,16 @@ inline constexpr ::std::size_t domain_define(error_type_t<::fast_io::freestandin
 
 inline constexpr ::std::size_t posix_domain_value{domain_define(error_type<::fast_io::freestanding::errc>)};
 
-[[noreturn]] inline void throw_posix_error()
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_posix_error()
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -33,7 +42,16 @@ inline constexpr ::std::size_t posix_domain_value{domain_define(error_type<::fas
 	fast_terminate();
 #endif
 }
-[[noreturn]] inline void throw_posix_error([[maybe_unused]] int err)
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void throw_posix_error([[maybe_unused]] int err)
 {
 #ifdef __cpp_exceptions
 #if defined(_MSC_VER) && (!defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS == 0)
@@ -43,6 +61,42 @@ inline constexpr ::std::size_t posix_domain_value{domain_define(error_type<::fas
 #endif
 #else
 	fast_terminate();
+#endif
+}
+
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_posix_error() FAST_IO_HERBCEPTIONS_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::errc>(errno);
+#else
+	throw_posix_error();
+#endif
+}
+
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_posix_error([[maybe_unused]] int err) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if defined(__HERBCEPTIONS__)
+	throw throws static_cast<::std::errc>(err);
+#else
+	throw_posix_error(err);
 #endif
 }
 

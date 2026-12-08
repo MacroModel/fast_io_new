@@ -22,6 +22,7 @@ template <::std::integral ch_type>
 struct basic_kpr
 {
 	using char_type = ch_type;
+	using output_char_type = char_type;
 	kern level{kern::default_value};
 };
 
@@ -334,32 +335,39 @@ inline void deal_with_kpr_common(basic_kpr<char_type> kpr, Args... args)
 	deal_with_kpr_ignore_line<char_type>(reinterpret_cast<char const *>(cal_kpr_fmt<n, line>(kpr.level)), args...);
 }
 
-} // namespace details
-
-
-template <::std::integral char_type>
-inline void write_all_bytes_overflow_define(basic_kpr<char_type> kpr, ::std::byte const *first, ::std::byte const *last) noexcept
-{
-	::fast_io::details::linux_kpr_raw_write<false>(kpr.level, first, last);
-}
-#endif
-
 template <::std::integral ch_type>
-inline constexpr basic_kpr<ch_type> io_stream_ref_define(basic_kpr<ch_type> other) noexcept
+struct nonmutating_stream_offset_traits<::fast_io::basic_kpr<ch_type>>
 {
-	return other;
-}
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(::fast_io::basic_kpr<ch_type>, ::fast_io::intfpos_t &out) noexcept
+	{
+		out = 0;
+		return true;
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(::fast_io::basic_kpr<ch_type>, ::fast_io::intfpos_t &out) noexcept
+	{
+		out = 0;
+		return true;
+	}
+};
+
+} // namespace details
 
 template <::std::integral ch_type>
 inline constexpr void write_all_bytes_overflow_define(basic_kpr<ch_type> d, ::std::byte const *first, ::std::byte const *last) noexcept
 {
-	details::linux_kpr_raw_write<false>(kpr.level, first, last);
+	::fast_io::details::linux_kpr_raw_write<false>(d.level, first, last);
 }
 
 template <::std::integral ch_type>
-inline constexpr void pwrite_all_bytes_overflow_define(basic_kpr<ch_type> d, ::std::byte const *first, ::std::byte const *last) noexcept
+inline constexpr void pwrite_all_bytes_overflow_define(basic_kpr<ch_type> d, ::std::byte const *first, ::std::byte const *last,
+													   ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
-	details::linux_kpr_raw_write<false>(kpr.level, first, last);
+	::fast_io::details::linux_kpr_raw_write<false>(d.level, first, last);
 }
 
 template <::std::integral ch_type>
@@ -375,22 +383,12 @@ using u16kpr = basic_kpr<char16_t>;
 using u32kpr = basic_kpr<char32_t>;
 
 template <bool line, ::std::integral ch_type, typename... Args>
-	requires(
-#if 0
-print_freestanding_decay_okay_character_type_no_status<ch_type, Args...> &&
-#endif
-		sizeof(ch_type) == 1 &&
-		::fast_io::details::is_ascii<ch_type>)
-inline constexpr void print_status_define(basic_kpr<ch_type> k, Args... args)
+	requires(sizeof(ch_type) == 1 &&
+			 ::fast_io::details::is_ascii<ch_type> &&
+			 ::fast_io::details::kpr_total_print_reserve_size_less_or_equal_than512<ch_type, Args...>(0))
+inline constexpr void status_print_define(basic_kpr<ch_type> k, Args... args)
 {
-	if constexpr ((::fast_io::details::kpr_total_print_reserve_size_less_or_equal_than512<ch_type, Args...>(0)))
-	{
-		::fast_io::details::deal_with_kpr_common<line>(k, args...);
-	}
-	else
-	{
-		print_freestanding_decay_no_status<line>(k, args...);
-	}
+	::fast_io::details::deal_with_kpr_common<line>(k, args...);
 }
 
 } // namespace fast_io

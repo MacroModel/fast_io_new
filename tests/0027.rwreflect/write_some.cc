@@ -4,7 +4,10 @@
 #include <fast_io_dsal/span.h>
 #include <fast_io_device.h>
 
-int main()
+static void run_test()
+#if defined(__HERBCEPTIONS__)
+	throws
+#endif
 {
 	::fast_io::obuf_file nf(u8"wsme.txt");
 
@@ -18,6 +21,22 @@ int main()
 	constexpr ::fast_io::string_view view("Goodby, Cruel World\n");
 	::fast_io::operations::write_all_span(nf, ::fast_io::span<char const>(view.data(), view.size()));
 
-	::fast_io::operations::pwrite_all_span(nf, ::fast_io::span<char const>(view1.data(), view1.size()), 10);
-	::fast_io::operations::scatter_pwrite_all_bytes_span(nf, scatters, 30);
+	::fast_io::operations::pwrite_all_span(nf, ::fast_io::mnp::beg(10), ::fast_io::span<char const>(view1.data(), view1.size()));
+	::fast_io::operations::scatter_pwrite_all_bytes_span(nf, ::fast_io::mnp::beg(30), scatters);
+}
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	run_test();
+#endif
 }

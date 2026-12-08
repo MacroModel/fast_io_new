@@ -760,7 +760,7 @@ template <typename scalar_type>
 	requires(::fast_io::details::my_floating_point<scalar_type>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr auto print_alias_define(io_alias_t, ::std::complex<scalar_type> t) noexcept

@@ -11,23 +11,27 @@ public:
 	scatter_read_some_bytes_underflow_def(::fast_io::io_scatter_t const *, ::std::size_t) = 0;
 	inline virtual constexpr ::fast_io::io_scatter_status_t
 	scatter_pread_some_bytes_underflow_def(::fast_io::io_scatter_t const *, ::std::size_t,
-										   ::fast_io::intfpos_t) = 0;
+										   ::fast_io::intfpos_t, ::fast_io::seekdir) FAST_IO_HERBCEPTIONS_THROWS = 0;
 	inline virtual constexpr inchar_type *
 	read_some_underflow_def(inchar_type *, inchar_type *) = 0;
 	inline virtual constexpr inchar_type *
-	pread_some_underflow_def(inchar_type *, inchar_type *, ::fast_io::intfpos_t) = 0;
+	pread_some_underflow_def(inchar_type *, inchar_type *,
+							 ::fast_io::intfpos_t, ::fast_io::seekdir) FAST_IO_HERBCEPTIONS_THROWS = 0;
 	inline virtual constexpr ::fast_io::intfpos_t input_stream_seek_def(::fast_io::intfpos_t, ::fast_io::seekdir) = 0;
 
 	inline virtual constexpr ::fast_io::io_scatter_status_t
 	scatter_write_some_bytes_overflow_def(::fast_io::io_scatter_t const *, ::std::size_t) = 0;
 	inline virtual constexpr ::fast_io::io_scatter_status_t
 	scatter_pwrite_some_bytes_overflow_def(::fast_io::io_scatter_t const *, ::std::size_t,
-										   ::fast_io::intfpos_t) = 0;
+										   ::fast_io::intfpos_t, ::fast_io::seekdir) FAST_IO_HERBCEPTIONS_THROWS = 0;
 	inline virtual constexpr outchar_type const *
 	write_some_overflow_def(outchar_type const *, outchar_type const *) = 0;
 	inline virtual constexpr outchar_type const *
-	pwrite_some_overflow_def(outchar_type const *, outchar_type const *, ::fast_io::intfpos_t) = 0;
+	pwrite_some_overflow_def(outchar_type const *, outchar_type const *,
+							 ::fast_io::intfpos_t, ::fast_io::seekdir) FAST_IO_HERBCEPTIONS_THROWS = 0;
 	inline virtual constexpr ::fast_io::intfpos_t output_stream_seek_def(::fast_io::intfpos_t, ::fast_io::seekdir) = 0;
+	inline virtual constexpr bool
+	try_query_nonmutating_offset_bytes_def(bool is_end, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS = 0;
 	inline virtual constexpr ~basic_io_io_base() = default;
 };
 
@@ -76,7 +80,8 @@ public:
 	}
 	inline virtual constexpr ::fast_io::io_scatter_status_t
 	scatter_pread_some_bytes_underflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n,
-										   ::fast_io::intfpos_t off) override
+										   ::fast_io::intfpos_t off,
+										   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS override
 	{
 		if constexpr (sizeof(inchar_type) == 1u &&
 					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
@@ -87,16 +92,16 @@ public:
 			{
 				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
 				return ::fast_io::operations::decay::scatter_pread_some_bytes_decay_dispatch(
-					inref, base, n, off);
+					inref, base, n, off, sdir);
 			}
 			else
 			{
-				throw_posix_error(EINVAL);
+				raise_posix_error(EINVAL);
 			}
 		}
 		else
 		{
-			throw_posix_error(EINVAL);
+			raise_posix_error(EINVAL);
 		}
 	}
 	inline virtual constexpr inchar_type *
@@ -124,7 +129,9 @@ public:
 		}
 	}
 	inline virtual constexpr inchar_type *
-	pread_some_underflow_def(inchar_type *first, inchar_type *last, ::fast_io::intfpos_t off) override
+	pread_some_underflow_def(inchar_type *first, inchar_type *last,
+							 ::fast_io::intfpos_t off,
+							 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS override
 	{
 		if constexpr (sizeof(inchar_type) != 1u &&
 					  ::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
@@ -135,16 +142,39 @@ public:
 			{
 				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
 				return ::fast_io::operations::decay::pread_some_decay_dispatch(
-					inref, first, last, off);
+					inref, first, last, off, sdir);
+			}
+			else if constexpr (::std::same_as<typename decaytype::input_char_type, inchar_type> &&
+							   ::fast_io::operations::decay::defines::bytes_preadable<decaytype>)
+			{
+				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
+				::fast_io::intfpos_t byte_off{::fast_io::details::checked_positioned_scale_unit<inchar_type>(off)};
+				::fast_io::details::pin_positioned_offset_for_multistep<false>(inref, byte_off, sdir);
+				::std::byte *const firstptr{reinterpret_cast<::std::byte *>(first)};
+				::std::byte *const ptr{::fast_io::operations::decay::pread_some_bytes_decay_dispatch(
+					inref, firstptr, reinterpret_cast<::std::byte *>(last), byte_off, sdir)};
+				::std::ptrdiff_t const ptdf{::fast_io::details::input_pointer_distance(firstptr, ptr)};
+				::std::size_t const diff{static_cast<::std::size_t>(ptdf)};
+				::std::size_t v{diff / sizeof(inchar_type)};
+				::std::size_t const partial{diff % sizeof(inchar_type)};
+				if (partial != 0u)
+				{
+					byte_off = ::fast_io::fposoffadd_nonegative(byte_off, ptdf);
+					::fast_io::operations::decay::pread_all_bytes_decay_dispatch(
+						inref, ptr, ::fast_io::details::input_pointer_advance(ptr, sizeof(inchar_type) - partial),
+						byte_off, sdir);
+					++v;
+				}
+				return ::fast_io::details::input_pointer_advance(first, v);
 			}
 			else
 			{
-				throw_posix_error(EINVAL);
+				raise_posix_error(EINVAL);
 			}
 		}
 		else
 		{
-			throw_posix_error(EINVAL);
+			raise_posix_error(EINVAL);
 		}
 	}
 	inline virtual constexpr ::fast_io::intfpos_t input_stream_seek_def(::fast_io::intfpos_t off,
@@ -200,7 +230,8 @@ public:
 	}
 	inline virtual constexpr ::fast_io::io_scatter_status_t
 	scatter_pwrite_some_bytes_overflow_def(::fast_io::io_scatter_t const *base, ::std::size_t n,
-										   ::fast_io::intfpos_t off) override
+										   ::fast_io::intfpos_t off,
+										   ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS override
 	{
 		if constexpr (sizeof(outchar_type) == 1u &&
 					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
@@ -211,16 +242,16 @@ public:
 			{
 				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
 				return ::fast_io::operations::decay::scatter_pwrite_some_bytes_decay_dispatch(
-					outref, base, n, off);
+					outref, base, n, off, sdir);
 			}
 			else
 			{
-				throw_posix_error(EINVAL);
+				raise_posix_error(EINVAL);
 			}
 		}
 		else
 		{
-			throw_posix_error(EINVAL);
+			raise_posix_error(EINVAL);
 		}
 	}
 	inline virtual constexpr outchar_type const *
@@ -248,7 +279,9 @@ public:
 		}
 	}
 	inline virtual constexpr outchar_type const *
-	pwrite_some_overflow_def(outchar_type const *first, outchar_type const *last, ::fast_io::intfpos_t off) override
+	pwrite_some_overflow_def(outchar_type const *first, outchar_type const *last,
+							 ::fast_io::intfpos_t off,
+							 ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS override
 	{
 		if constexpr (sizeof(outchar_type) != 1u &&
 					  ::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
@@ -259,16 +292,27 @@ public:
 			{
 				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
 				return ::fast_io::operations::decay::pwrite_some_decay_dispatch(
-					outref, first, last, off);
+					outref, first, last, off, sdir);
+			}
+			else if constexpr (::std::same_as<typename decaytype::output_char_type, outchar_type> &&
+							   ::fast_io::operations::decay::defines::bytes_pwritable<decaytype>)
+			{
+				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
+				::fast_io::intfpos_t const byte_off{
+					::fast_io::details::checked_positioned_scale_unit<outchar_type>(off)};
+				::fast_io::operations::decay::pwrite_all_bytes_decay_dispatch(
+					outref, reinterpret_cast<::std::byte const *>(first),
+					reinterpret_cast<::std::byte const *>(last), byte_off, sdir);
+				return last;
 			}
 			else
 			{
-				throw_posix_error(EINVAL);
+				raise_posix_error(EINVAL);
 			}
 		}
 		else
 		{
-			throw_posix_error(EINVAL);
+			raise_posix_error(EINVAL);
 		}
 	}
 	inline virtual constexpr ::fast_io::intfpos_t output_stream_seek_def(::fast_io::intfpos_t off,
@@ -293,6 +337,44 @@ public:
 		else
 		{
 			throw_posix_error(EINVAL);
+		}
+	}
+	inline virtual constexpr bool
+	try_query_nonmutating_offset_bytes_def(bool is_end, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS override
+	{
+		if (!is_end)
+		{
+			if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+			{
+				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
+				return ::fast_io::details::try_query_nonmutating_cur_bytes<false>(inref, out);
+			}
+			else if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+			{
+				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
+				return ::fast_io::details::try_query_nonmutating_cur_bytes<true>(outref, out);
+			}
+			else
+			{
+				return false;
+			}
+		}
+		else
+		{
+			if constexpr (::fast_io::operations::defines::has_output_or_io_stream_ref_define<decltype((value))>)
+			{
+				decltype(auto) outref = ::fast_io::operations::output_stream_ref(value);
+				return ::fast_io::details::try_query_nonmutating_end_bytes<true>(outref, out);
+			}
+			else if constexpr (::fast_io::operations::defines::has_input_or_io_stream_ref_define<decltype((value))>)
+			{
+				decltype(auto) inref = ::fast_io::operations::input_stream_ref(value);
+				return ::fast_io::details::try_query_nonmutating_end_bytes<false>(inref, out);
+			}
+			else
+			{
+				return false;
+			}
 		}
 	}
 };
@@ -367,9 +449,9 @@ template <::std::integral inchar_type, ::std::integral outchar_type>
 inline constexpr ::fast_io::io_scatter_status_t
 scatter_pread_some_bytes_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
 										  ::fast_io::io_scatter_t const *pst, ::std::size_t n,
-										  intfpos_t off)
+										  intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return biob.handle->scatter_pread_some_bytes_underflow_def(pst, n, off);
+	return biob.handle->scatter_pread_some_bytes_underflow_def(pst, n, off, sdir);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
@@ -385,9 +467,10 @@ template <::std::integral inchar_type, ::std::integral outchar_type>
 	requires(sizeof(inchar_type) != 1u)
 inline constexpr inchar_type *
 pread_some_underflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-							inchar_type *first, inchar_type *last, intfpos_t off)
+							inchar_type *first, inchar_type *last,
+							intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return biob.handle->pread_some_underflow_def(first, last, off);
+	return biob.handle->pread_some_underflow_def(first, last, off, sdir);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
@@ -412,9 +495,9 @@ template <::std::integral inchar_type, ::std::integral outchar_type>
 inline constexpr ::fast_io::io_scatter_status_t
 scatter_pwrite_some_bytes_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
 										  ::fast_io::io_scatter_t const *pst, ::std::size_t n,
-										  intfpos_t off)
+										  intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return biob.handle->scatter_pwrite_some_bytes_overflow_def(pst, n, off);
+	return biob.handle->scatter_pwrite_some_bytes_overflow_def(pst, n, off, sdir);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
@@ -430,9 +513,10 @@ template <::std::integral inchar_type, ::std::integral outchar_type>
 	requires(sizeof(outchar_type) != 1u)
 inline constexpr outchar_type const *
 pwrite_some_overflow_define(basic_general_io_io_observer<inchar_type, outchar_type> biob,
-							outchar_type const *first, outchar_type const *last, intfpos_t off)
+							outchar_type const *first, outchar_type const *last,
+							intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return biob.handle->pwrite_some_overflow_def(first, last, off);
+	return biob.handle->pwrite_some_overflow_def(first, last, off, sdir);
 }
 
 template <::std::integral inchar_type, ::std::integral outchar_type>
@@ -442,6 +526,31 @@ output_stream_seek_define(basic_general_io_io_observer<inchar_type, outchar_type
 {
 	return biob.handle->output_stream_seek_def(off, sdir);
 }
+
+namespace details
+{
+
+template <::std::integral inchar_type, ::std::integral outchar_type>
+struct nonmutating_stream_offset_traits<::fast_io::basic_general_io_io_observer<inchar_type, outchar_type>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(::fast_io::basic_general_io_io_observer<inchar_type, outchar_type> biob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return biob.handle->try_query_nonmutating_offset_bytes_def(false, out);
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(::fast_io::basic_general_io_io_observer<inchar_type, outchar_type> biob,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return biob.handle->try_query_nonmutating_offset_bytes_def(true, out);
+	}
+};
+
+} // namespace details
 
 namespace details
 {

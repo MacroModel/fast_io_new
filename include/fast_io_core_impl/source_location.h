@@ -70,7 +70,7 @@ template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr basic_reserve_scatters_define_result<char_type>
@@ -107,8 +107,8 @@ inline constexpr ::std::true_type print_copy_stable_borrowed_source(
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_status_transparent_leaf(
-	::fast_io::io_reserve_type_t<char_type, ::std::source_location>) noexcept
+	print_semantic_optional_scatter_status_transparent_leaf(
+		::fast_io::io_reserve_type_t<char_type, ::std::source_location>) noexcept
 {
 	// source_location has no user-extensible associated namespace, and fast_io owns its complete reserve-scatters
 	// protocol. That protocol is non-throwing, preserves the file/line/column/function order, retains only

@@ -475,7 +475,77 @@ inline ::fast_io::intfpos_t my_c_io_seek_impl(FILE *, ::fast_io::intfpos_t, seek
 	avr_libc_nosup_impl();
 }
 
+template <c_family family>
+inline ::fast_io::intfpos_t my_c_io_tell_impl(FILE *) FAST_IO_HERBCEPTIONS_THROWS
+{
+	raise_posix_error(EINVAL);
+}
+
 #else
+template <c_family family>
+inline ::fast_io::intfpos_t my_c_io_tell_impl(FILE *fp) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (family == c_family::unlocked || family == c_family::emulated_unlocked)
+	{
+#if (defined(_WIN32) && !defined(__WINE__) && !defined(__BIONIC__)) && !defined(__CYGWIN__)
+#if defined(_MSC_VER) || defined(_UCRT) || __MSVCRT_VERSION__ >= 0x800
+		auto val{noexcept_call(_ftelli64_nolock, fp)};
+		if (val < 0)
+		{
+			raise_posix_error();
+		}
+		return static_cast<::fast_io::intfpos_t>(val);
+#else
+		auto val{noexcept_call(ftello64, fp)};
+		if (val < 0)
+		{
+			raise_posix_error();
+		}
+		return static_cast<::fast_io::intfpos_t>(val);
+#endif
+#else
+		return my_c_io_tell_impl<c_family::standard>(fp);
+#endif
+	}
+	else
+	{
+#if defined(__NEWLIB__) && !defined(__CYGWIN__)
+		struct _reent ent{};
+		auto val{noexcept_call(_ftell_r, __builtin_addressof(ent), fp)};
+		if (val < 0)
+		{
+			raise_posix_error(ent._errno);
+		}
+		return static_cast<::fast_io::intfpos_t>(val);
+#elif defined(__MSDOS__) || defined(__CYGWIN__) || defined(_PICOLIBC__) || \
+	(defined(__MINGW32__) && !__has_include(<_mingw_stat64.h>))
+		auto val{noexcept_call(::ftell, fp)};
+		if (val < 0)
+		{
+			raise_posix_error();
+		}
+		return static_cast<::fast_io::intfpos_t>(static_cast<long unsigned>(val));
+#else
+		auto val{
+#if (defined(_WIN32) && !defined(__WINE__) && !defined(__BIONIC__)) && !defined(__CYGWIN__)
+			noexcept_call(_ftelli64, fp)
+#elif defined(__USE_LARGEFILE64)
+			noexcept_call(ftello64, fp)
+#elif FAST_IO_HAS_BUILTIN(__builtin_ftello)
+			__builtin_ftello(fp)
+#else
+			ftello(fp)
+#endif
+		};
+		if (val < 0)
+		{
+			raise_posix_error();
+		}
+		return static_cast<::fast_io::intfpos_t>(val);
+#endif
+	}
+}
+
 template <c_family family>
 inline ::fast_io::intfpos_t my_c_io_seek_impl(FILE *fp, ::fast_io::intfpos_t offset, seekdir s)
 {
@@ -830,7 +900,7 @@ inline decltype(auto) zero_copy_out_handle(basic_c_family_io_observer<family,ch_
 #endif
 
 template <c_family family>
-struct c_family_file_factory 
+struct c_family_file_factory
 {
 	using native_handle_type = FILE *;
 	FILE *fp{};
@@ -853,7 +923,7 @@ struct c_family_file_factory
 };
 
 template <c_family family, ::std::integral ch_type>
-class basic_c_family_file  : public basic_c_family_io_observer<family, ch_type>
+class basic_c_family_file : public basic_c_family_io_observer<family, ch_type>
 {
 public:
 	using char_type = ch_type;

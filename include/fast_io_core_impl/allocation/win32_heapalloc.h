@@ -72,7 +72,7 @@ inline void *win32_heaprealloc_handle_common_impl(void *heaphandle, void *addr, 
 
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 [[nodiscard]]
@@ -85,12 +85,12 @@ inline void *win32_heaprealloc_handle_common_impl(void *heaphandle, void *addr, 
 inline void *win32_get_process_heap() noexcept
 {
 	constexpr bool intrinsicssupported{
-#if (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)) &&                                                                                           \
-		(defined(__i386__) || (defined(__x86_64__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))) || defined(_M_IX86) ||                                      \
-		 (defined(_M_AMD64) && !defined(_M_ARM64EC)) || defined(__aarch64__) || defined(__arm64ec__) || defined(_M_ARM64) || defined(_M_ARM64EC))
-			true
+#if (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)) &&                                                    \
+	(defined(__i386__) || (defined(__x86_64__) && !(defined(__arm64ec__) || defined(_M_ARM64EC))) || defined(_M_IX86) || \
+	 (defined(_M_AMD64) && !defined(_M_ARM64EC)) || defined(__aarch64__) || defined(__arm64ec__) || defined(_M_ARM64) || defined(_M_ARM64EC))
+		true
 #endif
-		};
+	};
 	if constexpr (intrinsicssupported)
 	{
 		return ::fast_io::win32::nt::rtl_get_process_heap();

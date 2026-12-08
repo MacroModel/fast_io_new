@@ -694,7 +694,7 @@ inline constexpr bool fp_floating_point_is_float80{
 template <typename flt>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void fp_assign_float80_bits(flt &value, ::std::uint_least64_t mantissa,
@@ -1875,7 +1875,7 @@ template <typename flt>
 			 !fp_floating_point_is_ibm_double_double<::std::remove_cvref_t<flt>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr punning_result<flt> get_punned_result(flt f) noexcept
@@ -1917,7 +1917,7 @@ template <typename flt>
 			 ::std::numeric_limits<long double>::max_exponent == 16384)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr punning_result<::std::remove_cvref_t<flt>> get_punned_result(flt const &f) noexcept
@@ -1957,7 +1957,7 @@ template <typename flt>
 			 ::std::numeric_limits<long double>::max_exponent == 16384)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr punning_result<::std::remove_cvref_t<flt>> get_punned_result(flt const &f) noexcept
@@ -1979,7 +1979,7 @@ template <typename flt>
 	requires(::std::same_as<::std::remove_cvref_t<flt>, __float80>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr punning_result<__float80> get_punned_result(flt const &f) noexcept

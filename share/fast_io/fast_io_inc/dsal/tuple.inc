@@ -9,7 +9,11 @@ using ::fast_io::containers::forward_as_tuple;
 
 namespace details
 {
-#if __cpp_pack_indexing < 202311L
+#if __cpp_pack_indexing < 202311L && \
+	!(defined(__clang__) ||          \
+	  (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14))
+using ::fast_io::containers::details::pack_indexing_leaf_;
+using ::fast_io::containers::details::pack_indexing_table_;
 using ::fast_io::containers::details::pack_indexing_before_cxx26_;
 #endif
 using ::fast_io::containers::details::pack_indexing_;

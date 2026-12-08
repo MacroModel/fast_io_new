@@ -25,7 +25,7 @@ namespace operations
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type const *write_some(outstmtype &&outstm, char_type const *first, char_type const *last)
@@ -119,7 +119,7 @@ inline constexpr io_scatter_status_t scatter_write_some(Output &&out, basic_io_s
 template <typename outstmtype, ::std::integral char_type>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void write_all(outstmtype &&outstm, char_type const *first, char_type const *last)
@@ -135,7 +135,7 @@ inline constexpr void write_all(outstmtype &&outstm, char_type const *first, cha
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::std::byte const *write_some_bytes(outstmtype &&outstm, ::std::byte const *first,
@@ -152,7 +152,7 @@ inline constexpr ::std::byte const *write_some_bytes(outstmtype &&outstm, ::std:
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void write_all_bytes(outstmtype &&outstm, ::std::byte const *first, ::std::byte const *last)
@@ -193,7 +193,7 @@ inline constexpr void scatter_write_all_bytes(outstmtype &&outstm, io_scatter_t 
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr io_scatter_status_t scatter_write_some(
@@ -215,7 +215,7 @@ inline constexpr io_scatter_status_t scatter_write_some(
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scatter_write_all(
@@ -232,147 +232,220 @@ inline constexpr void scatter_write_all(
 		});
 }
 
-/** @brief Partially writes a typed range at an explicit output offset. */
-template <typename outstmtype, ::std::integral char_type>
+} // namespace operations
+
+namespace details
+{
+template <typename T>
+concept sync_output_stream_ref_target =
+	!::fast_io::async::details::has_async_intent<T> &&
+	!::fast_io::details::has_parallel_intent<T> &&
+	!requires(::std::remove_reference_t<T> &t) { positioned_output_ref_define(t); } &&
+	!requires(::std::remove_reference_t<T> &t) { positioned_io_ref_define(t); } &&
+	requires(T &t) { ::fast_io::operations::output_stream_ref(t); };
+} // namespace details
+
+namespace operations
+{
+
+/** @brief Partially writes a typed range at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
+	requires(::std::same_as<char_type, typename ::std::remove_cvref_t<
+										   decltype(::fast_io::operations::output_stream_ref(::std::declval<outstmtype &>()))>::output_char_type>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr char_type const *pwrite_some(outstmtype &&outstm, char_type const *first, char_type const *last,
-											  ::fast_io::intfpos_t off)
+inline constexpr char_type const *pwrite_some(outstmtype &&outstm, Pos pos, char_type const *first, char_type const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_some_impl(outsm, first, last, off);
-	});
+	auto const res{::fast_io::details::pwrite_some_impl(guard.ref(), first, last, off, sdir)};
+	guard.commit();
+	return res;
 }
 
-/** @brief Writes a complete typed range at an explicit output offset. */
-template <typename outstmtype, ::std::integral char_type>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral char_type, typename TrailingPos>
+	requires(::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>)
+inline constexpr char_type const *pwrite_some(outstmtype &&, char_type const *, char_type const *, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: pwrite_some(dev, mnp::beg(off), first, last).");
+
+/** @brief Writes a complete typed range at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, ::std::integral char_type>
+	requires(::std::same_as<char_type, typename ::std::remove_cvref_t<
+										   decltype(::fast_io::operations::output_stream_ref(::std::declval<outstmtype &>()))>::output_char_type>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pwrite_all(outstmtype &&outstm, char_type const *first, char_type const *last,
-								 ::fast_io::intfpos_t off)
+inline constexpr void pwrite_all(outstmtype &&outstm, Pos pos, char_type const *first, char_type const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_all_impl(outsm, first, last, off);
-	});
+	::fast_io::details::pwrite_all_impl(guard.ref(), first, last, off, sdir);
+	guard.commit();
 }
 
-/** @brief Partially writes a byte range at an explicit output offset. */
-template <typename outstmtype, typename FirstPtr>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::std::integral char_type, typename TrailingPos>
+	requires(::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>)
+inline constexpr void pwrite_all(outstmtype &&, char_type const *, char_type const *, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: pwrite_all(dev, mnp::beg(off), first, last).");
+
+/** @brief Partially writes a byte range at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, typename FirstPtr>
 	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr ::std::byte const *pwrite_some_bytes(outstmtype &&outstm, FirstPtr first,
-													  ::std::byte const *last, ::fast_io::intfpos_t off)
+inline constexpr ::std::byte const *pwrite_some_bytes(outstmtype &&outstm, Pos pos, FirstPtr first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_some_bytes_impl(outsm, static_cast<::std::byte const *>(first), last, off);
-	});
+	auto const res{::fast_io::details::pwrite_some_bytes_impl(guard.ref(), static_cast<::std::byte const *>(first), last, off, sdir)};
+	guard.commit();
+	return res;
 }
 
-/** @brief Writes a complete byte range at an explicit output offset. */
-template <typename outstmtype, typename FirstPtr>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename FirstPtr, typename TrailingPos>
+	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>> &&
+			 (::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>))
+inline constexpr ::std::byte const *pwrite_some_bytes(outstmtype &&, FirstPtr, ::std::byte const *, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_some_bytes error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: pwrite_some_bytes(dev, mnp::beg(off), first, last).");
+
+/** @brief Writes a complete byte range at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, typename FirstPtr>
 	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void pwrite_all_bytes(outstmtype &&outstm, FirstPtr first, ::std::byte const *last,
-									   ::fast_io::intfpos_t off)
+inline constexpr void pwrite_all_bytes(outstmtype &&outstm, Pos pos, FirstPtr first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::pwrite_all_bytes_impl(outsm, static_cast<::std::byte const *>(first), last, off);
-	});
+	::fast_io::details::pwrite_all_bytes_impl(guard.ref(), static_cast<::std::byte const *>(first), last, off, sdir);
+	guard.commit();
 }
 
-/** @brief Partially writes byte scatters at an explicit output offset. */
-template <typename outstmtype, typename ScatterPtr>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename FirstPtr, typename TrailingPos>
+	requires(::std::convertible_to<FirstPtr, ::std::byte const *> && !::std::integral<::std::remove_cvref_t<FirstPtr>> &&
+			 (::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>))
+inline constexpr void pwrite_all_bytes(outstmtype &&, FirstPtr, ::std::byte const *, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::pwrite_all_bytes error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: pwrite_all_bytes(dev, mnp::beg(off), first, last).");
+
+/** @brief Partially writes byte scatters at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, typename ScatterPtr>
 	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
 			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr io_scatter_status_t scatter_pwrite_some_bytes(outstmtype &&outstm, ScatterPtr pscatter,
-															   ::std::size_t len, ::fast_io::intfpos_t off)
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes(outstmtype &&outstm, Pos pos, ScatterPtr pscatter,
+															   ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_some_bytes_impl(outsm, static_cast<io_scatter_t const *>(pscatter), len, off);
-	});
+	auto const res{::fast_io::details::scatter_pwrite_some_bytes_impl(guard.ref(), static_cast<io_scatter_t const *>(pscatter), len, off, sdir)};
+	guard.commit();
+	return res;
 }
 
-/** @brief Writes all byte scatters at an explicit output offset. */
-template <typename outstmtype, typename ScatterPtr>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename ScatterPtr, typename TrailingPos>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>> &&
+			 (::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>))
+inline constexpr io_scatter_status_t scatter_pwrite_some_bytes(outstmtype &&, ScatterPtr, ::std::size_t, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_some_bytes error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: scatter_pwrite_some_bytes(dev, mnp::beg(off), scatters, len).");
+
+/** @brief Writes all byte scatters at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos, typename ScatterPtr>
 	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
 			 !::std::integral<::std::remove_cvref_t<ScatterPtr>>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
-inline constexpr void scatter_pwrite_all_bytes(outstmtype &&outstm, ScatterPtr pscatter, ::std::size_t len,
-											   ::fast_io::intfpos_t off)
+inline constexpr void scatter_pwrite_all_bytes(outstmtype &&outstm, Pos pos, ScatterPtr pscatter, ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		::fast_io::details::scatter_pwrite_all_bytes_impl(outsm, static_cast<io_scatter_t const *>(pscatter), len, off);
-	});
+	::fast_io::details::scatter_pwrite_all_bytes_impl(guard.ref(), static_cast<io_scatter_t const *>(pscatter), len, off, sdir);
+	guard.commit();
 }
 
-/** @brief Partially writes typed scatters at an explicit output offset. */
-template <typename outstmtype>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename ScatterPtr, typename TrailingPos>
+	requires(::std::convertible_to<ScatterPtr, io_scatter_t const *> &&
+			 !::std::integral<::std::remove_cvref_t<ScatterPtr>> &&
+			 (::fast_io::io_coordinate<TrailingPos> || ::fast_io::io_offset_value<TrailingPos>))
+inline constexpr void scatter_pwrite_all_bytes(outstmtype &&, ScatterPtr, ::std::size_t, TrailingPos)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_all_bytes error: trailing position parameter is removed; place the single-argument position anchor immediately after the device: scatter_pwrite_all_bytes(dev, mnp::beg(off), scatters, len).");
+
+/** @brief Partially writes typed scatters at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr io_scatter_status_t scatter_pwrite_some(
-	outstmtype &&outstm,
+	outstmtype &&outstm, Pos pos,
 	basic_io_scatter_t<typename ::std::remove_cvref_t<
 		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const
 		*pscatter,
-	::std::size_t len, ::fast_io::intfpos_t off)
+	::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_some_impl(outsm, pscatter, len, off);
-	});
+	auto const res{::fast_io::details::scatter_pwrite_some_impl(guard.ref(), pscatter, len, off, sdir)};
+	guard.commit();
+	return res;
 }
 
-/** @brief Writes all typed scatters at an explicit output offset. */
-template <typename outstmtype>
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_some(
+	outstmtype &&outstm, BadPos,
+	basic_io_scatter_t<typename ::std::remove_cvref_t<
+		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const *,
+	::std::size_t)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_some requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
+
+/** @brief Writes all typed scatters at an explicit leading output position anchor. */
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, ::fast_io::positioned_coordinate Pos>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void scatter_pwrite_all(
-	outstmtype &&outstm,
+	outstmtype &&outstm, Pos pos,
 	basic_io_scatter_t<typename ::std::remove_cvref_t<
 		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const
 		*pscatter,
-	::std::size_t len, ::fast_io::intfpos_t off)
+	::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::extract_positioned_intfpos_pair(pos)};
 	::fast_io::operations::basic_output_operation_guard<outstmtype &&> guard{outstm};
-	return ::fast_io::operations::output_operation_guard_invoke(guard, [&](auto &outsm) {
-		return ::fast_io::details::scatter_pwrite_all_impl(outsm, pscatter, len, off);
-	});
+	::fast_io::details::scatter_pwrite_all_impl(guard.ref(), pscatter, len, off, sdir);
+	guard.commit();
 }
+
+template <::fast_io::details::sync_output_stream_ref_target outstmtype, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline constexpr void scatter_pwrite_all(
+	outstmtype &&outstm, BadPos,
+	basic_io_scatter_t<typename ::std::remove_cvref_t<
+		decltype(::fast_io::operations::output_stream_ref(outstm))>::output_char_type> const *,
+	::std::size_t)
+	FAST_IO_DELETED_REASON("fast_io::operations::scatter_pwrite_all requires a single-argument positioned_coordinate anchor (mnp::beg, mnp::dev_cur, mnp::end, or fpos) immediately after the device.");
 
 /**
  * @brief Writes a single character to the output stream.
@@ -384,7 +457,7 @@ inline constexpr void scatter_pwrite_all(
 template <typename outstmtype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void char_put(outstmtype &&outstm,

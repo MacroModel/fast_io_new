@@ -890,7 +890,16 @@ inline value_scan_step<Char const *> advance_bound_scan(scan_cursor_type<Char, B
 }
 
 /** @brief Delivers a scanner's terminal parse code through the selected exception ABI. */
-[[noreturn]] inline void raise_field_error(::std::uint_least32_t code) FAST_IO_ASYNC_THROWS
+[[noreturn]]
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline void raise_field_error(::std::uint_least32_t code) FAST_IO_ASYNC_THROWS
 {
 	::fast_io::details::raise_scan_error(static_cast<parse_code>(code));
 }
@@ -923,7 +932,7 @@ inline task<void> scan_fixed_layer(R &in, Field &field, C *first, ::std::size_t 
 
 /** @brief Completes a scan field inline when the resident get area already proves token termination without refill. */
 template <typename R, typename T>
-FAST_IO_GNU_ALWAYS_INLINE inline bool try_scan_layer_field_resident(R &in, T &target) FAST_IO_ASYNC_THROWS
+inline bool try_scan_layer_field_resident(R &in, T &target) FAST_IO_ASYNC_THROWS
 {
 	using C = typename R::input_char_type;
 	using raw_t = ::std::remove_cvref_t<T>;

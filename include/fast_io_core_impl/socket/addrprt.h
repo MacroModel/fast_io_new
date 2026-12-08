@@ -374,7 +374,7 @@ concept iptypesimpl = ::fast_io::details::iptypesnocvrefimpl<::std::remove_cvref
 template <::fast_io::details::iptypesimpl iptype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::fast_io::manipulators::ip_manip_t<::fast_io::details::inaddrimpl<iptype>
@@ -390,10 +390,10 @@ template <::std::integral char_type,
 		  ::fast_io::manipulators::ip_flags flags,
 		  ::fast_io::details::iptypesimpl iptype>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_status_transparent_leaf(
-	::fast_io::io_reserve_type_t<
-		char_type,
-		::fast_io::manipulators::ip_manip_t<flags, iptype>>) noexcept
+	print_semantic_optional_scatter_status_transparent_leaf(
+		::fast_io::io_reserve_type_t<
+			char_type,
+			::fast_io::manipulators::ip_manip_t<flags, iptype>>) noexcept
 {
 	// iptypesimpl is a closed set of fast_io and platform address values, so neither the wrapper nor its value can add
 	// a user-associated status_print_define. The reserve formatter below reads its by-value address fields, writes at
@@ -406,7 +406,7 @@ print_semantic_optional_scatter_status_transparent_leaf(
 template <::std::integral char_type, ::fast_io::manipulators::ip_flags flags, ::fast_io::details::iptypesimpl iptype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr ::std::size_t print_reserve_size(
@@ -466,11 +466,6 @@ inline constexpr ::std::size_t print_reserve_size(
 }
 
 template <::std::integral char_type, ::fast_io::manipulators::ip_flags flags, ::fast_io::details::iptypesimpl iptype>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr char_type *
 print_reserve_define(::fast_io::io_reserve_type_t<char_type, ::fast_io::manipulators::ip_manip_t<flags, iptype>>,
 					 char_type *iter, ::fast_io::manipulators::ip_manip_t<flags, iptype> val) noexcept

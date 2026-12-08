@@ -1,0 +1,29 @@
+.w-combo-wrap { display: flex; flex-direction: column; }
+.w-combo-bar { gap: 8px; }
+.w-c-items { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-muted); }
+.w-c-items .w-input { width: 170px; font-family: var(--font-mono); }
+.w-c-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.w-c-stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; }
+.w-c-stage {
+  padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--bg-sunken); font-size: 12px; font-weight: 600; color: var(--fg-muted); text-align: center;
+}
+.w-c-stage.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.w-c-stage.done { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.w-c-stage.err { background: var(--err-soft); border-color: var(--err); color: var(--err); }
+.w-c-banner { margin: 0 !important; }
+.w-c-canon { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-sunken); }
+.w-c-canon-code { font-size: 12px; word-break: break-all; }
+.w-c-split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; align-items: start; }
+.w-c-code .code { margin: 0; }
+.w-c-shards { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-sunken); }
+.w-c-shard-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.w-c-shard {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--wc, var(--accent)) 45%, var(--border));
+  background: color-mix(in srgb, var(--wc, var(--accent)) 10%, var(--bg-elev)); font-size: 12.5px;
+}
+.w-c-w { font: 700 11px var(--font-mono); color: var(--wc, var(--accent)); }
+.w-c-len { font-size: 11px; color: var(--fg-muted); }
+.w-c-grid-head { display: flex; justify-content: space-between; align-items: center; }
+@media (max-width: 820px) { .w-c-split { grid-template-columns: minmax(0, 1fr); } }

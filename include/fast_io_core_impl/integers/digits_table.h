@@ -4,7 +4,7 @@ namespace fast_io::details
 {
 
 template <::std::integral char_type, bool upper>
-inline constexpr auto charliteralofnumber(char8_t v) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto charliteralofnumber(char8_t v) noexcept
 {
 	if (v < 10u)
 	{

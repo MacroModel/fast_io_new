@@ -721,7 +721,7 @@ template <char8_t base, ::std::integral char_type, my_unsigned_integral T>
 // claim for an unmeasured frontend.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -849,7 +849,7 @@ template <::std::integral char_type, my_unsigned_integral T>
 // call-boundary policy rather than a cross-compiler throughput claim.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -1967,7 +1967,7 @@ finish_signed_decimal_block(::fast_io::intrinsics::x86_64_v16qu decimal, char co
  * @return The unconsumed delimiter or nullptr if the ordinary scanner must resume at first.
  */
 template <typename T>
-FAST_IO_GNU_ALWAYS_INLINE inline char const *scan_signed_decimal_block(char const *first, T &target) noexcept
+inline char const *scan_signed_decimal_block(char const *first, T &target) noexcept
 {
 	using namespace ::fast_io::intrinsics;
 
@@ -2061,7 +2061,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline char const *scan_signed_decimal_block(char cons
  * leading zeroes return to the ordinary scanner with its original target and get pointer.
  */
 template <bounded_decimal_target T>
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char const *
+inline constexpr char const *
 scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 {
 #if defined(FAST_IO_STO_X86_SSE41) && (!defined(_MSC_VER) || defined(__clang__)) && ('0' == 0x30)
@@ -2081,7 +2081,7 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 	using Acc = ::std::conditional_t<(sizeof(U) < sizeof(unsigned)), unsigned, U>;
 	constexpr unsigned safe_digits{::std::numeric_limits<T>::digits10};
 	constexpr bool signed_target{::fast_io::details::my_signed_integral<T>};
-	if (first == last)
+	if (last - first < static_cast<::std::ptrdiff_t>(safe_digits + 2u + signed_target))
 	{
 		return nullptr;
 	}
@@ -2136,6 +2136,10 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 		target = static_cast<T>(negative ? static_cast<U>(U{} - static_cast<U>(magnitude)) : static_cast<U>(magnitude));
 		return first + count;
 	}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
 	Acc value{};
 	auto const *limit{first + safe_digits};
 #if ('0' == 0x30) && (((defined(__GNUC__) || defined(__clang__)) &&                     \
@@ -2219,6 +2223,9 @@ scan_bounded_decimal(char const *first, char const *last, T &target) noexcept
 	// Unsigned subtraction also represents the absolute magnitude of the signed minimum.
 	target = static_cast<T>(negative ? static_cast<U>(U{} - static_cast<U>(value)) : static_cast<U>(value));
 	return first;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 }
 
 } // namespace io_buffer
@@ -2252,11 +2259,6 @@ template <::std::integral char_type, my_integral T>
 // All three helpers below consume the family-level placement and evidence
 // policy above.  Force-inlining changes the call boundary only; an unavailable
 // attribute leaves the same helper ordinarily inline.
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline parse_result<char_type const *>
 scan_int_contiguous_x86_sse_hex8_space_part_define_impl(
 	char_type const *first, T &t,
@@ -2365,11 +2367,6 @@ scan_int_contiguous_x86_sse_hex8_space_part_define_impl(
 }
 
 template <::std::integral char_type, my_integral T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline bool
 try_scan_int_contiguous_x86_sse_hex8_delimited(
 	char_type const *first, T &t, bool sign,
@@ -2464,11 +2461,6 @@ try_scan_int_contiguous_x86_sse_hex8_delimited(
 template <::std::integral char_type, my_integral T>
 // Same force-inline capability policy, ordinary-inline fallback, and
 // unmeasured-frontend caveat as the hexadecimal/octal family comment above.
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline parse_result<char_type const *>
 scan_int_contiguous_x86_sse_hex16_space_part_define_impl(
 	char_type const *first, char_type const *last, T &t,
@@ -2585,11 +2577,6 @@ scan_int_contiguous_x86_sse_hex16_space_part_define_impl(
 template <::std::integral char_type, my_integral T>
 // Same force-inline capability policy, ordinary-inline fallback, and
 // unmeasured-frontend caveat as the hexadecimal/octal family comment above.
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline parse_result<char_type const *>
 scan_int_contiguous_x86_sse_oct16_space_part_define_impl(
 	char_type const *first, char_type const *last, T &t,
@@ -4827,11 +4814,6 @@ widths for which scalar recurrence is cheaper stay directly in this wrapper.
 */
 template <bool noskipws, ::std::size_t Maximum = SIZE_MAX,
 		  ::std::integral char_type, my_unsigned_integral T>
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr parse_result<char_type const *>
 scan_int_contiguous_unsigned_decimal_define_impl(
 	char_type const *first, char_type const *last, T &t) noexcept
@@ -5250,7 +5232,7 @@ template <bool noskipws, ::std::size_t Maximum = SIZE_MAX,
 		  ::std::integral char_type, my_signed_integral T>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -5765,7 +5747,7 @@ template <char8_t base, bool oct_c2y, ::std::integral char_type, typename State,
 // pending revalidation and carries no cross-frontend speed claim.
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *> sc_int_ctx_digit_phase(State &st, char_type const *first,
@@ -6218,7 +6200,7 @@ template <::std::integral char_type, manipulators::scalar_flags flags,
 			  sizeof(T) == sizeof(::std::uint_least32_t)))
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -6242,7 +6224,7 @@ template <::std::integral char_type, manipulators::scalar_flags flags,
 			 sizeof(T) == sizeof(::std::int_least64_t))
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr parse_result<char_type const *>
@@ -6307,7 +6289,7 @@ consteval ::std::size_t max_safe_radix_digits() noexcept
 template <my_integral T, typename UnsignedType>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr void commit_scanned_signed_or_unsigned(
@@ -6337,14 +6319,9 @@ inline ::std::uint_least32_t pack_swar_hex_nibbles_le(::std::uint_least64_t nibb
 #endif
 
 template <manipulators::scalar_flags flags, bool allow_eof = false, ::std::integral char_type, my_integral T>
-#if ((defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-	 (defined(__clang__) && __clang_major__ >= 17)) &&               \
-	defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline parse_result<char_type const *>
-	try_scan_int_delimited_fast_ascii(
-		char_type const *begin, char_type const *end, T &out_ref) noexcept
+inline parse_result<char_type const *>
+try_scan_int_delimited_fast_ascii(
+	char_type const *begin, char_type const *end, T &out_ref) noexcept
 {
 #if (defined(__GNUC__) || defined(__clang__))
 	if constexpr ((::std::endian::native == ::std::endian::little) &&
@@ -7126,7 +7103,7 @@ namespace fast_io::details::io_buffer
  * Recheck every spelling byte and preserve the value on a miss so the ordinary scanner
  * retains whitespace, error and partial-input behavior. A trailing nondigit remains unread.
  */
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char const *
+inline constexpr char const *
 scan_small_terminal_unsigned(char const *first, char const *last, unsigned &target) noexcept
 {
 	constexpr unsigned zero{static_cast<unsigned char>(::fast_io::char_literal_v<u8'0', char>)};

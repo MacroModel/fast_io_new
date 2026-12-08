@@ -158,11 +158,33 @@
 #undef FAST_IO_GNU_ALWAYS_INLINE
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 #define FAST_IO_GNU_ALWAYS_INLINE [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 #define FAST_IO_GNU_ALWAYS_INLINE [[msvc::forceinline]]
 #else
 #define FAST_IO_GNU_ALWAYS_INLINE
 #endif
+
+#pragma push_macro("FAST_IO_GNU_NOINLINE")
+#undef FAST_IO_GNU_NOINLINE
+#if __has_cpp_attribute(__gnu__::__noinline__)
+#define FAST_IO_GNU_NOINLINE [[__gnu__::__noinline__]]
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::noinline)
+#define FAST_IO_GNU_NOINLINE [[msvc::noinline]]
+#else
+#define FAST_IO_GNU_NOINLINE
+#endif
+
+#pragma push_macro("FAST_IO_GNU_COLD")
+#undef FAST_IO_GNU_COLD
+#if __has_cpp_attribute(__gnu__::__cold__)
+#define FAST_IO_GNU_COLD [[__gnu__::__cold__]]
+#else
+#define FAST_IO_GNU_COLD
+#endif
+
+#pragma push_macro("FAST_IO_GNU_COLD_NOINLINE")
+#undef FAST_IO_GNU_COLD_NOINLINE
+#define FAST_IO_GNU_COLD_NOINLINE FAST_IO_GNU_COLD FAST_IO_GNU_NOINLINE
 
 #pragma push_macro("FAST_IO_GNU_ARTIFICIAL")
 #undef FAST_IO_GNU_ARTIFICIAL
@@ -239,7 +261,7 @@ Internal assert macros for fuzzing fast_io.
 // C++20 rejects the syntax.  The language-mode half of this gate prevents a
 // feature-test macro from admitting syntax that the selected standard forbids.
 #if defined(__cpp_static_call_operator) && __cpp_static_call_operator >= 202207L && \
-	((defined(_MSVC_LANG) && _MSVC_LANG > 202002L) ||                              \
+	((defined(_MSVC_LANG) && _MSVC_LANG > 202002L) ||                               \
 	 (!defined(_MSVC_LANG) && __cplusplus > 202002L))
 #define FAST_IO_HAS_STATIC_CALL_OPERATOR_IN_LANGUAGE_MODE 1
 #else
@@ -287,7 +309,7 @@ Internal assert macros for fuzzing fast_io.
 // using it is still a pedantic error.  Require both a post-C++20 language mode
 // and attribute support, then use the compiler builtin when strict C++20 has
 // no standard spelling.  Omitting the hint is always semantics-preserving.
-#if (((defined(_MSVC_LANG) && _MSVC_LANG > 202002L) || \
+#if (((defined(_MSVC_LANG) && _MSVC_LANG > 202002L) ||    \
 	  (!defined(_MSVC_LANG) && __cplusplus > 202002L)) && \
 	 FAST_IO_HAS_ATTRIBUTE(assume))
 #define FAST_IO_ASSUME(...) [[assume(__VA_ARGS__)]]

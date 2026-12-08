@@ -5886,7 +5886,9 @@ inline constexpr T concat_checked_range(Args &&...args) throws
 				fast_terminate();
 			}
 			auto first{span.len ? span.base : __builtin_addressof(char_literal_v<u8'\0', Char>)};
-			return strlike_construct_define(io_strlike_type<Char, T>, first, first + span.len);
+			auto res{strlike_construct_define(io_strlike_type<Char, T>, first, first + span.len)};
+			::fast_io::details::ensure_herb_sret_relocatable(res);
+			return res;
 		}
 		else
 		{
@@ -5897,8 +5899,10 @@ inline constexpr T concat_checked_range(Args &&...args) throws
 			{
 				operations::decay::char_put_decay_dispatch(ref, char_literal_v<u8'\n', Char>);
 			}
-			return strlike_construct_define(io_strlike_type<Char, T>, static_cast<Char const *>(buffer.begin_ptr),
-											static_cast<Char const *>(buffer.curr_ptr));
+			auto res{strlike_construct_define(io_strlike_type<Char, T>, static_cast<Char const *>(buffer.begin_ptr),
+											  static_cast<Char const *>(buffer.curr_ptr))};
+			::fast_io::details::ensure_herb_sret_relocatable(res);
+			return res;
 		}
 	};
 	return emit(io_print_forward<Char>(io_print_alias(::std::forward<Args>(args)))...);

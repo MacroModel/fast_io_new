@@ -91,7 +91,7 @@ consteval ::std::size_t required_frame_alignment() noexcept
  * 8-slot 1 KiB freelist to eliminate heap-lock traffic when coroutine HALO cannot elide the frame.
  */
 template <typename Allocator = ::fast_io::native_global_allocator>
-FAST_IO_GNU_ALWAYS_INLINE inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcept
+inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcept
 {
 #if defined(FAST_IO_HAS_TLS_COROUTINE_FRAME_CACHE)
 	if constexpr (::std::same_as<Allocator, ::fast_io::native_global_allocator>)
@@ -380,6 +380,7 @@ struct task_value
 	T take_value() FAST_IO_HERBCEPTIONS_THROWS_OR_NOEXCEPT(
 		(::std::is_herbceptions_throws_constructible_v<T, T &&>), ::std::is_nothrow_move_constructible_v<T>)
 	{
+		::fast_io::details::ensure_herb_sret_relocatable(value);
 		return static_cast<T &&>(value);
 	}
 };

@@ -66,11 +66,23 @@ inline ::fast_io::intfpos_t output_stream_seek_bytes_define(
 	return seek(*output.state, offset, direction);
 }
 
+inline ::fast_io::intfpos_t resolve_pos(operation_state const &state, ::fast_io::intfpos_t offset,
+										::fast_io::seekdir direction) noexcept
+{
+	if (direction == ::fast_io::seekdir::beg)
+	{
+		return offset;
+	}
+	assert(direction == ::fast_io::seekdir::cur);
+	return state.current + offset;
+}
+
 inline ::std::byte const *pwrite_some_bytes_overflow_define(
 	wide_byte_output output, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t offset) noexcept
+	::fast_io::intfpos_t offset, ::fast_io::seekdir direction) noexcept
 {
-	record(*output.state, offset);
+	::fast_io::intfpos_t const eff{resolve_pos(*output.state, offset, direction)};
+	record(*output.state, eff);
 	auto const size{static_cast<::std::size_t>(last - first)};
 	auto const progress{size < output.state->maximum_progress ? size : output.state->maximum_progress};
 	return first + progress;
@@ -94,9 +106,9 @@ inline ::fast_io::intfpos_t output_stream_seek_define(
 }
 
 inline char const *pwrite_some_overflow_define(character_output output, char const *, char const *last,
-											   ::fast_io::intfpos_t offset) noexcept
+											   ::fast_io::intfpos_t offset, ::fast_io::seekdir direction) noexcept
 {
-	record(*output.state, offset);
+	record(*output.state, resolve_pos(*output.state, offset, direction));
 	return last;
 }
 
@@ -118,13 +130,15 @@ inline ::fast_io::intfpos_t input_stream_seek_bytes_define(
 }
 
 inline ::std::byte *pread_some_bytes_underflow_define(
-	wide_byte_input input, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t offset) noexcept
+	wide_byte_input input, ::std::byte *first, ::std::byte *last,
+	::fast_io::intfpos_t offset, ::fast_io::seekdir direction) noexcept
 {
-	record(*input.state, offset);
+	::fast_io::intfpos_t const eff{resolve_pos(*input.state, offset, direction)};
+	record(*input.state, eff);
 	auto const size{static_cast<::std::size_t>(last - first)};
 	auto const progress{size < input.state->maximum_progress ? size : input.state->maximum_progress};
-	assert(offset >= 0);
-	auto const unsigned_offset{static_cast<::std::size_t>(offset)};
+	assert(eff >= 0);
+	auto const unsigned_offset{static_cast<::std::size_t>(eff)};
 	assert(unsigned_offset <= input.state->source.size());
 	assert(progress <= input.state->source.size() - unsigned_offset);
 	::std::memcpy(first, input.state->source.data() + unsigned_offset, progress);
@@ -149,12 +163,13 @@ inline ::fast_io::intfpos_t input_stream_seek_define(
 }
 
 inline char *pread_some_underflow_define(character_input input, char *first, char *last,
-										 ::fast_io::intfpos_t offset) noexcept
+										 ::fast_io::intfpos_t offset, ::fast_io::seekdir direction) noexcept
 {
-	record(*input.state, offset);
+	::fast_io::intfpos_t const eff{resolve_pos(*input.state, offset, direction)};
+	record(*input.state, eff);
 	auto const size{static_cast<::std::size_t>(last - first)};
-	assert(offset >= 0);
-	auto const unsigned_offset{static_cast<::std::size_t>(offset)};
+	assert(eff >= 0);
+	auto const unsigned_offset{static_cast<::std::size_t>(eff)};
 	assert(unsigned_offset <= input.state->source.size());
 	assert(size <= input.state->source.size() - unsigned_offset);
 	::std::memcpy(first, input.state->source.data() + unsigned_offset, size);

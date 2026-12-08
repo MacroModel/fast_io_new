@@ -14,12 +14,76 @@ namespace details
 {
 
 template <typename instmtype>
-inline constexpr io_scatter_status_t scatter_pread_some_bytes_cold_impl(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t offset);
+inline constexpr io_scatter_status_t scatter_pread_some_bytes_seq_bridge_impl(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t offset,
+	::fast_io::seekdir sdir);
 
 template <typename instmtype>
-inline constexpr void scatter_pread_all_bytes_cold_impl(
-	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t offset);
+inline constexpr void scatter_pread_all_bytes_seq_bridge_impl(
+	instmtype &insm, io_scatter_t const *pscatters, ::std::size_t n, ::fast_io::intfpos_t offset,
+	::fast_io::seekdir sdir);
+
+/// @brief Converts byte input descriptors to one-byte typed descriptors by value.
+template <::std::integral char_type>
+inline constexpr void scatter_read_materialize_one_byte_typed_descriptors(
+	::fast_io::basic_io_scatter_t<char_type> *destination, ::fast_io::io_scatter_t const *source,
+	::std::size_t count) noexcept
+{
+	static_assert(sizeof(char_type) == 1u);
+	for (::std::size_t i{}; i != count; ++i)
+	{
+		destination[i] = {static_cast<char_type const *>(source[i].base), source[i].len};
+	}
+}
+
+/// @brief Executes one byte-scatter `some` request through a one-byte typed input protocol with bounded stack storage.
+template <typename instmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr io_scatter_status_t scatter_read_some_bytes_via_typed_cold_impl(
+	instmtype &insm, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	using char_type = typename instmtype::input_char_type;
+	static_assert(sizeof(char_type) == 1u);
+	constexpr ::std::size_t capacity{::fast_io::details::scatter_read_byte_conversion_stack_capacity};
+	::std::size_t const count{n < capacity ? n : capacity};
+	::fast_io::basic_io_scatter_t<char_type> converted[capacity];
+	::fast_io::details::scatter_read_materialize_one_byte_typed_descriptors(converted, pscatters, count);
+	return ::fast_io::details::scatter_read_some_cold_impl(insm, converted, count);
+}
+
+/// @brief Completes byte-scatter input through consecutive one-byte typed descriptor chunks.
+template <typename instmtype>
+#if __has_cpp_attribute(__gnu__::__cold__)
+[[__gnu__::__cold__]]
+#endif
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#elif __has_cpp_attribute(msvc::noinline)
+[[msvc::noinline]]
+#endif
+inline constexpr void scatter_read_all_bytes_via_typed_cold_impl(
+	instmtype &insm, ::fast_io::io_scatter_t const *pscatters, ::std::size_t n)
+{
+	using char_type = typename instmtype::input_char_type;
+	static_assert(sizeof(char_type) == 1u);
+	constexpr ::std::size_t capacity{::fast_io::details::scatter_read_byte_conversion_stack_capacity};
+	::fast_io::basic_io_scatter_t<char_type> converted[capacity];
+	while (n != 0u)
+	{
+		::std::size_t const count{n < capacity ? n : capacity};
+		::fast_io::details::scatter_read_materialize_one_byte_typed_descriptors(converted, pscatters, count);
+		::fast_io::details::scatter_read_all_impl(insm, converted, count);
+		pscatters += count;
+		n -= count;
+	}
+}
 
 // Byte scatter adaptation preserves the owner established by the public entry point. Reinterpreting descriptors may
 // change the payload unit, but never the lifetime or transport policy of the normalized input observer.
@@ -68,29 +132,15 @@ inline constexpr io_scatter_status_t scatter_read_some_bytes_cold_impl(instmtype
 	else if constexpr (sizeof(char_type) == 1 &&
 					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
 	{
-		for (::std::size_t i{}; i != n; ++i)
-		{
-			auto [baseb, len] = pscatters[i];
-			char_type *base{reinterpret_cast<char_type *>(const_cast<void *>(baseb))};
-			auto const range{
-				::fast_io::details::scatter_to_input_scalar_range(base, len)};
-			auto written{::fast_io::details::read_some_impl(
-				insm, range.first, range.last)};
-			::std::size_t const sz{
-				::fast_io::details::input_pointer_range_size(range.first, written)};
-			if (sz != len)
-			{
-				return {i, sz};
-			}
-		}
-		return {n, 0};
+		return ::fast_io::details::scatter_read_some_bytes_via_typed_cold_impl(insm, pscatters, n);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
 					   (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>))
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{scatter_pread_some_bytes_cold_impl(insm, pscatters, n, current_position)};
+		auto ret{scatter_pread_some_bytes_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		// Byte seek and byte-pread concepts share one coordinate, while status semantically proves a prefix of the
 		// submitted writable ranges. Reading at the queried origin and advancing by that checked prefix exactly simulates
 		// sequential scatter input without exposing positional I/O's unchanged cursor.
@@ -104,8 +154,8 @@ inline constexpr io_scatter_status_t scatter_read_some_bytes_cold_impl(instmtype
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		auto ret{scatter_pread_some_bytes_cold_impl(
-			insm, pscatters, n, current_position)};
+		auto ret{scatter_pread_some_bytes_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg)};
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, ::fast_io::fposoffadd_scatters(0, pscatters, ret),
 																	   ::fast_io::seekdir::cur);
 		return ret;
@@ -266,22 +316,15 @@ inline constexpr void scatter_read_all_bytes_cold_impl(instmtype &insm, io_scatt
 	else if constexpr (sizeof(char_type) == 1 &&
 					   ::fast_io::operations::decay::defines::has_any_of_read_operations<instmtype>)
 	{
-		for (auto i{pscatters}, e{pscatters + n}; i != e; ++i)
-		{
-			auto [basep, len] = *i;
-			char_type *base{reinterpret_cast<char_type *>(const_cast<void *>(basep))};
-			auto const range{
-				::fast_io::details::scatter_to_input_scalar_range(base, len)};
-			::fast_io::details::read_all_impl(
-				insm, range.first, range.last);
-		}
+		::fast_io::details::scatter_read_all_bytes_via_typed_cold_impl(insm, pscatters, n);
 	}
 	else if constexpr (::fast_io::operations::decay::defines::has_input_or_io_stream_seek_bytes_define<instmtype> &&
 					   (::fast_io::operations::decay::defines::has_any_of_pread_bytes_operations<instmtype>))
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		scatter_pread_all_bytes_cold_impl(insm, pscatters, n, current_position);
+		scatter_pread_all_bytes_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		// Byte all-pread completion proves every destination byte initialized from the queried origin while leaving the
 		// stream cursor unchanged. The complete checked scatter extent is consequently the exact sequential advance.
 		::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(
@@ -293,8 +336,8 @@ inline constexpr void scatter_read_all_bytes_cold_impl(instmtype &insm, io_scatt
 	{
 		auto const current_position{
 			::fast_io::operations::decay::input_stream_seek_decay_dispatch(insm, 0, ::fast_io::seekdir::cur)};
-		scatter_pread_all_bytes_cold_impl(
-			insm, pscatters, n, current_position);
+		scatter_pread_all_bytes_seq_bridge_impl(
+			insm, pscatters, n, current_position, ::fast_io::seekdir::beg);
 		::fast_io::operations::decay::input_stream_seek_decay_dispatch(
 			insm, ::fast_io::fposoffadd_scatters(0, pscatters, {n, 0}), ::fast_io::seekdir::cur);
 	}

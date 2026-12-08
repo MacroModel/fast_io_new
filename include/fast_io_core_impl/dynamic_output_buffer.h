@@ -234,7 +234,7 @@ inline constexpr void output_stream_buffer_flush_define(
 }
 
 template <::std::integral char_type, ::std::size_t buffersize, typename allocatortype>
-inline constexpr void obuffer_overflow(
+inline constexpr void output_stream_char_put_overflow_define(
 	basic_dynamic_output_buffer_ref<basic_generic_dynamic_output_buffer<char_type, buffersize, allocatortype>> bdobr,
 	char_type ch) noexcept
 {

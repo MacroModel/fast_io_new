@@ -264,7 +264,7 @@ inline void obuffer_set_curr(c_io_observer_unlocked cio, char *ptr) noexcept
 	details::bsd_set_buffer_curr_ptr_impl<true>(cio.fp, ptr);
 }
 
-inline void obuffer_overflow(c_io_observer_unlocked cio, char ch)
+inline void output_stream_char_put_overflow_define(c_io_observer_unlocked cio, char ch)
 {
 	details::bsd_overflow(cio.fp, static_cast<char unsigned>(ch));
 }
@@ -327,7 +327,7 @@ inline void obuffer_set_curr(u8c_io_observer_unlocked cio,
 	details::bsd_set_buffer_curr_ptr_impl<true>(cio.fp, ptr);
 }
 
-inline void obuffer_overflow(u8c_io_observer_unlocked cio, char8_t ch)
+inline void output_stream_char_put_overflow_define(u8c_io_observer_unlocked cio, char8_t ch)
 {
 	details::bsd_overflow(cio.fp, static_cast<char unsigned>(ch));
 }

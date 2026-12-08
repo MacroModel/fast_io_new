@@ -63,14 +63,45 @@ output_rollback_define(basic_generic_dynamic_output_buffer<ch_type, N, Alloc> &b
 template <typename RegView>
 	requires(::std::same_as<RegView, basic_oregion_view<typename RegView::value_type>> ||
 			 ::std::same_as<RegView, basic_ioregion_view<typename RegView::value_type>>)
-inline constexpr void region_persist_define(RegView &r, ::std::size_t off, ::std::size_t len) noexcept
+inline constexpr void region_persist_define(
+	RegView &r, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir, ::std::size_t len) noexcept
 {
+	if (r.begin_ptr == nullptr)
+	{
+		return;
+	}
 	::std::size_t const rsize{region_size_define(r)};
-	if (r.begin_ptr != nullptr && off <= rsize && len <= rsize - off)
+	::std::size_t resolved_off{};
+	if (sdir == ::fast_io::seekdir::beg)
+	{
+		if (off < 0 || static_cast<::std::uintmax_t>(off) > static_cast<::std::uintmax_t>(rsize))
+		{
+			return;
+		}
+		resolved_off = static_cast<::std::size_t>(off);
+	}
+	else if (sdir == ::fast_io::seekdir::end)
+	{
+		if (off > 0)
+		{
+			return;
+		}
+		auto const neg_mag{static_cast<::std::uintmax_t>(0u) - static_cast<::std::uintmax_t>(off)};
+		if (neg_mag > static_cast<::std::uintmax_t>(rsize))
+		{
+			return;
+		}
+		resolved_off = rsize - static_cast<::std::size_t>(neg_mag);
+	}
+	else
+	{
+		return;
+	}
+	if (len <= rsize - resolved_off)
 	{
 		FAST_IO_IF_NOT_CONSTEVAL
 		{
-			auto const *const p{reinterpret_cast<::std::byte const *>(r.begin_ptr) + off};
+			auto const *const p{reinterpret_cast<::std::byte const *>(r.begin_ptr) + resolved_off};
 			::fast_io::details::tx_isa::isa_persist_memory(p, len);
 		}
 	}
@@ -459,10 +490,10 @@ inline constexpr void obuffer_set_curr(basic_write_batch_ref<Alloc> r, char *p) 
 }
 
 template <typename Alloc>
-inline constexpr void obuffer_overflow(basic_write_batch_ref<Alloc> r, char ch) noexcept
+inline constexpr void output_stream_char_put_overflow_define(basic_write_batch_ref<Alloc> r, char ch) noexcept
 {
 	r.ptr->mark_dirty();
-	obuffer_overflow(output_stream_ref_define(r.ptr->underlying_buffer()), ch);
+	::fast_io::operations::decay::char_put_decay(output_stream_ref_define(r.ptr->underlying_buffer()), ch);
 }
 
 template <typename Alloc>
@@ -564,19 +595,32 @@ inline constexpr void rollback(Dev &dev, Cp cp) noexcept
 	output_rollback_define(dev, cp);
 }
 
-template <typename Reg>
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::tx::persistent_memory_region<::std::remove_cvref_t<Reg>>)
-inline constexpr void persist_region(Reg &&reg, ::std::size_t offset, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
+inline constexpr void persist_region(Reg &&reg, Pos pos, ::std::size_t bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto &r{reg};
 	::std::size_t const rsize{region_size_define(r)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
 	if (!::fast_io::details::region_range_valid(rsize, offset, bytes)) [[unlikely]]
 	{
 		::fast_io::details::raise_region_overflow();
 	}
-	region_persist_define(r, offset, bytes);
+	region_persist_define(r, static_cast<::fast_io::intfpos_t>(offset), ::fast_io::seekdir::beg, bytes);
 }
+
+template <typename Reg, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::tx::persistent_memory_region<::std::remove_cvref_t<Reg>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline constexpr void persist_region(Reg &&, BadPos &&, ::std::size_t)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::persist_region requires a mandatory single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
+
+template <typename Reg, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Reg>)
+inline constexpr void persist_region(Reg &&, Off &&, Anchor &&, ::std::size_t)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::persist_region error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos).");
 
 namespace details
 {
@@ -672,7 +716,25 @@ inline void sync(Dev &&dev, ::fast_io::tx::durability_mode mode) FAST_IO_HERBCEP
 		return;
 	}
 	auto &raw{dev};
-	if constexpr (::fast_io::tx::durable_sync_device<::std::remove_cvref_t<Dev>>)
+	using clean_dev_t = ::std::remove_cvref_t<Dev>;
+	if constexpr (::fast_io::details::is_tx_endpoint_v<clean_dev_t>)
+	{
+		sync(raw.get(), mode);
+	}
+	else if constexpr (::fast_io::details::any_otranscoder_wrapper<clean_dev_t>)
+	{
+		if constexpr (::fast_io::details::any_stream_otranscoder<clean_dev_t>)
+		{
+			decltype(auto) norm{details::normalize_tx_sync_target(raw)};
+			using norm_t = ::std::remove_cvref_t<decltype(norm)>;
+			if constexpr (::fast_io::operations::decay::defines::output_stream_buffer_flush_dispatchable<norm_t>)
+			{
+				::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(norm);
+			}
+		}
+		sync(::fast_io::details::transcoder_child_handle(raw), mode);
+	}
+	else if constexpr (::fast_io::tx::durable_sync_device<clean_dev_t>)
 	{
 		device_sync_define(raw, mode);
 	}
@@ -680,13 +742,11 @@ inline void sync(Dev &&dev, ::fast_io::tx::durability_mode mode) FAST_IO_HERBCEP
 	{
 		decltype(auto) norm{details::normalize_tx_sync_target(raw)};
 		using norm_t = ::std::remove_cvref_t<decltype(norm)>;
-		if constexpr (requires { flush(norm); })
+		if constexpr (::fast_io::operations::decay::defines::output_stream_buffer_flush_dispatchable<norm_t> &&
+					  !::fast_io::tx::durable_sync_device<norm_t>)
 		{
-			// Flush user-space obuf_file buffer before kernel fsync/fdatasync if needed!
-			if constexpr (!::std::same_as<norm_t, ::std::remove_cvref_t<Dev>>)
-			{
-				flush(norm);
-			}
+			// Flush user-space buffer before kernel fsync/fdatasync if norm does not flush inside device_sync_define!
+			::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(norm);
 		}
 		if constexpr (::fast_io::tx::durable_sync_device<norm_t>)
 		{
@@ -694,17 +754,13 @@ inline void sync(Dev &&dev, ::fast_io::tx::durability_mode mode) FAST_IO_HERBCEP
 		}
 		else if constexpr (requires { norm.native_handle(); } && requires { device_sync_define(norm.native_handle(), mode); })
 		{
-			if constexpr (requires { flush(norm); })
-			{
-				flush(norm);
-			}
 			auto nh{norm.native_handle()};
 			device_sync_define(nh, mode);
 		}
 		else
 		{
 			if (mode == ::fast_io::tx::durability_mode::pmem_persist ||
-				::fast_io::tx::persistent_memory_region<::std::remove_cvref_t<Dev>>)
+				::fast_io::tx::persistent_memory_region<clean_dev_t>)
 			{
 				::fast_io::details::tx_isa::isa_memory_persist_fence();
 			}
@@ -730,7 +786,7 @@ inline constexpr void complete_region_durability(
 	{
 		if constexpr (::fast_io::tx::persistent_memory_region<::std::remove_cvref_t<Reg>>)
 		{
-			region_persist_define(r, offset, bytes);
+			region_persist_define(r, static_cast<::fast_io::intfpos_t>(offset), ::fast_io::seekdir::beg, bytes);
 		}
 	}
 	else if (mode != ::fast_io::tx::durability_mode::none)
@@ -755,16 +811,13 @@ inline void sync_physical(Dev &&dev) FAST_IO_HERBCEPTIONS_THROWS
 	sync(static_cast<Dev &&>(dev), ::fast_io::tx::durability_mode::full_physical);
 }
 
-template <typename Dev>
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Dev>)
-inline void sync_range(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t bytes,
+inline void sync_range(Dev &&dev, Pos pos, ::std::size_t bytes,
 					   ::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only)
 	FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (offset < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	auto const [off, sdir]{::fast_io::details::pin_positioned_device_pair<true>(dev, pos)};
 	if (mode == ::fast_io::tx::durability_mode::none || bytes == 0u)
 	{
 		return;
@@ -772,7 +825,7 @@ inline void sync_range(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byt
 	auto &raw{dev};
 	if constexpr (::fast_io::tx::range_durable_device<::std::remove_cvref_t<Dev>>)
 	{
-		device_sync_range_define(raw, offset, bytes, mode);
+		device_sync_range_define(raw, off, sdir, bytes, mode);
 	}
 	else
 	{
@@ -780,7 +833,7 @@ inline void sync_range(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byt
 		using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 		if constexpr (::fast_io::tx::range_durable_device<obs_t>)
 		{
-			device_sync_range_define(obs, offset, bytes, mode);
+			device_sync_range_define(obs, off, sdir, bytes, mode);
 		}
 		else
 		{
@@ -789,54 +842,117 @@ inline void sync_range(Dev &&dev, ::fast_io::intfpos_t offset, ::std::size_t byt
 	}
 }
 
-template <typename Dev>
+template <typename Dev, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Dev> && !::fast_io::positioned_coordinate<BadPos>)
+inline void sync_range(Dev &&, BadPos &&, ::std::size_t,
+					   ::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::data_only)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::sync_range requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <typename Dev, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Dev>)
+inline void sync_range(Dev &&, Off &&, Anchor &&, ::std::size_t,
+					   ::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::data_only)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::sync_range error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos).");
+
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Dev> &&
 			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>>)
 inline void atomic_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::std::byte const *first, ::std::byte const *last,
+	Dev &&dev, Pos pos, ::std::byte const *first, ::std::byte const *last,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::pin_positioned_device_pair<true>(dev, pos)};
 	decltype(auto) obs{::fast_io::details::positioned_out_normalize(dev)};
 	using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 	static_assert(::fast_io::tx::atomic_positioned_output_device<obs_t>,
 				  "Endpoint does not provide atomic_pwrite_all_bytes_define for untorn positioned writes.");
-	atomic_pwrite_all_bytes_define(obs, first, last, offset, mode);
+	atomic_pwrite_all_bytes_define(obs, first, last, off, sdir, mode);
 }
 
-template <typename Dev>
+template <typename Dev, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline void atomic_pwrite_all_bytes(
+	Dev &&, BadPos &&, ::std::byte const *, ::std::byte const *,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <typename Dev, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Dev>)
+inline void atomic_pwrite_all_bytes(
+	Dev &&, Off &&, Anchor &&, ::std::byte const *, ::std::byte const *,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_pwrite_all_bytes error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate.");
+
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Dev> &&
 			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>>)
 inline void atomic_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, void const *src, ::std::size_t bytes,
+	Dev &&dev, Pos pos, void const *src, ::std::size_t bytes,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *const p{static_cast<::std::byte const *>(src)};
-	atomic_pwrite_all_bytes(static_cast<Dev &&>(dev), offset, p, p + bytes, mode);
+	atomic_pwrite_all_bytes(static_cast<Dev &&>(dev), pos, p, p + bytes, mode);
 }
 
-template <typename Dev>
+template <typename Dev, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline void atomic_pwrite_all_bytes(
+	Dev &&, BadPos &&, void const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <typename Dev, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Dev>)
+inline void atomic_pwrite_all_bytes(
+	Dev &&, Off &&, Anchor &&, void const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_pwrite_all_bytes error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate.");
+
+template <typename Dev, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Dev> &&
 			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>>)
 inline void scatter_atomic_pwrite_all_bytes(
-	Dev &&dev, ::fast_io::intfpos_t offset, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
+	Dev &&dev, Pos pos, ::fast_io::io_scatter_t const *scs, ::std::size_t n,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
+	auto const [off, sdir]{::fast_io::details::pin_positioned_device_pair<true>(dev, pos)};
 	decltype(auto) obs{::fast_io::details::positioned_out_normalize(dev)};
 	using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 	static_assert(::fast_io::tx::vectored_atomic_positioned_output_device<obs_t>,
 				  "Endpoint does not provide scatter_atomic_pwrite_all_bytes_define.");
-	scatter_atomic_pwrite_all_bytes_define(obs, scs, n, offset, mode);
+	scatter_atomic_pwrite_all_bytes_define(obs, scs, n, off, sdir, mode);
 }
 
-template <typename Reg>
+template <typename Dev, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Dev> &&
+			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Dev>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline void scatter_atomic_pwrite_all_bytes(
+	Dev &&, BadPos &&, ::fast_io::io_scatter_t const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::scatter_atomic_pwrite_all_bytes requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <typename Dev, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Dev>)
+inline void scatter_atomic_pwrite_all_bytes(
+	Dev &&, Off &&, Anchor &&, ::fast_io::io_scatter_t const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::scatter_atomic_pwrite_all_bytes error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate.");
+
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<Reg>>)
 inline void atomic_rwrite_all_bytes(
-	Reg &&reg, ::std::size_t offset, ::std::byte const *first, ::std::byte const *last,
+	Reg &&reg, Pos pos, ::std::byte const *first, ::std::byte const *last,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto &r{reg};
 	::std::size_t const rsize{region_size_define(r)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
 	::std::size_t const len{static_cast<::std::size_t>(last - first)};
 	if (!::fast_io::details::region_range_valid(rsize, offset, len)) [[unlikely]]
 	{
@@ -844,7 +960,7 @@ inline void atomic_rwrite_all_bytes(
 	}
 	if constexpr (::fast_io::tx::atomic_region_output_device<::std::remove_cvref_t<Reg>>)
 	{
-		atomic_rwrite_all_bytes_define(r, offset, first, last, mode);
+		atomic_rwrite_all_bytes_define(r, static_cast<::fast_io::intfpos_t>(offset), ::fast_io::seekdir::beg, first, last, mode);
 	}
 	else if constexpr (::fast_io::contiguous_output_region<::std::remove_cvref_t<Reg>>)
 	{
@@ -853,7 +969,7 @@ inline void atomic_rwrite_all_bytes(
 		{
 			::fast_io::details::raise_region_invalid();
 		}
-		::fast_io::operations::rwrite_all_bytes(r, offset, first, last);
+		::fast_io::operations::rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), first, last);
 		details::complete_region_durability(r, offset, len, mode);
 	}
 	else
@@ -862,16 +978,48 @@ inline void atomic_rwrite_all_bytes(
 	}
 }
 
-template <typename Reg>
+template <typename Reg, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<Reg>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline void atomic_rwrite_all_bytes(
+	Reg &&, BadPos &&, ::std::byte const *, ::std::byte const *,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_rwrite_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
+
+template <typename Reg, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Reg>)
+inline void atomic_rwrite_all_bytes(
+	Reg &&, Off &&, Anchor &&, ::std::byte const *, ::std::byte const *,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_rwrite_all_bytes error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate.");
+
+template <typename Reg, ::fast_io::region_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<Reg> &&
 			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<Reg>>)
 inline void atomic_rwrite_all_bytes(
-	Reg &&reg, ::std::size_t offset, void const *src, ::std::size_t bytes,
+	Reg &&reg, Pos pos, void const *src, ::std::size_t bytes,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto const *const p{static_cast<::std::byte const *>(src)};
-	atomic_rwrite_all_bytes(static_cast<Reg &&>(reg), offset, p, p + bytes, mode);
+	atomic_rwrite_all_bytes(static_cast<Reg &&>(reg), pos, p, p + bytes, mode);
 }
+
+template <typename Reg, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<Reg> &&
+			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<Reg>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline void atomic_rwrite_all_bytes(
+	Reg &&, BadPos &&, void const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_rwrite_all_bytes requires a mandatory single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
+
+template <typename Reg, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<Reg>)
+inline void atomic_rwrite_all_bytes(
+	Reg &&, Off &&, Anchor &&, void const *, ::std::size_t,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::atomic_rwrite_all_bytes error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate.");
 
 /** @brief Seals `batch` (CRC32C + header) and commits it to a Stream output device in a single write. */
 template <typename Alloc, typename OutS>
@@ -892,29 +1040,30 @@ inline ::std::size_t commit_batch(
 }
 
 /** @brief Seals `batch` and commits it to a Positioned output device (fusing `RWF_DSYNC`/`RWF_ATOMIC` into 1 syscall!). */
-template <typename Alloc, typename OutP>
+template <typename Alloc, typename OutP, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<OutP> &&
 			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<OutP>>)
 inline ::fast_io::intfpos_t pcommit_batch(
-	::fast_io::tx::basic_write_batch<Alloc> &batch, OutP &&out_p, ::fast_io::intfpos_t offset,
+	::fast_io::tx::basic_write_batch<Alloc> &batch, OutP &&out_p, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (offset < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	auto const [offset, sdir]{::fast_io::details::pin_positioned_device_pair<true>(out_p, pos)};
 	auto const *const p{batch.frame_bytes()};
 	::std::size_t const n{batch.frame_size()};
-	::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_add(offset, n)};
+	::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_step_add(offset, sdir, n)};
 	decltype(auto) obs{::fast_io::details::positioned_out_normalize(out_p)};
 	using obs_t = ::std::remove_cvref_t<decltype(obs)>;
 	if (require_torn_safe)
 	{
 		if constexpr (::fast_io::tx::atomic_positioned_output_device<obs_t>)
 		{
-			atomic_pwrite_all_bytes_define(obs, p, p + n, offset, mode);
-			return next_off;
+			::fast_io::intfpos_t const abs_off{
+				sdir == ::fast_io::seekdir::beg
+					? offset
+					: ::fast_io::details::resolve_positioned_byte_offset_norm<true>(obs, ::fast_io::fpos(offset, sdir))};
+			atomic_pwrite_all_bytes_define(obs, p, p + n, abs_off, ::fast_io::seekdir::beg, mode);
+			return ::fast_io::details::positioned_offset_add(abs_off, n);
 		}
 		else
 		{
@@ -925,11 +1074,15 @@ inline ::fast_io::intfpos_t pcommit_batch(
 	{
 		if constexpr (::fast_io::tx::fused_durable_positioned_output_device<obs_t>)
 		{
-			durable_pwrite_all_bytes_define(obs, p, p + n, offset, mode);
-			return next_off;
+			::fast_io::intfpos_t const abs_off{
+				sdir == ::fast_io::seekdir::beg
+					? offset
+					: ::fast_io::details::resolve_positioned_byte_offset_norm<true>(obs, ::fast_io::fpos(offset, sdir))};
+			durable_pwrite_all_bytes_define(obs, p, p + n, abs_off, ::fast_io::seekdir::beg, mode);
+			return ::fast_io::details::positioned_offset_add(abs_off, n);
 		}
 	}
-	::fast_io::details::p_write_all_bytes_norm(obs, p, p + n, offset);
+	::fast_io::details::p_write_all_bytes_norm(obs, p, p + n, offset, sdir);
 	if (mode != ::fast_io::tx::durability_mode::none)
 	{
 		sync(obs, mode);
@@ -937,17 +1090,36 @@ inline ::fast_io::intfpos_t pcommit_batch(
 	return next_off;
 }
 
+template <typename Alloc, typename OutP, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<OutP> &&
+			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<OutP>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline ::fast_io::intfpos_t pcommit_batch(
+	::fast_io::tx::basic_write_batch<Alloc> &, OutP &&, BadPos &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batch requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <typename Alloc, typename OutP, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<OutP>)
+inline ::fast_io::intfpos_t pcommit_batch(
+	::fast_io::tx::basic_write_batch<Alloc> &, OutP &&, Off &&, Anchor &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batch error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate.");
+
 /** @brief Seals `batch` and commits it into a bounded Region (`0` target bytes mutated if `frame_size() > avail`!). */
-template <typename Alloc, typename OutR>
+template <typename Alloc, typename OutR, ::fast_io::region_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<OutR> &&
 			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<OutR>>)
 inline ::std::size_t rcommit_batch(
-	::fast_io::tx::basic_write_batch<Alloc> &batch, OutR &&out_r, ::std::size_t offset,
+	::fast_io::tx::basic_write_batch<Alloc> &batch, OutR &&out_r, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto &r{out_r};
 	::std::size_t const rsize{region_size_define(r)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
 	::std::size_t const n{batch.frame_size()};
 	if (!::fast_io::details::region_range_valid(rsize, offset, n)) [[unlikely]]
 	{
@@ -956,27 +1128,42 @@ inline ::std::size_t rcommit_batch(
 	auto const *const p{batch.frame_bytes()};
 	if (require_torn_safe)
 	{
-		atomic_rwrite_all_bytes(r, offset, p, p + n, mode);
+		atomic_rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), p, p + n, mode);
 		return offset + n;
 	}
-	::fast_io::operations::rwrite_all_bytes(r, offset, p, p + n);
+	::fast_io::operations::rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), p, p + n);
 	details::complete_region_durability(r, offset, n, mode);
 	return offset + n;
 }
 
+template <typename Alloc, typename OutR, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<OutR> &&
+			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<OutR>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline ::std::size_t rcommit_batch(
+	::fast_io::tx::basic_write_batch<Alloc> &, OutR &&, BadPos &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batch requires a mandatory single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
+
+template <typename Alloc, typename OutR, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<OutR>)
+inline ::std::size_t rcommit_batch(
+	::fast_io::tx::basic_write_batch<Alloc> &, OutR &&, Off &&, Anchor &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batch error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate.");
+
 /** @brief Zero-copy Vectored Group-Commit: seals `[first, last)` batches and commits all frames in ONE `pwritev2(..., RWF_DSYNC)`! */
-template <::std::contiguous_iterator BatchIter, typename OutP>
+template <::std::contiguous_iterator BatchIter, typename OutP, ::fast_io::positioned_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<OutP> &&
 			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<OutP>>)
 inline ::fast_io::intfpos_t pcommit_batches(
-	BatchIter first, BatchIter last, OutP &&out_p, ::fast_io::intfpos_t offset,
+	BatchIter first, BatchIter last, OutP &&out_p, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::data_only,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (offset < 0) [[unlikely]]
-	{
-		::fast_io::details::raise_region_invalid();
-	}
+	::fast_io::intfpos_t const offset{::fast_io::details::resolve_positioned_byte_offset<true>(out_p, pos)};
 	::std::size_t const count{static_cast<::std::size_t>(last - first)};
 	if (count == 0u)
 	{
@@ -988,7 +1175,7 @@ inline ::fast_io::intfpos_t pcommit_batches(
 	}
 	if (count == 1u)
 	{
-		return pcommit_batch(*first, ::fast_io::freestanding::forward<OutP>(out_p), offset, mode, require_torn_safe);
+		return pcommit_batch(*first, ::fast_io::freestanding::forward<OutP>(out_p), ::fast_io::mnp::beg(offset), mode, require_torn_safe);
 	}
 	details::write_batch_scatter_span<BatchIter, 64u> span{first, count};
 	::fast_io::intfpos_t const next_off{::fast_io::details::positioned_offset_add(offset, span.total_bytes)};
@@ -998,7 +1185,7 @@ inline ::fast_io::intfpos_t pcommit_batches(
 	{
 		if constexpr (::fast_io::tx::vectored_atomic_positioned_output_device<obs_t>)
 		{
-			scatter_atomic_pwrite_all_bytes_define(obs, span.iov, count, offset, mode);
+			scatter_atomic_pwrite_all_bytes_define(obs, span.iov, count, offset, ::fast_io::seekdir::beg, mode);
 			return next_off;
 		}
 		else
@@ -1010,11 +1197,11 @@ inline ::fast_io::intfpos_t pcommit_batches(
 	{
 		if constexpr (::fast_io::tx::vectored_fused_durable_positioned_output_device<obs_t>)
 		{
-			durable_scatter_pwrite_all_bytes_define(obs, span.iov, count, offset, mode);
+			durable_scatter_pwrite_all_bytes_define(obs, span.iov, count, offset, ::fast_io::seekdir::beg, mode);
 			return next_off;
 		}
 	}
-	::fast_io::operations::scatter_pwrite_all_bytes(out_p, offset, span.iov, count);
+	::fast_io::operations::scatter_pwrite_all_bytes(out_p, ::fast_io::mnp::beg(offset), span.iov, count);
 	if (mode != ::fast_io::tx::durability_mode::none)
 	{
 		sync(obs, mode);
@@ -1022,17 +1209,36 @@ inline ::fast_io::intfpos_t pcommit_batches(
 	return next_off;
 }
 
+template <::std::contiguous_iterator BatchIter, typename OutP, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<OutP> &&
+			 ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<OutP>> &&
+			 !::fast_io::positioned_coordinate<BadPos>)
+inline ::fast_io::intfpos_t pcommit_batches(
+	BatchIter, BatchIter, OutP &&, BadPos &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::data_only,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batches requires a mandatory single-argument positioned_coordinate (mnp::beg(off), mnp::dev_cur(off), mnp::end(off), or fpos); bare integers and mnp::task_cur are forbidden.");
+
+template <::std::contiguous_iterator BatchIter, typename OutP, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<OutP>)
+inline ::fast_io::intfpos_t pcommit_batches(
+	BatchIter, BatchIter, OutP &&, Off &&, Anchor &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::data_only,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::pcommit_batches error: two-argument (offset, seekdir) positioning is removed; pass a single-argument positioned_coordinate.");
+
 /** @brief Bounded Region Group-Commit: verifies total group size BEFORE writing any byte, then commits `[first, last)` into `out_r`. */
-template <::std::contiguous_iterator BatchIter, typename OutR>
+template <::std::contiguous_iterator BatchIter, typename OutR, ::fast_io::region_coordinate Pos>
 	requires(!::fast_io::async::details::has_async_intent<OutR> &&
 			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<OutR>>)
 inline ::std::size_t rcommit_batches(
-	BatchIter first, BatchIter last, OutR &&out_r, ::std::size_t offset,
+	BatchIter first, BatchIter last, OutR &&out_r, Pos pos,
 	::fast_io::tx::durability_mode mode = ::fast_io::tx::durability_mode::none,
 	bool require_torn_safe = false) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto &r{out_r};
 	::std::size_t const rsize{region_size_define(r)};
+	::std::size_t const offset{::fast_io::details::resolve_region_offset(rsize, pos)};
 	::std::size_t const count{static_cast<::std::size_t>(last - first)};
 	if (count == 0u)
 	{
@@ -1048,7 +1254,7 @@ inline ::std::size_t rcommit_batches(
 	}
 	if (count == 1u)
 	{
-		return rcommit_batch(*first, ::fast_io::freestanding::forward<OutR>(out_r), offset, mode, require_torn_safe);
+		return rcommit_batch(*first, ::fast_io::freestanding::forward<OutR>(out_r), ::fast_io::mnp::beg(offset), mode, require_torn_safe);
 	}
 	details::write_batch_scatter_span<BatchIter, 64u> span{first, count};
 	if (!::fast_io::details::region_range_valid(rsize, offset, span.total_bytes)) [[unlikely]]
@@ -1074,16 +1280,34 @@ inline ::std::size_t rcommit_batches(
 					::fast_io::details::raise_region_overflow();
 				}
 				scatter_atomic_pwrite_all_bytes_define(
-					obs, span.iov, count, static_cast<::fast_io::intfpos_t>(abs_u64), mode);
+					obs, span.iov, count, static_cast<::fast_io::intfpos_t>(abs_u64), ::fast_io::seekdir::beg, mode);
 				return offset + span.total_bytes;
 			}
 		}
 		::fast_io::details::raise_region_invalid();
 	}
-	::fast_io::operations::scatter_rwrite_all_bytes(r, offset, span.iov, count);
+	::fast_io::operations::scatter_rwrite_all_bytes(r, ::fast_io::mnp::beg(offset), span.iov, count);
 	details::complete_region_durability(r, offset, span.total_bytes, mode);
 	return offset + span.total_bytes;
 }
+
+template <::std::contiguous_iterator BatchIter, typename OutR, typename BadPos>
+	requires(!::fast_io::async::details::has_async_intent<OutR> &&
+			 ::fast_io::region_byte_output_device<::std::remove_cvref_t<OutR>> &&
+			 !::fast_io::region_coordinate<BadPos>)
+inline ::std::size_t rcommit_batches(
+	BatchIter, BatchIter, OutR &&, BadPos &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batches requires a mandatory single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
+
+template <::std::contiguous_iterator BatchIter, typename OutR, typename Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	requires(!::fast_io::async::details::has_async_intent<OutR>)
+inline ::std::size_t rcommit_batches(
+	BatchIter, BatchIter, OutR &&, Off &&, Anchor &&,
+	::fast_io::tx::durability_mode = ::fast_io::tx::durability_mode::none,
+	bool = false)
+	FAST_IO_DELETED_REASON("fast_io::operations::tx::rcommit_batches error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate.");
 
 [[nodiscard]] inline constexpr bool verify_batch_frame(::std::byte const *first, ::std::size_t len) noexcept
 {
@@ -1243,20 +1467,21 @@ inline constexpr void obuffer_set_curr(tx_rollbackable_stream_observer<Spec, Inn
 
 template <::fast_io::tx::tx_spec Spec, typename InnerRef>
 	requires ::fast_io::operations::decay::defines::has_obuffer_basic_operations<InnerRef>
-inline constexpr void obuffer_overflow(tx_rollbackable_stream_observer<Spec, InnerRef> &o,
-									   typename tx_rollbackable_stream_observer<Spec, InnerRef>::char_type ch)
+inline constexpr void output_stream_char_put_overflow_define(
+	tx_rollbackable_stream_observer<Spec, InnerRef> &o,
+	typename tx_rollbackable_stream_observer<Spec, InnerRef>::char_type ch)
 	FAST_IO_HERBCEPTIONS_THROWS
 {
-	if constexpr (requires { obuffer_is_line_buffering_define(o.inner); } || !requires(InnerRef r, typename tx_rollbackable_stream_observer<Spec, InnerRef>::char_type *p) { requires ::std::same_as<::std::remove_cvref_t<InnerRef>,
-																																																	 ::fast_io::basic_obuffer_view_ref<typename tx_rollbackable_stream_observer<Spec, InnerRef>::char_type>>; })
-	{
-		obuffer_overflow(o.inner, ch);
-	}
-	else
+	using ch_t = typename tx_rollbackable_stream_observer<Spec, InnerRef>::char_type;
+	if constexpr (::std::same_as<::std::remove_cvref_t<InnerRef>, ::fast_io::basic_obuffer_view_ref<ch_t>>)
 	{
 		// Fixed-capacity `basic_obuffer_view_ref` overflow under `atomic_record` raises deterministic overflow
 		// rather than terminating, so ~tx_rollbackable_stream_observer rolls `curr_ptr` back to `saved_cp`!
 		raise_region_overflow();
+	}
+	else
+	{
+		::fast_io::operations::decay::char_put_decay(o.inner, ch);
 	}
 }
 
@@ -1299,7 +1524,11 @@ inline constexpr ::std::true_type output_stream_immediate_define(
 }
 
 template <::fast_io::tx::tx_spec Spec, typename InnerRef>
-inline constexpr void output_stream_finish_define(tx_rollbackable_stream_observer<Spec, InnerRef> &o) FAST_IO_HERBCEPTIONS_THROWS
+inline constexpr void output_stream_finish_define(tx_rollbackable_stream_observer<Spec, InnerRef> &o)
+#if defined(__HERBCEPTIONS__)
+	throws(Spec.durability != ::fast_io::tx::durability_mode::none &&
+		   Spec.durability != ::fast_io::tx::durability_mode::pmem_persist)
+#endif
 {
 	if constexpr (Spec.durability == ::fast_io::tx::durability_mode::pmem_persist)
 	{
@@ -1373,10 +1602,11 @@ inline constexpr void obuffer_set_curr(tx_staged_stream_observer<Spec, RawStream
 }
 
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
-inline constexpr void obuffer_overflow(tx_staged_stream_observer<Spec, RawStream> &o,
-									   typename tx_staged_stream_observer<Spec, RawStream>::char_type ch) noexcept
+inline constexpr void output_stream_char_put_overflow_define(
+	tx_staged_stream_observer<Spec, RawStream> &o,
+	typename tx_staged_stream_observer<Spec, RawStream>::char_type ch) noexcept
 {
-	obuffer_overflow(output_stream_ref_define(o.stage), ch);
+	::fast_io::operations::decay::char_put_decay(output_stream_ref_define(o.stage), ch);
 }
 
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
@@ -1463,25 +1693,34 @@ inline constexpr void obuffer_set_curr(
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
 	requires ::fast_io::operations::decay::defines::has_obuffer_basic_operations<
 		typename tx_sync_stream_observer<Spec, RawStream>::inner_ref_t>
-inline constexpr void obuffer_overflow(
+inline constexpr void output_stream_char_put_overflow_define(
 	tx_sync_stream_observer<Spec, RawStream> &o,
-	typename tx_sync_stream_observer<Spec, RawStream>::char_type ch) FAST_IO_HERBCEPTIONS_THROWS
+	typename tx_sync_stream_observer<Spec, RawStream>::char_type ch)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::char_put_decay(o.inner, ch)))
+#endif
 {
-	obuffer_overflow(o.inner, ch);
+	::fast_io::operations::decay::char_put_decay(o.inner, ch);
 }
 
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
 inline constexpr void write_all_overflow_define(
 	tx_sync_stream_observer<Spec, RawStream> &o,
 	typename tx_sync_stream_observer<Spec, RawStream>::char_type const *f,
-	typename tx_sync_stream_observer<Spec, RawStream>::char_type const *l) FAST_IO_HERBCEPTIONS_THROWS
+	typename tx_sync_stream_observer<Spec, RawStream>::char_type const *l)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::write_all_decay(o.inner, f, l)))
+#endif
 {
 	::fast_io::operations::decay::write_all_decay(o.inner, f, l);
 }
 
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
 inline void write_all_bytes_overflow_define(
-	tx_sync_stream_observer<Spec, RawStream> &o, ::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS
+	tx_sync_stream_observer<Spec, RawStream> &o, ::std::byte const *f, ::std::byte const *l)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::write_all_bytes_decay(o.inner, f, l)))
+#endif
 {
 	::fast_io::operations::decay::write_all_bytes_decay(o.inner, f, l);
 }
@@ -1489,13 +1728,54 @@ inline void write_all_bytes_overflow_define(
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
 inline void scatter_write_all_bytes_overflow_define(
 	tx_sync_stream_observer<Spec, RawStream> &o, ::fast_io::io_scatter_t const *scs,
-	::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
+	::std::size_t n)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::scatter_write_all_bytes_decay(o.inner, scs, n)))
+#endif
 {
 	::fast_io::operations::decay::scatter_write_all_bytes_decay(o.inner, scs, n);
 }
 
 template <::fast_io::tx::tx_spec Spec, typename RawStream>
-inline void output_stream_finish_define(tx_sync_stream_observer<Spec, RawStream> &o) FAST_IO_HERBCEPTIONS_THROWS
+	requires ::fast_io::operations::decay::defines::output_stream_buffer_flush_dispatchable<
+		typename tx_sync_stream_observer<Spec, RawStream>::inner_ref_t>
+inline constexpr void output_stream_buffer_flush_define(tx_sync_stream_observer<Spec, RawStream> &o)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(o.inner)))
+#endif
+{
+	::fast_io::operations::decay::output_stream_buffer_flush_decay_dispatch(o.inner);
+}
+
+template <::fast_io::tx::tx_spec Spec, typename RawStream>
+	requires ::fast_io::operations::decay::defines::output_stream_seek_bytes_dispatchable<
+		typename tx_sync_stream_observer<Spec, RawStream>::inner_ref_t>
+inline constexpr ::fast_io::intfpos_t output_stream_seek_bytes_define(
+	tx_sync_stream_observer<Spec, RawStream> &o, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(o.inner, off, sdir)))
+#endif
+{
+	return ::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(o.inner, off, sdir);
+}
+
+template <::fast_io::tx::tx_spec Spec, typename RawStream>
+	requires ::fast_io::operations::decay::defines::output_stream_seek_dispatchable<
+		typename tx_sync_stream_observer<Spec, RawStream>::inner_ref_t>
+inline constexpr ::fast_io::intfpos_t output_stream_seek_define(
+	tx_sync_stream_observer<Spec, RawStream> &o, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(::fast_io::operations::decay::output_stream_seek_decay_dispatch(o.inner, off, sdir)))
+#endif
+{
+	return ::fast_io::operations::decay::output_stream_seek_decay_dispatch(o.inner, off, sdir);
+}
+
+template <::fast_io::tx::tx_spec Spec, typename RawStream>
+inline void output_stream_finish_define(tx_sync_stream_observer<Spec, RawStream> &o)
+#if defined(__HERBCEPTIONS__)
+	throws(Spec.durability != ::fast_io::tx::durability_mode::none)
+#endif
 {
 	if constexpr (Spec.durability != ::fast_io::tx::durability_mode::none)
 	{
@@ -1572,26 +1852,66 @@ positioned_output_ref_define(tx_positioned_observer<Spec, Handle> o) noexcept
 }
 
 template <::fast_io::tx::tx_spec Spec, typename Handle>
+	requires ::fast_io::positioned_output_device<::std::remove_cvref_t<Handle>>
+struct nonmutating_stream_offset_traits<tx_positioned_observer<Spec, Handle>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(tx_positioned_observer<Spec, Handle> &o, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return ::fast_io::details::try_query_nonmutating_cur_bytes<true>(o.obs, out);
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(tx_positioned_observer<Spec, Handle> &o, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return ::fast_io::details::try_query_nonmutating_end_bytes<true>(o.obs, out);
+	}
+};
+
+template <::fast_io::tx::tx_spec Spec, typename Handle>
+	requires ::fast_io::positioned_output_device<::std::remove_cvref_t<Handle>>
+struct nonmutating_stream_offset_traits<basic_tx_endpoint<Spec, Handle>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(basic_tx_endpoint<Spec, Handle> &ep, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		decltype(auto) obs{::fast_io::details::positioned_out_normalize(ep.get())};
+		return ::fast_io::details::try_query_nonmutating_cur_bytes<true>(obs, out);
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(basic_tx_endpoint<Spec, Handle> &ep, ::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		decltype(auto) obs{::fast_io::details::positioned_out_normalize(ep.get())};
+		return ::fast_io::details::try_query_nonmutating_end_bytes<true>(obs, out);
+	}
+};
+
+template <::fast_io::tx::tx_spec Spec, typename Handle>
 	requires ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Handle>>
 inline void pwrite_all_bytes_overflow_define(
 	tx_positioned_observer<Spec, Handle> o, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using inner_t = typename tx_positioned_observer<Spec, Handle>::inner_obs_type;
 	if constexpr (Spec.torn_safe)
 	{
 		static_assert(::fast_io::tx::atomic_positioned_output_device<inner_t>,
 					  "mnp::tx::torn_safe requires an atomic_positioned_output_device endpoint.");
-		atomic_pwrite_all_bytes_define(o.obs, first, last, off, Spec.durability);
+		atomic_pwrite_all_bytes_define(o.obs, first, last, off, sdir, Spec.durability);
 	}
 	else if constexpr (Spec.durability != ::fast_io::tx::durability_mode::none &&
 					   ::fast_io::tx::fused_durable_positioned_output_device<inner_t>)
 	{
-		durable_pwrite_all_bytes_define(o.obs, first, last, off, Spec.durability);
+		durable_pwrite_all_bytes_define(o.obs, first, last, off, sdir, Spec.durability);
 	}
 	else
 	{
-		::fast_io::details::p_write_all_bytes_norm(o.obs, first, last, off);
+		::fast_io::details::p_write_all_bytes_norm(o.obs, first, last, off, sdir);
 		if constexpr (Spec.durability != ::fast_io::tx::durability_mode::none)
 		{
 			::fast_io::operations::tx::sync(o.obs, Spec.durability);
@@ -1603,9 +1923,9 @@ template <::fast_io::tx::tx_spec Spec, typename Handle>
 	requires ::fast_io::positioned_byte_output_device<::std::remove_cvref_t<Handle>>
 inline ::std::byte const *pwrite_some_bytes_overflow_define(
 	tx_positioned_observer<Spec, Handle> o, ::std::byte const *first, ::std::byte const *last,
-	::fast_io::intfpos_t off) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	pwrite_all_bytes_overflow_define(o, first, last, off);
+	pwrite_all_bytes_overflow_define(o, first, last, off, sdir);
 	return last;
 }
 
@@ -1616,10 +1936,10 @@ inline void pwrite_all_overflow_define(
 	tx_positioned_observer<Spec, Handle> o,
 	typename tx_positioned_observer<Spec, Handle>::output_char_type const *first,
 	typename tx_positioned_observer<Spec, Handle>::output_char_type const *last,
-	::fast_io::intfpos_t off) FAST_IO_HERBCEPTIONS_THROWS
+	::fast_io::intfpos_t off, ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
 	static_assert(!Spec.torn_safe, "mnp::tx::torn_safe requires byte-addressable positioned output.");
-	pwrite_all_overflow_define(o.obs, first, last, off);
+	pwrite_all_overflow_define(o.obs, first, last, off, sdir);
 	if constexpr (Spec.durability != ::fast_io::tx::durability_mode::none)
 	{
 		::fast_io::operations::tx::sync(o.obs, Spec.durability);
@@ -1638,18 +1958,20 @@ template <::fast_io::tx::tx_spec Spec, typename Handle>
 template <::fast_io::tx::tx_spec Spec, typename Handle>
 	requires ::fast_io::region_byte_output_device<::std::remove_cvref_t<Handle>>
 inline constexpr void region_write_all_bytes_define(
-	basic_tx_endpoint<Spec, Handle> &ep, ::std::size_t offset, ::std::byte const *first,
-	::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+	basic_tx_endpoint<Spec, Handle> &ep, ::fast_io::intfpos_t raw_off, ::fast_io::seekdir sdir,
+	::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	auto &raw{ep.get()};
+	::std::size_t const rsize{region_size_define(raw)};
+	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(rsize, raw_off, sdir)};
 	::std::size_t const len{static_cast<::std::size_t>(last - first)};
 	if constexpr (Spec.torn_safe)
 	{
-		::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, offset, first, last, Spec.durability);
+		::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), first, last, Spec.durability);
 	}
 	else
 	{
-		::fast_io::operations::rwrite_all_bytes(raw, offset, first, last);
+		::fast_io::operations::rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), first, last);
 		::fast_io::operations::tx::details::complete_region_durability(raw, offset, len, Spec.durability);
 	}
 }
@@ -1657,19 +1979,22 @@ inline constexpr void region_write_all_bytes_define(
 template <::fast_io::tx::tx_spec Spec, typename Handle>
 	requires ::fast_io::region_byte_output_device<::std::remove_cvref_t<Handle>>
 inline constexpr ::std::byte const *region_write_some_bytes_define(
-	basic_tx_endpoint<Spec, Handle> &ep, ::std::size_t offset, ::std::byte const *first,
-	::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+	basic_tx_endpoint<Spec, Handle> &ep, ::fast_io::intfpos_t raw_off, ::fast_io::seekdir sdir,
+	::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
 	if constexpr (Spec.torn_safe || Spec.atomic_record)
 	{
-		region_write_all_bytes_define(ep, offset, first, last);
+		region_write_all_bytes_define(ep, raw_off, sdir, first, last);
 		return last;
 	}
 	else
 	{
-		auto const *const ret{::fast_io::operations::rwrite_some_bytes(ep.get(), offset, first, last)};
+		auto &raw{ep.get()};
+		::std::size_t const rsize{region_size_define(raw)};
+		::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(rsize, raw_off, sdir)};
+		auto const *const ret{::fast_io::operations::rwrite_some_bytes(raw, ::fast_io::mnp::beg(offset), first, last)};
 		::std::size_t const done{static_cast<::std::size_t>(ret - first)};
-		::fast_io::operations::tx::details::complete_region_durability(ep.get(), offset, done, Spec.durability);
+		::fast_io::operations::tx::details::complete_region_durability(raw, offset, done, Spec.durability);
 		return ret;
 	}
 }
@@ -1715,13 +2040,13 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 		auto const *const bf{reinterpret_cast<::std::byte const *>(slice.base)};
 		if constexpr (Spec.torn_safe)
 		{
-			::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, offset, bf, bf + req_bytes, Spec.durability);
+			::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), bf, bf + req_bytes, Spec.durability);
 		}
 		else
 		{
 			if constexpr (req_bytes != 0u)
 			{
-				::fast_io::operations::rwrite_all_bytes(raw, offset, bf, bf + req_bytes);
+				::fast_io::operations::rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), bf, bf + req_bytes);
 			}
 			::fast_io::operations::tx::details::complete_region_durability(raw, offset, req_bytes, Spec.durability);
 		}
@@ -1760,7 +2085,7 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 			raw, push_enc, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
 				transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
 					top_sink};
-				::fast_io::operations::print_freestanding<Line>(
+				::fast_io::details::print_snapshot_fields<Line>(
 					collector, ::fast_io::freestanding::forward<Args>(args)...);
 				collector.herb_err.deliver();
 				collector.flush();
@@ -1773,13 +2098,13 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 		auto const *const bf{reinterpret_cast<::std::byte const *>(enc_stage.begin_ptr)};
 		if constexpr (Spec.torn_safe)
 		{
-			::fast_io::operations::tx::atomic_rwrite_all_bytes(root, offset, bf, bf + enc_bytes, Spec.durability);
+			::fast_io::operations::tx::atomic_rwrite_all_bytes(root, ::fast_io::mnp::beg(offset), bf, bf + enc_bytes, Spec.durability);
 		}
 		else
 		{
 			if (enc_bytes != 0u)
 			{
-				::fast_io::operations::rwrite_all_bytes(root, offset, bf, bf + enc_bytes);
+				::fast_io::operations::rwrite_all_bytes(root, ::fast_io::mnp::beg(offset), bf, bf + enc_bytes);
 			}
 			::fast_io::operations::tx::details::complete_region_durability(root, offset, enc_bytes, Spec.durability);
 		}
@@ -1790,7 +2115,7 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 		using char_type = DefaultChar;
 		using stage_char_t = ::std::conditional_t<sizeof(raw_t) != 0u, char_type, char_type>;
 		::fast_io::basic_generic_dynamic_output_buffer<stage_char_t, 64u, ::fast_io::native_global_allocator> stage{};
-		::fast_io::operations::print_freestanding<Line>(stage, ::fast_io::freestanding::forward<Args>(args)...);
+		::fast_io::details::print_snapshot_fields<Line>(stage, ::fast_io::freestanding::forward<Args>(args)...);
 		::std::size_t const elems{static_cast<::std::size_t>(stage.curr_ptr - stage.begin_ptr)};
 		::std::size_t req_bytes{};
 		if (!region_checked_mul(elems, sizeof(char_type), req_bytes) || req_bytes > avail_bytes) [[unlikely]]
@@ -1802,13 +2127,13 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 			auto const *const bf{reinterpret_cast<::std::byte const *>(stage.begin_ptr)};
 			if constexpr (Spec.torn_safe)
 			{
-				::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, offset, bf, bf + req_bytes, Spec.durability);
+				::fast_io::operations::tx::atomic_rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), bf, bf + req_bytes, Spec.durability);
 			}
 			else
 			{
 				if (req_bytes != 0u)
 				{
-					::fast_io::operations::rwrite_all_bytes(raw, offset, bf, bf + req_bytes);
+					::fast_io::operations::rwrite_all_bytes(raw, ::fast_io::mnp::beg(offset), bf, bf + req_bytes);
 				}
 				::fast_io::operations::tx::details::complete_region_durability(raw, offset, req_bytes, Spec.durability);
 			}
@@ -1817,7 +2142,7 @@ rprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_out, ::std::size_t o
 		{
 			if (elems != 0u)
 			{
-				::fast_io::operations::rwrite_all(raw, offset, stage.begin_ptr, stage.curr_ptr);
+				::fast_io::operations::rwrite_all(raw, ::fast_io::mnp::beg(offset), stage.begin_ptr, stage.curr_ptr);
 			}
 			::fast_io::operations::tx::details::complete_region_durability(raw, offset, req_bytes, Spec.durability);
 		}
@@ -1833,23 +2158,23 @@ template <bool Line, ::std::integral DefaultChar, ::fast_io::tx::tx_spec Spec, t
 #endif
 inline ::fast_io::intfpos_t
 pprint_tx_stage_cold_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intfpos_t offset,
-						  Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+						  ::fast_io::seekdir sdir, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	using raw_t = ::std::remove_cvref_t<Handle>;
 	using stage_char_t = ::std::conditional_t<sizeof(raw_t) != 0u, DefaultChar, DefaultChar>;
 	::fast_io::basic_generic_dynamic_output_buffer<stage_char_t, 64u, ::fast_io::native_global_allocator> stage{};
-	::fast_io::operations::print_freestanding<Line>(stage, ::fast_io::freestanding::forward<Args>(args)...);
+	::fast_io::details::print_snapshot_fields<Line>(stage, ::fast_io::freestanding::forward<Args>(args)...);
 	::std::size_t const elems{static_cast<::std::size_t>(stage.curr_ptr - stage.begin_ptr)};
 	::std::size_t const n{elems * sizeof(DefaultChar)};
-	::fast_io::intfpos_t const nxt{positioned_offset_add(offset, n)};
+	::fast_io::intfpos_t const nxt{positioned_offset_step_add(offset, sdir, n)};
 	if constexpr (::fast_io::positioned_byte_output_device<raw_t>)
 	{
 		auto const *const bf{reinterpret_cast<::std::byte const *>(stage.begin_ptr)};
-		pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), bf, bf + n, offset);
+		pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), bf, bf + n, offset, sdir);
 	}
 	else
 	{
-		pwrite_all_overflow_define(positioned_output_ref_define(tx_dev), stage.begin_ptr, stage.curr_ptr, offset);
+		pwrite_all_overflow_define(positioned_output_ref_define(tx_dev), stage.begin_ptr, stage.curr_ptr, offset, sdir);
 	}
 	return nxt;
 }
@@ -1857,12 +2182,9 @@ pprint_tx_stage_cold_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::in
 template <bool Line, ::std::integral DefaultChar, ::fast_io::tx::tx_spec Spec, typename Handle, typename... Args>
 FAST_IO_GNU_ALWAYS_INLINE inline ::fast_io::intfpos_t
 pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intfpos_t offset,
-						Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+						::fast_io::seekdir sdir, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (offset < 0) [[unlikely]]
-	{
-		raise_region_invalid();
-	}
+	validate_positioned_request_coord(offset, sdir);
 	auto &raw{tx_dev.get()};
 	using raw_t = ::std::remove_cvref_t<Handle>;
 
@@ -1885,16 +2207,16 @@ pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intf
 			raw, push_enc, [&](auto &top_sink) FAST_IO_HERBCEPTIONS_THROWS {
 				transcoder_raw_collector_sink<pub_char, ::std::remove_reference_t<decltype(top_sink)>> collector{
 					top_sink};
-				::fast_io::operations::print_freestanding<Line>(
+				::fast_io::details::print_snapshot_fields<Line>(
 					collector, ::fast_io::freestanding::forward<Args>(args)...);
 				collector.herb_err.deliver();
 				collector.flush();
 			});
 		::std::size_t const n{static_cast<::std::size_t>(enc_stage.curr_ptr - enc_stage.begin_ptr)};
-		::fast_io::intfpos_t const nxt{positioned_offset_add(offset, n)};
+		::fast_io::intfpos_t const nxt{positioned_offset_step_add(offset, sdir, n)};
 		auto const *const bf{reinterpret_cast<::std::byte const *>(enc_stage.begin_ptr)};
 		basic_tx_endpoint<Spec, decltype(root)> root_tx{root};
-		pwrite_all_bytes_overflow_define(positioned_output_ref_define(root_tx), bf, bf + n, offset);
+		pwrite_all_bytes_overflow_define(positioned_output_ref_define(root_tx), bf, bf + n, offset, sdir);
 		return nxt;
 	}
 	else
@@ -1907,26 +2229,26 @@ pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intf
 				constexpr auto slice{
 					::fast_io::operations::decay::print_static_provider_slice<Line, DefaultChar, Args &&...>()};
 				constexpr ::std::size_t nbytes{slice.len * sizeof(DefaultChar)};
-				::fast_io::intfpos_t const nxt{positioned_offset_add(offset, nbytes)};
+				::fast_io::intfpos_t const nxt{positioned_offset_step_add(offset, sdir, nbytes)};
 				auto const *const bf{reinterpret_cast<::std::byte const *>(slice.base)};
-				pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), bf, bf + nbytes, offset);
+				pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), bf, bf + nbytes, offset, sdir);
 				return nxt;
 			}
 			else if constexpr (pprint_large_tiled_bounded_available<Line, DefaultChar, Args...>())
 			{
 				return emit_pprint_large_tiled_bounded<Line, DefaultChar>(
-					offset,
+					offset, sdir,
 					[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
+						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset, sdir);
 					},
 					::fast_io::freestanding::forward<Args>(args)...);
 			}
 			else if constexpr (pprint_static_stack_fast_path_available<Line, DefaultChar, Args &&...>())
 			{
 				return emit_pprint_static_stack_fast_path<Line, DefaultChar>(
-					offset,
+					offset, sdir,
 					[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
+						pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset, sdir);
 					},
 					::fast_io::freestanding::forward<Args>(args)...);
 			}
@@ -1934,9 +2256,9 @@ pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intf
 			{
 				::fast_io::intfpos_t next_off{};
 				if (try_pprint_stack_fast_path<Line, DefaultChar>(
-						offset, next_off,
+						offset, sdir, next_off,
 						[&](::std::byte const *f, ::std::byte const *l) FAST_IO_HERBCEPTIONS_THROWS {
-							pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset);
+							pwrite_all_bytes_overflow_define(positioned_output_ref_define(tx_dev), f, l, offset, sdir);
 						},
 						::fast_io::freestanding::forward<Args>(args)...)) [[likely]]
 				{
@@ -1945,7 +2267,7 @@ pprint_tx_endpoint_impl(basic_tx_endpoint<Spec, Handle> &tx_dev, ::fast_io::intf
 			}
 		}
 		return pprint_tx_stage_cold_impl<Line, DefaultChar>(
-			tx_dev, offset, ::fast_io::freestanding::forward<Args>(args)...);
+			tx_dev, offset, sdir, ::fast_io::freestanding::forward<Args>(args)...);
 	}
 }
 

@@ -906,9 +906,9 @@ inline bool utf_direct_run(Input &p, Input last, Output &out, ::std::size_t &roo
 				using h16 = typename utf_vector_types<16>::halves;
 				for (unsigned k{}; k != 64u; k += 16u)
 				{
-					h16 w{__builtin_convertvector(utf_vector_load<utf_b16>(cursor + k), h16)};
-					utf_order_lanes<B>(w);
-					__builtin_memcpy(unicode_address(destination + k), &w, sizeof(w));
+					h16 vw{__builtin_convertvector(utf_vector_load<utf_b16>(cursor + k), h16)};
+					utf_order_lanes<B>(vw);
+					__builtin_memcpy(unicode_address(destination + k), &vw, sizeof(vw));
 				}
 			}
 			else
@@ -916,9 +916,9 @@ inline bool utf_direct_run(Input &p, Input last, Output &out, ::std::size_t &roo
 				using w16 = typename utf_vector_types<16>::words;
 				for (unsigned k{}; k != 64u; k += 16u)
 				{
-					w16 w{__builtin_convertvector(utf_vector_load<utf_b16>(cursor + k), w16)};
-					utf_order_lanes<B>(w);
-					__builtin_memcpy(unicode_address(destination + k), &w, sizeof(w));
+					w16 vw{__builtin_convertvector(utf_vector_load<utf_b16>(cursor + k), w16)};
+					utf_order_lanes<B>(vw);
+					__builtin_memcpy(unicode_address(destination + k), &vw, sizeof(vw));
 				}
 			}
 		}
@@ -1357,7 +1357,7 @@ inline constexpr auto utf_validated_layouts = [] {
 
 /** @brief Converts one group selected from an already validated twelve-byte character-boundary mask. */
 template <encoding_scheme B, bool Replace = false, bool CanOverstore16 = false, typename Output>
-FAST_IO_GNU_ALWAYS_INLINE inline unsigned utf_validated_group(utf_b16 source, unsigned row, Output out, bool full) noexcept
+inline unsigned utf_validated_group(utf_b16 source, unsigned row, Output out, bool full) noexcept
 {
 	using T [[maybe_unused]] = unicode_cursor_value_t<Output>;
 	auto shuffled{utf_shuffle(source, utf_vector_load<utf_b16>(utf_validated_layouts<(sizeof(T) > 1)>.shuffles[row]))};
@@ -1640,7 +1640,7 @@ utf_recover_single_byte_run(Input &first, Input last, Output &out, ::std::size_t
  * At least 64 destination units guarantee space for any valid 64 UTF-8 bytes in either wider encoding.
  */
 template <encoding_scheme B, bool Replace = false, bool Prevalidated = false, typename Input, typename Output>
-FAST_IO_GNU_ALWAYS_INLINE inline bool utf_mixed_input(Input &p, Input last, Output &out, ::std::size_t &room) noexcept
+inline bool utf_mixed_input(Input &p, Input last, Output &out, ::std::size_t &room) noexcept
 {
 	using F [[maybe_unused]] = unicode_cursor_value_t<Input>;
 	using T [[maybe_unused]] = unicode_cursor_value_t<Output>;

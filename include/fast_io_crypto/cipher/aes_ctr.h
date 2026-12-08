@@ -414,7 +414,60 @@ struct basic_aes_ctr_stream_source
 	::std::byte nonce[16]{};
 	::std::size_t total_bytes{};
 	::std::uint_least64_t base_offset{};
+
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr basic_aes_ctr_stream_source
+	subregion(Pos pos, ::std::size_t len) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		::std::size_t const off{::fast_io::details::resolve_region_offset(total_bytes, pos)};
+		if (!::fast_io::details::region_range_valid(total_bytes, off, len)) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
+		auto res{*this};
+		res.total_bytes = len;
+		res.base_offset += static_cast<::std::uint_least64_t>(off);
+		return res;
+	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_aes_ctr_stream_source subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("basic_aes_ctr_stream_source::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_aes_ctr_stream_source subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("basic_aes_ctr_stream_source::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr basic_aes_ctr_stream_source subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("basic_aes_ctr_stream_source::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 };
+
+namespace details
+{
+
+template <::std::size_t KeyBytes>
+struct nonmutating_stream_offset_traits<::fast_io::basic_aes_ctr_stream_source<KeyBytes>>
+{
+	static inline constexpr bool available = true;
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_cur_bytes(::fast_io::basic_aes_ctr_stream_source<KeyBytes> const &, ::fast_io::intfpos_t &) noexcept
+	{
+		return false;
+	}
+
+	[[nodiscard]] static inline constexpr bool
+	try_query_end_bytes(::fast_io::basic_aes_ctr_stream_source<KeyBytes> const &s,
+						::fast_io::intfpos_t &out) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		out = ::fast_io::details::resolve_positioned_beg_raw(s.total_bytes);
+		return true;
+	}
+};
+
+} // namespace details
 
 template <::std::size_t KeyBytes>
 [[nodiscard]] inline constexpr ::std::size_t
@@ -512,9 +565,10 @@ region_size_define(basic_aes_ctr_stream_source<KeyBytes> const &s) noexcept
 
 template <::std::size_t KeyBytes>
 [[nodiscard]] inline constexpr basic_aes_ctr_stream_source<KeyBytes>
-region_subregion_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::size_t offset,
-						::std::size_t len) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+region_subregion_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::fast_io::intfpos_t off,
+						::fast_io::seekdir sdir, ::std::size_t len) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
 {
+	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(s.total_bytes, off, sdir)};
 	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len)) [[unlikely]]
 	{
 		::fast_io::details::raise_region_overflow();
@@ -527,13 +581,11 @@ region_subregion_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::s
 
 template <::std::size_t KeyBytes>
 [[nodiscard]] inline constexpr ::std::byte *
-region_read_some_bytes_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::size_t offset,
-							  ::std::byte *first, ::std::byte *last) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
+region_read_some_bytes_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::fast_io::intfpos_t off,
+							  ::fast_io::seekdir sdir, ::std::byte *first,
+							  ::std::byte *last) FAST_IO_DETAIL_AES_CTR_HERB_THROWS
 {
-	if (offset > s.total_bytes) [[unlikely]]
-	{
-		::fast_io::details::raise_region_overflow();
-	}
+	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(s.total_bytes, off, sdir)};
 	::std::size_t const req{static_cast<::std::size_t>(last - first)};
 	::std::size_t const avail{s.total_bytes - offset};
 	::std::size_t const n{req < avail ? req : avail};
@@ -549,9 +601,30 @@ region_read_some_bytes_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::
 template <::std::size_t KeyBytes>
 [[nodiscard]] inline constexpr ::std::byte *
 pread_some_bytes_underflow_define(basic_aes_ctr_stream_source<KeyBytes> const &s, ::std::byte *first,
-								  ::std::byte *last, ::fast_io::intfpos_t off) noexcept
+								  ::std::byte *last, ::fast_io::intfpos_t off,
+								  ::fast_io::seekdir sdir) FAST_IO_HERBCEPTIONS_THROWS
 {
-	if (off < 0 || s.cipher_ptr == nullptr)
+	if (sdir == ::fast_io::seekdir::end)
+	{
+		off = ::fast_io::details::checked_positioned_add_delta(
+			::fast_io::details::resolve_positioned_beg_raw(s.total_bytes), off);
+		if (off < 0) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+	}
+	else if (sdir == ::fast_io::seekdir::beg)
+	{
+		if (off < 0) [[unlikely]]
+		{
+			::fast_io::details::raise_region_invalid();
+		}
+	}
+	else
+	{
+		::fast_io::details::raise_region_invalid();
+	}
+	if (s.cipher_ptr == nullptr)
 	{
 		return first;
 	}

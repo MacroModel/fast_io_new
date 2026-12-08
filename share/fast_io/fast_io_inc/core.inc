@@ -65,7 +65,7 @@ inline namespace io
 using ::fast_io::io::to_lf;
 using ::fast_io::io::to_cr;
 using ::fast_io::io::to_crlf;
-}
+} // namespace io
 using ::fast_io::transcoder;
 using ::fast_io::bounded_transcoder;
 using ::fast_io::transcode_input_window;
@@ -102,7 +102,17 @@ using ::fast_io::transcoders::u16lf_to_crlf;
 using ::fast_io::transcoders::u16crlf_to_lf;
 using ::fast_io::transcoders::u32lf_to_crlf;
 using ::fast_io::transcoders::u32crlf_to_lf;
-}
+#if !defined(__clang__)
+using ::fast_io::transcoders::transcode_process_define;
+using ::fast_io::transcoders::transcode_sync_flush_define;
+using ::fast_io::transcoders::transcode_finish_define;
+using ::fast_io::transcoders::transcode_min_output_size_define;
+using ::fast_io::transcoders::transcode_output_prefixes_define;
+using ::fast_io::transcoders::transcode_sync_boundary_define;
+using ::fast_io::transcoders::transcode_max_expansion_define;
+using ::fast_io::transcoders::transcode_fresh_engine_define;
+#endif
+} // namespace transcoders
 
 using ::fast_io::basic_ibuffer_view;
 using ::fast_io::basic_ibuffer_view_ref;
@@ -141,29 +151,106 @@ using ::fast_io::region_cache_policy;
 using ::fast_io::positioned_transcode_result;
 using ::fast_io::region_transcode_result;
 using ::fast_io::transmit_result;
+using ::fast_io::seekdir_constant;
+using ::fast_io::seek_beg_t;
+using ::fast_io::seek_cur_t;
+using ::fast_io::seek_dev_cur_t;
+using ::fast_io::seek_end_t;
+using ::fast_io::seek_task_cur_t;
+using ::fast_io::seek_beg;
+using ::fast_io::seek_cur;
+using ::fast_io::seek_dev_cur;
+using ::fast_io::seek_end;
+using ::fast_io::seek_task_cur;
+using ::fast_io::seekdir_constant_carrier;
+using ::fast_io::positioned_seekdir_anchor;
+using ::fast_io::region_seekdir_anchor;
+using ::fast_io::integral_offset_constant_carrier;
+using ::fast_io::io_offset_value;
+using ::fast_io::basic_io_fpos;
+using ::fast_io::basic_task_cur_fpos;
+using ::fast_io::io_fpos;
+using ::fast_io::positioned_io_fpos;
+using ::fast_io::region_io_fpos;
+using ::fast_io::task_cur_io_fpos;
+using ::fast_io::io_coordinate;
+using ::fast_io::task_cur_coordinate;
+using ::fast_io::positioned_coordinate;
+using ::fast_io::region_coordinate;
+using ::fast_io::region_mid_coordinate;
+using ::fast_io::beg_coordinate;
+using ::fast_io::dev_cur_coordinate;
+using ::fast_io::end_coordinate;
+using ::fast_io::region_end_coordinate;
+using ::fast_io::static_offset_coordinate;
+using ::fast_io::loose_seekdir_anchor_arg;
+using ::fast_io::fpos;
 using ::fast_io::stream_input_device;
 using ::fast_io::stream_output_device;
+using ::fast_io::stream_io_device;
+using ::fast_io::buffered_stream_input_device;
+using ::fast_io::buffered_stream_output_device;
+using ::fast_io::buffered_stream_io_device;
+using ::fast_io::byte_seekable_stream_input_device;
+using ::fast_io::element_seekable_stream_input_device;
+using ::fast_io::seekable_stream_input_device;
+using ::fast_io::byte_seekable_stream_output_device;
+using ::fast_io::element_seekable_stream_output_device;
+using ::fast_io::seekable_stream_output_device;
+using ::fast_io::seekable_stream_io_device;
+using ::fast_io::vectored_stream_input_device;
+using ::fast_io::vectored_stream_output_device;
+using ::fast_io::vectored_stream_io_device;
 using ::fast_io::positioned_input_device;
 using ::fast_io::positioned_output_device;
+using ::fast_io::positioned_io_device;
 using ::fast_io::positioned_byte_input_device;
 using ::fast_io::positioned_byte_output_device;
+using ::fast_io::positioned_char_input_device;
+using ::fast_io::positioned_char_output_device;
+using ::fast_io::region_size_measurable;
 using ::fast_io::region_input_device;
 using ::fast_io::region_output_device;
+using ::fast_io::region_io_device;
 using ::fast_io::region_byte_input_device;
 using ::fast_io::region_byte_output_device;
 using ::fast_io::vectored_positioned_input_device;
 using ::fast_io::vectored_positioned_output_device;
+using ::fast_io::vectored_positioned_io_device;
 using ::fast_io::vectored_region_input_device;
 using ::fast_io::vectored_region_output_device;
+using ::fast_io::vectored_region_io_device;
 using ::fast_io::direct_transcodable_region_pair;
+using ::fast_io::zero_copy_file_range_transmit_observer;
+using ::fast_io::transmit_src_pos_t;
+using ::fast_io::transmit_dst_pos_t;
+using ::fast_io::transmit_transfer_bytes_t;
+using ::fast_io::transmit_transfer_eof_t;
+using ::fast_io::transmit_transfer_eof;
+using ::fast_io::transmit_segment_desc_t;
+using ::fast_io::transmit_transcode_via_t;
+using ::fast_io::transmit_src_pos_control;
+using ::fast_io::transmit_dst_pos_control;
+using ::fast_io::transmit_transfer_bytes_control;
+using ::fast_io::transmit_transfer_eof_control;
+using ::fast_io::transmit_segment_control;
+using ::fast_io::transmit_transcode_control;
+using ::fast_io::transmit_mnp_control;
 using ::fast_io::contiguous_input_region;
 using ::fast_io::contiguous_output_region;
+using ::fast_io::contiguous_io_region;
 using ::fast_io::padded_input_region;
 using ::fast_io::cache_temporal_output_region;
 using ::fast_io::commit_capable_region;
 using ::fast_io::sliceable_input_region;
 using ::fast_io::sliceable_output_region;
+using ::fast_io::sliceable_io_region;
 using ::fast_io::region_block_transcoder;
+using ::fast_io::boundary_synchronizable_transcoder;
+using ::fast_io::exact_two_pass_transcoder;
+using ::fast_io::simd_sortable_value;
+using ::fast_io::cache_topology_provider;
+using ::fast_io::numa_allocator_device;
 using ::fast_io::region_sequence_source;
 using ::fast_io::ibuffer_view;
 using ::fast_io::wibuffer_view;
@@ -240,11 +327,28 @@ using ::fast_io::io_stream_buffer_flush_define;
 using ::fast_io::output_checkpoint_define;
 using ::fast_io::output_rollback_define;
 using ::fast_io::region_persist_define;
+using ::fast_io::region_size_define;
+using ::fast_io::region_input_data_define;
+using ::fast_io::region_output_data_define;
+using ::fast_io::region_input_padding_define;
+using ::fast_io::region_read_some_bytes_define;
+using ::fast_io::region_write_some_bytes_define;
+using ::fast_io::transcode_process_define;
+using ::fast_io::transcode_sync_flush_define;
+using ::fast_io::transcode_finish_define;
+using ::fast_io::transcode_min_output_size_define;
+using ::fast_io::transcode_max_output_size_define;
+using ::fast_io::transcode_preferred_buffer_sizes_define;
+using ::fast_io::transcode_ref_value_transport_safe_define;
+using ::fast_io::transcode_byte_window_define;
+using ::fast_io::input_stream_drain_and_finish_define;
+using ::fast_io::input_stream_require_secure_clear_define;
+using ::fast_io::output_stream_require_secure_clear_define;
 #endif
 
 namespace manipulators
 {
-    
+
 using ::fast_io::manipulators::print_alias_define;
 using ::fast_io::manipulators::print_reserve_size;
 using ::fast_io::manipulators::print_reserve_define;
@@ -361,6 +465,24 @@ using ::fast_io::manipulators::static_argument_constant;
 using ::fast_io::manipulators::static_arg_t;
 using ::fast_io::manipulators::static_named_arg_t;
 using ::fast_io::manipulators::static_arg;
+using ::fast_io::manipulators::fpos;
+using ::fast_io::manipulators::beg;
+using ::fast_io::manipulators::cur;
+using ::fast_io::manipulators::dev_cur;
+using ::fast_io::manipulators::task_cur;
+using ::fast_io::manipulators::end;
+using ::fast_io::manipulators::seek_beg;
+using ::fast_io::manipulators::seek_dev_cur;
+using ::fast_io::manipulators::seek_end;
+using ::fast_io::manipulators::seek_task_cur;
+using ::fast_io::manipulators::transmit_transfer_eof;
+using ::fast_io::manipulators::transfer_eof;
+using ::fast_io::manipulators::src_pos;
+using ::fast_io::manipulators::dst_pos;
+using ::fast_io::manipulators::transfer_bytes;
+using ::fast_io::manipulators::transmit_seg;
+using ::fast_io::manipulators::transmit_eof_seg;
+using ::fast_io::manipulators::transcode_via;
 
 namespace transactional
 {
@@ -378,9 +500,9 @@ namespace tx = transactional;
 
 namespace char_category
 {
-    using ::fast_io::char_category::is_c_digit;
-    using ::fast_io::char_category::is_dos_file_invalid_character;
-}
+using ::fast_io::char_category::is_c_digit;
+using ::fast_io::char_category::is_dos_file_invalid_character;
+} // namespace char_category
 
 namespace parallel
 {
@@ -437,6 +559,22 @@ using ::fast_io::operations::scatter_pwrite_all;
 using ::fast_io::operations::scatter_pwrite_all_bytes;
 using ::fast_io::operations::scatter_pwrite_some;
 using ::fast_io::operations::scatter_pwrite_some_bytes;
+using ::fast_io::operations::write_some_span;
+using ::fast_io::operations::write_all_span;
+using ::fast_io::operations::write_some_bytes_span;
+using ::fast_io::operations::write_all_bytes_span;
+using ::fast_io::operations::scatter_write_some_span;
+using ::fast_io::operations::scatter_write_all_span;
+using ::fast_io::operations::scatter_write_some_bytes_span;
+using ::fast_io::operations::scatter_write_all_bytes_span;
+using ::fast_io::operations::pwrite_some_span;
+using ::fast_io::operations::pwrite_all_span;
+using ::fast_io::operations::pwrite_some_bytes_span;
+using ::fast_io::operations::pwrite_all_bytes_span;
+using ::fast_io::operations::scatter_pwrite_some_span;
+using ::fast_io::operations::scatter_pwrite_all_span;
+using ::fast_io::operations::scatter_pwrite_some_bytes_span;
+using ::fast_io::operations::scatter_pwrite_all_bytes_span;
 
 using ::fast_io::operations::read_all;
 using ::fast_io::operations::read_all_bytes;
@@ -454,6 +592,22 @@ using ::fast_io::operations::scatter_pread_all;
 using ::fast_io::operations::scatter_pread_all_bytes;
 using ::fast_io::operations::scatter_pread_some;
 using ::fast_io::operations::scatter_pread_some_bytes;
+using ::fast_io::operations::read_some_span;
+using ::fast_io::operations::read_all_span;
+using ::fast_io::operations::read_some_bytes_span;
+using ::fast_io::operations::read_all_bytes_span;
+using ::fast_io::operations::scatter_read_some_span;
+using ::fast_io::operations::scatter_read_all_span;
+using ::fast_io::operations::scatter_read_some_bytes_span;
+using ::fast_io::operations::scatter_read_all_bytes_span;
+using ::fast_io::operations::pread_some_span;
+using ::fast_io::operations::pread_all_span;
+using ::fast_io::operations::pread_some_bytes_span;
+using ::fast_io::operations::pread_all_bytes_span;
+using ::fast_io::operations::scatter_pread_some_span;
+using ::fast_io::operations::scatter_pread_all_span;
+using ::fast_io::operations::scatter_pread_some_bytes_span;
+using ::fast_io::operations::scatter_pread_all_bytes_span;
 
 using ::fast_io::operations::pfill;
 using ::fast_io::operations::ptranscode;
@@ -469,10 +623,18 @@ using ::fast_io::operations::rread_some;
 using ::fast_io::operations::rread_some_bytes;
 using ::fast_io::operations::rread_all;
 using ::fast_io::operations::rread_all_bytes;
+using ::fast_io::operations::rread_some_span;
+using ::fast_io::operations::rread_all_span;
+using ::fast_io::operations::rread_some_bytes_span;
+using ::fast_io::operations::rread_all_bytes_span;
 using ::fast_io::operations::rwrite_some;
 using ::fast_io::operations::rwrite_some_bytes;
 using ::fast_io::operations::rwrite_all;
 using ::fast_io::operations::rwrite_all_bytes;
+using ::fast_io::operations::rwrite_some_span;
+using ::fast_io::operations::rwrite_all_span;
+using ::fast_io::operations::rwrite_some_bytes_span;
+using ::fast_io::operations::rwrite_all_bytes_span;
 using ::fast_io::operations::scatter_rread_some_bytes;
 using ::fast_io::operations::scatter_rread_all_bytes;
 using ::fast_io::operations::scatter_rwrite_some_bytes;
@@ -480,8 +642,46 @@ using ::fast_io::operations::scatter_rwrite_all_bytes;
 using ::fast_io::operations::rfill;
 using ::fast_io::operations::rtranscode;
 
-using ::fast_io::operations::output_stream_ref;
+using ::fast_io::operations::transmit_until_eof;
+using ::fast_io::operations::transmit_bytes_until_eof;
+using ::fast_io::operations::transmit_some;
+using ::fast_io::operations::transmit_bytes_some;
+using ::fast_io::operations::transmit_all;
+using ::fast_io::operations::transmit_bytes_all;
+using ::fast_io::operations::sptransmit;
+using ::fast_io::operations::sptransmit_some;
+using ::fast_io::operations::sptransmit_all;
+using ::fast_io::operations::srtransmit;
+using ::fast_io::operations::srtransmit_some;
+using ::fast_io::operations::srtransmit_all;
+using ::fast_io::operations::pstransmit;
+using ::fast_io::operations::pstransmit_some;
+using ::fast_io::operations::pstransmit_all;
+using ::fast_io::operations::pptransmit;
+using ::fast_io::operations::pptransmit_some;
+using ::fast_io::operations::pptransmit_all;
+using ::fast_io::operations::prtransmit;
+using ::fast_io::operations::prtransmit_some;
+using ::fast_io::operations::prtransmit_all;
+using ::fast_io::operations::rstransmit;
+using ::fast_io::operations::rstransmit_some;
+using ::fast_io::operations::rstransmit_all;
+using ::fast_io::operations::rptransmit;
+using ::fast_io::operations::rptransmit_some;
+using ::fast_io::operations::rptransmit_all;
+using ::fast_io::operations::rrtransmit;
+using ::fast_io::operations::rrtransmit_some;
+using ::fast_io::operations::rrtransmit_all;
 
+using ::fast_io::operations::input_stream_ref;
+using ::fast_io::operations::output_stream_ref;
+using ::fast_io::operations::io_stream_ref;
+
+using ::fast_io::operations::input_stream_seek;
+using ::fast_io::operations::output_stream_seek;
+using ::fast_io::operations::io_stream_seek;
+using ::fast_io::operations::input_stream_seek_bytes;
+using ::fast_io::operations::output_stream_seek_bytes;
 using ::fast_io::operations::io_stream_seek_bytes;
 
 namespace decay

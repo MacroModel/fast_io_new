@@ -42,49 +42,33 @@ struct
 	__pthread_mutex_t m_mutex;
 };
 
-inline char *serenity_obuffer_begin(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									[[__gnu__::__may_alias__]]
-#endif
-									fp) noexcept
+inline char *serenity_obuffer_begin(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data);
 }
 
-inline char *serenity_obuffer_curr(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-								   [[__gnu__::__may_alias__]]
-#endif
-								   fp) noexcept
+inline char *serenity_obuffer_curr(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data) + fp->m_buffer.m_begin;
 }
 
-inline char *serenity_obuffer_end(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-								  [[__gnu__::__may_alias__]]
-#endif
-								  fp) noexcept
+inline char *serenity_obuffer_end(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data) + fp->m_buffer.m_end;
 }
 
-inline void serenity_obuffer_set_curr(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									  [[__gnu__::__may_alias__]]
-#endif
-									  fp,
-									  char *ptr) noexcept
+inline void serenity_obuffer_set_curr(serenity_file_model *fp, char *ptr) noexcept
 {
-	fp->m_buffer.m_begin = static_cast<::std::size_t>(ptr - reinterpret_cast<char *>(fp->m_buffer.m_data));
+	auto const new_begin{static_cast<::std::size_t>(ptr - reinterpret_cast<char *>(fp->m_buffer.m_data))};
+	fp->m_buffer.m_begin = new_begin;
+	if (new_begin != 0u)
+	{
+		fp->m_flags = static_cast<::std::uint_least8_t>((fp->m_flags & ~1u) | 2u);
+		fp->m_buffer.m_empty = false;
+	}
 }
 
-inline void serenity_obuffer_overflow(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									  [[__gnu__::__may_alias__]]
-#endif
-									  fp,
-									  char ch)
+inline void serenity_obuffer_overflow(serenity_file_model *fp, char ch)
 {
 	using file_ptr_may_alias
 #if __has_cpp_attribute(__gnu__::__may_alias__)
@@ -98,48 +82,27 @@ inline void serenity_obuffer_overflow(serenity_file_model *
 	}
 }
 
-inline char *serenity_ibuffer_begin(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									[[__gnu__::__may_alias__]]
-#endif
-									fp) noexcept
+inline char *serenity_ibuffer_begin(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data);
 }
 
-inline char *serenity_ibuffer_curr(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-								   [[__gnu__::__may_alias__]]
-#endif
-								   fp) noexcept
+inline char *serenity_ibuffer_curr(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data) + fp->m_buffer.m_begin;
 }
 
-inline char *serenity_ibuffer_end(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-								  [[__gnu__::__may_alias__]]
-#endif
-								  fp) noexcept
+inline char *serenity_ibuffer_end(serenity_file_model *fp) noexcept
 {
 	return reinterpret_cast<char *>(fp->m_buffer.m_data) + fp->m_buffer.m_end;
 }
 
-inline void serenity_ibuffer_set_curr(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									  [[__gnu__::__may_alias__]]
-#endif
-									  fp,
-									  char *ptr) noexcept
+inline void serenity_ibuffer_set_curr(serenity_file_model *fp, char *ptr) noexcept
 {
 	fp->m_buffer.m_begin = static_cast<::std::size_t>(ptr - reinterpret_cast<char *>(fp->m_buffer.m_data));
 }
 
-inline bool serenity_ibuffer_underflow(serenity_file_model *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-									   [[__gnu__::__may_alias__]]
-#endif
-									   fp)
+inline bool serenity_ibuffer_underflow(serenity_file_model *fp)
 {
 	fp->m_buffer.m_begin = fp->m_buffer.m_end;
 	using file_ptr_may_alias
@@ -164,54 +127,38 @@ inline bool serenity_ibuffer_underflow(serenity_file_model *
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *ibuffer_begin(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_ibuffer_begin(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_ibuffer_begin(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *ibuffer_curr(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_ibuffer_curr(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_ibuffer_curr(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *ibuffer_end(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_ibuffer_end(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_ibuffer_end(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
-inline void ibuffer_set_curr(basic_c_io_observer_unlocked<char_type> bciob, char_type *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-							 [[__gnu__::__may_alias__]]
-#endif
-							 ptr) noexcept
+inline void ibuffer_set_curr(basic_c_io_observer_unlocked<char_type> bciob, char_type *ptr) noexcept
 {
 	::fast_io::details::serenity_ibuffer_set_curr(reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp),
 												  reinterpret_cast<char *>(ptr));
 }
 
 template <::std::integral char_type>
-inline bool ibuffer_underflow(basic_c_io_observer_unlocked<char_type> bciob) noexcept
+inline bool ibuffer_underflow(basic_c_io_observer_unlocked<char_type> bciob)
 {
 	return ::fast_io::details::serenity_ibuffer_underflow(
 		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
@@ -219,47 +166,31 @@ inline bool ibuffer_underflow(basic_c_io_observer_unlocked<char_type> bciob) noe
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *obuffer_begin(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_obuffer_begin(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_obuffer_begin(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *obuffer_curr(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_obuffer_curr(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_obuffer_curr(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
 inline char_type *obuffer_end(basic_c_io_observer_unlocked<char_type> bciob) noexcept
 {
-	return ::fast_io::details::serenity_obuffer_end(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp));
+	return reinterpret_cast<char_type *>(::fast_io::details::serenity_obuffer_end(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp)));
 }
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-[[__gnu__::__may_alias__]]
-#endif
-inline void obuffer_set_curr(basic_c_io_observer_unlocked<char_type> bciob, char_type *
-#if __has_cpp_attribute(__gnu__::__may_alias__)
-							 [[__gnu__::__may_alias__]]
-#endif
-							 ptr) noexcept
+inline void obuffer_set_curr(basic_c_io_observer_unlocked<char_type> bciob, char_type *ptr) noexcept
 {
 	::fast_io::details::serenity_obuffer_set_curr(reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp),
 												  reinterpret_cast<char *>(ptr));
@@ -267,10 +198,10 @@ inline void obuffer_set_curr(basic_c_io_observer_unlocked<char_type> bciob, char
 
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1)
-inline void obuffer_overflow(basic_c_io_observer_unlocked<char_type> bciob, char_type ch) noexcept
+inline void output_stream_char_put_overflow_define(basic_c_io_observer_unlocked<char_type> bciob, char_type ch)
 {
-	return ::fast_io::details::serenity_obuffer_overflow(
-		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp), ch);
+	::fast_io::details::serenity_obuffer_overflow(
+		reinterpret_cast<::fast_io::details::serenity_file_model *>(bciob.fp), static_cast<char>(ch));
 }
 
 } // namespace fast_io

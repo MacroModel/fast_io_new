@@ -114,17 +114,45 @@ concept immediate_output = requires {
 	{ output_stream_immediate_define(::fast_io::io_type<::std::remove_cvref_t<T>>) } noexcept -> ::std::same_as<::std::true_type>;
 };
 
-/** @brief Proves prepared bytes go directly to a physical output with no remaining user-defined transformation. */
-template <typename T>
-concept kernel_byte_output = requires(T &stream, ::std::byte const *p, ::std::size_t n) {
-	{ async_kernel_output_define(::fast_io::io_type<T>) } noexcept -> ::std::same_as<::std::true_type>;
-	{ async_write_some_define(stream, p, n) } noexcept -> byte_io_awaiter;
-};
+/*
+ * ============================================================================
+ * STRUCTURED FORMAL PROOF: ASYNCHRONOUS COMPLETION & RING LATTICE (L_async, <=)
+ * ============================================================================
+ * 1. Positive-Atom Subsumption Hasse Diagrams (`C1 < C2` under ISO C++20):
+ *    - Stream Input:
+ *        `native_input<T>`   < `awaitable_input<T>`
+ *        `composed_input<T>` < `awaitable_input<T>`
+ *    - Stream Output:
+ *        `kernel_byte_output<T>`   < `native_output<T>` < `awaitable_output<T>`
+ *        `issuer_prefix_output<T>` < `native_output<T>` < `awaitable_output<T>`
+ *        `issuer_prefix_output<T>` < `prefix_output<T>`
+ *        `composed_output<T>`      < `awaitable_output<T>`
+ *    - Positioned Completion Rings (`io_uring` / Win11 `IoRing` / `IOCP`):
+ *        `native_scatter_positioned_input<T>`  < `native_positioned_input<T>`
+ *        `native_scatter_positioned_output<T>` < `native_positioned_output<T>`
+ *        (Every `async_scatter_p{read,write}_some_define` ring provider also
+ *         provides scalar `async_p{read,write}_some_define` with explicit
+ *         5-arg `(stream, ptr/scatters, len/count, off, sdir)` and zero cursor mutation.)
+ *    - Direct Transfer Pair:
+ *        `native_transfer_request<I, O>` < `direct_transfer<I, O>`
+ */
 
 /** @brief Recognizes completion-based input on a normalized stream observer. */
 template <typename T>
 concept native_input = requires(T &stream, ::std::byte *first, ::std::size_t bytes) {
 	{ async_read_some_define(stream, first, bytes) } noexcept -> byte_io_awaiter;
+};
+
+/** @brief Recognizes completion-based output on a normalized stream observer. */
+template <typename T>
+concept native_output = requires(T &stream, ::std::byte const *first, ::std::size_t bytes) {
+	{ async_write_some_define(stream, first, bytes) } noexcept -> byte_io_awaiter;
+};
+
+/** @brief Proves prepared bytes go directly to a physical output with no remaining user-defined transformation (strictly subsumes `native_output<T>`). */
+template <typename T>
+concept kernel_byte_output = native_output<T> && requires {
+	{ async_kernel_output_define(::fast_io::io_type<T>) } noexcept -> ::std::same_as<::std::true_type>;
 };
 
 /**
@@ -182,36 +210,37 @@ concept snapshot_printable = requires { sizeof(T); } && ::std::is_trivially_copy
 								 { print_async_snapshot_safe(io_reserve_type<Char, T>) } -> ::std::same_as<::std::true_type>;
 							 };
 
-/** @brief Recognizes completion-based output on a normalized stream observer. */
-template <typename T>
-concept native_output = requires(T &stream, ::std::byte const *first, ::std::size_t bytes) {
-	{ async_write_some_define(stream, first, bytes) } noexcept -> byte_io_awaiter;
-};
-
 /** @brief Recognizes explicit-offset positioned completion-based input (`io_uring` / Win11 `IoRing`). */
 template <typename T>
-concept native_positioned_input = requires(T &stream, ::std::byte *first, ::std::size_t bytes, ::fast_io::intfpos_t off) {
-	{ async_pread_some_define(stream, first, bytes, off) } noexcept -> byte_io_awaiter;
-};
+concept native_positioned_input =
+	requires(T &stream, ::std::byte *first, ::std::size_t bytes, ::fast_io::intfpos_t off, ::fast_io::seekdir sdir) {
+		{ async_pread_some_define(stream, first, bytes, off, sdir) } noexcept -> byte_io_awaiter;
+	};
 
 /** @brief Recognizes explicit-offset positioned completion-based output (`io_uring` / Win11 `IoRing`). */
 template <typename T>
-concept native_positioned_output = requires(T &stream, ::std::byte const *first, ::std::size_t bytes, ::fast_io::intfpos_t off) {
-	{ async_pwrite_some_define(stream, first, bytes, off) } noexcept -> byte_io_awaiter;
-};
-
-/** @brief Recognizes explicit-offset vectored completion-based input (`io_uring` `IORING_OP_READV`). */
-template <typename T>
-concept native_scatter_positioned_input =
-	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off) {
-		{ async_scatter_pread_some_define(stream, scatters, count, off) } noexcept -> byte_io_awaiter;
+concept native_positioned_output =
+	requires(T &stream, ::std::byte const *first, ::std::size_t bytes, ::fast_io::intfpos_t off,
+			 ::fast_io::seekdir sdir) {
+		{ async_pwrite_some_define(stream, first, bytes, off, sdir) } noexcept -> byte_io_awaiter;
 	};
 
-/** @brief Recognizes explicit-offset vectored completion-based output (`io_uring` `IORING_OP_WRITEV`). */
+/** @brief Recognizes explicit-offset vectored completion-based input (`io_uring` `IORING_OP_READV`; strictly subsumes `native_positioned_input<T>`). */
+template <typename T>
+concept native_scatter_positioned_input =
+	native_positioned_input<T> &&
+	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off,
+			 ::fast_io::seekdir sdir) {
+		{ async_scatter_pread_some_define(stream, scatters, count, off, sdir) } noexcept -> byte_io_awaiter;
+	};
+
+/** @brief Recognizes explicit-offset vectored completion-based output (`io_uring` `IORING_OP_WRITEV`; strictly subsumes `native_positioned_output<T>`). */
 template <typename T>
 concept native_scatter_positioned_output =
-	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off) {
-		{ async_scatter_pwrite_some_define(stream, scatters, count, off) } noexcept -> byte_io_awaiter;
+	native_positioned_output<T> &&
+	requires(T &stream, ::fast_io::io_scatter_t const *scatters, unsigned count, ::fast_io::intfpos_t off,
+			 ::fast_io::seekdir sdir) {
+		{ async_scatter_pwrite_some_define(stream, scatters, count, off, sdir) } noexcept -> byte_io_awaiter;
 	};
 
 /**

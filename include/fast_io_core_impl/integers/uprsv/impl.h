@@ -16,7 +16,7 @@ template <::std::size_t base, bool uppercase, ::std::integral char_type,
 		  ::fast_io::details::my_unsigned_integral uinttype>
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr char_type *uprsv_main(char_type *iter, uinttype value) noexcept

@@ -18,11 +18,6 @@ struct overlapped_copy_buffer_ptr
 	}
 };
 
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
-[[msvc::forceinline]]
-#endif
 inline constexpr ::std::byte *bytes_copy_naive_n_impl(::std::byte const *first, ::std::size_t n,
 													  ::std::byte *dest) noexcept
 {
@@ -72,9 +67,6 @@ inline constexpr ::std::byte *bytes_copy_naive_n_impl(::std::byte const *first, 
 
 namespace fast_io::freestanding
 {
-#if __has_cpp_attribute(__gnu__::__flatten__)
-[[__gnu__::__flatten__]]
-#endif
 inline constexpr ::std::byte *bytes_copy_n(::std::byte const *first, ::std::size_t n, ::std::byte *dest) noexcept
 {
 	if (__builtin_is_constant_evaluated())
@@ -95,9 +87,6 @@ inline constexpr ::std::byte *bytes_copy_n(::std::byte const *first, ::std::size
 	}
 }
 
-#if __has_cpp_attribute(__gnu__::__flatten__)
-[[__gnu__::__flatten__]]
-#endif
 inline constexpr ::std::byte *bytes_copy(::std::byte const *first, ::std::byte const *last, ::std::byte *dest) noexcept
 {
 	return ::fast_io::freestanding::bytes_copy_n(first, static_cast<::std::size_t>(last - first), dest);

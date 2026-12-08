@@ -27,6 +27,261 @@
 namespace fast_io
 {
 
+namespace details::stream_segmented_io
+{
+
+template <typename T>
+concept sync_explicit_output_stream_handle =
+	::fast_io::operations::defines::has_output_or_io_stream_ref_define<::std::remove_reference_t<T> &>
+#if defined(__HERBCEPTIONS__)
+	|| ::fast_io::details::has_sync_transcode_print<T>
+#endif
+	;
+
+template <typename T>
+concept sync_explicit_input_stream_handle =
+	::fast_io::operations::defines::has_input_or_io_stream_ref_define<::std::remove_reference_t<T> &>;
+
+template <typename T>
+concept stream_output_coordinate_seekable =
+#if defined(__HERBCEPTIONS__)
+	!::fast_io::details::has_sync_transcode_print<T> &&
+#endif
+	::fast_io::seekable_stream_output_device<T>;
+
+template <typename T>
+concept stream_input_coordinate_seekable =
+	::fast_io::seekable_stream_input_device<T>;
+
+template <::fast_io::io_coordinate Pos>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::fast_io::details::positioned_intfpos_pair
+extract_stream_seek_pair(Pos const &pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	if constexpr (::fast_io::task_cur_coordinate<Pos>)
+	{
+		return {::fast_io::details::checked_positioned_scale_unit<char>(
+					::fast_io::details::extract_coordinate_offset(pos)),
+				::fast_io::seekdir::cur};
+	}
+	else
+	{
+		return ::fast_io::details::extract_positioned_intfpos_pair(pos);
+	}
+}
+
+template <typename OutObs, ::fast_io::io_coordinate Pos>
+inline constexpr void seek_normalized_output_observer(OutObs &outref, Pos const &pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using obs_t = ::std::remove_cvref_t<OutObs>;
+	auto const [off, sdir]{extract_stream_seek_pair(pos)};
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	if constexpr (::fast_io::operations::decay::defines::output_stream_seek_bytes_dispatchable<obs_t>)
+	{
+		(void)::fast_io::operations::decay::output_stream_seek_bytes_decay_dispatch(outref, off, sdir);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::io_stream_seek_bytes_dispatchable<obs_t>)
+	{
+		(void)::fast_io::operations::decay::io_stream_seek_bytes_decay_dispatch(outref, off, sdir);
+	}
+	else
+	{
+		using char_type = typename obs_t::output_char_type;
+		constexpr ::fast_io::intfpos_t unit_sz{static_cast<::fast_io::intfpos_t>(sizeof(char_type))};
+		if constexpr (sizeof(char_type) > 1u)
+		{
+			if ((off % unit_sz) != 0) [[unlikely]]
+			{
+				::fast_io::details::raise_region_invalid();
+			}
+		}
+		::fast_io::intfpos_t const unit_off{sizeof(char_type) == 1u ? off : (off / unit_sz)};
+		if constexpr (::fast_io::operations::decay::defines::output_stream_seek_dispatchable<obs_t>)
+		{
+			(void)::fast_io::operations::decay::output_stream_seek_decay_dispatch(outref, unit_off, sdir);
+		}
+		else
+		{
+			(void)::fast_io::operations::decay::io_stream_seek_decay_dispatch(outref, unit_off, sdir);
+		}
+	}
+}
+
+template <typename InObs, ::fast_io::io_coordinate Pos>
+inline constexpr void seek_normalized_input_observer(InObs &inref, Pos const &pos) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using obs_t = ::std::remove_cvref_t<InObs>;
+	auto const [off, sdir]{extract_stream_seek_pair(pos)};
+	::fast_io::details::validate_positioned_request_coord(off, sdir);
+	if constexpr (::fast_io::operations::decay::defines::input_stream_seek_bytes_dispatchable<obs_t>)
+	{
+		(void)::fast_io::operations::decay::input_stream_seek_bytes_decay_dispatch(inref, off, sdir);
+	}
+	else if constexpr (::fast_io::operations::decay::defines::io_stream_seek_bytes_dispatchable<obs_t>)
+	{
+		(void)::fast_io::operations::decay::io_stream_seek_bytes_decay_dispatch(inref, off, sdir);
+	}
+	else
+	{
+		using char_type = typename obs_t::input_char_type;
+		constexpr ::fast_io::intfpos_t unit_sz{static_cast<::fast_io::intfpos_t>(sizeof(char_type))};
+		if constexpr (sizeof(char_type) > 1u)
+		{
+			if ((off % unit_sz) != 0) [[unlikely]]
+			{
+				::fast_io::details::raise_region_invalid();
+			}
+		}
+		::fast_io::intfpos_t const unit_off{sizeof(char_type) == 1u ? off : (off / unit_sz)};
+		if constexpr (::fast_io::operations::decay::defines::input_stream_seek_dispatchable<obs_t>)
+		{
+			(void)::fast_io::operations::decay::input_stream_seek_decay_dispatch(inref, unit_off, sdir);
+		}
+		else
+		{
+			(void)::fast_io::operations::decay::io_stream_seek_decay_dispatch(inref, unit_off, sdir);
+		}
+	}
+}
+
+template <bool SegLine, typename CharType, typename OutRef>
+struct stream_print_payload_slice_invoker
+{
+	OutRef *out_ptr;
+
+	template <typename... PArgs>
+	FAST_IO_GNU_ALWAYS_INLINE constexpr void
+	operator()(PArgs &&...pargs) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		constexpr bool seg_ok{
+			::fast_io::operations::defines::print_freestanding_params_okay<
+				CharType, PArgs &&...>};
+		static_assert(seg_ok, "some types are not printable for print on the provided output stream");
+		if constexpr (seg_ok)
+		{
+#if defined(__HERBCEPTIONS__)
+			if constexpr (::fast_io::details::checked_print_record<SegLine, OutRef &, PArgs &&...>)
+			{
+				::fast_io::details::print_checked_record<SegLine>(*out_ptr, pargs...);
+			}
+			else
+#endif
+			{
+				::fast_io::operations::decay::print_freestanding_compiler_constant_pre_normalization<
+					SegLine>(*out_ptr, pargs...);
+			}
+		}
+	}
+};
+
+template <bool Line, ::std::size_t S, typename CharType, typename... Args, typename OutRef, typename Tuple>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+stream_print_run_one_segment(OutRef &outref, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	using plan_t = ::fast_io::details::segmented_io::io_segment_plan<Args...>;
+	constexpr auto seg{::fast_io::details::segmented_io::io_segment_plan_v<Args...>.segments[S]};
+	constexpr bool seg_line{Line && (S + 1u == plan_t::segment_count)};
+	if constexpr (seg.has_anchor)
+	{
+		seek_normalized_output_observer(
+			outref, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	if constexpr (seg.payload_len != 0u || seg_line)
+	{
+		::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+			stream_print_payload_slice_invoker<seg_line, CharType, ::std::remove_reference_t<OutRef>>{
+				__builtin_addressof(outref)},
+			tup);
+	}
+}
+
+template <bool Line, typename CharType, typename... Args, typename OutRef, typename Tuple, ::std::size_t... S>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+stream_print_run_all_segments(::std::index_sequence<S...>, OutRef &outref, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	(stream_print_run_one_segment<Line, S, CharType, Args...>(outref, tup), ...);
+}
+
+template <bool Line, typename T, typename... Args>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+print_segmented_explicit_stream(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::operations::basic_output_operation_guard<T &&> guard{t};
+	decltype(auto) outref = guard.ref();
+	using normalized_output = ::std::remove_cvref_t<decltype(outref)>;
+	using char_type = typename normalized_output::output_char_type;
+	using plan_t = ::fast_io::details::segmented_io::io_segment_plan<Args...>;
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+	stream_print_run_all_segments<Line, char_type, Args...>(
+		::std::make_index_sequence<plan_t::segment_count>{}, outref, tup);
+	guard.commit();
+}
+
+template <typename InRef>
+struct stream_scan_payload_slice_invoker
+{
+	InRef *in_ptr;
+
+	template <typename... PArgs>
+	FAST_IO_GNU_ALWAYS_INLINE constexpr void
+	operator()(PArgs &&...pargs) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		if constexpr ((::fast_io::details::decay::scan_semantic_target_argument_v<PArgs &&> || ...))
+		{
+			auto *ptr{in_ptr};
+			auto run_flat = [ptr](auto &&...flat_args) FAST_IO_HERBCEPTIONS_THROWS -> void {
+				::fast_io::operations::scan_explicit_normalized_ref_fastpath(
+					*ptr, ::std::forward<decltype(flat_args)>(flat_args)...);
+			};
+			::fast_io::operations::decay::scan_semantic_targets_expand(
+				run_flat, ::std::forward<PArgs>(pargs)...);
+		}
+		else
+		{
+			::fast_io::operations::scan_explicit_normalized_ref_fastpath(
+				*in_ptr, ::std::forward<PArgs>(pargs)...);
+		}
+	}
+};
+
+template <::std::size_t S, typename... Args, typename InRef, typename Tuple>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+stream_scan_run_one_segment(InRef &inref, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	constexpr auto seg{::fast_io::details::segmented_io::io_segment_plan_v<Args...>.segments[S]};
+	if constexpr (seg.has_anchor)
+	{
+		seek_normalized_input_observer(
+			inref, ::fast_io::details::segmented_io::forward_tuple_elem<seg.anchor_idx>(tup));
+	}
+	if constexpr (seg.payload_len != 0u)
+	{
+		::fast_io::details::segmented_io::invoke_payload_slice<seg.payload_begin, seg.payload_len>(
+			stream_scan_payload_slice_invoker<::std::remove_reference_t<InRef>>{
+				__builtin_addressof(inref)},
+			tup);
+	}
+}
+
+template <typename... Args, typename InRef, typename Tuple, ::std::size_t... S>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+stream_scan_run_all_segments(::std::index_sequence<S...>, InRef &inref, Tuple &tup) FAST_IO_HERBCEPTIONS_THROWS
+{
+	(stream_scan_run_one_segment<S, Args...>(inref, tup), ...);
+}
+
+template <typename Input, typename... Args>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+scan_segmented_explicit_stream(Input &in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	decltype(auto) inref = ::fast_io::operations::input_stream_ref(in);
+	using plan_t = ::fast_io::details::segmented_io::io_segment_plan<Args...>;
+	auto tup{::fast_io::containers::forward_as_tuple(::std::forward<Args>(args)...)};
+	stream_scan_run_all_segments<Args...>(
+		::std::make_index_sequence<plan_t::segment_count>{}, inref, tup);
+}
+
+} // namespace details::stream_segmented_io
+
 inline namespace io
 {
 
@@ -39,6 +294,8 @@ inline namespace io
 #if defined(__HERBCEPTIONS__)
 template <typename T, typename... Args>
 	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<false, T, Args...>) &&
+			 !::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
 			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
 			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
 			 !::fast_io::details::has_parallel_intent<T, Args...>)
@@ -60,6 +317,8 @@ template <typename T, typename... Args>
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<false, T, Args...> &&
 #endif
+		!::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+		!::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
 		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
 		(!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
 		!::fast_io::details::has_parallel_intent<T, Args...>)
@@ -168,6 +427,8 @@ static_assert(device_and_type_ok, "some types are not printable for print");
 #if defined(__HERBCEPTIONS__)
 template <typename T, typename... Args>
 	requires((::fast_io::details::has_sync_transcode_print<T> || ::fast_io::details::checked_print_record<true, T, Args...>) &&
+			 !::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
 			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
 			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
 			 !::fast_io::details::has_parallel_intent<T, Args...>)
@@ -189,6 +450,8 @@ template <typename T, typename... Args>
 #if defined(__HERBCEPTIONS__)
 		!::fast_io::details::has_sync_transcode_print<T> && !::fast_io::details::checked_print_record<true, T, Args...> &&
 #endif
+		!::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+		!::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
 		!::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
 		(!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
 		!::fast_io::details::has_parallel_intent<T, Args...>)
@@ -786,7 +1049,9 @@ scan(::fast_io::basic_ibuffer_view<char_type> &in, T &value) FAST_IO_HERBCEPTION
 
 /** @brief Scans each field in order. Exhaustion before the next required field raises end_of_file. */
 template <typename input, typename... Args>
-	requires(!::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+	requires(!::fast_io::details::pack_has_io_coordinate_v<input, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<input, Args...> &&
+			 !::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
 			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
 			 !::fast_io::details::has_parallel_intent<input, Args...>)
 inline constexpr void scan(input &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
@@ -869,6 +1134,164 @@ inline void println(T &&t, Args &&...args)
 	::fast_io::io::println(output, ::std::forward<T>(t), ::std::forward<Args>(args)...);
 }
 #endif
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...>)
+inline constexpr void print(T &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 ::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T> &&
+			 !::fast_io::details::stream_segmented_io::stream_output_coordinate_seekable<T>)
+inline constexpr void print(T &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::print error: position anchors (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, fpos) on a stream (S) require a seekable output stream.");
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 ::fast_io::details::stream_segmented_io::stream_output_coordinate_seekable<T>)
+inline constexpr void print(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::stream_segmented_io::print_segmented_explicit_stream<false>(
+		::std::forward<T>(t), ::std::forward<Args>(args)...);
+}
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 !::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T>)
+inline constexpr void print([[maybe_unused]] T &&t, [[maybe_unused]] Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if ((__STDC_HOSTED__ == 1 && (!defined(_GLIBCXX_HOSTED) || _GLIBCXX_HOSTED == 1) && \
+	  !defined(_LIBCPP_FREESTANDING)) ||                                             \
+	 defined(FAST_IO_ENABLE_HOSTED_FEATURES)) &&                                     \
+	__has_include(<stdio.h>)
+	auto output{::fast_io::c_stdout()};
+	::fast_io::io::print(output, ::std::forward<T>(t), ::std::forward<Args>(args)...);
+#else
+	static_assert(::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T>,
+				  "freestanding environment must provide IO device for print");
+#endif
+}
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...>)
+inline constexpr void println(T &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 ::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T> &&
+			 !::fast_io::details::stream_segmented_io::stream_output_coordinate_seekable<T>)
+inline constexpr void println(T &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::println error: position anchors (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, fpos) on a stream (S) require a seekable output stream.");
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 ::fast_io::details::stream_segmented_io::stream_output_coordinate_seekable<T>)
+inline constexpr void println(T &&t, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::stream_segmented_io::print_segmented_explicit_stream<true>(
+		::std::forward<T>(t), ::std::forward<Args>(args)...);
+}
+
+template <typename T, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<T, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<T, Args...> &&
+			 !::fast_io::async::details::marked_device<T> && !::fast_io::async::details::contains_annotation<T>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<T, Args...> &&
+			 !::fast_io::details::has_parallel_intent<T, Args...> &&
+			 !::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T>)
+inline constexpr void println([[maybe_unused]] T &&t, [[maybe_unused]] Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if ((__STDC_HOSTED__ == 1 && (!defined(_GLIBCXX_HOSTED) || _GLIBCXX_HOSTED == 1) && \
+	  !defined(_LIBCPP_FREESTANDING)) ||                                             \
+	 defined(FAST_IO_ENABLE_HOSTED_FEATURES)) &&                                     \
+	__has_include(<stdio.h>)
+	auto output{::fast_io::c_stdout()};
+	::fast_io::io::println(output, ::std::forward<T>(t), ::std::forward<Args>(args)...);
+#else
+	static_assert(::fast_io::details::stream_segmented_io::sync_explicit_output_stream_handle<T>,
+				  "freestanding environment must provide IO device for println");
+#endif
+}
+
+template <typename input, typename... Args>
+	requires(::fast_io::details::pack_has_loose_seekdir_anchor_v<input, Args...> &&
+			 !::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
+			 !::fast_io::details::has_parallel_intent<input, Args...>)
+inline constexpr void scan(input &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: two-argument (offset, seekdir) positioning is removed to eliminate ambiguity; pass a single-argument anchor: mnp::beg(off), mnp::dev_cur(off), mnp::task_cur(off), mnp::end(off), or fpos(off, sdir).");
+
+template <typename input, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<input, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<input, Args...> &&
+			 !::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
+			 !::fast_io::details::has_parallel_intent<input, Args...> &&
+			 ::fast_io::details::stream_segmented_io::sync_explicit_input_stream_handle<input> &&
+			 !::fast_io::details::stream_segmented_io::stream_input_coordinate_seekable<input>)
+inline constexpr void scan(input &&, Args &&...)
+	FAST_IO_DELETED_REASON("fast_io::io::scan error: position anchors (mnp::beg, mnp::dev_cur, mnp::task_cur, mnp::end, fpos) on a stream (S) require a seekable input stream.");
+
+template <typename input, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<input, Args...> &&
+			 !::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
+			 !::fast_io::details::has_parallel_intent<input, Args...> &&
+			 ::fast_io::details::stream_segmented_io::stream_input_coordinate_seekable<input>)
+inline constexpr void scan(input &&in, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+	::fast_io::details::stream_segmented_io::scan_segmented_explicit_stream(in, ::std::forward<Args>(args)...);
+}
+
+template <typename input, typename... Args>
+	requires(::fast_io::details::pack_has_io_coordinate_v<input, Args...> &&
+			 !::fast_io::details::pack_has_loose_seekdir_anchor_v<input, Args...> &&
+			 !::fast_io::async::details::marked_device<input> && !::fast_io::async::details::contains_annotation<input>() &&
+			 (!::fast_io::async::annotated_operand<Args> && ...) && !::fast_io::async::details::has_async_intent<input, Args...> &&
+			 !::fast_io::details::has_parallel_intent<input, Args...> &&
+			 !::fast_io::details::stream_segmented_io::sync_explicit_input_stream_handle<input>)
+inline constexpr void scan([[maybe_unused]] input &&in, [[maybe_unused]] Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+{
+#if ((__STDC_HOSTED__ == 1 && (!defined(_GLIBCXX_HOSTED) || _GLIBCXX_HOSTED == 1) && \
+	  !defined(_LIBCPP_FREESTANDING)) ||                                             \
+	 defined(FAST_IO_ENABLE_HOSTED_FEATURES)) &&                                     \
+	__has_include(<stdio.h>)
+	auto in_stm{::fast_io::c_stdin()};
+	::fast_io::io::scan(in_stm, ::std::forward<input>(in), ::std::forward<Args>(args)...);
+#else
+	static_assert(::fast_io::details::stream_segmented_io::sync_explicit_input_stream_handle<input>,
+				  "freestanding environment must provide IO device for scan");
+#endif
+}
 
 } // namespace io
 

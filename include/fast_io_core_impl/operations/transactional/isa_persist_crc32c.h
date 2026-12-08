@@ -47,7 +47,7 @@ inline void x86_cpuid_leaf7(::std::uint_least32_t &ebx_out, ::std::uint_least32_
 	ecx_out = ecx;
 }
 
-__attribute__((__target__("clwb"))) inline void x86_flush_range_clwb(::std::byte const *p, ::std::size_t n) noexcept
+inline void x86_flush_range_clwb(::std::byte const *p, ::std::size_t n) noexcept
 {
 	constexpr ::std::size_t line_sz{64u};
 	auto const start{reinterpret_cast<::std::uintptr_t>(p) & ~(line_sz - 1u)};
@@ -58,8 +58,8 @@ __attribute__((__target__("clwb"))) inline void x86_flush_range_clwb(::std::byte
 	}
 }
 
-__attribute__((__target__("clflushopt"))) inline void x86_flush_range_clflushopt(::std::byte const *p,
-																				 ::std::size_t n) noexcept
+inline void x86_flush_range_clflushopt(::std::byte const *p,
+									   ::std::size_t n) noexcept
 {
 	constexpr ::std::size_t line_sz{64u};
 	auto const start{reinterpret_cast<::std::uintptr_t>(p) & ~(line_sz - 1u)};
@@ -70,7 +70,7 @@ __attribute__((__target__("clflushopt"))) inline void x86_flush_range_clflushopt
 	}
 }
 
-__attribute__((__target__("sse2"))) inline void x86_flush_range_clflush(::std::byte const *p, ::std::size_t n) noexcept
+inline void x86_flush_range_clflush(::std::byte const *p, ::std::size_t n) noexcept
 {
 	constexpr ::std::size_t line_sz{64u};
 	auto const start{reinterpret_cast<::std::uintptr_t>(p) & ~(line_sz - 1u)};
@@ -81,7 +81,7 @@ __attribute__((__target__("sse2"))) inline void x86_flush_range_clflush(::std::b
 	}
 }
 
-__attribute__((__target__("sse2"))) inline void x86_sfence() noexcept
+inline void x86_sfence() noexcept
 {
 	__asm__ __volatile__("sfence" : : : "memory");
 }

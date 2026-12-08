@@ -228,10 +228,25 @@ struct conversion_work : issue_slot<Plan>
 
 	/** @brief Lends one bounded slot for all private stages and retires their receipt at the complete join. */
 	template <typename Report = ignore_observations>
-	FAST_IO_GNU_ALWAYS_INLINE T consume(Report report = {}) FAST_IO_ASYNC_THROWS
+	T consume(Report report = {}) FAST_IO_ASYNC_THROWS
+		requires(!::std::is_void_v<T> && !::std::is_nothrow_move_constructible_v<T>)
 	{
+		return consume_impl(report);
+	}
+
+	template <typename Report = ignore_observations>
+	FAST_IO_GNU_ALWAYS_INLINE T consume(Report report = {}) FAST_IO_ASYNC_THROWS
+		requires(::std::is_void_v<T> || ::std::is_nothrow_move_constructible_v<T>)
+	{
+		return consume_impl(report);
+	}
+
+	template <typename Report = ignore_observations>
+	T consume_impl(Report &report) FAST_IO_ASYNC_THROWS
+	{
+		constexpr bool nothrow_result{::std::is_void_v<T> || ::std::is_nothrow_move_constructible_v<T>};
 		constexpr bool frozen{requires { this->value(); }};
-		constexpr bool direct_nothrow_eh{!frozen && requires(frozen_conversion_result<T> &res) { this->value.run_exclusive_direct(res); }};
+		constexpr bool direct_nothrow_eh{!frozen && nothrow_result && requires(frozen_conversion_result<T> &res) { this->value.run_exclusive_direct(res); }};
 		constexpr bool direct_exclusive{!frozen && !direct_nothrow_eh && requires(exclusive_conversion_result<T> &res) { this->value.run_exclusive(res); }};
 		::std::conditional_t<frozen || direct_nothrow_eh, frozen_conversion_result<T>,
 							 ::std::conditional_t<direct_exclusive, exclusive_conversion_result<T>, conversion_frame_storage<T>>>

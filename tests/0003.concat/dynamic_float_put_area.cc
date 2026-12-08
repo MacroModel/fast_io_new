@@ -147,7 +147,7 @@ inline constexpr ::std::size_t full_output_coalesce_threshold(
 }
 
 inline void write_all_overflow_define(rejected_bounded_output output,
-	char const *first, char const *last)
+									  char const *first, char const *last)
 {
 	++*output.write_calls;
 	output.storage->append(first, last);
@@ -182,7 +182,7 @@ inline void obuffer_set_curr(observed_buffer_ref output, char *current) noexcept
 	output.state->current = current;
 }
 
-inline void obuffer_overflow(observed_buffer_ref, char) noexcept
+inline void output_stream_char_put_overflow_define(observed_buffer_ref, char) noexcept
 {
 	::fast_io::fast_terminate();
 }

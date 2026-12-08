@@ -28,7 +28,9 @@ inline constexpr ::std::true_type transcode_byte_window_define(io_type_t<basic_i
 /** @brief Identifies the buffer acceptance boundary separately from its backing file. */
 template <typename T>
 inline constexpr auto async_layer_kind_define(io_type_t<basic_io_buffer_ref<T>>) noexcept
-{ return ::fast_io::async::point_kind::buffer; }
+{
+	return ::fast_io::async::point_kind::buffer;
+}
 
 /** @brief Propagates a buffer's directional transport-stage contract through its backing handle. */
 template <typename T>
@@ -184,6 +186,28 @@ inline constexpr decltype(auto)
 input_stream_deco_filter_ref_define(basic_io_buffer_ref<basic_io_buffer<handletype, iobuffertraits>> r) noexcept
 {
 	return input_stream_deco_filter_ref_define(r.iobptr->handle);
+}
+
+template <typename T>
+	requires(((T::traits_type::mode & ::fast_io::buffer_mode::in) == ::fast_io::buffer_mode::in) &&
+			 (((T::traits_type::mode & ::fast_io::buffer_mode::secure_clear) == ::fast_io::buffer_mode::secure_clear) ||
+			  (::fast_io::operations::defines::has_input_or_io_stream_ref_define<typename T::handle_type &> &&
+			   ::fast_io::details::transcode_stream_sensitive<
+				   true, ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
+							 ::std::declval<typename T::handle_type &>()))>>())))
+inline constexpr void input_stream_require_secure_clear_define(basic_io_buffer_ref<T>) noexcept
+{
+}
+
+template <typename T>
+	requires(((T::traits_type::mode & ::fast_io::buffer_mode::out) == ::fast_io::buffer_mode::out) &&
+			 (((T::traits_type::mode & ::fast_io::buffer_mode::secure_clear) == ::fast_io::buffer_mode::secure_clear) ||
+			  (::fast_io::operations::defines::has_output_or_io_stream_ref_define<typename T::handle_type &> &&
+			   ::fast_io::details::transcode_stream_sensitive<
+				   false, ::std::remove_cvref_t<decltype(::fast_io::operations::output_stream_ref(
+							  ::std::declval<typename T::handle_type &>()))>>())))
+inline constexpr void output_stream_require_secure_clear_define(basic_io_buffer_ref<T>) noexcept
+{
 }
 
 } // namespace fast_io

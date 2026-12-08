@@ -26,7 +26,7 @@ inline bool ibuffer_underflow(::fast_io::basic_general_streambuf_io_observer<T> 
 }
 
 template <typename T>
-inline void obuffer_overflow(::fast_io::basic_general_streambuf_io_observer<T> biob, typename T::char_type ch)
+inline void output_stream_char_put_overflow_define(::fast_io::basic_general_streambuf_io_observer<T> biob, typename T::char_type ch)
 {
 	using char_type = typename ::fast_io::basic_general_streambuf_io_observer<T>::char_type;
 	using traits_type = typename ::fast_io::basic_general_streambuf_io_observer<T>::traits_type;

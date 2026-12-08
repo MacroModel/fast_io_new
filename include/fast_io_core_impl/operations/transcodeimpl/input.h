@@ -30,9 +30,10 @@ struct transcode_input_error_slot
 
 	inline ~transcode_input_error_slot() noexcept
 	{
-		if (failure.domain != nullptr && failure.domain->do_cleanup != nullptr) [[unlikely]]
+		auto const *const dom{static_cast<::std::error_domain_singleton const *>(failure.domain)};
+		if (dom != nullptr && dom->do_cleanup != nullptr) [[unlikely]]
 		{
-			failure.domain->do_cleanup(failure.code);
+			dom->do_cleanup(failure.code);
 		}
 	}
 
@@ -47,12 +48,16 @@ struct transcode_input_error_slot
 	template <typename Result, typename Operation>
 	inline bool checked_step(Result &result, Operation operation)
 	{
-		try { result = operation(); }
+		try
+		{
+			result = operation();
+		}
 		catch throws(::std::error error)
 		{
-			if (failure.domain != nullptr && failure.domain->do_cleanup != nullptr) [[unlikely]]
+			auto const *const dom{static_cast<::std::error_domain_singleton const *>(failure.domain)};
+			if (dom != nullptr && dom->do_cleanup != nullptr) [[unlikely]]
 			{
-				failure.domain->do_cleanup(failure.code);
+				dom->do_cleanup(failure.code);
 			}
 			failure = error.release();
 			return false;
@@ -71,7 +76,10 @@ struct supplied_transcode_input
 
 /** @brief Selects the source-owned or scanner-owned error channel at compile time. */
 template <typename Input>
-inline constexpr Input &transcode_input_steps(Input &source) noexcept { return source; }
+inline constexpr Input &transcode_input_steps(Input &source) noexcept
+{
+	return source;
+}
 #if defined(__HERBCEPTIONS__)
 template <typename Input>
 inline constexpr transcode_input_error_slot &transcode_input_steps(Input &, transcode_input_error_slot &steps) noexcept
@@ -103,12 +111,7 @@ enum class itranscoder_state : ::std::uint_least8_t
  */
 template <::std::integral public_char, typename handle_storage,
 		  typename engine,
-		  typename traits = ::fast_io::details::transcode_input_traits_for<engine, ::fast_io::basic_itranscoder_traits<
-			  public_char,
-			  ::fast_io::transcode_from_value_t<
-				  ::fast_io::operations::transcode_engine_ref_t<engine>>,
-			  ::fast_io::transcode_to_value_t<
-				  ::fast_io::operations::transcode_engine_ref_t<engine>>>, handle_storage>>
+		  typename traits = ::fast_io::details::transcode_input_traits_for<engine, ::fast_io::basic_itranscoder_traits<public_char, ::fast_io::transcode_from_value_t<::fast_io::operations::transcode_engine_ref_t<engine>>, ::fast_io::transcode_to_value_t<::fast_io::operations::transcode_engine_ref_t<engine>>>, handle_storage>>
 	requires(::fast_io::bounded_transcoder<engine> &&
 			 ::fast_io::transcode_automatically_bindable<
 				 ::fast_io::transcode_to_value_t<
@@ -131,7 +134,7 @@ public:
 	using transformed_unit_type =
 		::fast_io::transcode_to_value_t<engine_ref_type>;
 	using normalized_input_ref_type = ::fast_io::details::transcode_endpoint_ref_t<true, ::std::remove_cvref_t<decltype(::fast_io::operations::input_stream_ref(
-		::std::declval<handle_storage_type &>().get()))>>;
+																							 ::std::declval<handle_storage_type &>().get()))>>;
 
 	static_assert(::fast_io::transcode_automatically_bindable<
 					  source_unit_type,
@@ -185,9 +188,9 @@ public:
 	static_assert(traits_type::transform_buffer_size != 0u);
 	static_assert(
 		traits_type::publication_mode ==
-			::fast_io::transcode_input_publication_mode::streaming_unverified ||
-		(traits_type::publication_mode == ::fast_io::transcode_input_publication_mode::authenticated_records &&
-		 ::fast_io::authenticated_record_transcoder<engine>),
+				::fast_io::transcode_input_publication_mode::streaming_unverified ||
+			(traits_type::publication_mode == ::fast_io::transcode_input_publication_mode::authenticated_records &&
+			 ::fast_io::authenticated_record_transcoder<engine>),
 		"verified record publication requires an authenticated engine; whole-message storage is a separate policy");
 
 	// public_buffer is the caller-visible get area. source_buffer owns raw input
@@ -361,36 +364,41 @@ public:
 	inline auto prepare_source(input_ref &inref, [[maybe_unused]] Errors &...errors)
 	{
 		if constexpr (::std::same_as<input_ref, ::fast_io::details::supplied_transcode_input>)
+		{
 			return ::fast_io::details::basic_transcode_source<source_unit_type>{
 				source_buffer.buffer_curr, source_buffer.buffer_end, false};
-		else return ::fast_io::details::prepare_transcode_source<
-			allocator_type, traits_type::secure_clear>(
-			inref, source_buffer, source_eof,
-			::fast_io::details::transcode_buffer_units<source_unit_type>(
-				::fast_io::details::input_transcode_bytes<input_ref>, traits_type::source_buffer_size),
-			[&](auto &child, bool &eof) {
-				bool ready;
+		}
+		else
+		{
+			return ::fast_io::details::prepare_transcode_source<
+				allocator_type, traits_type::secure_clear>(
+				inref, source_buffer, source_eof,
+				::fast_io::details::transcode_buffer_units<source_unit_type>(
+					::fast_io::details::input_transcode_bytes<input_ref>, traits_type::source_buffer_size),
+				[&](auto &child, bool &eof) {
+					bool ready;
 #if defined(__HERBCEPTIONS__)
-				auto &steps{details::transcode_input_steps(child, errors...)};
-				if constexpr (::std::is_base_of_v<details::transcode_input_error_slot, ::std::remove_reference_t<decltype(steps)>> &&
-					requires { ibuffer_underflow_checked_define(child, ::std::size_t{}); })
-				{
-					// A child failure cannot finish its parent or commit its speculative result.
-					if (!steps.checked_step(ready, [&]() throws { return ibuffer_underflow_checked_define(child, 0u); }))
-						return false;
-				}
-				else
+					auto &steps{details::transcode_input_steps(child, errors...)};
+					if constexpr (::std::is_base_of_v<details::transcode_input_error_slot, ::std::remove_reference_t<decltype(steps)>> &&
+								  requires { ibuffer_underflow_checked_define(child, ::std::size_t{}); })
+					{
+						// A child failure cannot finish its parent or commit its speculative result.
+						if (!steps.checked_step(ready, [&]() throws { return ibuffer_underflow_checked_define(child, 0u); }))
+							return false;
+					}
+					else
 #endif
-					ready = ibuffer_underflow(child);
-				eof = !ready;
-				return ready;
-			});
+						ready = ibuffer_underflow(child);
+					eof = !ready;
+					return ready;
+				});
+		}
 	}
 
 	/** @brief Decodes into same-width storage. Byte engines may write complete one-byte public characters in place. */
 	template <typename input_ref, typename Unit, typename... Errors>
 	inline bool refill_block(engine_ref_type &engine_ref, input_ref &inref,
-		::fast_io::details::basic_transcode_input_buffer_pointers<Unit> &buffer, ::std::size_t preferred, Errors &...errors)
+							 ::fast_io::details::basic_transcode_input_buffer_pointers<Unit> &buffer, ::std::size_t preferred, Errors &...errors)
 	{
 #if defined(__HERBCEPTIONS__)
 		auto &steps{details::transcode_input_steps(inref, errors...)};
@@ -414,10 +422,20 @@ public:
 				auto source{prepare_source(inref, errors...)};
 #if defined(__HERBCEPTIONS__)
 				if constexpr (checked && requires { ibuffer_underflow_checked_define(inref, ::std::size_t{}); })
-					if (steps.failure.domain != nullptr) return false;
+				{
+					if (steps.failure.domain != nullptr)
+					{
+						return false;
+					}
+				}
 #endif
 				if constexpr (::std::same_as<input_ref, ::fast_io::details::supplied_transcode_input>)
-					if (source.first == source.last) return false;
+				{
+					if (source.first == source.last)
+					{
+						return false;
+					}
+				}
 				if (source.first != source.last)
 				{
 					// Supply the prepared nonempty source to one bounded process step.
@@ -435,12 +453,15 @@ public:
 					basic_transcode_process_result<source_unit_type, transformed_unit_type> result;
 #if defined(__HERBCEPTIONS__)
 					if constexpr (checked &&
-						operations::decay::defines::has_transcode_process_checked_define<engine_ref_type>)
+								  operations::decay::defines::has_transcode_process_checked_define<engine_ref_type>)
 					{
 						// An invalid range must not publish the engine's speculative output.
 						if (!steps.checked_step(result, [&]() throws {
-							return transcode_process_checked_define(engine_ref, source.first, source.last, first, last);
-						})) return false;
+								return transcode_process_checked_define(engine_ref, source.first, source.last, first, last);
+							}))
+						{
+							return false;
+						}
 					}
 					else
 #endif
@@ -503,15 +524,20 @@ public:
 				// Physical EOF has been established. Validate before publishing logical EOF.
 #if defined(__HERBCEPTIONS__)
 				if constexpr (checked &&
-					operations::decay::defines::has_transcode_finish_checked_define<engine_ref_type>)
+							  operations::decay::defines::has_transcode_finish_checked_define<engine_ref_type>)
 				{
 					transformed_unit_type scratch;
 					basic_transcode_drain_result<transformed_unit_type> result;
 					if (!steps.checked_step(result, [&]() throws {
-						return transcode_finish_checked_define(engine_ref, &scratch, &scratch);
-					})) return false;
+							return transcode_finish_checked_define(engine_ref, &scratch, &scratch);
+						}))
+					{
+						return false;
+					}
 					if (result.to_next != &scratch || result.status != transcode_drain_status::complete)
+					{
 						throw_transcode_stream_error(transcode_stream_errc::protocol_violation);
+					}
 				}
 				else
 #endif
@@ -534,11 +560,14 @@ public:
 			basic_transcode_drain_result<transformed_unit_type> result;
 #if defined(__HERBCEPTIONS__)
 			if constexpr (checked &&
-				operations::decay::defines::has_transcode_finish_checked_define<engine_ref_type>)
+						  operations::decay::defines::has_transcode_finish_checked_define<engine_ref_type>)
 			{
 				if (!steps.checked_step(result, [&]() throws {
-					return transcode_finish_checked_define(engine_ref, first, last);
-				})) return false;
+						return transcode_finish_checked_define(engine_ref, first, last);
+					}))
+				{
+					return false;
+				}
 			}
 			else
 #endif
@@ -588,7 +617,7 @@ public:
 	template <typename Input, typename... Errors>
 	inline bool refill_exact(engine_ref_type &ref, Input &in, Errors &...errors)
 	{
-		return details::with_transcode_endpoint<true>(in,[&](auto &child) {
+		return details::with_transcode_endpoint<true>(in, [&](auto &child) {
 			return refill_block(ref, child, public_buffer, traits_type::public_buffer_size, errors...);
 		});
 	}
@@ -596,7 +625,7 @@ public:
 	template <typename Input, typename... Errors>
 	inline bool refill_transformed(engine_ref_type &ref, Input &in, Errors &...errors)
 	{
-		return details::with_transcode_endpoint<true>(in,[&](auto &child) {
+		return details::with_transcode_endpoint<true>(in, [&](auto &child) {
 			return refill_block(ref, child, transform_buffer, traits_type::transform_buffer_size, errors...);
 		});
 	}
@@ -645,11 +674,21 @@ public:
 #if defined(__HERBCEPTIONS__)
 							auto &steps{details::transcode_input_steps(inref, errors...)};
 							if constexpr (::std::is_base_of_v<details::transcode_input_error_slot, ::std::remove_reference_t<decltype(steps)>>)
-								if (steps.failure.domain != nullptr) return false;
+							{
+								if (steps.failure.domain != nullptr)
+								{
+									return false;
+								}
+							}
 #endif
 							// An exhausted supplied window preserves the partial object for the next refill.
 							if constexpr (::std::same_as<input_ref, ::fast_io::details::supplied_transcode_input>)
-								if (!source_eof) return false;
+							{
+								if (!source_eof)
+								{
+									return false;
+								}
+							}
 							// Logical EOF with a partial object is a typed-input error.
 							::fast_io::throw_transcode_stream_error(
 								::fast_io::transcode_stream_errc::incomplete_unit);
@@ -674,7 +713,10 @@ public:
 			if (transform_buffer.buffer_curr == transform_buffer.buffer_end)
 			{
 				// Return completed public units before a new record can block or fail.
-				if (destination != public_buffer.buffer_begin) break;
+				if (destination != public_buffer.buffer_begin)
+				{
+					break;
+				}
 				if (!refill_transformed(engine_ref, inref, errors...))
 				{
 					// Terminal exhaustion ends assembly when no partial object exists.
@@ -808,7 +850,9 @@ public:
 	{
 		require_typed_read_boundary();
 		if (first == last || state == itranscoder_state::finished)
+		{
 			return first;
+		}
 
 		if (public_buffer.buffer_curr == public_buffer.buffer_end) [[unlikely]]
 		{
@@ -817,7 +861,10 @@ public:
 				decltype(auto) inref{::fast_io::operations::input_stream_ref(handle.get())};
 				return underflow_impl(engine_ref, inref, errors...);
 			})};
-			if (!available) return first;
+			if (!available)
+			{
+				return first;
+			}
 		}
 		auto *const current{public_buffer.buffer_curr};
 		if (last == first + 1)
@@ -831,7 +878,7 @@ public:
 		auto const requested{last - first};
 		auto const copied{available < requested ? available : requested};
 		::fast_io::freestanding::my_memcpy(first, current,
-			static_cast<::std::size_t>(copied) * sizeof(input_char_type));
+										   static_cast<::std::size_t>(copied) * sizeof(input_char_type));
 		public_buffer.buffer_curr = current + copied;
 		return first + copied;
 	}

@@ -133,11 +133,13 @@ file_region_rw_some_impl(Obs obs, ::std::uint_least64_t base_offset, ::std::size
 	::fast_io::intfpos_t const abs_off{file_region_translate_checked(base_offset, length_bytes, offset, clamped)};
 	if constexpr (IsWrite)
 	{
-		return ::fast_io::operations::decay::pwrite_some_bytes_decay(obs, first, first + clamped, abs_off);
+		return ::fast_io::operations::decay::pwrite_some_bytes_decay(
+			obs, first, first + clamped, abs_off, ::fast_io::seekdir::beg);
 	}
 	else
 	{
-		return ::fast_io::operations::decay::pread_some_bytes_decay(obs, first, first + clamped, abs_off);
+		return ::fast_io::operations::decay::pread_some_bytes_decay(
+			obs, first, first + clamped, abs_off, ::fast_io::seekdir::beg);
 	}
 }
 
@@ -151,7 +153,7 @@ file_region_write_all_impl(Obs obs, ::std::uint_least64_t base_offset, ::std::si
 	::fast_io::intfpos_t const abs_off{file_region_translate_checked(base_offset, length_bytes, offset, req)};
 	if (req != 0u)
 	{
-		::fast_io::operations::decay::pwrite_all_bytes_decay(obs, first, last, abs_off);
+		::fast_io::operations::decay::pwrite_all_bytes_decay(obs, first, last, abs_off, ::fast_io::seekdir::beg);
 	}
 }
 
@@ -189,13 +191,13 @@ file_region_scatter_some_impl(Obs obs, ::std::uint_least64_t base_offset, ::std:
 			if constexpr (IsWrite)
 			{
 				auto const st{::fast_io::operations::decay::scatter_pwrite_some_bytes_decay(
-					obs, scatters + pos, full_cnt, abs_off)};
+					obs, scatters + pos, full_cnt, abs_off, ::fast_io::seekdir::beg)};
 				return {pos + st.position, st.position_in_scatter};
 			}
 			else
 			{
 				auto const st{::fast_io::operations::decay::scatter_pread_some_bytes_decay(
-					obs, scatters + pos, full_cnt, abs_off)};
+					obs, scatters + pos, full_cnt, abs_off, ::fast_io::seekdir::beg)};
 				return {pos + st.position, st.position_in_scatter};
 			}
 		}
@@ -277,12 +279,27 @@ struct basic_file_region
 		return details::file_region_translate_checked(base_offset, length_bytes, offset, len);
 	}
 
+	template <::fast_io::region_coordinate Pos>
 	[[nodiscard]] inline constexpr basic_file_region
-	subregion(::std::size_t offset, ::std::size_t len) const FAST_IO_HERBCEPTIONS_THROWS
+	subregion(Pos pos, ::std::size_t len) const FAST_IO_HERBCEPTIONS_THROWS
 	{
+		::std::size_t const offset{details::resolve_region_offset(length_bytes, pos)};
 		auto const sub_base{static_cast<::std::uint_least64_t>(translate_offset_checked(offset, len))};
 		return {obs, sub_base, len};
 	}
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_file_region subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Region subregion forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate (`mnp::beg(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr basic_file_region subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("Region subregion forbids two-argument (offset, seekdir) positioning; pass a single-argument region_coordinate (`mnp::beg(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr basic_file_region subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("Region subregion requires a mandatory single-argument region_coordinate (`mnp::beg(off)`, `mnp::end(off)`, or `fpos(off, sdir)`); bare integers, mnp::dev_cur, and mnp::task_cur are forbidden.");
 };
 
 template <typename Obs>
@@ -303,56 +320,64 @@ region_size_define(basic_file_region<Obs, Readable, Writable> const &r) noexcept
 
 template <typename Obs, bool Readable, bool Writable>
 [[nodiscard]] inline constexpr basic_file_region<Obs, Readable, Writable>
-region_subregion_define(basic_file_region<Obs, Readable, Writable> const &r, ::std::size_t offset,
-						::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
+region_subregion_define(basic_file_region<Obs, Readable, Writable> const &r, ::fast_io::intfpos_t off,
+						::fast_io::seekdir sdir, ::std::size_t len) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return r.subregion(offset, len);
+	return r.subregion(::fast_io::fpos(off, sdir), len);
 }
 
 template <typename Obs, bool Readable, bool Writable>
 	requires Readable
 [[nodiscard]] inline ::std::byte *
-region_read_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::std::size_t offset,
-							  ::std::byte *first, ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
+region_read_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::fast_io::intfpos_t off,
+							  ::fast_io::seekdir sdir, ::std::byte *first,
+							  ::std::byte *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const offset{details::resolve_region_raw_offset(r.length_bytes, off, sdir)};
 	return details::file_region_rw_some_impl<false>(r.obs, r.base_offset, r.length_bytes, offset, first, last);
 }
 
 template <typename Obs, bool Readable, bool Writable>
 	requires Readable
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-region_scatter_read_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::std::size_t offset,
-									  ::fast_io::io_scatter_t const *scatters,
+region_scatter_read_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::fast_io::intfpos_t off,
+									  ::fast_io::seekdir sdir, ::fast_io::io_scatter_t const *scatters,
 									  ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const offset{details::resolve_region_raw_offset(r.length_bytes, off, sdir)};
 	return details::file_region_scatter_some_impl<false>(r.obs, r.base_offset, r.length_bytes, offset, scatters, n);
 }
 
 template <typename Obs, bool Readable, bool Writable>
 	requires Writable
 [[nodiscard]] inline ::std::byte const *
-region_write_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::std::size_t offset,
-							   ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+region_write_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::fast_io::intfpos_t off,
+							   ::fast_io::seekdir sdir, ::std::byte const *first,
+							   ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const offset{details::resolve_region_raw_offset(r.length_bytes, off, sdir)};
 	return details::file_region_rw_some_impl<true>(r.obs, r.base_offset, r.length_bytes, offset, first, last);
 }
 
 template <typename Obs, bool Readable, bool Writable>
 	requires Writable
 inline void
-region_write_all_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::std::size_t offset,
-							  ::std::byte const *first, ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
+region_write_all_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::fast_io::intfpos_t off,
+							  ::fast_io::seekdir sdir, ::std::byte const *first,
+							  ::std::byte const *last) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const offset{details::resolve_region_raw_offset(r.length_bytes, off, sdir)};
 	details::file_region_write_all_impl(r.obs, r.base_offset, r.length_bytes, offset, first, last);
 }
 
 template <typename Obs, bool Readable, bool Writable>
 	requires Writable
 [[nodiscard]] inline ::fast_io::io_scatter_status_t
-region_scatter_write_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::std::size_t offset,
-									   ::fast_io::io_scatter_t const *scatters,
+region_scatter_write_some_bytes_define(basic_file_region<Obs, Readable, Writable> r, ::fast_io::intfpos_t off,
+									   ::fast_io::seekdir sdir, ::fast_io::io_scatter_t const *scatters,
 									   ::std::size_t n) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::size_t const offset{details::resolve_region_raw_offset(r.length_bytes, off, sdir)};
 	return details::file_region_scatter_some_impl<true>(r.obs, r.base_offset, r.length_bytes, offset, scatters, n);
 }
 
@@ -380,39 +405,92 @@ validate_and_make_file_region(Obs &&obs, ::std::uint_least64_t base_offset,
 namespace operations
 {
 
-template <positioned_byte_input_device Dev>
+template <positioned_byte_input_device Dev, ::fast_io::positioned_coordinate Pos>
 	requires ::fast_io::details::measurable_positioned_file<Dev>
-[[nodiscard]] inline auto iregion(Dev &&dev, ::std::uint_least64_t base_offset,
+[[nodiscard]] inline auto iregion(Dev &&dev, Pos base_pos,
 								  ::std::size_t length_bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::uint_least64_t const base_offset{
+		static_cast<::std::uint_least64_t>(::fast_io::details::resolve_positioned_byte_offset<false>(dev, base_pos))};
 	return ::fast_io::details::validate_and_make_file_region<true, false>(
 		::fast_io::details::positioned_in_normalize(dev), base_offset, length_bytes);
 }
 
-template <positioned_byte_output_device Dev>
+template <positioned_byte_input_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void iregion(Dev &&, Off, Anchor, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::iregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_byte_input_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void iregion(Dev &&, Off, ::std::size_t, Anchor)
+	FAST_IO_DELETED_REASON("operations::iregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_byte_input_device Dev, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void iregion(Dev &&, BadPos, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::iregion requires an explicit single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`); bare integers and mnp::task_cur are forbidden.");
+
+template <positioned_byte_output_device Dev, ::fast_io::positioned_coordinate Pos>
 	requires ::fast_io::details::measurable_positioned_file<Dev>
-[[nodiscard]] inline auto oregion(Dev &&dev, ::std::uint_least64_t base_offset,
+[[nodiscard]] inline auto oregion(Dev &&dev, Pos base_pos,
 								  ::std::size_t length_bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::uint_least64_t const base_offset{
+		static_cast<::std::uint_least64_t>(::fast_io::details::resolve_positioned_byte_offset<true>(dev, base_pos))};
 	return ::fast_io::details::validate_and_make_file_region<false, true>(
 		::fast_io::details::positioned_out_normalize(dev), base_offset, length_bytes);
 }
 
-template <positioned_io_device Dev>
+template <positioned_byte_output_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void oregion(Dev &&, Off, Anchor, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::oregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_byte_output_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void oregion(Dev &&, Off, ::std::size_t, Anchor)
+	FAST_IO_DELETED_REASON("operations::oregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_byte_output_device Dev, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void oregion(Dev &&, BadPos, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::oregion requires an explicit single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`); bare integers and mnp::task_cur are forbidden.");
+
+template <positioned_io_device Dev, ::fast_io::positioned_coordinate Pos>
 	requires positioned_byte_input_device<Dev> && positioned_byte_output_device<Dev> &&
 			 ::fast_io::details::measurable_positioned_file<Dev>
-[[nodiscard]] inline auto ioregion(Dev &&dev, ::std::uint_least64_t base_offset,
+[[nodiscard]] inline auto ioregion(Dev &&dev, Pos base_pos,
 								   ::std::size_t length_bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::uint_least64_t const base_offset{
+		static_cast<::std::uint_least64_t>(::fast_io::details::resolve_positioned_byte_offset<true>(dev, base_pos))};
 	return ::fast_io::details::validate_and_make_file_region<true, true>(
 		::fast_io::details::file_region_normalize_io(dev), base_offset, length_bytes);
 }
 
-template <positioned_output_device Dev>
+template <positioned_io_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void ioregion(Dev &&, Off, Anchor, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::ioregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_io_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void ioregion(Dev &&, Off, ::std::size_t, Anchor)
+	FAST_IO_DELETED_REASON("operations::ioregion forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_io_device Dev, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void ioregion(Dev &&, BadPos, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::ioregion requires an explicit single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`); bare integers and mnp::task_cur are forbidden.");
+
+template <positioned_output_device Dev, ::fast_io::positioned_coordinate Pos>
 	requires positioned_byte_output_device<Dev> && ::fast_io::details::measurable_positioned_file<Dev>
-[[nodiscard]] inline auto establish_file_region(Dev &&dev, ::std::uint_least64_t base_offset,
+[[nodiscard]] inline auto establish_file_region(Dev &&dev, Pos base_pos,
 												::std::size_t length_bytes) FAST_IO_HERBCEPTIONS_THROWS
 {
+	::std::uint_least64_t const base_offset{
+		static_cast<::std::uint_least64_t>(::fast_io::details::resolve_positioned_byte_offset<true>(dev, base_pos))};
 	::std::uint_least64_t end_off{};
 	if (!::fast_io::details::region_checked_add_u64(base_offset, static_cast<::std::uint_least64_t>(length_bytes), end_off) ||
 		!::fast_io::details::region_fits_intfpos(end_off)) [[unlikely]]
@@ -441,6 +519,21 @@ template <positioned_output_device Dev>
 		return basic_file_oregion<::std::remove_cvref_t<decltype(obs)>>{obs, base_offset, length_bytes};
 	}
 }
+
+template <positioned_output_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void establish_file_region(Dev &&, Off, Anchor, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::establish_file_region forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_output_device Dev, ::fast_io::io_offset_value Off,
+		  ::fast_io::loose_seekdir_anchor_arg Anchor>
+inline void establish_file_region(Dev &&, Off, ::std::size_t, Anchor)
+	FAST_IO_DELETED_REASON("operations::establish_file_region forbids two-argument (offset, seekdir) positioning; pass a single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`).");
+
+template <positioned_output_device Dev, typename BadPos>
+	requires(!::fast_io::positioned_coordinate<BadPos>)
+inline void establish_file_region(Dev &&, BadPos, ::std::size_t)
+	FAST_IO_DELETED_REASON("operations::establish_file_region requires an explicit single-argument positioned_coordinate (`mnp::beg(off)`, `mnp::dev_cur(off)`, `mnp::end(off)`, or `fpos(off, sdir)`); bare integers and mnp::task_cur are forbidden.");
 
 } // namespace operations
 

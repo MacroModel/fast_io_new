@@ -3684,10 +3684,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline char_type *print_reserve_binary_branchless_vec1
 template <::std::size_t base, bool uppercase = false, ::std::integral char_type,
 		  typename result_type = char_type *, bool allow_reserve_slack = false, my_unsigned_integral T>
 	requires(base == 2u || base == 4u || base == 8u || base == 16u || base == 32u)
-#if defined(__aarch64__) || defined(_M_ARM64)
-FAST_IO_GNU_ALWAYS_INLINE
-#endif
-	inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T value) noexcept
+inline constexpr result_type print_reserve_power_of_two_main(char_type *first, T value) noexcept
 {
 #if (defined(__clang__) || defined(__GNUC__)) &&                                      \
 	(defined(__ARM_NEON) || defined(__loongarch_sx) || defined(__VSX__) ||            \
@@ -5178,7 +5175,7 @@ inline constexpr char_type compiler_constant_case_literal_v{[]() constexpr {
 template <::std::size_t base, bool uppercase_showbase, bool modern_octal,
 		  ::std::integral char_type>
 	requires(2u <= base && base <= 36u)
-inline constexpr char_type *
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_compiler_constant_show_base_define(char_type *iter) noexcept
 {
 	if constexpr (base != 10u)
@@ -5226,7 +5223,7 @@ print_compiler_constant_show_base_define(char_type *iter) noexcept
 }
 
 template <bool uppercase, ::std::integral char_type>
-inline constexpr char_type *print_compiler_constant_boolalpha_define(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_compiler_constant_boolalpha_define(
 	char_type *iter, bool value) noexcept
 {
 	if (value)
@@ -5256,13 +5253,47 @@ inline constexpr char_type *print_compiler_constant_boolalpha_define(
 	return iter;
 }
 
+template <::std::size_t base, typename T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
+print_reserve_integral_compiler_constant_digits_len(T value) noexcept
+{
+	::std::size_t digits{1u};
+	constexpr T base_value{static_cast<T>(base)};
+	for (; value >= base_value; value = static_cast<T>(value / base_value))
+	{
+		++digits;
+	}
+	return digits;
+}
+
+template <::std::size_t base, bool uppercase, ::std::integral char_type, typename T>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void
+print_reserve_integral_compiler_constant_digits_impl(
+	char_type *iter, T value, ::std::size_t digits) noexcept
+{
+	constexpr T base_value{static_cast<T>(base)};
+	for (; digits != 0u; --digits)
+	{
+		char8_t const rem{static_cast<char8_t>(value % base_value)};
+		value = static_cast<T>(value / base_value);
+		if constexpr (base <= 10u)
+		{
+			*--iter = ::fast_io::char_literal_add<char_type>(rem);
+		}
+		else
+		{
+			*--iter = ::fast_io::details::charliteralofnumber<char_type, uppercase>(rem);
+		}
+	}
+}
+
 /// @brief Emits one optimizer-proven constant integer without entering the run-time decimal algorithm.
 /// @details This is intentionally a sibling of `print_reserve_integral_define`, not a branch inside it.  The public
 ///          print/concat strategy and the fixed-view decimal emitter use it when a source is known to the optimizer.
 ///          A run-time value uses the ordinary formatter.
 template <::std::size_t base, bool showbase = false, bool uppercase_showbase = false, bool showpos = false,
 		  bool uppercase = false, bool full = false, bool oct_c2y = false, typename int_type, ::std::integral char_type>
-inline constexpr char_type *
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_reserve_integral_compiler_constant_define(char_type *first, int_type t)
 {
 	if constexpr (base <= 10 && uppercase)
@@ -5325,7 +5356,9 @@ print_reserve_integral_compiler_constant_define(char_type *first, int_type t)
 			}
 			constexpr ::std::size_t full_digits{
 				::fast_io::details::cal_max_int_size<unsigned_type, base>()};
-			::std::size_t const digits{full ? full_digits : chars_len<base, false>(value)};
+			::std::size_t const digits{
+				full ? full_digits
+					 : print_reserve_integral_compiler_constant_digits_len<base>(value)};
 			if (digits == 1u)
 			{
 				// Keep the overwhelmingly common literal case as a forward store.
@@ -5338,22 +5371,21 @@ print_reserve_integral_compiler_constant_define(char_type *first, int_type t)
 				}
 				else
 				{
-					constexpr auto table{
-						::fast_io::details::digits_table<char_type, base, uppercase>};
-					*first++ = static_cast<char_type>(
-						table[(static_cast<::std::size_t>(value) << 1u) + 1u]);
+					*first++ = ::fast_io::details::charliteralofnumber<char_type, uppercase>(
+						static_cast<char8_t>(value));
 				}
 				return first;
 			}
 			char_type *const last{first + digits};
 			if constexpr (sizeof(value) <= sizeof(unsigned))
 			{
-				print_reserve_integral_main_impl<base, uppercase>(
+				print_reserve_integral_compiler_constant_digits_impl<base, uppercase>(
 					last, static_cast<unsigned>(value), digits);
 			}
 			else
 			{
-				print_reserve_integral_main_impl<base, uppercase>(last, value, digits);
+				print_reserve_integral_compiler_constant_digits_impl<base, uppercase>(
+					last, value, digits);
 			}
 			return last;
 		}
@@ -6370,7 +6402,7 @@ template <::std::integral char_type, manipulators::scalar_flags flags, typename 
 	requires((details::my_integral<T> || ::std::same_as<::std::remove_cv_t<T>, ::std::byte>) &&
 			 (!flags.alphabet || ::std::same_as<::std::remove_cv_t<T>, bool>) &&
 			 flags.percentage == ::fast_io::manipulators::percentage_flag::none)
-inline constexpr ::std::size_t print_reserve_size(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t print_reserve_size(
 	io_reserve_type_t<char_type,
 					  manipulators::compiler_constant_scalar_manip_t<flags, T>>) noexcept
 {
@@ -6382,7 +6414,7 @@ template <::std::integral char_type, manipulators::scalar_flags flags, typename 
 	requires((details::my_integral<T> || ::std::same_as<::std::remove_cv_t<T>, ::std::byte>) &&
 			 (!flags.alphabet || ::std::same_as<::std::remove_cv_t<T>, bool>) &&
 			 flags.percentage == ::fast_io::manipulators::percentage_flag::none)
-inline constexpr char_type *print_reserve_define(
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_reserve_define(
 	io_reserve_type_t<char_type,
 					  manipulators::compiler_constant_scalar_manip_t<flags, T>>,
 	char_type *iter,

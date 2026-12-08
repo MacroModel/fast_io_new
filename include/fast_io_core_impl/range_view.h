@@ -507,13 +507,8 @@ inline constexpr char_type *print_reserve_define(io_reserve_type_t<char_type, si
 ///          iterator requirement makes the later define pass valid. Checked arithmetic turns representability into an
 ///          explicit precondition: successful return proves that the exact total fits in `size_t`.
 template <::std::integral char_type, ::std::input_iterator It>
-	requires(::fast_io::sized_range_view_precise_element_v<char_type, It> &&
-			 (::fast_io::static_precise_reserve_printable<
-				  char_type, typename sized_range_view_t<char_type, It>::forwarded_value_type> ||
-			  ::std::forward_iterator<It>))
-inline constexpr ::std::size_t
-print_reserve_precise_size(io_reserve_type_t<char_type, sized_range_view_t<char_type, It>>,
-						   sized_range_view_t<char_type, It> t) noexcept([]() consteval {
+consteval bool sized_range_view_nothrow_precise_size() noexcept
+{
 	using element = typename sized_range_view_t<char_type, It>::forwarded_value_type;
 	if constexpr (::fast_io::static_precise_reserve_printable<char_type, element>)
 	{
@@ -526,7 +521,16 @@ print_reserve_precise_size(io_reserve_type_t<char_type, sized_range_view_t<char_
 		// The exact writer proof covers every iterator, alias and named size/scatter call in this traversal.
 		return ::fast_io::sized_range_view_nothrow_reserve_define<char_type, It, true>();
 	}
-}())
+}
+
+template <::std::integral char_type, ::std::input_iterator It>
+	requires(::fast_io::sized_range_view_precise_element_v<char_type, It> &&
+			 (::fast_io::static_precise_reserve_printable<
+				  char_type, typename sized_range_view_t<char_type, It>::forwarded_value_type> ||
+			  ::std::forward_iterator<It>))
+inline constexpr ::std::size_t
+print_reserve_precise_size(io_reserve_type_t<char_type, sized_range_view_t<char_type, It>>,
+						   sized_range_view_t<char_type, It> t) noexcept(::fast_io::sized_range_view_nothrow_precise_size<char_type, It>())
 {
 	if (t.size == 0u)
 	{

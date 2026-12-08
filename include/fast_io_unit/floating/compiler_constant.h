@@ -82,21 +82,21 @@ inline constexpr ::std::size_t compiler_constant_floating_scalar_capacity{5006u}
 
 template <typename floating_type>
 inline constexpr bool compiler_constant_floating_type_supported =
-	#if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
+#if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
 	(!::fast_io::details::fp_floating_point_is_ibm_double_double<
 		 ::std::remove_cv_t<floating_type>> &&
 	 (::fast_io::details::print_floating_decimal_direct_supported<
-		 ::std::remove_cv_t<floating_type>> ||
-	 ::fast_io::details::print_floating_decimal_exact_supported<
-		 ::std::remove_cv_t<floating_type>>))
-	#else
+		  ::std::remove_cv_t<floating_type>> ||
+	  ::fast_io::details::print_floating_decimal_exact_supported<
+		  ::std::remove_cv_t<floating_type>>))
+#else
 	false
 #endif
 	;
 
 template <typename floating_type>
 inline constexpr bool compiler_constant_floating_hex_type_supported =
-	#if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
+#if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
 	(!::fast_io::details::fp_floating_point_is_ibm_double_double<
 		 ::std::remove_cv_t<floating_type>> &&
 	 ::fast_io::details::compiler_constant_hex_has_iec559_traits<
@@ -150,14 +150,14 @@ inline constexpr ::std::size_t compiler_constant_floating_precision_limit{
 		: ::fast_io::details::compiler_constant_decimal_precision_limit};
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
-		 requires(::fast_io::details::compiler_constant_floating_precision_supported<
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
+	requires(::fast_io::details::compiler_constant_floating_precision_supported<
 			 flags, floating_type>)
 [[nodiscard]] inline consteval ::std::size_t
 compiler_constant_floating_precision_capacity() noexcept
 {
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::compiler_constant_hex_capacity;
 	}
@@ -218,11 +218,11 @@ compiler_constant_floating_value_from_fields(
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type>
-		 requires(
-			flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
-			::fast_io::details::compiler_constant_floating_precision_supported<
-				flags, floating_type>)
+		  ::std::integral char_type>
+	requires(
+		flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
+		::fast_io::details::compiler_constant_floating_precision_supported<
+			flags, floating_type>)
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_decimal_precision_fields_define(
 	char_type *iter,
@@ -238,7 +238,7 @@ compiler_constant_floating_decimal_precision_fields_define(
 		return ::fast_io::details::prsv_fp_nan_impl<
 			flags.showpos, flags.uppercase, flags.nan_show_sign,
 			flags.nan_show_type, trait::mbits>(
-				iter, fields.mantissa, static_cast<bool>(fields.sign));
+			iter, fields.mantissa, static_cast<bool>(fields.sign));
 	}
 	iter = ::fast_io::details::print_rsv_fp_sign_impl<flags.showpos>(
 		iter, static_cast<bool>(fields.sign));
@@ -246,16 +246,16 @@ compiler_constant_floating_decimal_precision_fields_define(
 	{
 		*iter++ = ::fast_io::char_literal_v<u8'0', char_type>;
 		if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::scientific)
+					  ::fast_io::manipulators::floating_format::scientific)
 		{
 			auto fractional_digits{precision};
 			if constexpr (::fast_io::details::
-				floating_precision_is_significant<flags.precision>)
+							  floating_precision_is_significant<flags.precision>)
 			{
 				fractional_digits = precision ? precision - 1u : 0u;
 			}
 			if constexpr (::fast_io::details::
-				floating_precision_preserves_trailing_zero<flags.precision>)
+							  floating_precision_preserves_trailing_zero<flags.precision>)
 			{
 				if (fractional_digits)
 				{
@@ -269,19 +269,19 @@ compiler_constant_floating_decimal_precision_fields_define(
 				clean_type, flags.uppercase_e>(iter, 0);
 		}
 		else if constexpr (::fast_io::details::
-			floating_precision_is_fractional<flags.precision>)
+							   floating_precision_is_fractional<flags.precision>)
 		{
 			if constexpr (flags.json_float)
 			{
 				if (!precision || !::fast_io::details::
-					floating_precision_preserves_trailing_zero<flags.precision>)
+									  floating_precision_preserves_trailing_zero<flags.precision>)
 				{
 					return ::fast_io::details::
 						print_rsv_fp_append_json_float_zero<flags.comma>(iter);
 				}
 			}
 			if constexpr (::fast_io::details::
-				floating_precision_preserves_trailing_zero<flags.precision>)
+							  floating_precision_preserves_trailing_zero<flags.precision>)
 			{
 				return ::fast_io::details::print_rsv_fp_append_point_zeros<
 					flags.comma>(iter, precision);
@@ -289,8 +289,8 @@ compiler_constant_floating_decimal_precision_fields_define(
 			return iter;
 		}
 		else if constexpr (flags.precision ==
-			::fast_io::manipulators::floating_precision::
-				significant_preserve_trailing_zero)
+						   ::fast_io::manipulators::floating_precision::
+							   significant_preserve_trailing_zero)
 		{
 			if constexpr (flags.json_float)
 			{
@@ -316,15 +316,15 @@ compiler_constant_floating_decimal_precision_fields_define(
 	return ::fast_io::details::print_rsvflt_exact_precision_body_impl<
 		clean_type, flags.comma, flags.uppercase_e, flags.floating,
 		flags.precision, flags.rounding, flags.json_float>(
-			iter, fields.mantissa, fields.exponent, precision,
-			static_cast<bool>(fields.sign));
+		iter, fields.mantissa, fields.exponent, precision,
+		static_cast<bool>(fields.sign));
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
-		 requires(
-			flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
-			::fast_io::details::compiler_constant_floating_precision_supported<
-				flags, floating_type>)
+	requires(
+		flags.floating != ::fast_io::manipulators::floating_format::hexfloat &&
+		::fast_io::details::compiler_constant_floating_precision_supported<
+			flags, floating_type>)
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
 compiler_constant_floating_decimal_precision_fields_size(
 	::fast_io::details::punning_result<floating_type> fields,
@@ -349,7 +349,7 @@ compiler_constant_floating_decimal_precision_fields_size(
 			sign_size,
 			::fast_io::details::floating_precise_precision_zero_body_size<
 				clean_type, flags.precision, flags.json_float>(
-					flags.floating, precision));
+				flags.floating, precision));
 	}
 	constexpr bool fractional{
 		::fast_io::details::floating_precision_is_fractional<flags.precision>};
@@ -367,13 +367,13 @@ compiler_constant_floating_decimal_precision_fields_size(
 	if constexpr (fractional)
 	{
 		if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::scientific)
+					  ::fast_io::manipulators::floating_format::scientific)
 		{
 			significant = ::fast_io::details::exact_precision_saturating_add(
 				precision, 1u);
 			keep = significant > static_cast<::std::size_t>(int32_max)
-				? int32_max
-				: static_cast<::std::int_least32_t>(significant);
+					   ? int32_max
+					   : static_cast<::std::int_least32_t>(significant);
 		}
 		else if (precision > static_cast<::std::size_t>(int32_max))
 		{
@@ -386,8 +386,8 @@ compiler_constant_floating_decimal_precision_fields_size(
 				static_cast<::std::int_least64_t>(real_exponent) + 1 +
 				static_cast<::std::int_least64_t>(precision)};
 			keep = int32_max < requested_keep
-				? int32_max
-				: static_cast<::std::int_least32_t>(requested_keep);
+					   ? int32_max
+					   : static_cast<::std::int_least32_t>(requested_keep);
 			significant = keep < 0 ? 0u : static_cast<::std::size_t>(keep);
 		}
 	}
@@ -395,8 +395,8 @@ compiler_constant_floating_decimal_precision_fields_size(
 	{
 		significant = precision ? precision : 1u;
 		keep = significant > static_cast<::std::size_t>(int32_max)
-			? int32_max
-			: static_cast<::std::int_least32_t>(significant);
+				   ? int32_max
+				   : static_cast<::std::int_least32_t>(significant);
 	}
 	auto const rounded{
 		static_cast<::std::int_least32_t>(decimal.size) > keep};
@@ -407,18 +407,18 @@ compiler_constant_floating_decimal_precision_fields_size(
 		::fast_io::details::exact_precision_trim(decimal);
 	}
 	if constexpr (fractional && preserve &&
-		flags.floating == ::fast_io::manipulators::floating_format::general)
+				  flags.floating == ::fast_io::manipulators::floating_format::general)
 	{
 		significant = rounded
-			? ::fast_io::details::
-				exact_precision_fractional_general_rounded_virtual_size(
-					decimal, precision)
-			: decimal.size;
+						  ? ::fast_io::details::
+								exact_precision_fractional_general_rounded_virtual_size(
+									decimal, precision)
+						  : decimal.size;
 	}
 	auto const body_size{
 		::fast_io::details::floating_precise_rounded_precision_size<
 			clean_type, flags.floating, flags.precision, flags.json_float>(
-				decimal, precision, significant)};
+			decimal, precision, significant)};
 	return ::fast_io::details::floating_precise_add(sign_size, body_size);
 }
 
@@ -487,9 +487,9 @@ template <::std::integral char_type, typename unsigned_type>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__ && __GNUC__ < 13
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr char_type *
-compiler_constant_floating_write_decimal_digits(
-	char_type *iter, unsigned_type value) noexcept
+	inline constexpr char_type *
+	compiler_constant_floating_write_decimal_digits(
+		char_type *iter, unsigned_type value) noexcept
 {
 	auto const size{
 		::fast_io::details::compiler_constant_floating_decimal_digits(value)};
@@ -637,9 +637,9 @@ compiler_constant_floating_decimal_digits(unsigned_type value) noexcept
 			return 20u;
 		}
 		return 20u +
-			::fast_io::details::compiler_constant_floating_decimal_digits_u64(
-				static_cast<::std::uint_least64_t>(
-					static_cast<__uint128_t>(value) / ten_to_20));
+			   ::fast_io::details::compiler_constant_floating_decimal_digits_u64(
+				   static_cast<::std::uint_least64_t>(
+					   static_cast<__uint128_t>(value) / ten_to_20));
 	}
 #endif
 	else
@@ -671,27 +671,48 @@ compiler_constant_floating_power_of_ten(::std::size_t exponent) noexcept
 	// switch.  Neither helper is reachable from the ordinary run-time ftoa path.
 	switch (exponent)
 	{
-	case 0u: return static_cast<unsigned_type>(UINT64_C(1));
-	case 1u: return static_cast<unsigned_type>(UINT64_C(10));
-	case 2u: return static_cast<unsigned_type>(UINT64_C(100));
-	case 3u: return static_cast<unsigned_type>(UINT64_C(1000));
-	case 4u: return static_cast<unsigned_type>(UINT64_C(10000));
-	case 5u: return static_cast<unsigned_type>(UINT64_C(100000));
-	case 6u: return static_cast<unsigned_type>(UINT64_C(1000000));
-	case 7u: return static_cast<unsigned_type>(UINT64_C(10000000));
-	case 8u: return static_cast<unsigned_type>(UINT64_C(100000000));
-	case 9u: return static_cast<unsigned_type>(UINT64_C(1000000000));
-	case 10u: return static_cast<unsigned_type>(UINT64_C(10000000000));
-	case 11u: return static_cast<unsigned_type>(UINT64_C(100000000000));
-	case 12u: return static_cast<unsigned_type>(UINT64_C(1000000000000));
-	case 13u: return static_cast<unsigned_type>(UINT64_C(10000000000000));
-	case 14u: return static_cast<unsigned_type>(UINT64_C(100000000000000));
-	case 15u: return static_cast<unsigned_type>(UINT64_C(1000000000000000));
-	case 16u: return static_cast<unsigned_type>(UINT64_C(10000000000000000));
-	case 17u: return static_cast<unsigned_type>(UINT64_C(100000000000000000));
-	case 18u: return static_cast<unsigned_type>(UINT64_C(1000000000000000000));
-	case 19u: return static_cast<unsigned_type>(UINT64_C(10000000000000000000));
-	default: break;
+	case 0u:
+		return static_cast<unsigned_type>(UINT64_C(1));
+	case 1u:
+		return static_cast<unsigned_type>(UINT64_C(10));
+	case 2u:
+		return static_cast<unsigned_type>(UINT64_C(100));
+	case 3u:
+		return static_cast<unsigned_type>(UINT64_C(1000));
+	case 4u:
+		return static_cast<unsigned_type>(UINT64_C(10000));
+	case 5u:
+		return static_cast<unsigned_type>(UINT64_C(100000));
+	case 6u:
+		return static_cast<unsigned_type>(UINT64_C(1000000));
+	case 7u:
+		return static_cast<unsigned_type>(UINT64_C(10000000));
+	case 8u:
+		return static_cast<unsigned_type>(UINT64_C(100000000));
+	case 9u:
+		return static_cast<unsigned_type>(UINT64_C(1000000000));
+	case 10u:
+		return static_cast<unsigned_type>(UINT64_C(10000000000));
+	case 11u:
+		return static_cast<unsigned_type>(UINT64_C(100000000000));
+	case 12u:
+		return static_cast<unsigned_type>(UINT64_C(1000000000000));
+	case 13u:
+		return static_cast<unsigned_type>(UINT64_C(10000000000000));
+	case 14u:
+		return static_cast<unsigned_type>(UINT64_C(100000000000000));
+	case 15u:
+		return static_cast<unsigned_type>(UINT64_C(1000000000000000));
+	case 16u:
+		return static_cast<unsigned_type>(UINT64_C(10000000000000000));
+	case 17u:
+		return static_cast<unsigned_type>(UINT64_C(100000000000000000));
+	case 18u:
+		return static_cast<unsigned_type>(UINT64_C(1000000000000000000));
+	case 19u:
+		return static_cast<unsigned_type>(UINT64_C(10000000000000000000));
+	default:
+		break;
 	}
 	unsigned_type value{1u};
 	while (exponent != 0u)
@@ -703,7 +724,7 @@ compiler_constant_floating_power_of_ten(::std::size_t exponent) noexcept
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type>
+		  ::std::integral char_type>
 inline constexpr char_type *
 compiler_constant_floating_write_sign(
 	char_type *iter, bool negative) noexcept
@@ -727,8 +748,8 @@ compiler_constant_floating_sign_size(bool negative) noexcept
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::size_t mantissa_bits, ::std::integral char_type,
-	typename mantissa_type>
+		  ::std::size_t mantissa_bits, ::std::integral char_type,
+		  typename mantissa_type>
 inline constexpr char_type *
 compiler_constant_floating_write_special(
 	char_type *iter, mantissa_type mantissa, bool negative) noexcept
@@ -739,7 +760,7 @@ compiler_constant_floating_write_special(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::size_t mantissa_bits, typename mantissa_type>
+		  ::std::size_t mantissa_bits, typename mantissa_type>
 [[nodiscard]] inline constexpr ::std::size_t
 compiler_constant_floating_special_size(
 	mantissa_type mantissa, bool negative) noexcept
@@ -747,7 +768,8 @@ compiler_constant_floating_special_size(
 	if (mantissa == 0u)
 	{
 		return ::fast_io::details::compiler_constant_floating_sign_size<flags>(
-			negative) + 3u;
+				   negative) +
+			   3u;
 	}
 	::std::size_t size{3u};
 	if constexpr (flags.nan_show_sign)
@@ -765,7 +787,7 @@ compiler_constant_floating_special_size(
 			size += 5u;
 		}
 		else if (::fast_io::details::fp_nan_is_signaling<
-				mantissa_type, mantissa_bits>(mantissa))
+					 mantissa_type, mantissa_bits>(mantissa))
 		{
 			size += 6u;
 		}
@@ -774,20 +796,20 @@ compiler_constant_floating_special_size(
 }
 
 template <::std::size_t minimum_digits, bool hexadecimal, bool uppercase,
-	::std::integral char_type>
-inline constexpr char_type *
+		  ::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_write_exponent(
 	char_type *iter, ::std::int_least32_t exponent) noexcept
 {
 	if constexpr (hexadecimal)
 	{
 		*iter++ = uppercase ? ::fast_io::char_literal_v<u8'P', char_type>
-							 : ::fast_io::char_literal_v<u8'p', char_type>;
+							: ::fast_io::char_literal_v<u8'p', char_type>;
 	}
 	else
 	{
 		*iter++ = uppercase ? ::fast_io::char_literal_v<u8'E', char_type>
-							 : ::fast_io::char_literal_v<u8'e', char_type>;
+							: ::fast_io::char_literal_v<u8'e', char_type>;
 	}
 	bool const negative{exponent < 0};
 	*iter++ = negative ? ::fast_io::char_literal_v<u8'-', char_type>
@@ -883,13 +905,13 @@ compiler_constant_floating_fixed_size(
 	else
 	{
 		size = static_cast<::std::size_t>(-real_exponent) +
-			static_cast<::std::size_t>(digits) + 1u;
+			   static_cast<::std::size_t>(digits) + 1u;
 	}
 	return size;
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	typename unsigned_type>
+		  typename unsigned_type>
 [[nodiscard]] inline constexpr ::std::size_t
 compiler_constant_floating_scientific_size(
 	unsigned_type mantissa, ::std::int_least32_t exponent) noexcept
@@ -899,8 +921,8 @@ compiler_constant_floating_scientific_size(
 	auto const real_exponent{static_cast<::std::int_least32_t>(
 		exponent + digits - 1)};
 	return static_cast<::std::size_t>(digits == 1 ? 1 : digits + 1) +
-		::fast_io::details::compiler_constant_floating_exponent_size(
-			real_exponent, 2u);
+		   ::fast_io::details::compiler_constant_floating_exponent_size(
+			   real_exponent, 2u);
 }
 
 // Constant-proxy notation selector. GCC 15 and Clang 23 otherwise outline the
@@ -912,17 +934,17 @@ compiler_constant_floating_uses_fixed(
 	unsigned_type mantissa, ::std::int_least32_t exponent) noexcept
 {
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::fixed)
+				  ::fast_io::manipulators::floating_format::fixed)
 	{
 		return true;
 	}
 	else if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::scientific)
+					   ::fast_io::manipulators::floating_format::scientific)
 	{
 		return false;
 	}
 	else if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::general)
+					   ::fast_io::manipulators::floating_format::general)
 	{
 		/*
 		The constant proxy stores the same canonical (M,e) carrier as runtime
@@ -938,7 +960,7 @@ compiler_constant_floating_uses_fixed(
 			static_cast<::std::int_least32_t>(
 				exponent + digits - 1)};
 		return -4 <= scientific_exponent &&
-			scientific_exponent < 6;
+			   scientific_exponent < 6;
 	}
 	else
 	{
@@ -962,7 +984,7 @@ compiler_constant_floating_uses_fixed(
 		else
 		{
 			fixed_length = static_cast<::std::size_t>(-real_exponent) +
-				digits + 1u;
+						   digits + 1u;
 		}
 		auto const scientific_length{
 			::fast_io::details::print_rsv_fp_scientific_length(
@@ -975,7 +997,7 @@ compiler_constant_floating_uses_fixed(
 // changes the GCC 15 literal caller from 0x3f bytes to 0xf1 bytes and the
 // Clang 23 caller from 0x4d to 0x87, both with residual calls.
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename unsigned_type>
+		  ::std::integral char_type, typename unsigned_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_write_fixed(
 	char_type *iter, unsigned_type mantissa,
@@ -1050,7 +1072,7 @@ compiler_constant_floating_write_fixed(
 // Constant-proxy scientific writer; it shares the measured three-writer A/B
 // above and never changes placement of the ordinary scientific ftoa writer.
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type, typename unsigned_type>
+		  ::std::integral char_type, typename unsigned_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_write_scientific(
 	char_type *iter, unsigned_type mantissa,
@@ -1078,7 +1100,7 @@ compiler_constant_floating_write_scientific(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	typename floating_type>
+		  typename floating_type>
 [[nodiscard]] inline constexpr ::std::size_t
 compiler_constant_floating_hex_size(
 	typename ::fast_io::details::iec559_traits<floating_type>::mantissa_type mantissa,
@@ -1104,20 +1126,20 @@ compiler_constant_floating_hex_size(
 	constexpr auto bias{static_cast<::std::int_least32_t>(
 		(static_cast<::std::uint_least32_t>(1u) << (trait::ebits - 1u)) - 1u)};
 	auto const binary_exponent{exponent == 0u && mantissa == 0u ? 0
-		: exponent == 0u ? 1 - bias
-		: static_cast<::std::int_least32_t>(exponent) - bias};
+							   : exponent == 0u                 ? 1 - bias
+																: static_cast<::std::int_least32_t>(exponent) - bias};
 	return ::fast_io::details::compiler_constant_floating_sign_size<flags>(negative) +
-		static_cast<::std::size_t>(flags.showbase ? 2u : 0u) + 1u +
-		static_cast<::std::size_t>(fractional_digits != 0u) + fractional_digits +
-		::fast_io::details::compiler_constant_floating_exponent_size(
-			binary_exponent, 1u);
+		   static_cast<::std::size_t>(flags.showbase ? 2u : 0u) + 1u +
+		   static_cast<::std::size_t>(fractional_digits != 0u) + fractional_digits +
+		   ::fast_io::details::compiler_constant_floating_exponent_size(
+			   binary_exponent, 1u);
 }
 
 // Constant-proxy hexadecimal writer. Clang 23 specifically changes the direct
 // literal hex symbol from 0x50 to 0x68 bytes and emits an out-of-line call when
 // this attribute alone is removed; the native hexfloat ABI stays by value.
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
+		  ::std::integral char_type, typename floating_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_write_hex(
 	char_type *iter,
@@ -1138,8 +1160,8 @@ compiler_constant_floating_write_hex(
 	{
 		*iter++ = ::fast_io::char_literal_v<u8'0', char_type>;
 		*iter++ = flags.uppercase_showbase
-			? ::fast_io::char_literal_v<u8'X', char_type>
-			: ::fast_io::char_literal_v<u8'x', char_type>;
+					  ? ::fast_io::char_literal_v<u8'X', char_type>
+					  : ::fast_io::char_literal_v<u8'x', char_type>;
 	}
 	*iter++ = ::fast_io::char_literal_add<char_type>(exponent == 0u ? 0u : 1u);
 	constexpr ::std::size_t nibble_count{(trait::mbits + 3u) / 4u};
@@ -1165,8 +1187,8 @@ compiler_constant_floating_write_hex(
 	constexpr auto bias{static_cast<::std::int_least32_t>(
 		(static_cast<::std::uint_least32_t>(1u) << (trait::ebits - 1u)) - 1u)};
 	auto const binary_exponent{exponent == 0u && mantissa == 0u ? 0
-		: exponent == 0u ? 1 - bias
-		: static_cast<::std::int_least32_t>(exponent) - bias};
+							   : exponent == 0u                 ? 1 - bias
+																: static_cast<::std::int_least32_t>(exponent) - bias};
 	if (mantissa == 0u && exponent == 0u)
 	{
 		return ::fast_io::details::compiler_constant_floating_write_exponent<
@@ -1203,7 +1225,7 @@ compiler_constant_floating_trim_decimal(
 // the same caller beyond 13 KiB. Ordinary runtime ftoa calls its established
 // DA/Dragonbox entries directly and cannot enter this boundary.
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 #if __has_cpp_attribute(__gnu__::__const__)
 [[__gnu__::__const__]]
 #endif
@@ -1216,7 +1238,7 @@ compiler_constant_floating_narrow_to_decimal(
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	using result_type = ::fast_io::details::m10_result<decimal_type>;
 	if constexpr (rounding ==
-		::fast_io::manipulators::floating_rounding::nearest_to_even)
+				  ::fast_io::manipulators::floating_rounding::nearest_to_even)
 	{
 		auto const decimal{
 			::fast_io::details::dragonbox_narrow_shortest_lookup<floating_type>(
@@ -1232,25 +1254,25 @@ compiler_constant_floating_narrow_to_decimal(
 		{
 			auto direct{::fast_io::details::dragonbox_impl<
 				floating_type, rounding>(mantissa,
-					static_cast<::std::int_least32_t>(exponent), negative)};
+										 static_cast<::std::int_least32_t>(exponent), negative)};
 			if (direct.m10 &&
 				::fast_io::details::dragonbox_decimal_printable_roundtrips_to<
 					floating_type, rounding>(direct.m10, direct.e10, mantissa,
-						static_cast<::std::int_least32_t>(exponent), negative))
+											 static_cast<::std::int_least32_t>(exponent), negative))
 			{
 				return direct;
 			}
 		}
 		else if (exponent < static_cast<::std::uint_least32_t>(
-			::fast_io::details::dragonbox_bfloat16_high_fallback_min_exponent))
+								::fast_io::details::dragonbox_bfloat16_high_fallback_min_exponent))
 		{
 			auto direct{::fast_io::details::dragonbox_impl<
 				floating_type, rounding>(mantissa,
-					static_cast<::std::int_least32_t>(exponent), negative)};
+										 static_cast<::std::int_least32_t>(exponent), negative)};
 			if (direct.m10 &&
 				::fast_io::details::dragonbox_decimal_printable_roundtrips_to<
 					floating_type, rounding>(direct.m10, direct.e10, mantissa,
-						static_cast<::std::int_least32_t>(exponent), negative))
+											 static_cast<::std::int_least32_t>(exponent), negative))
 			{
 				return direct;
 			}
@@ -1267,13 +1289,13 @@ compiler_constant_floating_narrow_to_decimal(
 			static_cast<::std::int_least32_t>(widened.exponent), widened.sign)};
 		::fast_io::details::dragonbox_shorten_decimal_to_target<
 			floating_type, rounding>(converted.m10, converted.e10, mantissa,
-				static_cast<::std::int_least32_t>(exponent), negative);
+									 static_cast<::std::int_least32_t>(exponent), negative);
 		return result_type{converted.m10, converted.e10};
 	}
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 [[nodiscard]] inline constexpr auto
 compiler_constant_floating_dragonbox_main(
 	typename ::fast_io::details::iec559_traits<floating_type>::mantissa_type mantissa,
@@ -1285,13 +1307,13 @@ compiler_constant_floating_dragonbox_main(
 			floating_type, rounding>(mantissa, exponent, negative);
 	}
 	else if constexpr (rounding ==
-		::fast_io::manipulators::floating_rounding::toward_zero)
+					   ::fast_io::manipulators::floating_rounding::toward_zero)
 	{
 		return ::fast_io::details::dragonbox_main_directed<floating_type, false>(
 			mantissa, exponent);
 	}
 	else if constexpr (rounding ==
-		::fast_io::manipulators::floating_rounding::away_from_zero)
+					   ::fast_io::manipulators::floating_rounding::away_from_zero)
 	{
 		return ::fast_io::details::dragonbox_main_directed<floating_type, true>(
 			mantissa, exponent);
@@ -1312,7 +1334,7 @@ compiler_constant_floating_dragonbox_main(
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 [[nodiscard]] inline constexpr bool
 compiler_constant_floating_decimal_roundtrips_to(
 	::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> decimal_mantissa,
@@ -1324,15 +1346,15 @@ compiler_constant_floating_decimal_roundtrips_to(
 	bool const converted{[&]() constexpr noexcept {
 		return ::fast_io::details::dragonbox_decimal_compute_adjusted<
 			floating_type, rounding>(decimal_exponent,
-				static_cast<::std::uint_least64_t>(decimal_mantissa), negative,
-				adjusted);
+									 static_cast<::std::uint_least64_t>(decimal_mantissa), negative,
+									 adjusted);
 	}()};
 	return converted && adjusted.mantissa == binary_mantissa &&
-		adjusted.power2 == binary_exponent;
+		   adjusted.power2 == binary_exponent;
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 [[nodiscard]] inline constexpr bool
 compiler_constant_floating_decimal_printable_roundtrips_to(
 	::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> decimal_mantissa,
@@ -1348,16 +1370,16 @@ compiler_constant_floating_decimal_printable_roundtrips_to(
 		decimal_mantissa_limit *= 10u;
 	}
 	return decimal_mantissa != 0u &&
-		static_cast<::std::uint_least64_t>(decimal_mantissa) <
-			decimal_mantissa_limit &&
-		::fast_io::details::
-			compiler_constant_floating_decimal_roundtrips_to<
-				floating_type, rounding>(decimal_mantissa, decimal_exponent,
-					binary_mantissa, binary_exponent, negative);
+		   static_cast<::std::uint_least64_t>(decimal_mantissa) <
+			   decimal_mantissa_limit &&
+		   ::fast_io::details::
+			   compiler_constant_floating_decimal_roundtrips_to<
+				   floating_type, rounding>(decimal_mantissa, decimal_exponent,
+											binary_mantissa, binary_exponent, negative);
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 inline constexpr bool
 compiler_constant_floating_correct_extend(
 	::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> base,
@@ -1384,9 +1406,9 @@ compiler_constant_floating_correct_extend(
 		{
 			auto const candidate{static_cast<decimal_type>(base + add)};
 			if (::fast_io::details::
-				compiler_constant_floating_decimal_printable_roundtrips_to<
-					floating_type, rounding>(candidate, exponent, binary_mantissa,
-						binary_exponent, negative))
+					compiler_constant_floating_decimal_printable_roundtrips_to<
+						floating_type, rounding>(candidate, exponent, binary_mantissa,
+												 binary_exponent, negative))
 			{
 				mantissa = candidate;
 				decimal_exponent = exponent;
@@ -1397,9 +1419,9 @@ compiler_constant_floating_correct_extend(
 		{
 			auto const candidate{static_cast<decimal_type>(base - sub)};
 			if (::fast_io::details::
-				compiler_constant_floating_decimal_printable_roundtrips_to<
-					floating_type, rounding>(candidate, exponent, binary_mantissa,
-						binary_exponent, negative))
+					compiler_constant_floating_decimal_printable_roundtrips_to<
+						floating_type, rounding>(candidate, exponent, binary_mantissa,
+												 binary_exponent, negative))
 			{
 				mantissa = candidate;
 				decimal_exponent = exponent;
@@ -1411,7 +1433,7 @@ compiler_constant_floating_correct_extend(
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 inline constexpr void
 compiler_constant_floating_correct(
 	::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> &mantissa,
@@ -1422,11 +1444,11 @@ compiler_constant_floating_correct(
 	using decimal_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	auto roundtrips = [&](decimal_type candidate,
-		::std::int_least32_t exponent) constexpr noexcept {
+						  ::std::int_least32_t exponent) constexpr noexcept {
 		return ::fast_io::details::
 			compiler_constant_floating_decimal_printable_roundtrips_to<
 				floating_type, rounding>(candidate, exponent, binary_mantissa,
-					binary_exponent, negative);
+										 binary_exponent, negative);
 	};
 	if (roundtrips(mantissa, decimal_exponent))
 	{
@@ -1480,17 +1502,17 @@ compiler_constant_floating_correct(
 	}
 	if (::fast_io::details::compiler_constant_floating_correct_extend<
 			floating_type, rounding>(nearest.m10, nearest.e10, mantissa,
-				decimal_exponent, binary_mantissa, binary_exponent, negative))
+									 decimal_exponent, binary_mantissa, binary_exponent, negative))
 	{
 		return;
 	}
 	(void)::fast_io::details::compiler_constant_floating_correct_extend<
 		floating_type, rounding>(mantissa, decimal_exponent, mantissa,
-			decimal_exponent, binary_mantissa, binary_exponent, negative);
+								 decimal_exponent, binary_mantissa, binary_exponent, negative);
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding>
+		  ::fast_io::manipulators::floating_rounding rounding>
 #if __has_cpp_attribute(__gnu__::__const__)
 [[__gnu__::__const__]]
 #endif
@@ -1507,11 +1529,11 @@ compiler_constant_floating_to_decimal(
 			floating_type, rounding>(mantissa, exponent, negative);
 	}
 	else if constexpr (rounding ==
-			::fast_io::manipulators::floating_rounding::nearest_to_even &&
-		((::fast_io::details::iec559_traits<floating_type>::mbits == 23u &&
-		  ::fast_io::details::iec559_traits<floating_type>::ebits == 8u) ||
-		 (::fast_io::details::iec559_traits<floating_type>::mbits == 52u &&
-		  ::fast_io::details::iec559_traits<floating_type>::ebits == 11u)))
+						   ::fast_io::manipulators::floating_rounding::nearest_to_even &&
+					   ((::fast_io::details::iec559_traits<floating_type>::mbits == 23u &&
+						 ::fast_io::details::iec559_traits<floating_type>::ebits == 8u) ||
+						(::fast_io::details::iec559_traits<floating_type>::mbits == 52u &&
+						 ::fast_io::details::iec559_traits<floating_type>::ebits == 11u)))
 	{
 		// Preserve the ordinary DA carrier exactly.  Trailing zero removal is
 		// performed by the small local loop in the materializer below instead
@@ -1526,12 +1548,12 @@ compiler_constant_floating_to_decimal(
 		auto converted{
 			::fast_io::details::compiler_constant_floating_dragonbox_main<
 				floating_type, rounding>(mantissa,
-					static_cast<::std::int_least32_t>(exponent), negative)};
+										 static_cast<::std::int_least32_t>(exponent), negative)};
 		auto trimmed{
 			::fast_io::details::compiler_constant_floating_trim_decimal(converted)};
 		::fast_io::details::compiler_constant_floating_correct<
 			floating_type, rounding>(trimmed.m10, trimmed.e10, mantissa,
-				static_cast<::std::int_least32_t>(exponent), negative);
+									 static_cast<::std::int_least32_t>(exponent), negative);
 		return ::fast_io::details::compiler_constant_floating_trim_decimal(trimmed);
 	}
 }
@@ -1540,7 +1562,7 @@ compiler_constant_floating_to_decimal(
 // caller from 0x3f to 0x1cb bytes and Clang 23 from 0x4d to more than 14 KiB;
 // dynamic values fail the upper builtin-constant gate before this call exists.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto
 compiler_constant_floating_scalar_materialize(floating_type const &value) noexcept
 {
@@ -1562,7 +1584,7 @@ compiler_constant_floating_scalar_materialize(floating_type const &value) noexce
 		.binary_exponent = exponent,
 		.negative = static_cast<bool>(negative)};
 	if constexpr (flags.floating !=
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		constexpr auto exponent_mask{static_cast<::std::uint_least32_t>(
 			(static_cast<typename trait::mantissa_type>(1u) << trait::ebits) - 1u)};
@@ -1575,7 +1597,7 @@ compiler_constant_floating_scalar_materialize(floating_type const &value) noexce
 				auto decimal{
 					::fast_io::details::wide_shortest_from_binary<
 						clean_type, flags.rounding>(
-							mantissa, exponent, negative)};
+						mantissa, exponent, negative)};
 				if (decimal.success)
 				{
 					result.decimal_mantissa = decimal.m10;
@@ -1607,7 +1629,7 @@ using compiler_constant_floating_precision_mantissa_type =
 	::std::conditional_t<
 		(::fast_io::details::iec559_traits<floating_type>::mbits <= 10u &&
 		 sizeof(::fast_io::details::dragonbox_decimal_mantissa_type<
-			 floating_type>) < sizeof(::std::uint_least64_t)),
+				floating_type>) < sizeof(::std::uint_least64_t)),
 		::std::uint_least64_t,
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>>;
 
@@ -1715,12 +1737,12 @@ compiler_constant_floating_decimal_carrier_is_binary_exact(
 	{
 		binary |= static_cast<work_type>(1u) << trait::mbits;
 		binary_exponent = static_cast<::std::int_least32_t>(raw_exponent) -
-			bias - static_cast<::std::int_least32_t>(trait::mbits);
+						  bias - static_cast<::std::int_least32_t>(trait::mbits);
 	}
 	else
 	{
 		binary_exponent = 1 - bias -
-			static_cast<::std::int_least32_t>(trait::mbits);
+						  static_cast<::std::int_least32_t>(trait::mbits);
 	}
 	if (!binary || !decimal_mantissa)
 	{
@@ -1797,9 +1819,9 @@ template <typename floating_type>
 	(defined(__clang__) && 17 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-compiler_constant_floating_nearest_decimal_from_fields(
-	::fast_io::details::punning_result<floating_type> fields) noexcept
+	[[nodiscard]] inline constexpr auto
+	compiler_constant_floating_nearest_decimal_from_fields(
+		::fast_io::details::punning_result<floating_type> fields) noexcept
 {
 	using decimal_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
@@ -1811,12 +1833,12 @@ compiler_constant_floating_nearest_decimal_from_fields(
 		auto const wide{::fast_io::details::wide_shortest_from_binary<
 			floating_type,
 			::fast_io::manipulators::floating_rounding::nearest_to_even>(
-				fields.mantissa, fields.exponent,
-				static_cast<bool>(fields.sign))};
+			fields.mantissa, fields.exponent,
+			static_cast<bool>(fields.sign))};
 		return ::fast_io::details::compiler_constant_floating_trim_decimal(
 			result_type{wide.success ? static_cast<decimal_type>(wide.m10)
-									  : decimal_type{},
-				wide.success ? wide.e10 : 0});
+									 : decimal_type{},
+						wide.success ? wide.e10 : 0});
 	}
 	else
 #endif
@@ -1825,8 +1847,8 @@ compiler_constant_floating_nearest_decimal_from_fields(
 			::fast_io::details::compiler_constant_floating_to_decimal<
 				floating_type,
 				::fast_io::manipulators::floating_rounding::nearest_to_even>(
-					fields.mantissa, fields.exponent,
-					static_cast<bool>(fields.sign))};
+				fields.mantissa, fields.exponent,
+				static_cast<bool>(fields.sign))};
 		// DA deliberately returns a fixed-width carrier with trailing zeroes.
 		// Runtime ftoa trims it before precision dispatch; the integer-field
 		// constant protocol must establish the same canonical invariant before
@@ -1854,27 +1876,29 @@ template <typename floating_type>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr bool
-compiler_constant_floating_carrier_grid_supported(
-	::fast_io::details::compiler_constant_floating_precision_mantissa_type<
-		floating_type> mantissa,
-	::std::int_least32_t exponent, ::std::size_t requested,
-	::std::size_t precision, bool fractional_grid) noexcept
+	[[nodiscard]] inline constexpr bool
+	compiler_constant_floating_carrier_grid_supported(
+		::fast_io::details::compiler_constant_floating_precision_mantissa_type<
+			floating_type>
+			mantissa,
+		::std::int_least32_t exponent, ::std::size_t requested,
+		::std::size_t precision, bool fractional_grid) noexcept
 {
 	auto const length{::fast_io::details::
-		compiler_constant_floating_decimal_digits(mantissa)};
+						  compiler_constant_floating_decimal_digits(mantissa)};
 	if (!fractional_grid)
 	{
 		return requested >= length || length - requested < 20u;
 	}
 	if (0 <= exponent ||
 		precision >= static_cast<::std::size_t>(
-			-static_cast<::std::int_least64_t>(exponent)))
+						 -static_cast<::std::int_least64_t>(exponent)))
 	{
 		return true;
 	}
 	auto const cut{static_cast<::std::int_least64_t>(
-		-static_cast<::std::int_least64_t>(precision)) - exponent};
+					   -static_cast<::std::int_least64_t>(precision)) -
+				   exponent};
 	return cut < 20;
 }
 
@@ -1903,8 +1927,8 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 			floating_type>;
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
 	if constexpr (!::fast_io::details::floating_rounding_is_nearest<
-			flags.rounding> ||
-		11u < trait::ebits || 52u < trait::mbits)
+					  flags.rounding> ||
+				  11u < trait::ebits || 52u < trait::mbits)
 	{
 		return result_type{};
 	}
@@ -1917,25 +1941,25 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 			return result_type{};
 		}
 		auto const carrier{::fast_io::details::
-			compiler_constant_floating_nearest_decimal_from_fields(fields)};
+							   compiler_constant_floating_nearest_decimal_from_fields(fields)};
 		if (!carrier.m10)
 		{
 			return result_type{};
 		}
 		auto const length{::fast_io::details::
-			compiler_constant_floating_decimal_digits(carrier.m10)};
+							  compiler_constant_floating_decimal_digits(carrier.m10)};
 		auto const real_exponent{
 			carrier.e10 + static_cast<::std::int_least32_t>(length) - 1};
 		constexpr bool fractional{
 			::fast_io::details::floating_precision_is_fractional<flags.precision>};
 		constexpr bool fractional_grid{
 			fractional && flags.floating !=
-				::fast_io::manipulators::floating_format::scientific};
+							  ::fast_io::manipulators::floating_format::scientific};
 		::std::size_t requested{};
 		if constexpr (fractional)
 		{
 			if constexpr (flags.floating ==
-				::fast_io::manipulators::floating_format::scientific)
+						  ::fast_io::manipulators::floating_format::scientific)
 			{
 				requested = ::fast_io::details::exact_precision_saturating_add(
 					precision, 1u);
@@ -1952,8 +1976,8 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 				auto const leading_zeroes{static_cast<::std::size_t>(
 					-static_cast<::std::int_least64_t>(real_exponent))};
 				requested = leading_zeroes <= precision
-					? precision - leading_zeroes + 1u
-					: 0u;
+								? precision - leading_zeroes + 1u
+								: 0u;
 			}
 		}
 		else
@@ -1962,8 +1986,8 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 		}
 		if (requested < length ||
 			static_cast<::std::size_t>((::std::numeric_limits<
-				::fast_io::details::compiler_constant_floating_limits_type<
-					floating_type>>::digits10)) < requested ||
+										::fast_io::details::compiler_constant_floating_limits_type<
+											floating_type>>::digits10)) < requested ||
 			!::fast_io::details::
 				compiler_constant_floating_carrier_grid_supported<floating_type>(
 					carrier.m10, carrier.e10, requested, precision,
@@ -1972,9 +1996,9 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 			return result_type{};
 		}
 		if constexpr (flags.floating ==
-				::fast_io::manipulators::floating_format::general &&
-			flags.precision == ::fast_io::manipulators::floating_precision::
-				fractional_preserve_trailing_zero)
+						  ::fast_io::manipulators::floating_format::general &&
+					  flags.precision == ::fast_io::manipulators::floating_precision::
+											 fractional_preserve_trailing_zero)
 		{
 			if (length != requested)
 			{
@@ -1985,8 +2009,8 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 			if constexpr (fractional_grid)
 			{
 				return carrier.e10 < 0 &&
-					precision < static_cast<::std::size_t>(
-						-static_cast<::std::int_least64_t>(carrier.e10));
+					   precision < static_cast<::std::size_t>(
+									   -static_cast<::std::int_least64_t>(carrier.e10));
 			}
 			else
 			{
@@ -1994,7 +2018,7 @@ compiler_constant_floating_try_normal_decimal_grid_plan(
 			}
 		}()};
 		return result_type{carrier.m10, carrier.e10, true,
-			rounding_discarded};
+						   rounding_discarded};
 	}
 }
 #endif
@@ -2020,10 +2044,10 @@ template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-compiler_constant_floating_make_decimal_precision_plan(
-	::fast_io::details::punning_result<floating_type> fields,
-	::std::size_t precision) noexcept
+	[[nodiscard]] inline constexpr auto
+	compiler_constant_floating_make_decimal_precision_plan(
+		::fast_io::details::punning_result<floating_type> fields,
+		::std::size_t precision) noexcept
 {
 	using result_type =
 		::fast_io::details::compiler_constant_floating_decimal_precision_plan<
@@ -2040,7 +2064,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 		::fast_io::details::floating_precision_is_fractional<flags.precision>};
 	constexpr bool fractional_grid{
 		fractional && flags.floating !=
-			::fast_io::manipulators::floating_format::scientific};
+						  ::fast_io::manipulators::floating_format::scientific};
 #if defined(__SIZEOF_INT128__)
 	/*
 	 The complete binary80/binary128 coefficient at the minimum exponent has
@@ -2052,7 +2076,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 	 so this is a compile-time complexity reduction, not an approximation.
 	 */
 	if constexpr ((trait::mbits == 63u || trait::mbits == 112u) &&
-		trait::ebits == 15u)
+				  trait::ebits == 15u)
 	{
 		auto significand{static_cast<__uint128_t>(fields.mantissa)};
 		constexpr ::std::int_least32_t bias{16383};
@@ -2062,18 +2086,18 @@ compiler_constant_floating_make_decimal_precision_plan(
 		{
 			significand |= static_cast<__uint128_t>(1u) << trait::mbits;
 			binary_exponent = static_cast<::std::int_least32_t>(fields.exponent) -
-				bias - static_cast<::std::int_least32_t>(trait::mbits);
+							  bias - static_cast<::std::int_least32_t>(trait::mbits);
 		}
 		auto const exponent_probe{::fast_io::details::
-			exact_precision_wide_window_from_significand(
-				significand, trait::mbits, binary_exponent, 1u)};
+									  exact_precision_wide_window_from_significand(
+										  significand, trait::mbits, binary_exponent, 1u)};
 		if (exponent_probe.success)
 		{
 			::std::size_t requested{};
 			if constexpr (fractional)
 			{
 				if constexpr (flags.floating ==
-					::fast_io::manipulators::floating_format::scientific)
+							  ::fast_io::manipulators::floating_format::scientific)
 				{
 					requested = ::fast_io::details::
 						exact_precision_saturating_add(precision, 1u);
@@ -2094,8 +2118,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 					auto const leading_zeroes{static_cast<::std::size_t>(
 						-exponent_probe.real_exponent)};
 					requested = leading_zeroes <= precision
-						? precision - leading_zeroes + 1u
-						: 0u;
+									? precision - leading_zeroes + 1u
+									: 0u;
 				}
 			}
 			else
@@ -2107,9 +2131,9 @@ compiler_constant_floating_make_decimal_precision_plan(
 			if (requested < static_cast<::std::size_t>(carrier_digits))
 			{
 				auto const window{::fast_io::details::
-					exact_precision_wide_window_from_significand(
-						significand, trait::mbits, binary_exponent,
-						requested + 1u)};
+									  exact_precision_wide_window_from_significand(
+										  significand, trait::mbits, binary_exponent,
+										  requested + 1u)};
 				if (window.success)
 				{
 					__uint128_t encoded{};
@@ -2128,7 +2152,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 					}
 					auto const guard{window.decimal.digits[requested]};
 					return result_type{encoded, window.decimal.exponent,
-						true, guard != 0u || window.tail_nonzero};
+									   true, guard != 0u || window.tail_nonzero};
 				}
 			}
 		}
@@ -2154,7 +2178,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 			if constexpr (fractional)
 			{
 				if constexpr (flags.floating ==
-					::fast_io::manipulators::floating_format::scientific)
+							  ::fast_io::manipulators::floating_format::scientific)
 				{
 					requested = ::fast_io::details::exact_precision_saturating_add(
 						precision, 1u);
@@ -2171,8 +2195,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 					auto const leading_zeroes{static_cast<::std::size_t>(
 						-real_exponent)};
 					requested = leading_zeroes <= precision
-						? precision - leading_zeroes + 1u
-						: 0u;
+									? precision - leading_zeroes + 1u
+									: 0u;
 				}
 			}
 			else
@@ -2207,7 +2231,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 				}
 				auto const encoded_exponent{static_cast<::std::int_least32_t>(
 					exact.exponent + static_cast<::std::int_least32_t>(
-						exact.size - encoded_size))};
+										 exact.size - encoded_size))};
 				return result_type{encoded, encoded_exponent, true, true};
 			}
 		}
@@ -2221,16 +2245,15 @@ compiler_constant_floating_make_decimal_precision_plan(
 		return result_type{};
 	}
 	auto const length{::fast_io::details::
-		compiler_constant_floating_decimal_digits(carrier.m10)};
+						  compiler_constant_floating_decimal_digits(carrier.m10)};
 	auto const real_exponent{
 		carrier.e10 + static_cast<::std::int_least32_t>(length) - 1};
 	auto const requested_for_real_exponent{
-		[precision](::std::int_least32_t candidate_real_exponent)
-			constexpr noexcept -> ::std::size_t {
+		[precision](::std::int_least32_t candidate_real_exponent) constexpr noexcept -> ::std::size_t {
 			if constexpr (fractional)
 			{
 				if constexpr (flags.floating ==
-					::fast_io::manipulators::floating_format::scientific)
+							  ::fast_io::manipulators::floating_format::scientific)
 				{
 					return ::fast_io::details::exact_precision_saturating_add(
 						precision, 1u);
@@ -2249,8 +2272,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 						-static_cast<::std::int_least64_t>(
 							candidate_real_exponent))};
 					return leading_zeroes <= precision
-						? precision - leading_zeroes + 1u
-						: 0u;
+							   ? precision - leading_zeroes + 1u
+							   : 0u;
 				}
 			}
 			else
@@ -2264,8 +2287,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 		if constexpr (fractional_grid)
 		{
 			return carrier.e10 < 0 &&
-				precision < static_cast<::std::size_t>(
-					-static_cast<::std::int_least64_t>(carrier.e10));
+				   precision < static_cast<::std::size_t>(
+								   -static_cast<::std::int_least64_t>(carrier.e10));
 		}
 		else
 		{
@@ -2275,7 +2298,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 	auto const grid_supported{
 		::fast_io::details::compiler_constant_floating_carrier_grid_supported<
 			floating_type>(carrier.m10, carrier.e10, requested, precision,
-				fractional_grid)};
+						   fractional_grid)};
 
 	/*
 	 A nearest shortest carrier that is strictly separated from the decimal
@@ -2285,7 +2308,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 	 ordinary constants without broadening the accepted numeric domain.
 	 */
 	if constexpr (::fast_io::details::floating_rounding_is_nearest<
-		flags.rounding>)
+					  flags.rounding>)
 	{
 		bool exact_enough{};
 		if (requested && requested < length)
@@ -2299,20 +2322,20 @@ compiler_constant_floating_make_decimal_precision_plan(
 					carrier.m10 % divisor)};
 				auto const half{divisor / 2u};
 				auto const distance{remainder <= half
-					? divisor - remainder * 2u
-					: (remainder - half) * 2u};
+										? divisor - remainder * 2u
+										: (remainder - half) * 2u};
 				exact_enough = 1u < distance;
 			}
 		}
 		else if (fields.exponent && length <= requested &&
-			requested <= static_cast<::std::size_t>((::std::numeric_limits<
-				::fast_io::details::compiler_constant_floating_limits_type<
-					floating_type>>::digits10)))
+				 requested <= static_cast<::std::size_t>((::std::numeric_limits<
+														  ::fast_io::details::compiler_constant_floating_limits_type<
+															  floating_type>>::digits10)))
 		{
 			if constexpr (flags.floating ==
-					::fast_io::manipulators::floating_format::general &&
-				flags.precision == ::fast_io::manipulators::floating_precision::
-					fractional_preserve_trailing_zero)
+							  ::fast_io::manipulators::floating_format::general &&
+						  flags.precision == ::fast_io::manipulators::floating_precision::
+												 fractional_preserve_trailing_zero)
 			{
 				exact_enough = length == requested;
 			}
@@ -2324,17 +2347,17 @@ compiler_constant_floating_make_decimal_precision_plan(
 		if (exact_enough && grid_supported)
 		{
 			return result_type{carrier.m10, carrier.e10, true,
-				rounding_discarded};
+							   rounding_discarded};
 		}
 	}
 	if (grid_supported &&
 		::fast_io::details::
 			compiler_constant_floating_decimal_carrier_is_binary_exact<
 				floating_type>(fields.mantissa, fields.exponent, carrier.m10,
-					carrier.e10))
+							   carrier.e10))
 	{
 		return result_type{carrier.m10, carrier.e10, true,
-			rounding_discarded};
+						   rounding_discarded};
 	}
 
 	/*
@@ -2351,7 +2374,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 	 */
 #if defined(__SIZEOF_INT128__)
 	if constexpr (::std::same_as<::std::remove_cv_t<floating_type>, float> ||
-		::std::same_as<::std::remove_cv_t<floating_type>, double>)
+				  ::std::same_as<::std::remove_cv_t<floating_type>, double>)
 	{
 		using clean_type = ::std::remove_cv_t<floating_type>;
 		constexpr auto carrier_digits{static_cast<::std::size_t>(
@@ -2366,9 +2389,9 @@ compiler_constant_floating_make_decimal_precision_plan(
 			for (unsigned attempt{}; attempt != 2u; ++attempt)
 			{
 				auto const window{::fast_io::details::
-					exact_precision_compact_window_from_binary<clean_type>(
-						fields.mantissa, fields.exponent,
-						window_requested + 1u, window_real_exponent)};
+									  exact_precision_compact_window_from_binary<clean_type>(
+										  fields.mantissa, fields.exponent,
+										  window_requested + 1u, window_real_exponent)};
 				if (!window.success)
 				{
 					break;
@@ -2402,7 +2425,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 						encoded * 10u + digit);
 				}
 				return result_type{encoded, window.decimal.exponent, true,
-					window.tail_nonzero};
+								   window.tail_nonzero};
 			}
 		}
 	}
@@ -2448,7 +2471,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 			if constexpr (fractional)
 			{
 				if constexpr (flags.floating ==
-					::fast_io::manipulators::floating_format::scientific)
+							  ::fast_io::manipulators::floating_format::scientific)
 				{
 					exact_requested =
 						::fast_io::details::exact_precision_saturating_add(
@@ -2470,8 +2493,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 					auto const leading_zeroes{static_cast<::std::size_t>(
 						-exact_real_exponent)};
 					exact_requested = leading_zeroes <= precision
-						? precision - leading_zeroes + 1u
-						: 0u;
+										  ? precision - leading_zeroes + 1u
+										  : 0u;
 				}
 			}
 			else
@@ -2482,9 +2505,9 @@ compiler_constant_floating_make_decimal_precision_plan(
 				if constexpr (fractional_grid)
 				{
 					return exact.exponent < 0 &&
-						precision < static_cast<::std::size_t>(
-							-static_cast<::std::int_least64_t>(
-								exact.exponent));
+						   precision < static_cast<::std::size_t>(
+										   -static_cast<::std::int_least64_t>(
+											   exact.exponent));
 				}
 				else
 				{
@@ -2492,12 +2515,12 @@ compiler_constant_floating_make_decimal_precision_plan(
 				}
 			}()};
 			if (carrier_fits && ::fast_io::details::
-					compiler_constant_floating_carrier_grid_supported<
-						floating_type>(exact_mantissa, exact.exponent,
-							exact_requested, precision, fractional_grid))
+									compiler_constant_floating_carrier_grid_supported<
+										floating_type>(exact_mantissa, exact.exponent,
+													   exact_requested, precision, fractional_grid))
 			{
 				return result_type{exact_mantissa, exact.exponent, true,
-					exact_rounding_discarded};
+								   exact_rounding_discarded};
 			}
 		}
 
@@ -2515,7 +2538,7 @@ compiler_constant_floating_make_decimal_precision_plan(
 		if constexpr (fractional)
 		{
 			if constexpr (flags.floating ==
-				::fast_io::manipulators::floating_format::scientific)
+						  ::fast_io::manipulators::floating_format::scientific)
 			{
 				exact_requested =
 					::fast_io::details::exact_precision_saturating_add(
@@ -2535,8 +2558,8 @@ compiler_constant_floating_make_decimal_precision_plan(
 				auto const leading_zeroes{
 					static_cast<::std::size_t>(-exact_real_exponent)};
 				exact_requested = leading_zeroes <= precision
-					? precision - leading_zeroes + 1u
-					: 0u;
+									  ? precision - leading_zeroes + 1u
+									  : 0u;
 			}
 		}
 		else
@@ -2572,14 +2595,14 @@ compiler_constant_floating_make_decimal_precision_plan(
 			}
 			auto const encoded_exponent{static_cast<::std::int_least32_t>(
 				exact.exponent + static_cast<::std::int_least32_t>(
-					exact.size - encoded_size))};
+									 exact.size - encoded_size))};
 			if (carrier_fits && ::fast_io::details::
-					compiler_constant_floating_carrier_grid_supported<
-						floating_type>(encoded_mantissa, encoded_exponent,
-							exact_requested, precision, fractional_grid))
+									compiler_constant_floating_carrier_grid_supported<
+										floating_type>(encoded_mantissa, encoded_exponent,
+													   exact_requested, precision, fractional_grid))
 			{
 				return result_type{encoded_mantissa, encoded_exponent, true,
-					true};
+								   true};
 			}
 		}
 	}
@@ -2638,18 +2661,17 @@ template <typename floating_type, typename mantissa_type>
 #if defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr bool
-compiler_constant_floating_is_native_decimal_carrier(
-	mantissa_type mantissa) noexcept
+	[[nodiscard]] inline constexpr bool
+	compiler_constant_floating_is_native_decimal_carrier(
+		mantissa_type mantissa) noexcept
 {
 	using native_mantissa_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	if constexpr (::std::same_as<mantissa_type, native_mantissa_type> &&
-		sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
+				  sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
 	{
 		return ::fast_io::details::compiler_constant_floating_decimal_digits(
-			mantissa) <= static_cast<::std::size_t>(
-				::fast_io::details::iec559_traits<floating_type>::m10digits);
+				   mantissa) <= static_cast<::std::size_t>(::fast_io::details::iec559_traits<floating_type>::m10digits);
 	}
 	else
 	{
@@ -2659,8 +2681,8 @@ compiler_constant_floating_is_native_decimal_carrier(
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding,
-	typename mantissa_type>
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  typename mantissa_type>
 inline constexpr void
 compiler_constant_floating_round_to_significant(
 	mantissa_type &mantissa, ::std::int_least32_t &exponent,
@@ -2669,15 +2691,15 @@ compiler_constant_floating_round_to_significant(
 	using native_mantissa_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	if constexpr (::std::same_as<mantissa_type, native_mantissa_type> &&
-		sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
+				  sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
 	{
 		if (::fast_io::details::
-			compiler_constant_floating_is_native_decimal_carrier<floating_type>(
-				mantissa))
+				compiler_constant_floating_is_native_decimal_carrier<floating_type>(
+					mantissa))
 		{
 			::fast_io::details::print_rsv_fp_round_to_significant<
 				floating_type, rounding, false>(
-					mantissa, exponent, precision, negative);
+				mantissa, exponent, precision, negative);
 			return;
 		}
 	}
@@ -2690,7 +2712,7 @@ compiler_constant_floating_round_to_significant(
 		precision = 1u;
 	}
 	auto const length{::fast_io::details::
-		compiler_constant_floating_decimal_digits(mantissa)};
+						  compiler_constant_floating_decimal_digits(mantissa)};
 	if (precision < length)
 	{
 		auto const cut{length - precision};
@@ -2706,7 +2728,7 @@ compiler_constant_floating_round_to_significant(
 		if (remainder)
 		{
 			if constexpr (::fast_io::details::floating_rounding_is_nearest<
-				rounding>)
+							  rounding>)
 			{
 				auto const half{static_cast<mantissa_type>(divisor >> 1u)};
 				if (half < remainder)
@@ -2734,7 +2756,8 @@ compiler_constant_floating_round_to_significant(
 		mantissa = quotient;
 		exponent += static_cast<::std::int_least32_t>(cut);
 		if (precision < static_cast<::std::size_t>(
-				::std::numeric_limits<mantissa_type>::digits10) + 1u &&
+							::std::numeric_limits<mantissa_type>::digits10) +
+							1u &&
 			::fast_io::details::compiler_constant_floating_decimal_digits(
 				mantissa) > precision)
 		{
@@ -2755,20 +2778,20 @@ compiler_constant_floating_round_to_significant(
 ///          the proxy helper, while a run-time precision root can reach the same proxy implementation. Clang 16--20
 ///          fail the complete six-edge candidate and therefore retain ordinary placement.
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding,
-	typename mantissa_type>
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  typename mantissa_type>
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr void
-compiler_constant_floating_round_to_fractional_portable(
-	mantissa_type &mantissa, ::std::int_least32_t &exponent,
-	::std::size_t precision, bool negative) noexcept
+	inline constexpr void
+	compiler_constant_floating_round_to_fractional_portable(
+		mantissa_type &mantissa, ::std::int_least32_t &exponent,
+		::std::size_t precision, bool negative) noexcept
 {
 	if (!mantissa || 0 <= exponent ||
 		precision >= static_cast<::std::size_t>(
-			-static_cast<::std::int_least64_t>(exponent)))
+						 -static_cast<::std::int_least64_t>(exponent)))
 	{
 		return;
 	}
@@ -2779,7 +2802,7 @@ compiler_constant_floating_round_to_fractional_portable(
 			::std::numeric_limits<mantissa_type>::digits10) < cut)
 	{
 		if constexpr (::fast_io::details::floating_rounding_is_nearest<
-			rounding>)
+						  rounding>)
 		{
 			mantissa = 0u;
 		}
@@ -2804,7 +2827,7 @@ compiler_constant_floating_round_to_fractional_portable(
 	if (remainder)
 	{
 		if constexpr (::fast_io::details::floating_rounding_is_nearest<
-			rounding>)
+						  rounding>)
 		{
 			auto const half{static_cast<mantissa_type>(divisor >> 1u)};
 			if (half < remainder)
@@ -2834,8 +2857,8 @@ compiler_constant_floating_round_to_fractional_portable(
 }
 
 template <typename floating_type,
-	::fast_io::manipulators::floating_rounding rounding,
-	typename mantissa_type>
+		  ::fast_io::manipulators::floating_rounding rounding,
+		  typename mantissa_type>
 inline constexpr void
 compiler_constant_floating_round_to_fractional(
 	mantissa_type &mantissa, ::std::int_least32_t &exponent,
@@ -2844,15 +2867,15 @@ compiler_constant_floating_round_to_fractional(
 	using native_mantissa_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	if constexpr (::std::same_as<mantissa_type, native_mantissa_type> &&
-		sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
+				  sizeof(mantissa_type) <= sizeof(::std::uint_least64_t))
 	{
 		if (::fast_io::details::
-			compiler_constant_floating_is_native_decimal_carrier<floating_type>(
-				mantissa))
+				compiler_constant_floating_is_native_decimal_carrier<floating_type>(
+					mantissa))
 		{
 			::fast_io::details::print_rsv_fp_round_to_fractional<
 				floating_type, rounding>(
-					mantissa, exponent, precision, negative);
+				mantissa, exponent, precision, negative);
 			return;
 		}
 	}
@@ -2864,7 +2887,8 @@ template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 [[nodiscard]] inline constexpr auto
 compiler_constant_floating_round_decimal_carrier(
 	::fast_io::details::compiler_constant_floating_precision_mantissa_type<
-		floating_type> mantissa,
+		floating_type>
+		mantissa,
 	::std::int_least32_t exponent, ::std::size_t precision, bool negative,
 	bool rounding_discarded) noexcept
 {
@@ -2878,27 +2902,27 @@ compiler_constant_floating_round_decimal_carrier(
 			flags.precision>};
 	::std::size_t significant{};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::scientific)
+				  ::fast_io::manipulators::floating_format::scientific)
 	{
 		significant = fractional
-			? ::fast_io::details::exact_precision_saturating_add(precision, 1u)
-			: (precision ? precision : 1u);
+						  ? ::fast_io::details::exact_precision_saturating_add(precision, 1u)
+						  : (precision ? precision : 1u);
 		::fast_io::details::compiler_constant_floating_round_to_significant<
 			floating_type, flags.rounding>(
-				mantissa, exponent, significant, negative);
+			mantissa, exponent, significant, negative);
 	}
 	else if constexpr (fractional)
 	{
 		::fast_io::details::compiler_constant_floating_round_to_fractional<
 			floating_type, flags.rounding>(
-				mantissa, exponent, precision, negative);
+			mantissa, exponent, precision, negative);
 	}
 	else
 	{
 		significant = precision ? precision : 1u;
 		::fast_io::details::compiler_constant_floating_round_to_significant<
 			floating_type, flags.rounding>(
-				mantissa, exponent, significant, negative);
+			mantissa, exponent, significant, negative);
 	}
 	if constexpr (!preserve)
 	{
@@ -2930,13 +2954,13 @@ compiler_constant_floating_round_decimal_carrier(
 		}
 	}
 	if constexpr (fractional && preserve &&
-		flags.floating == ::fast_io::manipulators::floating_format::general)
+				  flags.floating == ::fast_io::manipulators::floating_format::general)
 	{
 		significant = rounding_discarded
-			? ::fast_io::details::
-				exact_precision_fractional_general_rounded_virtual_size(
-					result.decimal, precision)
-			: result.decimal.size;
+						  ? ::fast_io::details::
+								exact_precision_fractional_general_rounded_virtual_size(
+									result.decimal, precision)
+						  : result.decimal.size;
 	}
 	result.significant = significant;
 	return result;
@@ -2954,12 +2978,13 @@ template <::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
-compiler_constant_floating_decimal_precision_carrier_size(
-	::fast_io::details::compiler_constant_floating_precision_mantissa_type<
-		floating_type> mantissa,
-	::std::int_least32_t exponent, ::std::size_t precision, bool negative,
-	bool rounding_discarded) noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
+	compiler_constant_floating_decimal_precision_carrier_size(
+		::fast_io::details::compiler_constant_floating_precision_mantissa_type<
+			floating_type>
+			mantissa,
+		::std::int_least32_t exponent, ::std::size_t precision, bool negative,
+		bool rounding_discarded) noexcept
 {
 	if constexpr (
 		flags.floating == ::fast_io::manipulators::floating_format::fixed &&
@@ -2970,19 +2995,19 @@ compiler_constant_floating_decimal_precision_carrier_size(
 		::fast_io::details::
 			compiler_constant_floating_round_to_fractional_portable<
 				floating_type, flags.rounding>(
-					mantissa, exponent, precision, negative);
+				mantissa, exponent, precision, negative);
 		auto const digits{
 			::fast_io::details::compiler_constant_floating_decimal_digits(
 				mantissa)};
 		auto const real_exponent{static_cast<::std::int_least64_t>(exponent) +
-			static_cast<::std::int_least64_t>(digits) - 1};
+								 static_cast<::std::int_least64_t>(digits) - 1};
 		auto const integral_size{real_exponent < 0
-			? 1u
-			: static_cast<::std::size_t>(real_exponent) + 1u};
+									 ? 1u
+									 : static_cast<::std::size_t>(real_exponent) + 1u};
 		return integral_size +
-			(precision
-				? precision + 1u
-				: static_cast<::std::size_t>(flags.json_float) * 2u);
+			   (precision
+					? precision + 1u
+					: static_cast<::std::size_t>(flags.json_float) * 2u);
 	}
 	constexpr bool preserve{
 		::fast_io::details::floating_precision_preserves_trailing_zero<
@@ -2991,8 +3016,8 @@ compiler_constant_floating_decimal_precision_carrier_size(
 		::fast_io::details::floating_precision_is_significant<flags.precision>};
 	auto const direct{[&]() constexpr noexcept {
 		if constexpr (!preserve || !significant ||
-			flags.floating ==
-				::fast_io::manipulators::floating_format::scientific)
+					  flags.floating ==
+						  ::fast_io::manipulators::floating_format::scientific)
 		{
 			return true;
 		}
@@ -3000,7 +3025,7 @@ compiler_constant_floating_decimal_precision_carrier_size(
 		{
 			auto const requested{precision ? precision : 1u};
 			auto const length{::fast_io::details::
-				compiler_constant_floating_decimal_digits(mantissa)};
+								  compiler_constant_floating_decimal_digits(mantissa)};
 			if (requested <= length)
 			{
 				return true;
@@ -3026,25 +3051,25 @@ compiler_constant_floating_decimal_precision_carrier_size(
 	using native_mantissa_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	if constexpr (::std::same_as<precision_mantissa_type, native_mantissa_type> &&
-		sizeof(precision_mantissa_type) <= sizeof(::std::uint_least64_t))
+				  sizeof(precision_mantissa_type) <= sizeof(::std::uint_least64_t))
 	{
 		if (direct && ::fast_io::details::
-			compiler_constant_floating_is_native_decimal_carrier<floating_type>(
-				mantissa))
+						  compiler_constant_floating_is_native_decimal_carrier<floating_type>(
+							  mantissa))
 		{
 			return ::fast_io::details::floating_precise_carrier_precision_size<
 				floating_type, flags.floating, flags.precision, flags.rounding,
 				flags.json_float>(
-					mantissa, exponent, precision, negative);
+				mantissa, exponent, precision, negative);
 		}
 	}
 	auto const rounded{
 		::fast_io::details::compiler_constant_floating_round_decimal_carrier<
 			flags, floating_type>(mantissa, exponent, precision, negative,
-				rounding_discarded)};
+								  rounding_discarded)};
 	return ::fast_io::details::floating_precise_rounded_precision_size<
 		floating_type, flags.floating, flags.precision, flags.json_float>(
-			rounded.decimal, precision, rounded.significant);
+		rounded.decimal, precision, rounded.significant);
 }
 
 /// @brief Keeps the fixed fractional native-carrier decision inside a compiler-constant proxy.
@@ -3056,16 +3081,16 @@ compiler_constant_floating_decimal_precision_carrier_size(
 // `compiler_constant_floating_is_native_decimal_carrier`. Tested GCC 13--16 benefit, so the policy remains open until
 // a newer compiler measures a reversal.
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type>
+		  ::std::integral char_type>
 #if defined(__GNUC__) && !defined(__clang__) && 13 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr char_type *
-compiler_constant_floating_native_precision_carrier_define(
-	char_type *iter,
-	::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> mantissa,
-	::std::int_least32_t exponent, ::std::size_t precision,
-	bool negative) noexcept
+	inline constexpr char_type *
+	compiler_constant_floating_native_precision_carrier_define(
+		char_type *iter,
+		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type> mantissa,
+		::std::int_least32_t exponent, ::std::size_t precision,
+		bool negative) noexcept
 {
 	if constexpr (
 		flags.floating == ::fast_io::manipulators::floating_format::fixed &&
@@ -3075,18 +3100,18 @@ compiler_constant_floating_native_precision_carrier_define(
 	{
 		::fast_io::details::print_rsv_fp_round_to_fractional<
 			floating_type, flags.rounding>(
-				mantissa, exponent, precision, negative);
+			mantissa, exponent, precision, negative);
 		return ::fast_io::details::print_rsv_fp_fixed_precision_impl<
 			floating_type, flags.comma, flags.json_float,
 			::fast_io::details::floating_fixed_precision_digit_writer::positional>(
-				iter, mantissa, exponent, precision);
+			iter, mantissa, exponent, precision);
 	}
 	else
 	{
 		return ::fast_io::details::print_rsv_fp_precision_decision_impl<
 			floating_type, flags.comma, flags.uppercase_e, flags.floating,
 			flags.precision, flags.rounding, flags.json_float>(
-				iter, mantissa, exponent, precision, negative);
+			iter, mantissa, exponent, precision, negative);
 	}
 }
 
@@ -3096,19 +3121,20 @@ compiler_constant_floating_native_precision_carrier_define(
 // output has selected its bounded contiguous representation; leaving it
 // outlined retains the complete carrier fallback in an otherwise short record.
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type>
+		  ::std::integral char_type>
 #if defined(__GNUC__) && !defined(__clang__) && 15 <= __GNUC__
 FAST_IO_GNU_ALWAYS_INLINE
 #elif defined(__clang__) && 21 <= __clang_major__
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
-compiler_constant_floating_decimal_precision_carrier_define(
-	char_type *iter,
-	::fast_io::details::compiler_constant_floating_precision_mantissa_type<
-		floating_type> mantissa,
-	::std::int_least32_t exponent, ::std::size_t precision, bool negative,
-	bool rounding_discarded) noexcept
+	FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+	compiler_constant_floating_decimal_precision_carrier_define(
+		char_type *iter,
+		::fast_io::details::compiler_constant_floating_precision_mantissa_type<
+			floating_type>
+			mantissa,
+		::std::int_least32_t exponent, ::std::size_t precision, bool negative,
+		bool rounding_discarded) noexcept
 {
 	if constexpr (
 		flags.floating == ::fast_io::manipulators::floating_format::fixed &&
@@ -3119,7 +3145,7 @@ compiler_constant_floating_decimal_precision_carrier_define(
 		::fast_io::details::
 			compiler_constant_floating_round_to_fractional_portable<
 				floating_type, flags.rounding>(
-					mantissa, exponent, precision, negative);
+				mantissa, exponent, precision, negative);
 		constexpr auto spelling_flags{[]() consteval {
 			auto value{flags};
 			value.json_float = false;
@@ -3128,9 +3154,9 @@ compiler_constant_floating_decimal_precision_carrier_define(
 		iter = ::fast_io::details::compiler_constant_floating_write_fixed<
 			spelling_flags>(iter, mantissa, exponent);
 		auto const existing_fractional{exponent < 0
-			? static_cast<::std::size_t>(
-				-static_cast<::std::int_least64_t>(exponent))
-			: 0u};
+										   ? static_cast<::std::size_t>(
+												 -static_cast<::std::int_least64_t>(exponent))
+										   : 0u};
 		if (precision)
 		{
 			if (!existing_fractional)
@@ -3158,8 +3184,8 @@ compiler_constant_floating_decimal_precision_carrier_define(
 		::fast_io::details::floating_precision_is_significant<flags.precision>};
 	auto const direct{[&]() constexpr noexcept {
 		if constexpr (!preserve || !significant ||
-			flags.floating ==
-				::fast_io::manipulators::floating_format::scientific)
+					  flags.floating ==
+						  ::fast_io::manipulators::floating_format::scientific)
 		{
 			return true;
 		}
@@ -3167,7 +3193,7 @@ compiler_constant_floating_decimal_precision_carrier_define(
 		{
 			auto const requested{precision ? precision : 1u};
 			auto const length{::fast_io::details::
-				compiler_constant_floating_decimal_digits(mantissa)};
+								  compiler_constant_floating_decimal_digits(mantissa)};
 			if (requested <= length)
 			{
 				return true;
@@ -3193,11 +3219,11 @@ compiler_constant_floating_decimal_precision_carrier_define(
 	using native_mantissa_type =
 		::fast_io::details::dragonbox_decimal_mantissa_type<floating_type>;
 	if constexpr (::std::same_as<precision_mantissa_type, native_mantissa_type> &&
-		sizeof(precision_mantissa_type) <= sizeof(::std::uint_least64_t))
+				  sizeof(precision_mantissa_type) <= sizeof(::std::uint_least64_t))
 	{
 		if (direct && ::fast_io::details::
-			compiler_constant_floating_is_native_decimal_carrier<floating_type>(
-				mantissa))
+						  compiler_constant_floating_is_native_decimal_carrier<floating_type>(
+							  mantissa))
 		{
 			return ::fast_io::details::
 				compiler_constant_floating_native_precision_carrier_define<
@@ -3208,18 +3234,18 @@ compiler_constant_floating_decimal_precision_carrier_define(
 	auto const rounded{
 		::fast_io::details::compiler_constant_floating_round_decimal_carrier<
 			flags, floating_type>(mantissa, exponent, precision, negative,
-				rounding_discarded)};
+								  rounding_discarded)};
 	return ::fast_io::details::print_rsvflt_rounded_precision_define_impl<
 		floating_type, flags.comma, flags.uppercase_e, flags.floating,
 		flags.precision, flags.json_float>(
-			iter, rounded.decimal, precision, rounded.significant);
+		iter, rounded.decimal, precision, rounded.significant);
 }
 
 // Exact-size leaf for an already materialized constant proxy. Removing the
 // size/define pair leaves an out-of-line proxy call (GCC 15 main 0x8c; Clang 23
 // main 0x5be). It is not the native floating precise-size implementation.
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
+		  ::std::integral proxy_char_type, typename floating_type>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
 compiler_constant_floating_scalar_materialized_output_size(
 	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
@@ -3229,11 +3255,11 @@ compiler_constant_floating_scalar_materialized_output_size(
 	constexpr auto exponent_mask{static_cast<::std::uint_least32_t>(
 		(static_cast<typename trait::mantissa_type>(1u) << trait::ebits) - 1u)};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::compiler_constant_floating_hex_size<
 			flags, floating_type>(value.binary_mantissa, value.binary_exponent,
-			value.negative);
+								  value.negative);
 	}
 	else if (value.binary_exponent == exponent_mask)
 	{
@@ -3244,9 +3270,10 @@ compiler_constant_floating_scalar_materialized_output_size(
 	{
 		auto size{
 			::fast_io::details::compiler_constant_floating_sign_size<flags>(
-				value.negative) + 1u};
+				value.negative) +
+			1u};
 		if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::scientific)
+					  ::fast_io::manipulators::floating_format::scientific)
 		{
 			size += 3u;
 		}
@@ -3271,7 +3298,7 @@ compiler_constant_floating_scalar_materialized_output_size(
 		{
 			size += ::fast_io::details::compiler_constant_floating_scientific_size<
 				flags, floating_type>(value.decimal_mantissa,
-				value.decimal_exponent);
+									  value.decimal_exponent);
 		}
 		return size;
 	}
@@ -3296,8 +3323,8 @@ compiler_constant_floating_scalar_output_size(floating_type value) noexcept
 // integer fields only; forcing it cannot change native floating register-class
 // transport in the ordinary print/concat path.
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, ::std::integral proxy_char_type,
-	typename floating_type>
+		  ::std::integral char_type, ::std::integral proxy_char_type,
+		  typename floating_type>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 compiler_constant_floating_scalar_define(
 	char_type *iter,
@@ -3308,11 +3335,11 @@ compiler_constant_floating_scalar_define(
 	constexpr auto exponent_mask{static_cast<::std::uint_least32_t>(
 		(static_cast<typename trait::mantissa_type>(1u) << trait::ebits) - 1u)};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::compiler_constant_floating_write_hex<
 			flags, char_type, floating_type>(iter, value.binary_mantissa,
-			value.binary_exponent, value.negative);
+											 value.binary_exponent, value.negative);
 	}
 	else if (value.binary_exponent == exponent_mask)
 	{
@@ -3325,11 +3352,11 @@ compiler_constant_floating_scalar_define(
 	{
 		*iter++ = ::fast_io::char_literal_v<u8'0', char_type>;
 		if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::scientific)
+					  ::fast_io::manipulators::floating_format::scientific)
 		{
 			*iter++ = flags.uppercase
-				? ::fast_io::char_literal_v<u8'E', char_type>
-				: ::fast_io::char_literal_v<u8'e', char_type>;
+						  ? ::fast_io::char_literal_v<u8'E', char_type>
+						  : ::fast_io::char_literal_v<u8'e', char_type>;
 			*iter++ = ::fast_io::char_literal_v<u8'+', char_type>;
 			*iter++ = ::fast_io::char_literal_v<u8'0', char_type>;
 		}
@@ -3349,7 +3376,7 @@ compiler_constant_floating_scalar_define(
 	}
 	return ::fast_io::details::compiler_constant_floating_write_scientific<
 		flags, floating_type>(iter, value.decimal_mantissa,
-		value.decimal_exponent);
+							  value.decimal_exponent);
 }
 
 /*
@@ -3404,18 +3431,19 @@ struct compiler_constant_floating_fragment_storage
 			result[value * 2u] =
 				::fast_io::details::compiler_constant_floating_hex_digit<
 					uppercase, char_type>(
-						static_cast<::std::uint_least32_t>(value >> 4u));
+					static_cast<::std::uint_least32_t>(value >> 4u));
 			result[value * 2u + 1u] =
 				::fast_io::details::compiler_constant_floating_hex_digit<
 					uppercase, char_type>(
-						static_cast<::std::uint_least32_t>(value & 0x0fu));
+					static_cast<::std::uint_least32_t>(value & 0x0fu));
 		}
 		return result;
 	}()};
 
 	inline static constexpr auto zeroes{[]() constexpr {
 		::fast_io::freestanding::array<
-			char_type, compiler_constant_floating_scalar_capacity> result{};
+			char_type, compiler_constant_floating_scalar_capacity>
+			result{};
 		for (auto &element : result)
 		{
 			element = ::fast_io::char_literal_v<u8'0', char_type>;
@@ -3441,34 +3469,43 @@ struct compiler_constant_floating_fragment_storage
 		::fast_io::freestanding::array<char_type, 2u> result{};
 		if constexpr (hexadecimal)
 		{
-			result[0u] = ::fast_io::char_literal_v<
-				uppercase ? u8'P' : u8'p', char_type>;
+			result[0u] = ::fast_io::char_literal_v <
+								 uppercase
+							 ? u8'P'
+							 : u8'p',
+			char_type > ;
 		}
 		else
 		{
-			result[0u] = ::fast_io::char_literal_v<
-				uppercase ? u8'E' : u8'e', char_type>;
+			result[0u] = ::fast_io::char_literal_v <
+								 uppercase
+							 ? u8'E'
+							 : u8'e',
+			char_type > ;
 		}
-		result[1u] = ::fast_io::char_literal_v<
-			negative ? u8'-' : u8'+', char_type>;
+		result[1u] = ::fast_io::char_literal_v <
+							 negative
+						 ? u8'-'
+						 : u8'+',
+		char_type > ;
 		return result;
 	}()};
 
 	template <bool uppercase>
 	inline static constexpr auto infinity{[]() constexpr {
 		::fast_io::freestanding::array<char_type, 3u> result{};
-		result[0u] = ::fast_io::char_literal_v<uppercase ? u8'I' : u8'i', char_type>;
-		result[1u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
-		result[2u] = ::fast_io::char_literal_v<uppercase ? u8'F' : u8'f', char_type>;
+		result[0u] = ::fast_io::char_literal_v < uppercase ? u8'I' : u8'i', char_type > ;
+		result[1u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
+		result[2u] = ::fast_io::char_literal_v < uppercase ? u8'F' : u8'f', char_type > ;
 		return result;
 	}()};
 
 	template <bool uppercase>
 	inline static constexpr auto nan{[]() constexpr {
 		::fast_io::freestanding::array<char_type, 3u> result{};
-		result[0u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
-		result[1u] = ::fast_io::char_literal_v<uppercase ? u8'A' : u8'a', char_type>;
-		result[2u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
+		result[0u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
+		result[1u] = ::fast_io::char_literal_v < uppercase ? u8'A' : u8'a', char_type > ;
+		result[2u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
 		return result;
 	}()};
 
@@ -3476,9 +3513,9 @@ struct compiler_constant_floating_fragment_storage
 	inline static constexpr auto indeterminate_suffix{[]() constexpr {
 		::fast_io::freestanding::array<char_type, 5u> result{};
 		result[0u] = ::fast_io::char_literal_v<u8'(', char_type>;
-		result[1u] = ::fast_io::char_literal_v<uppercase ? u8'I' : u8'i', char_type>;
-		result[2u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
-		result[3u] = ::fast_io::char_literal_v<uppercase ? u8'D' : u8'd', char_type>;
+		result[1u] = ::fast_io::char_literal_v < uppercase ? u8'I' : u8'i', char_type > ;
+		result[2u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
+		result[3u] = ::fast_io::char_literal_v < uppercase ? u8'D' : u8'd', char_type > ;
 		result[4u] = ::fast_io::char_literal_v<u8')', char_type>;
 		return result;
 	}()};
@@ -3487,18 +3524,17 @@ struct compiler_constant_floating_fragment_storage
 	inline static constexpr auto signaling_suffix{[]() constexpr {
 		::fast_io::freestanding::array<char_type, 6u> result{};
 		result[0u] = ::fast_io::char_literal_v<u8'(', char_type>;
-		result[1u] = ::fast_io::char_literal_v<uppercase ? u8'S' : u8's', char_type>;
-		result[2u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
-		result[3u] = ::fast_io::char_literal_v<uppercase ? u8'A' : u8'a', char_type>;
-		result[4u] = ::fast_io::char_literal_v<uppercase ? u8'N' : u8'n', char_type>;
+		result[1u] = ::fast_io::char_literal_v < uppercase ? u8'S' : u8's', char_type > ;
+		result[2u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
+		result[3u] = ::fast_io::char_literal_v < uppercase ? u8'A' : u8'a', char_type > ;
+		result[4u] = ::fast_io::char_literal_v < uppercase ? u8'N' : u8'n', char_type > ;
 		result[5u] = ::fast_io::char_literal_v<u8')', char_type>;
 		return result;
 	}()};
 };
 
 template <::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_append(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	char_type const *base, ::std::size_t size) noexcept
@@ -3511,8 +3547,7 @@ compiler_constant_floating_fragment_append(
 }
 
 template <::std::integral char_type, typename unsigned_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_decimal_exact(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	unsigned_type value, ::std::size_t digits) noexcept
@@ -3553,8 +3588,7 @@ compiler_constant_floating_fragment_decimal_exact(
 }
 
 template <::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_zeroes(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	::std::size_t count) noexcept
@@ -3566,9 +3600,8 @@ compiler_constant_floating_fragment_zeroes(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_sign(
 	::fast_io::basic_io_scatter_t<char_type> *current, bool negative) noexcept
 {
@@ -3584,8 +3617,7 @@ compiler_constant_floating_fragment_sign(
 }
 
 template <bool hexadecimal, bool uppercase, ::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_exponent(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	::std::int_least32_t exponent, ::std::size_t minimum_digits) noexcept
@@ -3620,8 +3652,7 @@ compiler_constant_floating_fragment_exponent(
 }
 
 template <::std::integral char_type, typename unsigned_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_decimal_slice(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	unsigned_type value, ::std::size_t total_digits, ::std::size_t first,
@@ -3636,23 +3667,22 @@ compiler_constant_floating_fragment_decimal_slice(
 	{
 		value = static_cast<unsigned_type>(
 			value / ::fast_io::details::compiler_constant_floating_power_of_ten<
-				unsigned_type>(trailing));
+						unsigned_type>(trailing));
 	}
 	auto const digits{last - first};
 	if (first)
 	{
 		value = static_cast<unsigned_type>(
 			value % ::fast_io::details::compiler_constant_floating_power_of_ten<
-				unsigned_type>(digits));
+						unsigned_type>(digits));
 	}
 	return ::fast_io::details::compiler_constant_floating_fragment_decimal_exact(
 		current, value, digits);
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename unsigned_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type, typename unsigned_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_rounded_fixed(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	unsigned_type mantissa, ::std::int_least32_t exponent,
@@ -3687,8 +3717,8 @@ compiler_constant_floating_fragment_rounded_fixed(
 			return ::fast_io::details::
 				compiler_constant_floating_fragment_zeroes(
 					current, present < fractional_precision
-						? fractional_precision - present
-						: 0u);
+								 ? fractional_precision - present
+								 : 0u);
 		}
 	}
 	bool wrote_point{};
@@ -3721,8 +3751,8 @@ compiler_constant_floating_fragment_rounded_fixed(
 					current, mantissa, size, 0u, from_mantissa);
 			current = ::fast_io::details::compiler_constant_floating_fragment_zeroes(
 				current, from_mantissa < integer_digits
-					? integer_digits - from_mantissa
-					: 0u);
+							 ? integer_digits - from_mantissa
+							 : 0u);
 			current = append_point(current);
 			wrote_point = true;
 			if (integer_digits < size)
@@ -3752,10 +3782,10 @@ compiler_constant_floating_fragment_rounded_fixed(
 	if (force_fractional)
 	{
 		auto const present{point <= 0
-			? static_cast<::std::size_t>(-point) + virtual_size
-			: point < static_cast<::std::int_least32_t>(virtual_size)
-				? virtual_size - static_cast<::std::size_t>(point)
-				: 0u};
+							   ? static_cast<::std::size_t>(-point) + virtual_size
+						   : point < static_cast<::std::int_least32_t>(virtual_size)
+							   ? virtual_size - static_cast<::std::size_t>(point)
+							   : 0u};
 		if (!wrote_point && fractional_precision)
 		{
 			current = append_point(current);
@@ -3780,9 +3810,8 @@ compiler_constant_floating_fragment_rounded_fixed(
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type, typename unsigned_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type, typename unsigned_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_rounded_scientific(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	unsigned_type mantissa, ::std::int_least32_t exponent,
@@ -3821,13 +3850,13 @@ compiler_constant_floating_fragment_rounded_scientific(
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_decimal_precision_carrier(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	::fast_io::details::compiler_constant_floating_precision_mantissa_type<
-		floating_type> mantissa,
+		floating_type>
+		mantissa,
 	::std::int_least32_t exponent, ::std::size_t precision, bool negative,
 	bool rounding_discarded) noexcept
 {
@@ -3838,27 +3867,27 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 			flags.precision>};
 	::std::size_t significant{};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::scientific)
+				  ::fast_io::manipulators::floating_format::scientific)
 	{
 		significant = fractional
-			? ::fast_io::details::exact_precision_saturating_add(precision, 1u)
-			: (precision ? precision : 1u);
+						  ? ::fast_io::details::exact_precision_saturating_add(precision, 1u)
+						  : (precision ? precision : 1u);
 		::fast_io::details::compiler_constant_floating_round_to_significant<
 			floating_type, flags.rounding>(
-				mantissa, exponent, significant, negative);
+			mantissa, exponent, significant, negative);
 	}
 	else if constexpr (fractional)
 	{
 		::fast_io::details::compiler_constant_floating_round_to_fractional<
 			floating_type, flags.rounding>(
-				mantissa, exponent, precision, negative);
+			mantissa, exponent, precision, negative);
 	}
 	else
 	{
 		significant = precision ? precision : 1u;
 		::fast_io::details::compiler_constant_floating_round_to_significant<
 			floating_type, flags.rounding>(
-				mantissa, exponent, significant, negative);
+			mantissa, exponent, significant, negative);
 	}
 	if constexpr (!preserve)
 	{
@@ -3867,7 +3896,7 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 	auto const size{
 		::fast_io::details::compiler_constant_floating_decimal_digits(mantissa)};
 	if constexpr (fractional && preserve &&
-		flags.floating == ::fast_io::manipulators::floating_format::general)
+				  flags.floating == ::fast_io::manipulators::floating_format::general)
 	{
 		if (rounding_discarded)
 		{
@@ -3895,19 +3924,19 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 		}
 	}
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::scientific)
+				  ::fast_io::manipulators::floating_format::scientific)
 	{
 		auto const fractional_digits{
 			fractional ? precision : significant - 1u};
 		return ::fast_io::details::
 			compiler_constant_floating_fragment_rounded_scientific<
 				flags, floating_type>(current, mantissa, exponent,
-					fractional_digits, preserve);
+									  fractional_digits, preserve);
 	}
 	auto virtual_size{size};
 	if constexpr (preserve &&
-		(!fractional || flags.floating ==
-			::fast_io::manipulators::floating_format::general))
+				  (!fractional || flags.floating ==
+									  ::fast_io::manipulators::floating_format::general))
 	{
 		if (virtual_size < significant)
 		{
@@ -3915,9 +3944,9 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 		}
 	}
 	if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::fixed ||
-		(fractional && flags.floating ==
-			::fast_io::manipulators::floating_format::decimal))
+					  ::fast_io::manipulators::floating_format::fixed ||
+				  (fractional && flags.floating ==
+									 ::fast_io::manipulators::floating_format::decimal))
 	{
 		return ::fast_io::details::
 			compiler_constant_floating_fragment_rounded_fixed<flags>(
@@ -3929,18 +3958,18 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 	constexpr auto int32_max{
 		(::std::numeric_limits<::std::int_least32_t>::max)()};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::general)
+				  ::fast_io::manipulators::floating_format::general)
 	{
 		auto const rounded_exponent{
 			exponent + static_cast<::std::int_least32_t>(size) - 1};
 		if constexpr (flags.precision ==
-			::fast_io::manipulators::floating_precision::
-				charconv_significant)
+					  ::fast_io::manipulators::floating_precision::
+						  charconv_significant)
 		{
 			fixed = -4 <= rounded_exponent &&
-				(rounded_exponent < 0 ||
-				 static_cast<::std::size_t>(rounded_exponent) <
-					 significant);
+					(rounded_exponent < 0 ||
+					 static_cast<::std::size_t>(rounded_exponent) <
+						 significant);
 		}
 		else if constexpr (fractional && preserve)
 		{
@@ -3965,7 +3994,7 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 		fixed = -5 < virtual_exponent && virtual_exponent < 7;
 	}
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::decimal)
+				  ::fast_io::manipulators::floating_format::decimal)
 	{
 		auto const rounded_exponent{
 			exponent + static_cast<::std::int_least32_t>(size) - 1};
@@ -4005,13 +4034,12 @@ compiler_constant_floating_fragment_decimal_precision_carrier(
 	return ::fast_io::details::
 		compiler_constant_floating_fragment_rounded_scientific<
 			flags, floating_type>(current, mantissa, exponent,
-				virtual_size - 1u, preserve);
+								  virtual_size - 1u, preserve);
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename floating_type,
-	::std::integral char_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_decimal_precision_zero(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	::std::size_t precision) noexcept
@@ -4021,16 +4049,16 @@ compiler_constant_floating_fragment_decimal_precision_zero(
 	current = ::fast_io::details::compiler_constant_floating_fragment_zeroes(
 		current, 1u);
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::scientific)
+				  ::fast_io::manipulators::floating_format::scientific)
 	{
 		auto fractional_digits{precision};
 		if constexpr (::fast_io::details::
-			floating_precision_is_significant<flags.precision>)
+						  floating_precision_is_significant<flags.precision>)
 		{
 			fractional_digits = precision ? precision - 1u : 0u;
 		}
 		if constexpr (::fast_io::details::
-			floating_precision_preserves_trailing_zero<flags.precision>)
+						  floating_precision_preserves_trailing_zero<flags.precision>)
 		{
 			if (fractional_digits)
 			{
@@ -4080,10 +4108,9 @@ compiler_constant_floating_fragment_decimal_precision_zero(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::size_t mantissa_bits, ::std::integral char_type,
-	typename mantissa_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::size_t mantissa_bits, ::std::integral char_type,
+		  typename mantissa_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_special(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	mantissa_type mantissa, bool negative) noexcept
@@ -4131,17 +4158,16 @@ compiler_constant_floating_fragment_special(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename unsigned_type>
+		  ::std::integral char_type, typename unsigned_type>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // Required third edge of the GCC expanded-fragment deletion chain. Without it the successful `to<double>` root still
 // calls this fixed-notation planner and retains the complete 32-slot frame; it accepts only integer proxy fields.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
-compiler_constant_floating_fragment_fixed(
-	::fast_io::basic_io_scatter_t<char_type> *current,
-	unsigned_type mantissa, ::std::int_least32_t exponent) noexcept
+	inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
+	compiler_constant_floating_fragment_fixed(
+		::fast_io::basic_io_scatter_t<char_type> *current,
+		unsigned_type mantissa, ::std::int_least32_t exponent) noexcept
 {
 	using storage =
 		::fast_io::details::compiler_constant_floating_fragment_storage<char_type>;
@@ -4217,9 +4243,8 @@ compiler_constant_floating_fragment_fixed(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename unsigned_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type, typename unsigned_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_scientific(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	unsigned_type mantissa, ::std::int_least32_t exponent) noexcept
@@ -4249,9 +4274,8 @@ compiler_constant_floating_fragment_scientific(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, typename floating_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type, typename floating_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_fragment_hex(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	typename ::fast_io::details::iec559_traits<floating_type>::mantissa_type mantissa,
@@ -4273,7 +4297,7 @@ compiler_constant_floating_fragment_hex(
 	if constexpr (flags.showbase)
 	{
 		auto const &prefix{flags.uppercase_showbase ? storage::upper_hex_prefix
-											 : storage::lower_hex_prefix};
+													: storage::lower_hex_prefix};
 		current = ::fast_io::details::compiler_constant_floating_fragment_append(
 			current, prefix.data(), prefix.size());
 	}
@@ -4319,8 +4343,8 @@ compiler_constant_floating_fragment_hex(
 	constexpr auto bias{static_cast<::std::int_least32_t>(
 		(static_cast<::std::uint_least32_t>(1u) << (trait::ebits - 1u)) - 1u)};
 	auto const binary_exponent{exponent == 0u && mantissa == 0u ? 0
-		: exponent == 0u ? 1 - bias
-		: static_cast<::std::int_least32_t>(exponent) - bias};
+							   : exponent == 0u                 ? 1 - bias
+																: static_cast<::std::int_least32_t>(exponent) - bias};
 	if (mantissa == 0u && exponent == 0u)
 	{
 		return ::fast_io::details::compiler_constant_floating_fragment_exponent<
@@ -4331,30 +4355,29 @@ compiler_constant_floating_fragment_hex(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, ::std::integral proxy_char_type,
-	typename floating_type>
+		  ::std::integral char_type, ::std::integral proxy_char_type,
+		  typename floating_type>
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // This is the algorithm leaf behind the proxy-only CPO. The complete `to` deletion test requires both edges: forcing
 // only the public CPO still leaves this helper outlined and preserves the 32-slot descriptor frame. Unknown native
 // floats cannot name this integer-field proxy overload.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
-compiler_constant_floating_scalar_static_fragments_define(
-	::fast_io::basic_io_scatter_t<char_type> *current,
-	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-		proxy_char_type, flags, floating_type> const &value) noexcept
+	inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
+	compiler_constant_floating_scalar_static_fragments_define(
+		::fast_io::basic_io_scatter_t<char_type> *current,
+		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+			proxy_char_type, flags, floating_type> const &value) noexcept
 {
 	using trait = ::fast_io::details::iec559_traits<floating_type>;
 	constexpr auto exponent_mask{static_cast<::std::uint_least32_t>(
 		(static_cast<typename trait::mantissa_type>(1u) << trait::ebits) - 1u)};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::compiler_constant_floating_fragment_hex<
 			flags, char_type, floating_type>(current, value.binary_mantissa,
-			value.binary_exponent, value.negative);
+											 value.binary_exponent, value.negative);
 	}
 	else if (value.binary_exponent == exponent_mask)
 	{
@@ -4368,7 +4391,7 @@ compiler_constant_floating_scalar_static_fragments_define(
 		current = ::fast_io::details::compiler_constant_floating_fragment_zeroes(
 			current, 1u);
 		if constexpr (flags.floating ==
-			::fast_io::manipulators::floating_format::scientific)
+					  ::fast_io::manipulators::floating_format::scientific)
 		{
 			return ::fast_io::details::compiler_constant_floating_fragment_exponent<
 				false, flags.uppercase>(current, 0, 1u);
@@ -4397,10 +4420,9 @@ compiler_constant_floating_scalar_static_fragments_define(
 }
 
 template <::fast_io::manipulators::scalar_flags flags,
-	::std::integral char_type, ::std::integral proxy_char_type,
-	typename floating_type>
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::std::integral char_type, ::std::integral proxy_char_type,
+		  typename floating_type>
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 compiler_constant_floating_precision_static_fragments_define(
 	::fast_io::basic_io_scatter_t<char_type> *current,
 	::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
@@ -4413,7 +4435,7 @@ compiler_constant_floating_precision_static_fragments_define(
 	constexpr ::std::uint_least32_t exponent_mask{
 		(static_cast<::std::uint_least32_t>(1u) << trait::ebits) - 1u};
 	if constexpr (flags.floating !=
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		if (exponent == exponent_mask)
 		{
@@ -4438,9 +4460,9 @@ compiler_constant_floating_precision_static_fragments_define(
 		return ::fast_io::details::
 			compiler_constant_floating_fragment_decimal_precision_carrier<
 				flags, floating_type>(
-					current, value.decimal_mantissa, value.decimal_exponent,
-					value.precision, negative,
-					value.decimal_rounding_discarded);
+				current, value.decimal_mantissa, value.decimal_exponent,
+				value.precision, negative,
+				value.decimal_rounding_discarded);
 	}
 	else
 	{
@@ -4454,8 +4476,8 @@ compiler_constant_floating_precision_static_fragments_define(
 		if constexpr (flags.showbase)
 		{
 			auto const &prefix{flags.uppercase_showbase
-				? storage::upper_hex_prefix
-				: storage::lower_hex_prefix};
+								   ? storage::upper_hex_prefix
+								   : storage::lower_hex_prefix};
 			current = ::fast_io::details::compiler_constant_floating_fragment_append(
 				current, prefix.data(), prefix.size());
 		}
@@ -4467,7 +4489,7 @@ compiler_constant_floating_precision_static_fragments_define(
 		current = ::fast_io::details::compiler_constant_floating_fragment_append(
 			current,
 			digits.data() + ::fast_io::details::
-				compiler_constant_hex_precision_plan_digit(plan, 0u),
+								compiler_constant_hex_precision_plan_digit(plan, 0u),
 			1u);
 		if (1u < plan.digits_to_print)
 		{
@@ -4477,8 +4499,8 @@ compiler_constant_floating_precision_static_fragments_define(
 					static_cast<::std::size_t>(flags.comma),
 				1u);
 			auto const digit_limit{plan.digits_to_print < plan.retained_digits
-				? plan.digits_to_print
-				: plan.retained_digits};
+									   ? plan.digits_to_print
+									   : plan.retained_digits};
 			::std::size_t index{1u};
 			if (((digit_limit - index) & 1u) != 0u)
 			{
@@ -4486,8 +4508,8 @@ compiler_constant_floating_precision_static_fragments_define(
 					compiler_constant_floating_fragment_append(
 						current,
 						digits.data() + ::fast_io::details::
-							compiler_constant_hex_precision_plan_digit(
-								plan, index),
+											compiler_constant_hex_precision_plan_digit(
+												plan, index),
 						1u);
 				++index;
 			}
@@ -4515,7 +4537,7 @@ compiler_constant_floating_precision_static_fragments_define(
 		}
 		return ::fast_io::details::compiler_constant_floating_fragment_exponent<
 			true, flags.uppercase_e>(
-				current, plan.binary_exponent, 1u);
+			current, plan.binary_exponent, 1u);
 	}
 }
 } // namespace details
@@ -4527,8 +4549,8 @@ template <::std::integral char_type, typename floating_type>
 		::fast_io::details::compiler_constant_floating_type_supported<
 			::fast_io::details::float_alias_type<floating_type>>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_query_inline_safe(
-	::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
+	print_compiler_constant_materialization_query_inline_safe(
+		::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
 {
 	return {};
 }
@@ -4580,7 +4602,7 @@ print_compiler_constant_materialize(
 		return ::fast_io::details::compiler_constant_floating_scalar_materialize<
 			char_type,
 			::fast_io::manipulators::floating_point_default_scalar_flags>(
-				static_cast<alias_type>(value));
+			static_cast<alias_type>(value));
 	}
 }
 
@@ -4602,10 +4624,10 @@ template <::std::integral char_type, typename floating_type>
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-print_compiler_constant_materialize_gate_proven(
-	::fast_io::io_reserve_type_t<char_type, floating_type> tag,
-	floating_type const &value) noexcept
+	[[nodiscard]] inline constexpr auto
+	print_compiler_constant_materialize_gate_proven(
+		::fast_io::io_reserve_type_t<char_type, floating_type> tag,
+		floating_type const &value) noexcept
 {
 	return print_compiler_constant_materialize(tag, value);
 }
@@ -4616,8 +4638,8 @@ template <::std::integral char_type, typename floating_type>
 		::fast_io::details::compiler_constant_floating_type_supported<
 			::fast_io::details::float_alias_type<floating_type>>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_pre_normalization_safe(
-	::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
+	print_compiler_constant_pre_normalization_safe(
+		::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
 {
 	return {};
 }
@@ -4631,8 +4653,8 @@ template <::std::integral char_type, typename floating_type>
 		::fast_io::details::compiler_constant_floating_type_supported<
 			::fast_io::details::float_alias_type<floating_type>>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_graph_proven(
-	::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
+	print_compiler_constant_materialization_graph_proven(
+		::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
 {
 	return {};
 }
@@ -4647,8 +4669,8 @@ template <::std::integral char_type, typename floating_type>
 		::fast_io::details::compiler_constant_floating_type_supported<
 			::fast_io::details::float_alias_type<floating_type>>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_source_prefer_expanded_fragments(
-	::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
+	print_compiler_constant_source_prefer_expanded_fragments(
+		::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
 {
 	return {};
 }
@@ -4662,38 +4684,38 @@ template <::std::integral char_type, typename floating_type>
 		::fast_io::details::compiler_constant_floating_type_supported<
 			::fast_io::details::float_alias_type<floating_type>>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_simple_scalar_source(
-	::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
+	print_compiler_constant_simple_scalar_source(
+		::fast_io::io_reserve_type_t<char_type, floating_type>) noexcept
 {
 	return {};
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
 		flags.percentage == ::fast_io::manipulators::percentage_flag::none &&
 		flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_query_inline_safe(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
+	print_compiler_constant_materialization_query_inline_safe(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
 {
 	return {};
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
 		flags.percentage == ::fast_io::manipulators::percentage_flag::none &&
 		flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_pre_normalization_safe(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
+	print_compiler_constant_pre_normalization_safe(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -4702,16 +4724,16 @@ print_compiler_constant_pre_normalization_safe(
 /// @details Formatting flags are type-owned, so the paired query roots vary only `reference`; consumers still prove
 ///          whether their selected exact or expanded-fragment writer is completely erased.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
 		flags.percentage == ::fast_io::manipulators::percentage_flag::none &&
 		flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_graph_proven(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
+	print_compiler_constant_materialization_graph_proven(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -4721,16 +4743,16 @@ print_compiler_constant_materialization_graph_proven(
 ///          expanded-fragment preference as a raw floating source. Precision manipulators intentionally use a separate
 ///          replacement protocol and do not satisfy this source marker.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
 		flags.percentage == ::fast_io::manipulators::percentage_flag::none &&
 		flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_source_prefer_expanded_fragments(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
+	print_compiler_constant_source_prefer_expanded_fragments(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -4739,22 +4761,22 @@ print_compiler_constant_source_prefer_expanded_fragments(
 /// @details All formatting flags are compile-time members of the type, while the query reads only `reference` and the
 ///          materializer returns one scalar proxy. The separate precision manipulator deliberately has no such marker.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
 		flags.percentage == ::fast_io::manipulators::percentage_flag::none &&
 		flags.rounding != ::fast_io::manipulators::floating_rounding::current_environment)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_simple_scalar_source(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
+	print_compiler_constant_simple_scalar_source(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>) noexcept
 {
 	return {};
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
@@ -4763,7 +4785,7 @@ template <::std::integral char_type,
 [[nodiscard]] inline constexpr bool
 print_compiler_constant_materialization_eligible(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>,
+								 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>,
 	::fast_io::manipulators::scalar_manip_t<flags, floating_type> const &value) noexcept
 {
 #if FAST_IO_HAS_BUILTIN(__builtin_constant_p)
@@ -4775,7 +4797,7 @@ print_compiler_constant_materialization_eligible(
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
@@ -4787,7 +4809,7 @@ template <::std::integral char_type,
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto
 print_compiler_constant_materialize(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>>,
+								 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>,
 	::fast_io::manipulators::scalar_manip_t<flags, floating_type> const &value) noexcept
 {
 	return ::fast_io::details::
@@ -4801,7 +4823,7 @@ print_compiler_constant_materialize(
 ///          extra inlining or code-size policy while allowing tested GCC 13--16 and Clang 21--23 to fold flags and
 ///          captured fields completely. The positive policy remains open for newer frontends until a measured reversal.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type> &&
 		::fast_io::details::print_floating_scalar_supported<flags, floating_type> &&
@@ -4811,23 +4833,24 @@ template <::std::integral char_type,
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-print_compiler_constant_materialize_gate_proven(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_t<flags, floating_type>> tag,
-	::fast_io::manipulators::scalar_manip_t<flags, floating_type> const &value) noexcept
+	[[nodiscard]] inline constexpr auto
+	print_compiler_constant_materialize_gate_proven(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>
+			tag,
+		::fast_io::manipulators::scalar_manip_t<flags, floating_type> const &value) noexcept
 {
 	return print_compiler_constant_materialize(tag, value);
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type>)
 inline constexpr ::std::size_t print_reserve_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			char_type, flags, floating_type>>) noexcept
+								 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+									 char_type, flags, floating_type>>) noexcept
 {
 	// Reuse the native scalar formatter's proved type/format bound instead of
 	// reporting binary128 fixed's library-wide 5,006-character maximum for every
@@ -4838,7 +4861,7 @@ inline constexpr ::std::size_t print_reserve_size(
 	// full exponent-derived bound and therefore keep that continuation.
 	return print_reserve_size(
 		::fast_io::io_reserve_type<char_type,
-			::fast_io::manipulators::scalar_manip_t<flags, floating_type>>);
+								   ::fast_io::manipulators::scalar_manip_t<flags, floating_type>>);
 }
 
 /// @brief Emits an already materialized constant-float proxy into caller-owned storage.
@@ -4850,20 +4873,20 @@ inline constexpr ::std::size_t print_reserve_size(
 ///          unknown-value wrapper was instruction-identical. GNU remains
 ///          future-open; Clang resumes at 21 and remains open until a reversal.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type>)
 #if (defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__) || \
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr char_type *print_reserve_define(
-	::fast_io::io_reserve_type_t<char_type,
+	inline constexpr char_type *print_reserve_define(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+										 char_type, flags, floating_type>>,
+		char_type *iter,
 		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			char_type, flags, floating_type>>,
-	char_type *iter,
-	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-		char_type, flags, floating_type> const &value) noexcept
+			char_type, flags, floating_type> const &value) noexcept
 {
 	return ::fast_io::details::compiler_constant_floating_scalar_define<flags>(
 		iter, value);
@@ -4880,14 +4903,14 @@ inline constexpr char_type *print_reserve_define(
 // 0x113 bytes and Clang 23 from 0x4d to more than 13 KiB. Only an integer-field
 // constant proxy satisfies this overload.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type>)
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
 print_reserve_precise_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+									 char_type, flags, floating_type>>,
 	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
 		char_type, flags, floating_type> const &value) noexcept
 {
@@ -4902,14 +4925,14 @@ print_reserve_precise_size(
 // Placement evidence: dropping this leaf leaves a proxy define call (GCC 15
 // main 0x8c, Clang 23 main 0x86 versus 0x3f/0x4d). Native ftoa is disjoint.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<floating_type>)
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_reserve_precise_define(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+									 char_type, flags, floating_type>>,
 	char_type *iter, ::std::size_t precise_size,
 	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
 		char_type, flags, floating_type> const &value) noexcept
@@ -4929,18 +4952,17 @@ print_reserve_precise_define(
 // literal print into a 0x308f-byte fragment dispatcher. GCC already inlines it,
 // but the attribute is shared because this is a constant-proxy-only CPO.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags,
+		  ::std::integral proxy_char_type, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<
-		floating_type> &&
+			floating_type> &&
 		::std::same_as<char_type, proxy_char_type>)
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr
-	::fast_io::basic_io_scatter_t<char_type>
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::fast_io::basic_io_scatter_t<char_type>
 print_compiler_constant_single_static_fragment(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			proxy_char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+									 proxy_char_type, flags, floating_type>>,
 	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
 		proxy_char_type, flags, floating_type> const &value) noexcept
 {
@@ -4984,7 +5006,7 @@ print_compiler_constant_single_static_fragment(
 		return {text.data(), text.size()};
 	}
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return {};
 	}
@@ -4995,8 +5017,8 @@ print_compiler_constant_single_static_fragment(
 	if (value.binary_mantissa == 0u && value.binary_exponent == 0u)
 	{
 		if constexpr (flags.floating ==
-				::fast_io::manipulators::floating_format::scientific ||
-			flags.json_float)
+						  ::fast_io::manipulators::floating_format::scientific ||
+					  flags.json_float)
 		{
 			return {};
 		}
@@ -5014,12 +5036,14 @@ print_compiler_constant_single_static_fragment(
 	if (digits == 1u)
 	{
 		return {storage::decimal_digits.data() +
-			static_cast<::std::size_t>(value.decimal_mantissa), 1u};
+					static_cast<::std::size_t>(value.decimal_mantissa),
+				1u};
 	}
 	if (digits == 2u)
 	{
 		return {storage::decimal_digit_pairs.data() +
-			static_cast<::std::size_t>(value.decimal_mantissa) * 2u, 2u};
+					static_cast<::std::size_t>(value.decimal_mantissa) * 2u,
+				2u};
 	}
 	return {};
 }
@@ -5030,17 +5054,17 @@ print_compiler_constant_single_static_fragment(
 ///          writes exactly that range, enabling buffered print and concat to admit short constants without a large
 ///          temporary.  Unknown source values never construct this proxy.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags,
+		  ::std::integral proxy_char_type, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<
 			floating_type> &&
 		::std::same_as<char_type, proxy_char_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_prefer_precise_compact(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+	print_compiler_constant_prefer_precise_compact(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+										 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5052,17 +5076,17 @@ print_compiler_constant_prefer_precise_compact(
 ///          bound and an aggregate descriptor bound, so large fixed spellings cannot enter this strategy. Clang does
 ///          not use this marker: its independently proved 21+ path selects the precise writer.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags,
+		  ::std::integral proxy_char_type, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_type_supported<
 			floating_type> &&
 		::std::same_as<char_type, proxy_char_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_prefer_expanded_fragments(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+	print_compiler_constant_prefer_expanded_fragments(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+										 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5074,40 +5098,39 @@ print_compiler_constant_prefer_expanded_fragments(
 ///          covers a binary128 coefficient; a complete fixed-format zero run
 ///          is one descriptor into the bounded immutable zero table.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
-		requires(
-			::fast_io::details::compiler_constant_floating_type_supported<
-				floating_type>)
+		  ::fast_io::manipulators::scalar_flags flags,
+		  ::std::integral proxy_char_type, typename floating_type>
+	requires(
+		::fast_io::details::compiler_constant_floating_type_supported<
+			floating_type>)
 inline constexpr ::std::size_t print_compiler_constant_static_fragments_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+								 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+									 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return 32u;
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags,
-	::std::integral proxy_char_type, typename floating_type>
-		requires(
-			::fast_io::details::compiler_constant_floating_type_supported<
-				floating_type>)
+		  ::fast_io::manipulators::scalar_flags flags,
+		  ::std::integral proxy_char_type, typename floating_type>
+	requires(
+		::fast_io::details::compiler_constant_floating_type_supported<
+			floating_type>)
 #if defined(__GNUC__) && !defined(__clang__) && 11 <= __GNUC__
 // GCC outlines this proxy-only bridge after `to` expands the bounded fragment slots, retaining a 1,048-byte frame,
 // 540 instructions, and the complete fragment formatter in the literal caller. Forced placement is confined to the
 // already-materialized proxy CPO; unknown native floats cannot select this overload.
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
-print_compiler_constant_static_fragments_define(
-	::fast_io::io_reserve_type_t<char_type,
+	inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
+	print_compiler_constant_static_fragments_define(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
+										 proxy_char_type, flags, floating_type>>,
+		::fast_io::basic_io_scatter_t<char_type> *first,
 		::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-			proxy_char_type, flags, floating_type>>,
-	::fast_io::basic_io_scatter_t<char_type> *first,
-	::fast_io::manipulators::compiler_constant_floating_scalar_manip_t<
-		proxy_char_type, flags, floating_type> const &value) noexcept
+			proxy_char_type, flags, floating_type> const &value) noexcept
 {
 	return ::fast_io::details::
 		compiler_constant_floating_scalar_static_fragments_define<flags>(
@@ -5115,29 +5138,29 @@ print_compiler_constant_static_fragments_define(
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_query_inline_safe(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<
-			flags, floating_type>>) noexcept
+	print_compiler_constant_materialization_query_inline_safe(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<
+										 flags, floating_type>>) noexcept
 {
 	return {};
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_pre_normalization_safe(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<
-			flags, floating_type>>) noexcept
+	print_compiler_constant_pre_normalization_safe(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<
+										 flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5150,15 +5173,15 @@ print_compiler_constant_pre_normalization_safe(
 ///          GCC 11 through trunk reduce the same literal and independently unknown roots to immediate one/zero results.
 #if defined(__GNUC__) && !defined(__clang__)
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_materialization_graph_proven(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<
-			flags, floating_type>>) noexcept
+	print_compiler_constant_materialization_graph_proven(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<
+										 flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5170,15 +5193,15 @@ print_compiler_constant_materialization_graph_proven(
 ///          classification on the source type is essential: after condition selection, the omitted-precision arm is an
 ///          ordinary floating scalar and no longer records that it shares a dynamic-star source with this leaf.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_dynamic_precision_floating_leaf(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<
-			flags, floating_type>>) noexcept
+	print_compiler_constant_dynamic_precision_floating_leaf(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<
+										 flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5190,21 +5213,21 @@ print_compiler_constant_dynamic_precision_floating_leaf(
 ///          therefore reuse a true result without materializing the numeric
 ///          carrier merely to repeat its precise-size query.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_eligible_implies_compact_size(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<
-			flags, floating_type>>) noexcept
+	print_compiler_constant_eligible_implies_compact_size(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<
+										 flags, floating_type>>) noexcept
 {
 	return {};
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
@@ -5219,7 +5242,7 @@ template <::std::integral char_type,
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool
 print_compiler_constant_materialization_eligible(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>>,
+								 ::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>>,
 	::fast_io::manipulators::scalar_manip_precision_t<
 		flags, floating_type> const &value) noexcept
 {
@@ -5232,7 +5255,7 @@ print_compiler_constant_materialization_eligible(
 		return false;
 	}
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return true;
 	}
@@ -5253,8 +5276,8 @@ print_compiler_constant_materialization_eligible(
 		{
 #if defined(__clang__)
 			auto plan{::fast_io::details::
-				compiler_constant_floating_try_normal_decimal_grid_plan<
-					flags, clean_type>(fields, value.precision)};
+						  compiler_constant_floating_try_normal_decimal_grid_plan<
+							  flags, clean_type>(fields, value.precision)};
 			if (!plan.success)
 			{
 				plan = ::fast_io::details::
@@ -5263,8 +5286,8 @@ print_compiler_constant_materialization_eligible(
 			}
 #else
 			auto const plan{::fast_io::details::
-				compiler_constant_floating_make_decimal_precision_plan<
-					flags, clean_type>(fields, value.precision)};
+								compiler_constant_floating_make_decimal_precision_plan<
+									flags, clean_type>(fields, value.precision)};
 #endif
 			if (plan.success)
 			{
@@ -5275,8 +5298,8 @@ print_compiler_constant_materialization_eligible(
 					::fast_io::details::
 						compiler_constant_floating_decimal_precision_carrier_size<
 							flags, clean_type>(plan.mantissa, plan.exponent,
-								value.precision, static_cast<bool>(fields.sign),
-								plan.rounding_discarded));
+											   value.precision, static_cast<bool>(fields.sign),
+											   plan.rounding_discarded));
 			}
 			else
 			{
@@ -5295,7 +5318,7 @@ print_compiler_constant_materialization_eligible(
 					fields, value.precision);
 		}
 		return output_size <= ::fast_io::details::
-			compiler_constant_decimal_precision_capacity<char_type>;
+								  compiler_constant_decimal_precision_capacity<char_type>;
 	}
 #else
 	(void)value;
@@ -5304,7 +5327,7 @@ print_compiler_constant_materialization_eligible(
 }
 
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
@@ -5314,7 +5337,7 @@ template <::std::integral char_type,
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr auto
 print_compiler_constant_materialize(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>>,
+								 ::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>>,
 	::fast_io::manipulators::scalar_manip_precision_t<
 		flags, floating_type> const &value) noexcept
 {
@@ -5327,7 +5350,7 @@ print_compiler_constant_materialize(
 			value.reference)};
 	result_type result{.fields = fields, .precision = value.precision};
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		result.materialized_size = ::fast_io::details::
 			compiler_constant_hex_precision_fields_size_impl<flags>(
@@ -5337,8 +5360,8 @@ print_compiler_constant_materialize(
 	{
 #if defined(__clang__)
 		auto plan{::fast_io::details::
-			compiler_constant_floating_try_normal_decimal_grid_plan<
-				flags, clean_type>(fields, value.precision)};
+					  compiler_constant_floating_try_normal_decimal_grid_plan<
+						  flags, clean_type>(fields, value.precision)};
 		if (!plan.success)
 		{
 			plan = ::fast_io::details::
@@ -5347,8 +5370,8 @@ print_compiler_constant_materialize(
 		}
 #else
 		auto const plan{::fast_io::details::
-			compiler_constant_floating_make_decimal_precision_plan<
-				flags, clean_type>(fields, value.precision)};
+							compiler_constant_floating_make_decimal_precision_plan<
+								flags, clean_type>(fields, value.precision)};
 #endif
 		result.decimal_mantissa = plan.mantissa;
 		result.decimal_exponent = plan.exponent;
@@ -5363,9 +5386,9 @@ print_compiler_constant_materialize(
 				::fast_io::details::
 					compiler_constant_floating_decimal_precision_carrier_size<
 						flags, clean_type>(
-							plan.mantissa, plan.exponent, value.precision,
-							static_cast<bool>(fields.sign),
-							plan.rounding_discarded));
+						plan.mantissa, plan.exponent, value.precision,
+						static_cast<bool>(fields.sign),
+						plan.rounding_discarded));
 		}
 		else
 		{
@@ -5385,7 +5408,7 @@ print_compiler_constant_materialize(
 ///          print/concat. The overload cannot be selected by the native runtime formatter because core invokes it only
 ///          after this exact source object's compiler-constant eligibility query returned true.
 template <::std::integral char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type>)
@@ -5393,33 +5416,34 @@ template <::std::integral char_type,
 	(defined(__clang__) && 21 <= __clang_major__)
 FAST_IO_GNU_ALWAYS_INLINE
 #endif
-[[nodiscard]] inline constexpr auto
-print_compiler_constant_materialize_gate_proven(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>> tag,
-	::fast_io::manipulators::scalar_manip_precision_t<
-		flags, floating_type> const &value) noexcept
+	[[nodiscard]] inline constexpr auto
+	print_compiler_constant_materialize_gate_proven(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::scalar_manip_precision_t<flags, floating_type>>
+			tag,
+		::fast_io::manipulators::scalar_manip_precision_t<
+			flags, floating_type> const &value) noexcept
 {
 	return print_compiler_constant_materialize(tag, value);
 }
 
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type> &&
 		::std::same_as<char_type, proxy_char_type>)
 inline constexpr ::std::size_t print_reserve_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return ::fast_io::details::compiler_constant_floating_precision_capacity<
 		char_type, flags, floating_type>();
 }
 
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type> &&
@@ -5430,14 +5454,14 @@ template <::std::integral char_type, ::std::integral proxy_char_type,
 // precision floats use the native by-value formatter and never enter this CPO.
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_reserve_define(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>,
 	char_type *iter,
 	::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
 		proxy_char_type, flags, floating_type> const &value) noexcept
 {
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::compiler_constant_hex_precision_fields_define<
 			flags>(iter, value.fields, value.precision);
@@ -5451,9 +5475,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_reserve_define(
 			return ::fast_io::details::
 				compiler_constant_floating_decimal_precision_carrier_define<
 					flags, floating_type>(
-						iter, value.decimal_mantissa, value.decimal_exponent,
-						value.precision, static_cast<bool>(value.fields.sign),
-						value.decimal_rounding_discarded);
+					iter, value.decimal_mantissa, value.decimal_exponent,
+					value.precision, static_cast<bool>(value.fields.sign),
+					value.decimal_rounding_discarded);
 		}
 		return ::fast_io::details::
 			compiler_constant_floating_decimal_precision_fields_define<flags>(
@@ -5470,7 +5494,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_reserve_define(
 // and Clang 23 from 0x59 to 0x3ab, with size calls left behind. The overload is
 // selected only for the integer-field precision proxy.
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type> &&
@@ -5478,8 +5502,8 @@ template <::std::integral char_type, ::std::integral proxy_char_type,
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::size_t
 print_reserve_precise_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>,
 	::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
 		proxy_char_type, flags, floating_type> const &value) noexcept
 {
@@ -5488,7 +5512,7 @@ print_reserve_precise_size(
 		return value.materialized_size;
 	}
 	if constexpr (flags.floating ==
-		::fast_io::manipulators::floating_format::hexfloat)
+				  ::fast_io::manipulators::floating_format::hexfloat)
 	{
 		return ::fast_io::details::
 			compiler_constant_hex_precision_fields_size_impl<flags>(
@@ -5505,9 +5529,9 @@ print_reserve_precise_size(
 				::fast_io::details::
 					compiler_constant_floating_decimal_precision_carrier_size<
 						flags, floating_type>(
-							value.decimal_mantissa, value.decimal_exponent,
-							value.precision, static_cast<bool>(value.fields.sign),
-							value.decimal_rounding_discarded));
+						value.decimal_mantissa, value.decimal_exponent,
+						value.precision, static_cast<bool>(value.fields.sign),
+						value.decimal_rounding_discarded));
 		}
 		return ::fast_io::details::
 			compiler_constant_floating_decimal_precision_fields_size<flags>(
@@ -5523,7 +5547,7 @@ print_reserve_precise_size(
 // A/B removal grows the same formatted literal to 0x177/0xa4 on GCC 15/Clang
 // 23 and retains an out-of-line define call. Runtime precision CPOs are separate.
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type> &&
@@ -5531,8 +5555,9 @@ template <::std::integral char_type, ::std::integral proxy_char_type,
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
 print_reserve_precise_define(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>> tag,
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>
+		tag,
 	char_type *iter, ::std::size_t precise_size,
 	::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
 		proxy_char_type, flags, floating_type> const &value) noexcept
@@ -5541,8 +5566,8 @@ print_reserve_precise_define(
 	(void)precise_size;
 	return print_reserve_define(
 		::fast_io::io_reserve_type<char_type,
-			::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-				proxy_char_type, flags, floating_type>>,
+								   ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									   proxy_char_type, flags, floating_type>>,
 		iter, value);
 }
 
@@ -5554,16 +5579,16 @@ print_reserve_precise_define(
 ///          the measured extent.  Direct unbuffered print may therefore measure first and, when its generic compact
 ///          threshold admits the value, materialize once into the selected small tier without touching descriptors.
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
 	requires(
 		::fast_io::details::compiler_constant_floating_precision_supported<
 			flags, floating_type> &&
 		::std::same_as<char_type, proxy_char_type>)
 [[nodiscard]] inline constexpr ::std::true_type
-print_compiler_constant_prefer_precise_compact(
-	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+	print_compiler_constant_prefer_precise_compact(
+		::fast_io::io_reserve_type_t<char_type,
+									 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+										 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return {};
 }
@@ -5574,29 +5599,28 @@ print_compiler_constant_prefer_precise_compact(
 ///          table, so even a 256-byte preserving spelling needs no proportional
 ///          descriptor run or character scratch array.
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
-		requires(
-			::fast_io::details::compiler_constant_floating_precision_supported<
-				flags, floating_type>)
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
+	requires(
+		::fast_io::details::compiler_constant_floating_precision_supported<
+			flags, floating_type>)
 inline constexpr ::std::size_t print_compiler_constant_static_fragments_size(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>) noexcept
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>) noexcept
 {
 	return 32u;
 }
 
 template <::std::integral char_type, ::std::integral proxy_char_type,
-	::fast_io::manipulators::scalar_flags flags, typename floating_type>
-		requires(
-			::fast_io::details::compiler_constant_floating_precision_supported<
-				flags, floating_type>)
-inline constexpr
-	::fast_io::basic_io_scatter_t<char_type> *
+		  ::fast_io::manipulators::scalar_flags flags, typename floating_type>
+	requires(
+		::fast_io::details::compiler_constant_floating_precision_supported<
+			flags, floating_type>)
+inline constexpr ::fast_io::basic_io_scatter_t<char_type> *
 print_compiler_constant_static_fragments_define(
 	::fast_io::io_reserve_type_t<char_type,
-		::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
-			proxy_char_type, flags, floating_type>>,
+								 ::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
+									 proxy_char_type, flags, floating_type>>,
 	::fast_io::basic_io_scatter_t<char_type> *first,
 	::fast_io::manipulators::compiler_constant_floating_precision_manip_t<
 		proxy_char_type, flags, floating_type> const &value) noexcept

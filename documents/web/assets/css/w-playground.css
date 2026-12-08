@@ -1,0 +1,142 @@
+/* =========================================================================
+   playground widget styles (light/dark CSS variables only, responsive >= 360px)
+   ========================================================================= */
+
+.w-pg-wrap {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  color: var(--fg);
+}
+
+.w-pg-controls {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.w-pg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.w-pg-fld {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.w-pg-a1, .w-pg-a2 {
+  width: 110px;
+  font-family: var(--font-mono);
+}
+
+.w-pg-a1w, .w-pg-a2p, .w-pg-cap, .w-pg-off, .w-pg-pool {
+  width: 66px;
+  font-family: var(--font-mono);
+}
+
+.w-pg-a1f {
+  width: 44px;
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+.w-pg-scinp, .w-pg-txdata {
+  width: 160px;
+  font-family: var(--font-mono);
+}
+
+.w-pg-panels {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.w-pg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  min-width: 0;
+}
+
+.w-pg-card h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.w-pg-p3, .w-pg-p4, .w-pg-p5 {
+  grid-column: 1 / -1;
+}
+
+.w-pg-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.w-pg-err-msg {
+  font-size: 12.5px;
+  color: var(--err);
+}
+
+.w-pg-kv, .w-pg-ret-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.w-pg-kv > div, .w-pg-ret-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  min-width: 0;
+}
+
+.w-pg-kv code, .w-pg-ret-grid code {
+  white-space: normal;
+  word-break: break-all;
+  font-size: 12px;
+}
+
+.w-pg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.w-pg-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.w-pg-code .code {
+  margin: 0;
+}
+
+@media (max-width: 820px) {
+  .w-pg-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

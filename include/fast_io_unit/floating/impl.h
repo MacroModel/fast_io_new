@@ -417,7 +417,7 @@ struct exact_decimal_u128_carrier_proxy
 };
 
 template <::fast_io::manipulators::scalar_flags flags, typename flt, ::std::integral char_type>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+[[nodiscard]] inline constexpr char_type *
 print_exact_decimal_u128_carrier(
 	char_type *iter, __uint128_t m10, ::std::int_least32_t e10) noexcept
 {
@@ -525,7 +525,7 @@ print_exact_decimal_u128_carrier(
 }
 
 template <::fast_io::manipulators::scalar_flags flags, typename flt, ::std::integral char_type>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *
+[[nodiscard]] inline constexpr char_type *
 try_print_floating_exact_decimal_u128(
 	char_type *iter,
 	typename ::fast_io::details::iec559_traits<flt>::mantissa_type mantissa,
@@ -1202,7 +1202,7 @@ print_staged_prepare(
 
 template <::std::integral char_type, manipulators::scalar_flags flags, details::my_floating_point flt>
 	requires ::fast_io::details::print_floating_staged_supported<flags, flt>
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_staged_define(
+[[nodiscard]] inline constexpr char_type *print_staged_define(
 	io_reserve_type_t<char_type, manipulators::scalar_manip_t<flags, flt>>, char_type *iter,
 	manipulators::scalar_manip_t<flags, flt> const &value,
 	::fast_io::details::da::staged_conversion_result<::std::remove_cvref_t<flt>> const &prepared) noexcept

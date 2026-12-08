@@ -200,6 +200,26 @@ struct posix_request : work_request
 #endif
 	}
 
+	void perform_post_write_rwf_sync() noexcept
+	{
+		if (result < 0 || !write || (rw_flags & 0x0eu) == 0u)
+		{
+			return;
+		}
+		auto const saved_op{sync_op};
+		auto const saved_res{result};
+		sync_op = (rw_flags & 0x08u) != 0u
+					  ? ::fast_io::tx::sync_op_kind::fullfsync
+					  : ((rw_flags & 0x04u) != 0u ? ::fast_io::tx::sync_op_kind::fsync
+												  : ::fast_io::tx::sync_op_kind::fdatasync);
+		perform_sync_fallback();
+		sync_op = saved_op;
+		if (result >= 0)
+		{
+			result = saved_res;
+		}
+	}
+
 	/** @brief Performs one raw request, retrying interruptions that transferred no bytes. */
 	void perform() noexcept
 	{
@@ -223,17 +243,36 @@ struct posix_request : work_request
 #if defined(FAST_IO_ASYNC_LINUX)
 				if (explicit_offset >= 0)
 				{
+#if defined(__NR_pwritev2) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__)
+					if (write && rw_flags != 0u)
+					{
+						auto const lo{static_cast<unsigned long>(static_cast<::std::uint_least64_t>(explicit_offset))};
+						result = ::fast_io::system_call<__NR_pwritev2, ::std::ptrdiff_t>(
+							fd, scatters, iov_count, lo, 0ul, rw_flags & 0x47u);
+						if (result >= 0 || (rw_flags & 0x40u) != 0u || (result != -ENOSYS && result != -EOPNOTSUPP))
+						{
+							continue;
+						}
+					}
+#endif
+					if (write && (rw_flags & 0x40u) != 0u)
+					{
+						result = -EOPNOTSUPP;
+						continue;
+					}
 #if defined(__NR_pwritev) && defined(__NR_preadv)
 					result = write ? ::fast_io::system_call<__NR_pwritev, ::std::ptrdiff_t>(fd, scatters, iov_count, explicit_offset)
 								   : ::fast_io::system_call<__NR_preadv, ::std::ptrdiff_t>(fd, scatters, iov_count, explicit_offset);
 					if (result != -ENOSYS)
 					{
+						perform_post_write_rwf_sync();
 						continue;
 					}
 #endif
 					result = write
 								 ? ::fast_io::details::linux_positional_scatter_prefix<true>(fd, scatters, iov_count, explicit_offset)
 								 : ::fast_io::details::linux_positional_scatter_prefix<false>(fd, scatters, iov_count, explicit_offset);
+					perform_post_write_rwf_sync();
 				}
 				else
 				{
@@ -241,6 +280,15 @@ struct posix_request : work_request
 								   : ::fast_io::system_call<__NR_readv, ::std::ptrdiff_t>(fd, scatters, iov_count);
 				}
 #else
+				if (write && (rw_flags & 0x40u) != 0u)
+				{
+#if defined(EOPNOTSUPP)
+					result = -EOPNOTSUPP;
+#else
+					result = -EINVAL;
+#endif
+					continue;
+				}
 				using iovec_ptr
 #if __has_cpp_attribute(__gnu__::__may_alias__)
 					[[__gnu__::__may_alias__]]
@@ -275,6 +323,7 @@ struct posix_request : work_request
 				{
 					result = -errno;
 				}
+				perform_post_write_rwf_sync();
 #endif
 				continue;
 			}
@@ -286,28 +335,28 @@ struct posix_request : work_request
 					::fast_io::io_scatter_t const one_iov{buffer, size};
 					auto const lo{static_cast<unsigned long>(static_cast<::std::uint_least64_t>(explicit_offset))};
 					auto const hi{static_cast<unsigned long>(0u)};
-					result = ::fast_io::system_call<__NR_pwritev2, ::std::ptrdiff_t>(fd, &one_iov, 1u, lo, hi, rw_flags);
+					result = ::fast_io::system_call<__NR_pwritev2, ::std::ptrdiff_t>(fd, &one_iov, 1u, lo, hi, rw_flags & 0x47u);
 					if (result >= 0 || (rw_flags & 0x40u) != 0u || (result != -ENOSYS && result != -EOPNOTSUPP))
 					{
 						continue;
 					}
 				}
 #endif
+				if (write && (rw_flags & 0x40u) != 0u)
+				{
+#if defined(EOPNOTSUPP)
+					result = -EOPNOTSUPP;
+#else
+					result = -EINVAL;
+#endif
+					continue;
+				}
 #if defined(FAST_IO_ASYNC_LINUX) && defined(__NR_pwrite64) && defined(__NR_pread64) && (SIZE_MAX > UINT32_MAX) && !defined(__ILP32__)
 				result = write ? ::fast_io::system_call<__NR_pwrite64, ::std::ptrdiff_t>(fd, buffer, size, explicit_offset)
 							   : ::fast_io::system_call<__NR_pread64, ::std::ptrdiff_t>(fd, const_cast<void *>(buffer), size, explicit_offset);
 				if (result != -ENOSYS)
 				{
-					if (result >= 0 && write && (rw_flags & 0x6u) != 0u)
-					{
-						auto const sres{(rw_flags & 0x4u) != 0u
-											? ::fast_io::system_call<__NR_fsync, ::std::ptrdiff_t>(fd)
-											: ::fast_io::system_call<__NR_fdatasync, ::std::ptrdiff_t>(fd)};
-						if (sres < 0)
-						{
-							result = sres;
-						}
-					}
+					perform_post_write_rwf_sync();
 					continue;
 				}
 #endif
@@ -317,6 +366,7 @@ struct posix_request : work_request
 				{
 					result = -errno;
 				}
+				perform_post_write_rwf_sync();
 				continue;
 			}
 #if defined(FAST_IO_ASYNC_LINUX)

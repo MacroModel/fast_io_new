@@ -39,7 +39,7 @@ inline consteval bool storable_stream_ref_result_object() noexcept
 {
 	using result_value_type = ::std::remove_cvref_t<result_type>;
 	if constexpr (!::std::is_object_v<::std::remove_reference_t<result_type>> ||
-					 !requires { sizeof(result_value_type); })
+				  !requires { sizeof(result_value_type); })
 	{
 		return false;
 	}
@@ -163,15 +163,13 @@ inline constexpr bool stream_ref_result_borrows_lvalue =
 template <typename T>
 concept has_input_stream_ref_define = requires(T &&t) {
 	input_stream_ref_define(::fast_io::freestanding::forward<T>(t));
-	requires ::fast_io::operations::defines::storable_input_stream_ref_result<decltype(
-		input_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
+	requires ::fast_io::operations::defines::storable_input_stream_ref_result<decltype(input_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
 };
 
 template <typename T>
 concept has_output_stream_ref_define = requires(T &&t) {
 	output_stream_ref_define(::fast_io::freestanding::forward<T>(t));
-	requires ::fast_io::operations::defines::storable_output_stream_ref_result<decltype(
-		output_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
+	requires ::fast_io::operations::defines::storable_output_stream_ref_result<decltype(output_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
 };
 
 /// @brief Recognizes the input projection of a shared `io_stream_ref_define` customization.
@@ -182,24 +180,21 @@ concept has_output_stream_ref_define = requires(T &&t) {
 template <typename T>
 concept has_input_compatible_io_stream_ref_define = requires(T &&t) {
 	io_stream_ref_define(::fast_io::freestanding::forward<T>(t));
-	requires ::fast_io::operations::defines::storable_input_stream_ref_result<decltype(
-		io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
+	requires ::fast_io::operations::defines::storable_input_stream_ref_result<decltype(io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
 };
 
 /// @brief Recognizes the output projection of a shared `io_stream_ref_define` customization.
 template <typename T>
 concept has_output_compatible_io_stream_ref_define = requires(T &&t) {
 	io_stream_ref_define(::fast_io::freestanding::forward<T>(t));
-	requires ::fast_io::operations::defines::storable_output_stream_ref_result<decltype(
-		io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
+	requires ::fast_io::operations::defines::storable_output_stream_ref_result<decltype(io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
 };
 
 /// @brief Recognizes the genuinely joint projection used by operations that consume both directions together.
 template <typename T>
 concept has_io_stream_ref_define = requires(T &&t) {
 	io_stream_ref_define(::fast_io::freestanding::forward<T>(t));
-	requires ::fast_io::operations::defines::storable_io_stream_ref_result<decltype(
-		io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
+	requires ::fast_io::operations::defines::storable_io_stream_ref_result<decltype(io_stream_ref_define(::fast_io::freestanding::forward<T>(t)))>;
 };
 
 template <typename T>
@@ -382,7 +377,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_input_or_io_stream_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 /// `decltype(auto)` preserves only the explicitly selected stable-lvalue branch. Every other branch spells an explicit
@@ -426,7 +421,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_output_or_io_stream_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) output_stream_ref(T &&t)
@@ -468,7 +463,7 @@ template <typename T>
 	requires(::fast_io::operations::defines::has_io_stream_ref_define<T>)
 #if __has_cpp_attribute(__gnu__::__always_inline__)
 [[__gnu__::__always_inline__]]
-#elif __has_cpp_attribute(msvc::forceinline)
+#elif defined(_MSC_VER) && !defined(__clang__) && __has_cpp_attribute(msvc::forceinline)
 [[msvc::forceinline]]
 #endif
 inline constexpr decltype(auto) io_stream_ref(T &&t)

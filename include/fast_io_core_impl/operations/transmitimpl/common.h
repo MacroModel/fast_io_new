@@ -1178,26 +1178,34 @@ inline constexpr bool transmit_window_write_throws = [] {
 /** @brief Resolves checked work using the same unlocked endpoint types as the ordinary operation. */
 template <bool Bytes, bool PreferStatus, typename Output, typename Input>
 inline constexpr bool uses_checked_transmit_eof_loop = [] {
-	using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
-	using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
-	if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
+	if constexpr (!operations::defines::has_input_or_io_stream_ref_define<Input &> ||
+				  !operations::defines::has_output_or_io_stream_ref_define<Output &>)
 	{
 		return false;
 	}
 	else
 	{
-		using Out = transcode_endpoint_ref_t<false, Sink>;
-		using In = transcode_endpoint_ref_t<true, Source>;
-		using Unit = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
-		if constexpr (PreferStatus && has_transmit_eof_status<Bytes, Out, In>)
+		using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
+		using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
+		if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
 		{
 			return false;
 		}
 		else
 		{
-			return transmit_window_write_throws<Bytes, Out, In> || checked_transmit_window<Bytes, Out, In> ||
-				   (!transmit_borrowable_window<Bytes, Out, In> &&
-					(checked_transmit_transcode_read<In, Unit> || transmit_scalar_read_throws<In, Unit>));
+			using Out = transcode_endpoint_ref_t<false, Sink>;
+			using In = transcode_endpoint_ref_t<true, Source>;
+			using Unit = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
+			if constexpr (PreferStatus && has_transmit_eof_status<Bytes, Out, In>)
+			{
+				return false;
+			}
+			else
+			{
+				return transmit_window_write_throws<Bytes, Out, In> || checked_transmit_window<Bytes, Out, In> ||
+					   (!transmit_borrowable_window<Bytes, Out, In> &&
+						(checked_transmit_transcode_read<In, Unit> || transmit_scalar_read_throws<In, Unit>));
+			}
 		}
 	}
 }();
@@ -1205,7 +1213,9 @@ inline constexpr bool uses_checked_transmit_eof_loop = [] {
 /** @brief A successful temporary stock encoder is eligible for native terminal validation. */
 template <typename Output>
 inline constexpr bool uses_checked_transmit_finish = [] {
-	if constexpr (::std::is_lvalue_reference_v<Output> || !temporary_output_finish_enabled<::std::remove_cvref_t<Output>>)
+	if constexpr (::std::is_lvalue_reference_v<Output> ||
+				  !temporary_output_finish_enabled<::std::remove_cvref_t<Output>> ||
+				  !operations::defines::has_output_or_io_stream_ref_define<Output &>)
 	{
 		return false;
 	}
@@ -1234,22 +1244,30 @@ inline constexpr bool uses_checked_transmit_eof = uses_checked_transmit_eof_loop
  */
 template <bool Bytes, typename Output, typename Input>
 inline constexpr bool uses_checked_transmit_all = [] {
-	using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
-	using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
-	if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
+	if constexpr (!operations::defines::has_input_or_io_stream_ref_define<Input &> ||
+				  !operations::defines::has_output_or_io_stream_ref_define<Output &>)
 	{
 		return false;
 	}
 	else
 	{
-		using In = transcode_endpoint_ref_t<true, Source>;
-		using Out = transcode_endpoint_ref_t<false, Sink>;
-		using Read = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
-		using Write = ::std::conditional_t<Bytes, ::std::byte, typename Out::output_char_type>;
-		return transmit_exact_terminal_cursor<Bytes, In> || checked_transmit_window<Bytes, Out, In> ||
-			   checked_transmit_transcode_read<In, Read> || transmit_exact_scalar_eof<Bytes, In> ||
-			   transmit_window_write_throws<Bytes, Out, In> || transmit_block_write_throws<Out, Write> ||
-			   uses_checked_transmit_finish<Output>;
+		using Source = ::std::remove_reference_t<decltype(operations::input_stream_ref(::std::declval<Input &>()))>;
+		using Sink = ::std::remove_reference_t<decltype(operations::output_stream_ref(::std::declval<Output &>()))>;
+		if constexpr (!operations::decay::defines::has_complete_transmit_mutex_protocols<Sink, Source>)
+		{
+			return false;
+		}
+		else
+		{
+			using In = transcode_endpoint_ref_t<true, Source>;
+			using Out = transcode_endpoint_ref_t<false, Sink>;
+			using Read = ::std::conditional_t<Bytes, ::std::byte, typename In::input_char_type>;
+			using Write = ::std::conditional_t<Bytes, ::std::byte, typename Out::output_char_type>;
+			return transmit_exact_terminal_cursor<Bytes, In> || checked_transmit_window<Bytes, Out, In> ||
+				   checked_transmit_transcode_read<In, Read> || transmit_exact_scalar_eof<Bytes, In> ||
+				   transmit_window_write_throws<Bytes, Out, In> || transmit_block_write_throws<Out, Write> ||
+				   uses_checked_transmit_finish<Output>;
+		}
 	}
 }();
 

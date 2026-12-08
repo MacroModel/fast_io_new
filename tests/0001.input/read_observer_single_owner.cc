@@ -84,7 +84,7 @@ inline char *read_some_underflow_define(move_only_observer &observer, char *firs
 }
 
 inline char *pread_some_underflow_define(move_only_observer &observer, char *first, char *last,
-										 ::fast_io::intfpos_t offset) noexcept
+										 ::fast_io::intfpos_t offset, ::fast_io::seekdir) noexcept
 {
 	++observer.state->pread_calls;
 	char const value{static_cast<char>('a' + offset)};
@@ -253,28 +253,28 @@ int main()
 
 	{
 		char buffer[3]{};
-		assert(::fast_io::operations::pread_some(source, buffer, buffer + 3, 2) == buffer + 3);
+		assert(::fast_io::operations::pread_some(source, ::fast_io::mnp::beg(2), buffer, buffer + 3) == buffer + 3);
 		++calls;
 	}
 	verify_one_owner(state, calls);
 
 	{
 		char buffer[3]{};
-		::fast_io::operations::pread_all(source, buffer, buffer + 3, 3);
+		::fast_io::operations::pread_all(source, ::fast_io::mnp::beg(3), buffer, buffer + 3);
 		++calls;
 	}
 	verify_one_owner(state, calls);
 
 	{
 		::std::byte buffer[3]{};
-		assert(::fast_io::operations::pread_some_bytes(source, buffer, buffer + 3, 4) == buffer + 3);
+		assert(::fast_io::operations::pread_some_bytes(source, ::fast_io::mnp::beg(4), buffer, buffer + 3) == buffer + 3);
 		++calls;
 	}
 	verify_one_owner(state, calls);
 
 	{
 		::std::byte buffer[3]{};
-		::fast_io::operations::pread_all_bytes(source, buffer, buffer + 3, 5);
+		::fast_io::operations::pread_all_bytes(source, ::fast_io::mnp::beg(5), buffer, buffer + 3);
 		++calls;
 	}
 	verify_one_owner(state, calls);
@@ -283,7 +283,7 @@ int main()
 		char first[2]{};
 		char second[3]{};
 		::fast_io::basic_io_scatter_t<char> scatter[]{{first, 2u}, {second, 3u}};
-		auto const status{::fast_io::operations::scatter_pread_some(source, scatter, 2u, 6)};
+		auto const status{::fast_io::operations::scatter_pread_some(source, ::fast_io::mnp::beg(6), scatter, 2u)};
 		assert(status.position == 2u && status.position_in_scatter == 0u);
 		++calls;
 	}
@@ -293,7 +293,7 @@ int main()
 		char first[2]{};
 		char second[3]{};
 		::fast_io::basic_io_scatter_t<char> scatter[]{{first, 2u}, {second, 3u}};
-		::fast_io::operations::scatter_pread_all(source, scatter, 2u, 7);
+		::fast_io::operations::scatter_pread_all(source, ::fast_io::mnp::beg(7), scatter, 2u);
 		++calls;
 	}
 	verify_one_owner(state, calls);
@@ -302,7 +302,7 @@ int main()
 		::std::byte first[2]{};
 		::std::byte second[3]{};
 		::fast_io::io_scatter_t scatter[]{{first, 2u}, {second, 3u}};
-		auto const status{::fast_io::operations::scatter_pread_some_bytes(source, scatter, 2u, 8)};
+		auto const status{::fast_io::operations::scatter_pread_some_bytes(source, ::fast_io::mnp::beg(8), scatter, 2u)};
 		assert(status.position == 2u && status.position_in_scatter == 0u);
 		++calls;
 	}
@@ -312,7 +312,7 @@ int main()
 		::std::byte first[2]{};
 		::std::byte second[3]{};
 		::fast_io::io_scatter_t scatter[]{{first, 2u}, {second, 3u}};
-		::fast_io::operations::scatter_pread_all_bytes(source, scatter, 2u, 9);
+		::fast_io::operations::scatter_pread_all_bytes(source, ::fast_io::mnp::beg(9), scatter, 2u);
 		++calls;
 	}
 	verify_one_owner(state, calls);
@@ -331,7 +331,7 @@ int main()
 		char second[3]{};
 		::fast_io::basic_io_scatter_t<char> scatter[]{{first, 2u}, {second, 3u}};
 		::fast_io::containers::span<::fast_io::basic_io_scatter_t<char> const> destination{scatter, 2u};
-		auto const status{::fast_io::operations::scatter_pread_some_span(source, destination, 10)};
+		auto const status{::fast_io::operations::scatter_pread_some_span(source, ::fast_io::mnp::beg(10), destination)};
 		assert(status.position == 2u && status.position_in_scatter == 0u);
 		++calls;
 	}

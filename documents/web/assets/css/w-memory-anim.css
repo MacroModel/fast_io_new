@@ -1,0 +1,199 @@
+/* =========================================================================
+   memory-anim widget styles (light/dark CSS variables only, responsive >= 360px)
+   ========================================================================= */
+
+.w-mem-wrap {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  color: var(--fg);
+}
+
+.w-mem-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+}
+
+.w-mem-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.w-mem-modes {
+  flex-wrap: wrap;
+}
+
+.w-mem-fld {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.w-mem-val {
+  width: 155px;
+  font-family: var(--font-mono);
+}
+
+.w-mem-off {
+  width: 74px;
+  font-family: var(--font-mono);
+}
+
+.w-mem-cap {
+  width: 110px;
+}
+
+.w-mem-cap-val {
+  min-width: 38px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.w-mem-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.w-mem-telemetry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.w-mem-tel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  min-width: 0;
+}
+
+.w-mem-tel-item > span:first-child {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-subtle);
+}
+
+.w-mem-tel-item code {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.w-mem-banner {
+  margin: 0 !important;
+}
+
+.w-mem-grids {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.w-mem-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  min-width: 0;
+}
+
+.w-mem-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.w-mem-ptrs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.w-mem-ptr-b {
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 35%, var(--border));
+}
+
+.w-mem-ptr-c {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+}
+
+.w-mem-ptr-e {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--border));
+}
+
+.w-mem-target-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
+
+.w-mem-tval {
+  font-weight: 700;
+  color: var(--ok);
+}
+
+.w-mem-le-row {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.w-mem-le-byte {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--border));
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.w-mem-le-empty {
+  color: var(--fg-subtle);
+}
+
+.w-mem-code .code {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .w-mem-grids {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .w-mem-val {
+    width: 100%;
+  }
+}

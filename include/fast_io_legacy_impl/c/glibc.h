@@ -52,7 +52,7 @@ inline constexpr void obuffer_set_curr(c_io_observer_unlocked cio, char *ptr) no
 
 extern int glibc_overflow(FILE *, int) noexcept __asm__("__overflow");
 
-inline void obuffer_overflow(c_io_observer_unlocked cio, char ch)
+inline void output_stream_char_put_overflow_define(c_io_observer_unlocked cio, char ch)
 {
 	if (glibc_overflow(cio.fp, static_cast<int>(static_cast<unsigned char>(ch))) == EOF) [[unlikely]]
 	{
@@ -106,7 +106,7 @@ inline void obuffer_set_curr(u8c_io_observer_unlocked cio, [[__gnu__::__may_alia
 	cio.fp->_IO_write_ptr = bit_cast<char *>(ptr);
 }
 
-inline void obuffer_overflow(u8c_io_observer_unlocked cio, char8_t ch)
+inline void output_stream_char_put_overflow_define(u8c_io_observer_unlocked cio, char8_t ch)
 {
 	if (glibc_overflow(cio.fp, static_cast<int>(ch)) == EOF) [[unlikely]]
 	{
@@ -206,7 +206,7 @@ namespace details
 extern ::std::uint_least32_t glibc_woverflow(FILE *, ::std::uint_least32_t) noexcept __asm__("__woverflow");
 }
 
-inline void obuffer_overflow(wc_io_observer_unlocked cio, wchar_t ch)
+inline void output_stream_char_put_overflow_define(wc_io_observer_unlocked cio, wchar_t ch)
 {
 	if (details::glibc_woverflow(cio.fp, static_cast<::std::uint_least32_t>(ch)) ==
 		static_cast<::std::uint_least32_t>(0xffffffffu)) [[unlikely]]
@@ -261,7 +261,7 @@ inline void obuffer_set_curr(u32c_io_observer_unlocked cio, [[__gnu__::__may_ali
 	details::fp_wide_hack::hack_wpset<4, char32_t>(cio.fp, ptr);
 }
 
-inline void obuffer_overflow(u32c_io_observer_unlocked cio, char32_t ch)
+inline void output_stream_char_put_overflow_define(u32c_io_observer_unlocked cio, char32_t ch)
 {
 	if (details::glibc_woverflow(cio.fp, static_cast<::std::uint_least32_t>(ch)) ==
 		static_cast<::std::uint_least32_t>(0xffffffffu)) [[unlikely]]

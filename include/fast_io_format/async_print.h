@@ -32,7 +32,7 @@ FAST_IO_FMT_GCC_RULE_INLINE inline auto print_async_task(Grammar, O &&output, Va
 {
 	namespace op = ::fast_io::async::details;
 	using ref = op::output_ref_type<O>;
-	static_assert(::std::same_as<typename decltype(Literal)::value_type, typename ref::output_char_type>);
+	static_assert(::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, typename ref::output_char_type>);
 	if constexpr (!AsyncDevice || ::fast_io::async::awaitable_output<ref> || ::fast_io::async::immediate_output_range<ref> || ::fast_io::async::immediate_output_reserve<ref>)
 	{
 		using char_type = typename ref::output_char_type;
@@ -117,7 +117,7 @@ FAST_IO_FMT_GCC_RULE_INLINE inline auto make_format_work(Grammar grammar, O &&ou
 {
 	namespace op = ::fast_io::async::details;
 	using output_char_type = typename op::output_ref_type<O>::output_char_type;
-	static_assert(::std::same_as<typename decltype(Literal)::value_type, output_char_type>);
+	static_assert(::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, output_char_type>);
 	if constexpr (!op::layered_device<O> && op::buffered_record_output<O>)
 	{
 		using eligible = decltype(lower_format_program_dispatch<Literal, Grammar>(buffered_format_probe<O>{}, values...));
@@ -196,7 +196,7 @@ FAST_IO_FMT_GCC_RULE_INLINE inline auto make_format_work(Grammar grammar, O &&ou
 template <basic_fixed_string Literal, typename Grammar, typename P, typename O, typename... Args>
 consteval bool format_values_supported() noexcept
 {
-	using C = typename decltype(Literal)::value_type;
+	using C = typename ::std::remove_cvref_t<decltype(Literal)>::value_type;
 	using R = ::fast_io::async::details::output_ref_type<O>;
 	using binding = ::fast_io::async::details::bound_points<P, ::fast_io::async::details::format_graph<O, Args...>>;
 	if constexpr (!binding::async_output && ::fast_io::async::awaitable_output<R> &&
@@ -296,26 +296,26 @@ template <basic_fixed_string Literal, typename Grammar, typename O, typename... 
 concept annotated_parallel_stream_format =
 	::fast_io::async::details::has_async_intent<O, Args...> &&
 	::fast_io::details::has_parallel_intent<O, Args...> &&
-	format_parallel_stream_char_matches<O, typename decltype(Literal)::value_type>() &&
+	format_parallel_stream_char_matches<O, typename ::std::remove_cvref_t<decltype(Literal)>::value_type>() &&
 	format_async_operands_valid<Literal, Grammar, Args...>() &&
 	requires(O &&out) { ::fast_io::io::print(::std::forward<O>(out)); };
 
 template <basic_fixed_string Literal, typename Grammar, typename Dev, typename... Args>
 concept annotated_positioned_format =
 	::fast_io::async::details::has_async_intent<Dev, Args...> &&
-	format_positioned_output_for<Dev, typename decltype(Literal)::value_type> &&
+	format_positioned_output_for<Dev, typename ::std::remove_cvref_t<decltype(Literal)>::value_type> &&
 	format_async_operands_valid<Literal, Grammar, Args...>() &&
-	requires(Dev &&dev, ::fast_io::intfpos_t off) {
-		::fast_io::io::pprint<typename decltype(Literal)::value_type>(::std::forward<Dev>(dev), off);
+	requires(Dev &&dev) {
+		::fast_io::io::pprint<typename ::std::remove_cvref_t<decltype(Literal)>::value_type>(::std::forward<Dev>(dev), ::fast_io::mnp::beg(0));
 	};
 
 template <basic_fixed_string Literal, typename Grammar, typename Reg, typename... Args>
 concept annotated_region_format =
 	::fast_io::async::details::has_async_intent<Reg, Args...> &&
-	format_region_output_for<Reg, typename decltype(Literal)::value_type> &&
+	format_region_output_for<Reg, typename ::std::remove_cvref_t<decltype(Literal)>::value_type> &&
 	format_async_operands_valid<Literal, Grammar, Args...>() &&
-	requires(Reg &&reg, ::std::size_t off) {
-		::fast_io::io::rprint<typename decltype(Literal)::value_type>(::std::forward<Reg>(reg), off);
+	requires(Reg &&reg) {
+		::fast_io::io::rprint<typename ::std::remove_cvref_t<decltype(Literal)>::value_type>(::std::forward<Reg>(reg), ::fast_io::mnp::beg(0));
 	};
 
 template <unsigned Model, basic_fixed_string Literal, typename Grammar, bool HasAsyncValueArgs,
@@ -326,7 +326,7 @@ inline auto format_model_async_coro(
 		::std::conditional_t<Model == 0u, void,
 							 ::std::conditional_t<Model == 1u, ::fast_io::intfpos_t, ::std::size_t>>>
 {
-	using char_type = typename decltype(Literal)::value_type;
+	using char_type = typename ::std::remove_cvref_t<decltype(Literal)>::value_type;
 	auto invoke_io = [&]<typename... Components>(Components &&...components) FAST_IO_HERBCEPTIONS_THROWS {
 		if constexpr (Model == 0u)
 		{
@@ -387,48 +387,50 @@ template <basic_fixed_string Literal, typename Grammar, typename O, typename... 
 		::fast_io::async::details::make_capture(static_cast<Args &&>(args))...);
 }
 
-template <basic_fixed_string Literal, typename Grammar, typename Dev, typename... Args>
+template <basic_fixed_string Literal, typename Grammar, typename Dev, ::fast_io::io_coordinate Pos,
+		  typename... Args>
 [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t> pprint_annotated(
-	Grammar, Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	Grammar, Dev &&dev, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr bool has_async_vals{(::fast_io::async::annotated_operand<Args> || ...)};
 	if constexpr (!has_async_vals && !::fast_io::details::has_parallel_intent<Dev, Args...>)
 	{
-		using char_type = typename decltype(Literal)::value_type;
+		using char_type = typename ::std::remove_cvref_t<decltype(Literal)>::value_type;
 		return ::fast_io::fmt::details::lower_format_program_dispatch<Literal, Grammar>(
 			[&]<typename... Components>(Components &&...components) FAST_IO_HERBCEPTIONS_THROWS {
 				return ::fast_io::io::pprint<char_type>(
-					static_cast<Dev &&>(dev), offset, static_cast<Components &&>(components)...);
+					static_cast<Dev &&>(dev), pos, static_cast<Components &&>(components)...);
 			},
 			args...);
 	}
 	else
 	{
 		return format_model_async_coro<1u, Literal, Grammar, has_async_vals>(
-			::fast_io::async::details::make_capture(static_cast<Dev &&>(dev)), offset,
+			::fast_io::async::details::make_capture(static_cast<Dev &&>(dev)), pos,
 			::fast_io::async::details::make_capture(static_cast<Args &&>(args))...);
 	}
 }
 
-template <basic_fixed_string Literal, typename Grammar, typename Reg, typename... Args>
+template <basic_fixed_string Literal, typename Grammar, typename Reg, ::fast_io::region_coordinate Pos,
+		  typename... Args>
 [[nodiscard]] inline ::fast_io::async::task<::std::size_t> rprint_annotated(
-	Grammar, Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
+	Grammar, Reg &&reg, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
 	constexpr bool has_async_vals{(::fast_io::async::annotated_operand<Args> || ...)};
 	if constexpr (!has_async_vals && !::fast_io::details::has_parallel_intent<Reg, Args...>)
 	{
-		using char_type = typename decltype(Literal)::value_type;
+		using char_type = typename ::std::remove_cvref_t<decltype(Literal)>::value_type;
 		return ::fast_io::fmt::details::lower_format_program_dispatch<Literal, Grammar>(
 			[&]<typename... Components>(Components &&...components) FAST_IO_HERBCEPTIONS_THROWS {
 				return ::fast_io::io::rprint<char_type>(
-					static_cast<Reg &&>(reg), offset, static_cast<Components &&>(components)...);
+					static_cast<Reg &&>(reg), pos, static_cast<Components &&>(components)...);
 			},
 			args...);
 	}
 	else
 	{
 		return format_model_async_coro<2u, Literal, Grammar, has_async_vals>(
-			::fast_io::async::details::make_capture(static_cast<Reg &&>(reg)), offset,
+			::fast_io::async::details::make_capture(static_cast<Reg &&>(reg)), pos,
 			::fast_io::async::details::make_capture(static_cast<Args &&>(args))...);
 	}
 }
@@ -445,7 +447,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto print(O &&out, Args &&...args)
 /** @brief Formats an annotated record using the brace grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, wchar_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto wprint(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(brace_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -454,7 +456,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto wprint(O &&out, Args &&...args
 /** @brief Formats an annotated record using the brace grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char8_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u8print(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(brace_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -463,7 +465,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u8print(O &&out, Args &&...arg
 /** @brief Formats an annotated record using the brace grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char16_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u16print(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(brace_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -472,7 +474,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u16print(O &&out, Args &&...ar
 /** @brief Formats an annotated record using the brace grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char32_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u32print(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(brace_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -489,7 +491,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto printf(O &&out, Args &&...args
 /** @brief Formats an annotated record using the percent grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, wchar_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto wprintf(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(printf_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -498,7 +500,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto wprintf(O &&out, Args &&...arg
 /** @brief Formats an annotated record using the percent grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char8_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u8printf(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(printf_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -507,7 +509,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u8printf(O &&out, Args &&...ar
 /** @brief Formats an annotated record using the percent grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char16_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u16printf(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(printf_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -516,7 +518,7 @@ FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u16printf(O &&out, Args &&...a
 /** @brief Formats an annotated record using the percent grammar. */
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char32_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE inline auto u32printf(O &&out, Args &&...args)
 {
 	return details::print_annotated<Literal>(printf_fmt_t{}, static_cast<O &&>(out), static_cast<Args &&>(args)...);
@@ -534,7 +536,7 @@ print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, wchar_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 wprint(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -543,7 +545,7 @@ wprint(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char8_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u8print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -552,7 +554,7 @@ u8print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char16_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u16print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -561,7 +563,7 @@ u16print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, brace_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char32_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u32print(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -578,7 +580,7 @@ printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, wchar_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 wprintf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -587,7 +589,7 @@ wprintf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char8_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u8printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -596,7 +598,7 @@ u8printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char16_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u16printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -605,7 +607,7 @@ u16printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 template <basic_fixed_string Literal, typename O, typename... Args>
 	requires details::annotated_parallel_stream_format<Literal, printf_fmt_t, O, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
+			 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, char32_t>
 FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<void>
 u32printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 {
@@ -614,180 +616,158 @@ u32printf(O &&out, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
 
 // ---- Positioned (`P`) Quadrants (1, 0) & (1, 1): Async & Async×Parallel `pprint`/`pprintf` ----
 
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, brace_fmt_t, Dev, Args...>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(brace_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
+#define FAST_IO_FMT_ASYNC_DEFINE_PPRINT_PRIMARY(fn_name, grammar_tag)                                            \
+	template <basic_fixed_string Literal, typename Dev, ::fast_io::io_coordinate Pos, typename... Args>          \
+		requires(details::annotated_positioned_format<Literal, grammar_tag, Dev, Args...> &&                     \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Pos, Args...>)                        \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>      \
+	fn_name(Dev &&dev, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                      \
+	{                                                                                                            \
+		return details::pprint_annotated<Literal>(                                                               \
+			grammar_tag{}, static_cast<Dev &&>(dev), pos, static_cast<Args &&>(args)...);                        \
+	}                                                                                                            \
+	template <basic_fixed_string Literal, typename Dev, typename... Args>                                        \
+		requires(details::annotated_positioned_format<Literal, grammar_tag, Dev, Args...> &&                     \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<Args...> &&                               \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)                             \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>      \
+	fn_name(Dev &&dev, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                            \
+		return details::pprint_annotated<Literal>(                                                               \
+			grammar_tag{}, static_cast<Dev &&>(dev), ::fast_io::mnp::dev_cur(0), static_cast<Args &&>(args)...); \
+	}                                                                                                            \
+	template <basic_fixed_string Literal, typename Dev, typename... Args>                                        \
+		requires(::fast_io::async::details::has_async_intent<Dev, Args...> &&                                    \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)                              \
+	inline ::fast_io::async::task<::fast_io::intfpos_t> fn_name(Dev &&, Args &&...)                              \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument anchor or omit it to default to mnp::dev_cur(0).");
 
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, brace_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-wpprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(brace_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
+#define FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(fn_name, ch_t, grammar_tag)                                        \
+	template <basic_fixed_string Literal, typename Dev, ::fast_io::io_coordinate Pos, typename... Args>          \
+		requires(details::annotated_positioned_format<Literal, grammar_tag, Dev, Args...> &&                     \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&          \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Pos, Args...>)                        \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>      \
+	fn_name(Dev &&dev, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                      \
+	{                                                                                                            \
+		return details::pprint_annotated<Literal>(                                                               \
+			grammar_tag{}, static_cast<Dev &&>(dev), pos, static_cast<Args &&>(args)...);                        \
+	}                                                                                                            \
+	template <basic_fixed_string Literal, typename Dev, typename... Args>                                        \
+		requires(details::annotated_positioned_format<Literal, grammar_tag, Dev, Args...> &&                     \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&          \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<Args...> &&                               \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)                             \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>      \
+	fn_name(Dev &&dev, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                               \
+	{                                                                                                            \
+		return details::pprint_annotated<Literal>(                                                               \
+			grammar_tag{}, static_cast<Dev &&>(dev), ::fast_io::mnp::dev_cur(0), static_cast<Args &&>(args)...); \
+	}                                                                                                            \
+	template <basic_fixed_string Literal, typename Dev, typename... Args>                                        \
+		requires(::fast_io::async::details::has_async_intent<Dev, Args...> &&                                    \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&          \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Dev, Args...>)                              \
+	inline ::fast_io::async::task<::fast_io::intfpos_t> fn_name(Dev &&, Args &&...)                              \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument anchor or omit it to default to mnp::dev_cur(0).");
 
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, brace_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u8pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(brace_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_PRIMARY(pprint, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(wpprint, wchar_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u8pprint, char8_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u16pprint, char16_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u32pprint, char32_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_PRIMARY(pprintf, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(wpprintf, wchar_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u8pprintf, char8_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u16pprintf, char16_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED(u32pprintf, char32_t, printf_fmt_t)
 
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, brace_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u16pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(brace_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, brace_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u32pprint(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(brace_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, printf_fmt_t, Dev, Args...>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-pprintf(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(printf_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, printf_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-wpprintf(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(printf_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, printf_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u8pprintf(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(printf_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, printf_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u16pprintf(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(printf_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Dev, typename... Args>
-	requires details::annotated_positioned_format<Literal, printf_fmt_t, Dev, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::fast_io::intfpos_t>
-u32pprintf(Dev &&dev, ::fast_io::intfpos_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::pprint_annotated<Literal>(printf_fmt_t{}, static_cast<Dev &&>(dev), offset, static_cast<Args &&>(args)...);
-}
+#undef FAST_IO_FMT_ASYNC_DEFINE_PPRINT_TYPED
+#undef FAST_IO_FMT_ASYNC_DEFINE_PPRINT_PRIMARY
 
 // ---- Bounded Region (`R`) Quadrants (1, 0) & (1, 1): Async & Async×Parallel `rprint`/`rprintf` ----
 
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, brace_fmt_t, Reg, Args...>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(brace_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
+#define FAST_IO_FMT_ASYNC_DEFINE_RPRINT_PRIMARY(fn_name, grammar_tag)                                                                                                                                         \
+	template <basic_fixed_string Literal, typename Reg, ::fast_io::region_coordinate Pos, typename... Args>                                                                                                   \
+		requires(details::annotated_region_format<Literal, grammar_tag, Reg, Args...> &&                                                                                                                      \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...>)                                                                                                                     \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                          \
+	fn_name(Reg &&reg, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                   \
+	{                                                                                                                                                                                                         \
+		return details::rprint_annotated<Literal>(                                                                                                                                                            \
+			grammar_tag{}, static_cast<Reg &&>(reg), pos, static_cast<Args &&>(args)...);                                                                                                                     \
+	}                                                                                                                                                                                                         \
+	template <basic_fixed_string Literal, typename Reg, typename... Args>                                                                                                                                     \
+		requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&                                                                                                                                 \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Args...>)                                                                                                                           \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Args &&...)                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos)."); \
+	template <basic_fixed_string Literal, typename Reg, typename Pos, typename... Args>                                                                                                                       \
+		requires(::fast_io::async::details::has_async_intent<Reg, Pos, Args...> &&                                                                                                                            \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...> &&                                                                                                                   \
+				 ::fast_io::positioned_coordinate<Pos> && !::fast_io::region_coordinate<Pos>)                                                                                                                 \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Pos &&, Args &&...)                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::dev_cur (and runtime-cur/out-of-range region coordinates) are forbidden on bounded regions (R); use mnp::beg(off) or mnp::end(off)."); \
+	template <basic_fixed_string Literal, typename Reg, ::fast_io::task_cur_coordinate Pos, typename... Args>                                                                                                 \
+		requires(::fast_io::async::details::has_async_intent<Reg, Pos, Args...> &&                                                                                                                            \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...>)                                                                                                                     \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Pos &&, Args &&...)                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::task_cur cannot be the initial anchor on a bounded region (R); start with mnp::beg(off) or mnp::end(off).");                           \
+	template <basic_fixed_string Literal, typename Reg, typename... Args>                                                                                                                                     \
+		requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&                                                                                                                                 \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Args...> &&                                                                                                                        \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<Args...>)                                                                                                                              \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Args &&...)                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: bounded region formatted output requires a mandatory leading region_coordinate (mnp::beg(off), mnp::end(off), or fpos) immediately after the region.");
 
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, brace_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-wrprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(brace_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
+#define FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(fn_name, ch_t, grammar_tag)                                                                                                                                     \
+	template <basic_fixed_string Literal, typename Reg, ::fast_io::region_coordinate Pos, typename... Args>                                                                                                   \
+		requires(details::annotated_region_format<Literal, grammar_tag, Reg, Args...> &&                                                                                                                      \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&                                                                                                       \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...>)                                                                                                                     \
+	FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>                                                                                                          \
+	fn_name(Reg &&reg, Pos pos, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS                                                                                                                                   \
+	{                                                                                                                                                                                                         \
+		return details::rprint_annotated<Literal>(                                                                                                                                                            \
+			grammar_tag{}, static_cast<Reg &&>(reg), pos, static_cast<Args &&>(args)...);                                                                                                                     \
+	}                                                                                                                                                                                                         \
+	template <basic_fixed_string Literal, typename Reg, typename... Args>                                                                                                                                     \
+		requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&                                                                                                                                 \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&                                                                                                       \
+				 ::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Args...>)                                                                                                                           \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Args &&...)                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: two-argument (offset, seekdir) positioning is removed; pass a single-argument region_coordinate (mnp::beg(off), mnp::end(off), or fpos)."); \
+	template <basic_fixed_string Literal, typename Reg, typename Pos, typename... Args>                                                                                                                       \
+		requires(::fast_io::async::details::has_async_intent<Reg, Pos, Args...> &&                                                                                                                            \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...> &&                                                                                                                   \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&                                                                                                       \
+				 ::fast_io::positioned_coordinate<Pos> && !::fast_io::region_coordinate<Pos>)                                                                                                                 \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Pos &&, Args &&...)                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::dev_cur (and runtime-cur/out-of-range region coordinates) are forbidden on bounded regions (R); use mnp::beg(off) or mnp::end(off)."); \
+	template <basic_fixed_string Literal, typename Reg, ::fast_io::task_cur_coordinate Pos, typename... Args>                                                                                                 \
+		requires(::fast_io::async::details::has_async_intent<Reg, Pos, Args...> &&                                                                                                                            \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Pos, Args...> &&                                                                                                                   \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t>)                                                                                                         \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Pos &&, Args &&...)                                                                                                                          \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: mnp::task_cur cannot be the initial anchor on a bounded region (R); start with mnp::beg(off) or mnp::end(off).");                           \
+	template <basic_fixed_string Literal, typename Reg, typename... Args>                                                                                                                                     \
+		requires(::fast_io::async::details::has_async_intent<Reg, Args...> &&                                                                                                                                 \
+				 !::fast_io::details::pack_has_loose_seekdir_anchor_v<Reg, Args...> &&                                                                                                                        \
+				 ::std::same_as<typename ::std::remove_cvref_t<decltype(Literal)>::value_type, ch_t> &&                                                                                                       \
+				 !::fast_io::details::pack_starts_with_io_coordinate_v<Args...>)                                                                                                                              \
+	inline ::fast_io::async::task<::std::size_t> fn_name(Reg &&, Args &&...)                                                                                                                                  \
+		FAST_IO_DELETED_REASON("fast_io::fmt::" #fn_name " error: bounded region formatted output requires a mandatory leading region_coordinate (mnp::beg(off), mnp::end(off), or fpos) immediately after the region.");
 
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, brace_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u8rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(brace_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_PRIMARY(rprint, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(wrprint, wchar_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u8rprint, char8_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u16rprint, char16_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u32rprint, char32_t, brace_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_PRIMARY(rprintf, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(wrprintf, wchar_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u8rprintf, char8_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u16rprintf, char16_t, printf_fmt_t)
+FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED(u32rprintf, char32_t, printf_fmt_t)
 
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, brace_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u16rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(brace_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, brace_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u32rprint(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(brace_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, printf_fmt_t, Reg, Args...>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-rprintf(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(printf_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, printf_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, wchar_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-wrprintf(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(printf_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, printf_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char8_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u8rprintf(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(printf_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, printf_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char16_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u16rprintf(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(printf_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
-
-template <basic_fixed_string Literal, typename Reg, typename... Args>
-	requires details::annotated_region_format<Literal, printf_fmt_t, Reg, Args...> &&
-			 ::std::same_as<typename decltype(Literal)::value_type, char32_t>
-FAST_IO_FMT_GCC_PRIMARY_FACADE_INLINE [[nodiscard]] inline ::fast_io::async::task<::std::size_t>
-u32rprintf(Reg &&reg, ::std::size_t offset, Args &&...args) FAST_IO_HERBCEPTIONS_THROWS
-{
-	return details::rprint_annotated<Literal>(printf_fmt_t{}, static_cast<Reg &&>(reg), offset, static_cast<Args &&>(args)...);
-}
+#undef FAST_IO_FMT_ASYNC_DEFINE_RPRINT_TYPED
+#undef FAST_IO_FMT_ASYNC_DEFINE_RPRINT_PRIMARY

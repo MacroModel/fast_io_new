@@ -539,6 +539,22 @@ public:
 		::fast_io::details::close_allocation_file_loader_impl(storage.fd, storage.address_begin, storage.address_end);
 		storage = {};
 	}
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr padded_iregion_view
+	subregion(Pos byte_pos, ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		return padded_iregion_view{data(), size(), padding_size()}.subregion(byte_pos, byte_length);
+	}
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("allocation_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("allocation_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr padded_iregion_view subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("allocation_file_loader::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 #if __has_cpp_attribute(nodiscard)
 	[[nodiscard]]
 #endif
@@ -591,10 +607,10 @@ inline constexpr char const *region_input_data_define(allocation_file_loader con
 }
 
 inline constexpr padded_iregion_view
-region_subregion_define(allocation_file_loader const &load, ::std::size_t byte_offset,
+region_subregion_define(allocation_file_loader const &load, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
-	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
+	return padded_iregion_view{load.data(), load.size(), load.padding_size()}.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 } // namespace fast_io

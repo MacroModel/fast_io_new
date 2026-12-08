@@ -52,24 +52,20 @@ inline ::fast_io::intfpos_t streambuf_seek_common(::std::basic_streambuf<char_ty
 	{
 		offtpoff = static_cast<offtype>(off);
 	}
-	postype ret{fb->pubseekoff(offtpoff, sdir, md)};
-	::fast_io::intfpos_t retval;
-	if constexpr (intfposmx < ::std::numeric_limits<postype>::max())
+	postype ret{fb->pubseekoff(offtpoff, static_cast<::std::ios_base::seekdir>(sdir), md)};
+	offtype const offret{static_cast<offtype>(ret)};
+	if (offret < 0) [[unlikely]]
 	{
-		if (intfposmx < ret)
+		throw_posix_error(EINVAL);
+	}
+	if constexpr (intfposmx < offmx)
+	{
+		if (static_cast<offtype>(intfposmx) < offret)
 		{
-			retval = intfposmx;
-		}
-		else
-		{
-			retval = static_cast<::fast_io::intfpos_t>(ret);
+			return intfposmx;
 		}
 	}
-	else
-	{
-		static_assert(intfposmx < ::std::numeric_limits<postype>::max());
-	}
-	return retval;
+	return static_cast<::fast_io::intfpos_t>(offret);
 }
 
 template <::std::integral char_type, typename traits_type>

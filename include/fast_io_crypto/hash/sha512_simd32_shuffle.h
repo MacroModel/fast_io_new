@@ -21,9 +21,6 @@ sha512_simd32_byte_swap_message_4rounds(::fast_io::intrinsics::simd_vector<::std
 	s0.store(wt);
 }
 
-#if __has_cpp_attribute(__gnu__::__always_inline__)
-[[__gnu__::__always_inline__]]
-#endif
 inline void sha512_simd32_compute_message_4rounds(
 	::fast_io::intrinsics::simd_vector<::std::uint_least64_t, 2> &__restrict s1, ::std::uint_least64_t *__restrict w,
 	::std::uint_least64_t *__restrict wt, ::std::uint_least64_t *__restrict wt1, ::std::size_t round,
@@ -201,8 +198,8 @@ sha512_avx2_small
 #else
 sha512_runtime_routine
 #endif
-(::std::uint_least64_t *__restrict state, ::std::byte const *__restrict blocks_start,
-								   ::std::byte const *__restrict blocks_last) noexcept
+	(::std::uint_least64_t *__restrict state, ::std::byte const *__restrict blocks_start,
+	 ::std::byte const *__restrict blocks_last) noexcept
 {
 	using namespace fast_io::intrinsics;
 	using namespace fast_io::details::sha512;

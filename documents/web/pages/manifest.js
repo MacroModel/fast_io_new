@@ -1,120 +1,160 @@
-/* Navigation tree of the fast_io documentation.
-   Every page id listed here has pages/<lang>/<id>.js for all five languages:
+/* Navigation tree of the fast_io documentation (59 pages × 5 languages),
+   split into two top-level parts:
+     - part: 'guide' — 开始教程 / User Guide (task-oriented library usage)
+     - part: 'dev'   — 开发者文档 / Developer Docs (CDP, concepts, CPOs, internals, Lean, bench)
+   Every page id listed here must have pages/<lang>/<id>.js for all five languages:
    zh-CN, zh-TW, en, ja, de. */
 FIO.manifest = [
+  /* ============================== USER GUIDE ============================== */
   {
-    id: 'start', icon: 'rocket',
-    title: { 'zh-CN': '入门', 'zh-TW': '入門', en: 'Getting Started', ja: 'はじめに', de: 'Einstieg' },
+    id: 'g-start', part: 'guide', icon: 'rocket',
+    title: { 'zh-CN': '入门与安装', 'zh-TW': '入門與安裝', en: 'Getting Started', ja: 'はじめに', de: 'Einstieg' },
     pages: [
-      { id: 'overview', title: { 'zh-CN': 'fast_io 概览', 'zh-TW': 'fast_io 概覽', en: 'Overview', ja: 'fast_io の概要', de: 'Überblick' } },
-      { id: 'install', title: { 'zh-CN': '安装与构建', 'zh-TW': '安裝與建置', en: 'Installation & Build', ja: 'インストールとビルド', de: 'Installation & Build' } },
-      { id: 'quickstart', title: { 'zh-CN': '快速上手', 'zh-TW': '快速上手', en: 'Quick Start', ja: 'クイックスタート', de: 'Schnellstart' } },
-      { id: 'migrating', title: { 'zh-CN': '从 iostream / stdio / oneTBB 迁移', 'zh-TW': '從 iostream / stdio / oneTBB 遷移', en: 'Migrating from iostream / stdio / oneTBB', ja: 'iostream / stdio / oneTBB からの移行', de: 'Umstieg von iostream / stdio / oneTBB' } }
+      { id: 'overview', title: { 'zh-CN': '文档首页', 'zh-TW': '文件首頁', en: 'Home', ja: 'ホーム', de: 'Startseite' } },
+      { id: 'install', title: { 'zh-CN': '安装、编译器与 CMake', 'zh-TW': '安裝、編譯器與 CMake', en: 'Install, Compilers & CMake', ja: '導入・コンパイラ・CMake', de: 'Installation & CMake' } },
+      { id: 'quickstart', title: { 'zh-CN': '快速上手：第一个程序', 'zh-TW': '快速上手：第一個程式', en: 'Quick Start: First Program', ja: 'クイックスタート', de: 'Schnellstart' } },
+      { id: 'migrating', title: { 'zh-CN': '从 iostream / stdio / fmtlib 迁移', 'zh-TW': '從 iostream / stdio / fmtlib 遷移', en: 'Migrating from iostream / stdio / fmt', ja: 'iostream / stdio / fmt からの移行', de: 'Migration von iostream / stdio / fmt' } }
     ]
   },
   {
-    id: 'cdp', icon: 'tree',
-    title: { 'zh-CN': '概念层：面向概念实例化编程', 'zh-TW': '概念層：概念導向實例化程式設計', en: 'Concept Layer: CDP', ja: 'コンセプト層：CDP', de: 'Konzeptschicht: CDP' },
+    id: 'g-io', part: 'guide', icon: 'stream',
+    title: { 'zh-CN': '日常输入、输出与格式化', 'zh-TW': '日常輸入、輸出與格式化', en: 'Daily I/O & Formatting', ja: '基本的な入出力と書式', de: 'Alltägliche E/A & Formatierung' },
     pages: [
-      { id: 'cdp-intro', title: { 'zh-CN': '什么是 CDP', 'zh-TW': '什麼是 CDP', en: 'What is CDP?', ja: 'CDP とは', de: 'Was ist CDP?' } },
-      { id: 'layers', title: { 'zh-CN': '正交体系：io · mnp · parallel · async', 'zh-TW': '正交體系：io · mnp · parallel · async', en: 'Orthogonal Architecture: io · mnp · parallel · async', ja: '直交アーキテクチャ：io · mnp · parallel · async', de: 'Orthogonale Architektur: io · mnp · parallel · async' } },
-      { id: 'concept-tree', title: { 'zh-CN': '概念格与判定谓词', 'zh-TW': '概念格與判定謂詞', en: 'The Concept Lattice', ja: 'コンセプト束と述語', de: 'Der Konzeptverband' } },
-      { id: 'cpo-network', title: { 'zh-CN': 'CPO 网络与指针收敛', 'zh-TW': 'CPO 網路與指標收斂', en: 'CPO Network & Pointer Convergence', ja: 'CPO ネットワークとポインタ収束', de: 'CPO-Netz & Zeigerkonvergenz' } },
-      { id: 'print-dispatch', title: { 'zh-CN': 'io::print 四象限最优分派', 'zh-TW': 'io::print 四象限最佳分派', en: '4-Quadrant Optimal print Dispatch', ja: 'io::print の 4 象限最適ディスパッチ', de: '4-Quadranten-Dispatch für io::print' } },
-      { id: 'custom-types', title: { 'zh-CN': '让自定义类型接入概念', 'zh-TW': '讓自訂型別接入概念', en: 'Customizing User Types & Transcoders', ja: '独自型・トランスコーダのコンセプト対応', de: 'Eigene Typen & Transkoder anpassen' } },
-      { id: 'manipulators', title: { 'zh-CN': '操纵器代数 (mnp：值、async 与 parallel_*)', 'zh-TW': '操縱器代數 (mnp：值、async 與 parallel_*)', en: 'Manipulator Algebra (mnp: Values, async & parallel_*)', ja: 'マニピュレータ代数 (mnp：値・async・parallel_*)', de: 'Manipulator-Algebra (mnp: Werte, async & parallel_*)' } }
+      { id: 'tut-output', title: { 'zh-CN': '用 io::print 输出', 'zh-TW': '使用 io::print 輸出', en: 'Printing Output (io::print)', ja: '出力 (io::print)', de: 'Ausgabe mit io::print' } },
+      { id: 'tut-input', title: { 'zh-CN': '用 io::scan 读取输入', 'zh-TW': '使用 io::scan 讀取輸入', en: 'Reading Input (io::scan)', ja: '入力の読み取り (io::scan)', de: 'Eingabe mit io::scan' } },
+      { id: 'tut-format', title: { 'zh-CN': '格式修饰器 (mnp::*)', 'zh-TW': '格式修飾器 (mnp::*)', en: 'Formatting with mnp::*', ja: '書式修飾子 (mnp::*)', de: 'Formatierung mit mnp::*' } },
+      { id: 'tut-strings', title: { 'zh-CN': '字符串拼接与文本转换', 'zh-TW': '字串串接與文字轉換', en: 'Strings, Concatenation & to', ja: '文字列連結と変換 (to)', de: 'Strings, Verkettung & to' } }
     ]
   },
   {
-    id: 'io', icon: 'stream', layer: 'io',
-    title: { 'zh-CN': '统一流式 I/O (fast_io::io)', 'zh-TW': '統一串流 I/O (fast_io::io)', en: 'Unified Stream I/O (fast_io::io)', ja: '統一ストリーム I/O (fast_io::io)', de: 'Vereinheitlichte Stream-E/A (fast_io::io)' },
+    id: 'g-files', part: 'guide', icon: 'positioned',
+    title: { 'zh-CN': '文件、内存、缓冲与转码', 'zh-TW': '檔案、記憶體、緩衝與轉碼', en: 'Files, Memory & Buffers', ja: 'ファイル・メモリ・バッファ', de: 'Dateien, Speicher & Puffer' },
     pages: [
-      { id: 'io-overview', title: { 'zh-CN': '统一 fast_io::io 概述', 'zh-TW': '統一 fast_io::io 概述', en: 'Unified fast_io::io Overview', ja: '統一 fast_io::io 概要', de: 'Überblick über fast_io::io' } },
-      { id: 'print', title: { 'zh-CN': 'print / println / fmt', 'zh-TW': 'print / println / fmt', en: 'print / println / fmt', ja: 'print / println / fmt', de: 'print / println / fmt' } },
-      { id: 'scan', title: { 'zh-CN': 'scan 与 parse_by_scan', 'zh-TW': 'scan 與 parse_by_scan', en: 'scan & parse_by_scan', ja: 'scan と parse_by_scan', de: 'scan & parse_by_scan' } },
-      { id: 'transmit', title: { 'zh-CN': 'transmit：零拷贝与并行流传输', 'zh-TW': 'transmit：零拷貝與平行串流傳輸', en: 'transmit: Zero-Copy & Parallel Transfer', ja: 'transmit：ゼロコピーと並列転送', de: 'transmit: Zero-Copy & paralleler Transfer' } },
-      { id: 'to-concat', title: { 'zh-CN': 'to / inplace_to / concat', 'zh-TW': 'to / inplace_to / concat', en: 'to / inplace_to / concat', ja: 'to / inplace_to / concat', de: 'to / inplace_to / concat' } },
-      { id: 'buffers', title: { 'zh-CN': '缓冲 I/O 与 obuffer_view', 'zh-TW': '緩衝 I/O 與 obuffer_view', en: 'Buffered I/O & obuffer_view', ja: 'バッファ I/O と obuffer_view', de: 'Gepufferte E/A & obuffer_view' } },
-      { id: 'device-layers', title: { 'zh-CN': '六层文件模型', 'zh-TW': '六層檔案模型', en: 'The Six File Layers', ja: '6 層ファイルモデル', de: 'Die sechs Dateischichten' } },
-      { id: 'files', title: { 'zh-CN': '文件、目录与文件系统', 'zh-TW': '檔案、目錄與檔案系統', en: 'Files, Directories & Filesystem', ja: 'ファイル・ディレクトリ・ファイルシステム', de: 'Dateien, Verzeichnisse & Dateisystem' } },
-      { id: 'transcode', title: { 'zh-CN': '多线程转码器：UTF · GBK · Base64 · EOL', 'zh-TW': '多執行緒轉碼器：UTF · GBK · Base64 · EOL', en: 'Multi-Threaded Transcoders: UTF · GBK · Base64 · EOL', ja: '並列トランスコーダ：UTF・GBK・Base64・EOL', de: 'Multithreaded-Transkoder: UTF · GBK · Base64 · EOL' } },
-      { id: 'net-ipc', title: { 'zh-CN': '网络、管道与进程', 'zh-TW': '網路、管道與行程', en: 'Networking, Pipes & Processes', ja: 'ネットワーク・パイプ・プロセス', de: 'Netzwerk, Pipes & Prozesse' } },
-      { id: 'legacy', title: { 'zh-CN': '与 FILE* / streambuf 互操作', 'zh-TW': '與 FILE* / streambuf 互通', en: 'Interop with FILE* / streambuf', ja: 'FILE* / streambuf との相互運用', de: 'Interop mit FILE* / streambuf' } }
+      { id: 'tut-files', title: { 'zh-CN': '打开、读写与管理文件', 'zh-TW': '開啟、讀寫與管理檔案', en: 'Opening & Managing Files', ja: 'ファイルの開閉と管理', de: 'Dateien öffnen & verwalten' } },
+      { id: 'tut-positioned', title: { 'zh-CN': '随机读写与基准位置', 'zh-TW': '隨機讀寫與基準位置', en: 'Positioned Access & Anchors', ja: '位置指定アクセスと基準位置', de: 'Positionierter Zugriff & Anker' } },
+      { id: 'tut-memory', title: { 'zh-CN': '内存缓冲区与区域视图', 'zh-TW': '記憶體緩衝區與區域檢視', en: 'Memory Buffers & Regions', ja: 'メモリバッファと領域ビュー', de: 'Speicherpuffer & Regionen' } },
+      { id: 'tut-copy', title: { 'zh-CN': '在设备之间高速拷贝', 'zh-TW': '在裝置之間高速複製', en: 'Fast Copying (transmit)', ja: '高速コピー (transmit)', de: 'Schnelles Kopieren (transmit)' } },
+      { id: 'buffers', title: { 'zh-CN': '使用带缓冲的文件与流', 'zh-TW': '使用帶緩衝的檔案與串流', en: 'Buffered Files & Streams', ja: 'バッファ付きファイルとストリーム', de: 'Gepufferte Dateien & Ströme' } },
+      { id: 'transcode', title: { 'zh-CN': '字符编码转换与换行符', 'zh-TW': '字元編碼轉換與換行符號', en: 'Encoding Conversion & Line Endings', ja: '文字コード変換と改行', de: 'Kodierung & Zeilenenden' } }
     ]
   },
   {
-    id: 'random', icon: 'grid', layer: 'io-at',
-    title: { 'zh-CN': '统一随机访问 I/O (fast_io::io + mnp::at)', 'zh-TW': '統一隨機存取 I/O (fast_io::io + mnp::at)', en: 'Unified Random-Access I/O (fast_io::io + mnp::at)', ja: '統一ランダムアクセス I/O (fast_io::io + mnp::at)', de: 'Wahlfreie E/A in fast_io::io (+ mnp::at)' },
+    id: 'g-adv', part: 'guide', icon: 'indicators',
+    title: { 'zh-CN': '进阶任务：异步、并行与事务', 'zh-TW': '進階任務：非同步、平行與交易', en: 'Async, Parallel & Transactions', ja: '応用：非同期・並列・トランザクション', de: 'Async, Parallel & Transaktionen' },
     pages: [
-      { id: 'random-overview', title: { 'zh-CN': '随机访问并入 fast_io::io：*_at 与 mnp::at', 'zh-TW': '隨機存取併入 fast_io::io：*_at 與 mnp::at', en: 'Random Access in fast_io::io: *_at & mnp::at', ja: 'fast_io::io への統合：*_at と mnp::at', de: 'Wahlfreie E/A in fast_io::io: *_at & mnp::at' } },
-      { id: 'random-arenas', title: { 'zh-CN': 'R0：视图、Arena 与非时态写出', 'zh-TW': 'R0：視圖、Arena 與非時態寫出', en: 'R0: Views, Arenas & Non-Temporal Stores', ja: 'R0：ビュー・アリーナ・非時間的ストア', de: 'R0: Views, Arenen & Non-Temporal Stores' } },
-      { id: 'random-positioned', title: { 'zh-CN': 'R1/R2：pread/pwrite 与统一定位端点', 'zh-TW': 'R1/R2：pread/pwrite 與統一定位端點', en: 'R1/R2: pread/pwrite & Unified Endpoints', ja: 'R1/R2：pread/pwrite と統一エンドポイント', de: 'R1/R2: pread/pwrite & vereinheitlichte Endpunkte' } },
-      { id: 'random-files', title: { 'zh-CN': '文件加载器与随机写入器 (mold 实战)', 'zh-TW': '檔案載入器與隨機寫入器 (mold 實戰)', en: 'File Loaders & Random File Writers (mold Case Study)', ja: 'ファイルローダーとランダムライター (mold 実証)', de: 'Datei-Loader & Random Writer (mold-Fallstudie)' } }
+      { id: 'tut-async', title: { 'zh-CN': '异步 I/O 使用指南', 'zh-TW': '非同步 I/O 使用指南', en: 'Using Async I/O', ja: '非同期 I/O ガイド', de: 'Asynchrone E/A nutzen' } },
+      { id: 'tut-parallel', title: { 'zh-CN': '并行 I/O 与多线程调度', 'zh-TW': '平行 I/O 與多執行緒排程', en: 'Parallel I/O & Multithreading', ja: '並列 I/O とマルチスレッド', de: 'Parallele E/A & Threads' } },
+      { id: 'tut-transactions', title: { 'zh-CN': '事务性 I/O 与持久化', 'zh-TW': '交易性 I/O 與持久化', en: 'Transactional I/O & Durability', ja: 'トランザクション I/O と永続化', de: 'Transaktionale E/A & Persistenz' } },
+      { id: 'tut-combining', title: { 'zh-CN': '组合异步、并行与事务', 'zh-TW': '組合非同步、平行與交易', en: 'Combining Async, Parallel & Tx', ja: '非同期・並列・Tx の統合', de: 'Async, Parallel & Tx kombinieren' } }
     ]
   },
   {
-    id: 'parallel', icon: 'cpu', layer: 'parallel',
-    title: { 'zh-CN': '并行调度与 mnp::parallel_*', 'zh-TW': '平行排程與 mnp::parallel_*', en: 'Parallel Schedulers & mnp::parallel_*', ja: '並列スケジューラと mnp::parallel_*', de: 'Parallele Scheduler & mnp::parallel_*' },
+    id: 'g-eco', part: 'guide', icon: 'box',
+    title: { 'zh-CN': '网络、标准库兼容与生态工具', 'zh-TW': '網路、標準函式庫相容與生態工具', en: 'Networking, Legacy & Ecosystem', ja: 'ネットワーク・互換・エコシステム', de: 'Netzwerk, Legacy & Ökosystem' },
     pages: [
-      { id: 'parallel-overview', title: { 'zh-CN': '职责边界：mnp::parallel_* 装饰器 vs fast_io::parallel', 'zh-TW': '職責邊界：mnp::parallel_* 裝飾器 vs fast_io::parallel', en: 'Clean Split: mnp::parallel_* Hints vs fast_io::parallel', ja: '責務分離：mnp::parallel_* と fast_io::parallel', de: 'Klare Trennung: mnp::parallel_* vs. fast_io::parallel' } },
-      { id: 'parallel-scheduler', title: { 'zh-CN': '三级局部性工作窃取池：NTAPI / Win32 / POSIX', 'zh-TW': '三級局部性工作竊取池：NTAPI / Win32 / POSIX', en: '3-Tier Locality Work-Stealing Pool: NTAPI / Win32 / POSIX', ja: '3 階層局所性ワークスティーリング：NTAPI / Win32 / POSIX', de: '3-Stufen-Work-Stealing-Pool: NTAPI / Win32 / POSIX' } },
-      { id: 'parallel-algorithms', title: { 'zh-CN': 'mnp::parallel_pipeline、前缀和与纯 CPU 并行算法', 'zh-TW': 'mnp::parallel_pipeline、前綴和與純 CPU 平行演算法', en: 'mnp::parallel_pipeline, Prefix-Sum & CPU Algorithms', ja: 'mnp::parallel_pipeline・プレフィックス和・並列アルゴリズム', de: 'mnp::parallel_pipeline, Präfixsumme & CPU-Algorithmen' } }
+      { id: 'net-ipc', title: { 'zh-CN': '网络套接字、管道与子进程', 'zh-TW': '網路通訊端、管道與子行程', en: 'Sockets, Pipes & Processes', ja: 'ソケット・パイプ・プロセス', de: 'Sockets, Pipes & Prozesse' } },
+      { id: 'legacy', title: { 'zh-CN': '与 FILE* / iostream 互操作', 'zh-TW': '與 FILE* / iostream 互通', en: 'Interop with FILE* / iostream', ja: 'FILE* / iostream 連携', de: 'Interop mit FILE* / iostream' } },
+      { id: 'crypto', title: { 'zh-CN': '密码学哈希与流加密', 'zh-TW': '密碼學雜湊與串流加密', en: 'Hashing & Cryptography', ja: 'ハッシュと暗号', de: 'Hashing & Kryptografie' } },
+      { id: 'i18n', title: { 'zh-CN': '国际化与本地化输出', 'zh-TW': '國際化與在地化輸出', en: 'Internationalization & Locale', ja: '国際化とロケール', de: 'Internationalisierung & Locale' } },
+      { id: 'dsal', title: { 'zh-CN': '自带零依赖容器 (DSAL)', 'zh-TW': '內建零相依容器 (DSAL)', en: 'DSAL Containers', ja: 'DSAL コンテナ', de: 'DSAL-Container' } },
+      { id: 'drivers', title: { 'zh-CN': '第三方框架适配 (Qt / Asio / LLVM)', 'zh-TW': '第三方框架適配 (Qt / Asio / LLVM)', en: 'Third-Party Integrations', ja: 'サードパーティ連携', de: 'Drittanbieter-Integration' } }
     ]
   },
   {
-    id: 'async', icon: 'async', layer: 'async',
-    title: { 'zh-CN': '正交异步协程 (mnp::async + fast_io::async)', 'zh-TW': '正交非同步協程 (mnp::async + fast_io::async)', en: 'Orthogonal Coroutine Async (mnp::async + fast_io::async)', ja: '直交コルーチン非同期 (mnp::async + fast_io::async)', de: 'Orthogonales Async (mnp::async + fast_io::async)' },
+    id: 'g-lab', part: 'guide', icon: 'lab',
+    title: { 'zh-CN': '在线实验与动画演示', 'zh-TW': '線上實驗與動畫展示', en: 'Interactive Lab', ja: 'インタラクティブ・ラボ', de: 'Interaktives Labor' },
     pages: [
-      { id: 'async-model', title: { 'zh-CN': 'mnp::async 观测点偏序与协程分段', 'zh-TW': 'mnp::async 觀測點偏序與協程分段', en: 'mnp::async Observation DAG & Segments', ja: 'mnp::async 観測点 DAG とセグメント', de: 'mnp::async Beobachtungs-DAG & Segmente' } },
-      { id: 'async-os', title: { 'zh-CN': '内核提交环：io_uring · IoRing · IOCP · kqueue', 'zh-TW': '核心提交環：io_uring · IoRing · IOCP · kqueue', en: 'Kernel Rings: io_uring · IoRing · IOCP · kqueue', ja: 'カーネルリング：io_uring · IoRing · IOCP · kqueue', de: 'Kernel-Ringe: io_uring · IoRing · IOCP · kqueue' } },
-      { id: 'async-user', title: { 'zh-CN': '协程池桥接：schedule_on 与 schedule_coroutines_batch', 'zh-TW': '協程池橋接：schedule_on 與 schedule_coroutines_batch', en: 'Coroutine Pool Bridging: schedule_on & Batch', ja: 'コルーチン・プール連携：schedule_on と一括投入', de: 'Koroutinen-Pool-Brücke: schedule_on & Batch' } },
-      { id: 'async-random', title: { 'zh-CN': '第四象限 (1,1)：mnp::async × mnp::parallel* 组合', 'zh-TW': '第四象限 (1,1)：mnp::async × mnp::parallel* 組合', en: 'Quadrant (1,1): Composing mnp::async × mnp::parallel*', ja: '第 4 象限 (1,1)：mnp::async × mnp::parallel* 合成', de: 'Quadrant (1,1): Komposition von mnp::async × mnp::parallel*' } }
+      { id: 'playground', title: { 'zh-CN': '代码调用与效果沙盒', 'zh-TW': '程式碼呼叫與效果沙盒', en: 'Interactive I/O Playground', ja: 'I/O プレイグラウンド', de: 'Interaktive E/A-Spielwiese' } },
+      { id: 'memory-file-anim', title: { 'zh-CN': '内存、文件与锚点读写动画', 'zh-TW': '記憶體、檔案與錨點讀寫動畫', en: 'Memory, File & Anchor Animation', ja: 'メモリ・ファイル・基準位置アニメ', de: 'Speicher-, Datei- & Anker-Animation' } }
     ]
   },
   {
-    id: 'libs', icon: 'box',
-    title: { 'zh-CN': '算法、密码学与配套库', 'zh-TW': '演算法、密碼學與配套函式庫', en: 'Algorithms, Crypto & Libraries', ja: 'アルゴリズム・暗号・付属ライブラリ', de: 'Algorithmen, Kryptografie & Bibliotheken' },
+    id: 'g-ref', part: 'guide', icon: 'book',
+    title: { 'zh-CN': '快速查阅', 'zh-TW': '快速查閱', en: 'Quick Reference', ja: 'クイックリファレンス', de: 'Kurzreferenz' },
     pages: [
-      { id: 'numeric', title: { 'zh-CN': '整数与浮点算法', 'zh-TW': '整數與浮點演算法', en: 'Integer & Floating-Point Algorithms', ja: '整数・浮動小数点アルゴリズム', de: 'Ganzzahl- & Gleitkomma-Algorithmen' } },
-      { id: 'crypto', title: { 'zh-CN': '并行密码学：BLAKE3 两级子树、XOF 与 AES-CTR', 'zh-TW': '平行密碼學：BLAKE3 兩級子樹、XOF 與 AES-CTR', en: 'Parallel Crypto: 2-Tier BLAKE3, XOF & AES-CTR', ja: '並列暗号：2 階層 BLAKE3・XOF・AES-CTR', de: 'Parallele Kryptografie: 2-Stufen-BLAKE3, XOF & AES-CTR' } },
-      { id: 'i18n', title: { 'zh-CN': '国际化与区域设置', 'zh-TW': '國際化與地區設定', en: 'Internationalization & Locale', ja: '国際化とロケール', de: 'Internationalisierung & Locale' } },
-      { id: 'dsal', title: { 'zh-CN': 'DSAL 容器', 'zh-TW': 'DSAL 容器', en: 'DSAL Containers', ja: 'DSAL コンテナ', de: 'DSAL-Container' } },
-      { id: 'drivers', title: { 'zh-CN': '第三方驱动与 C++20 模块', 'zh-TW': '第三方驅動與 C++20 模組', en: 'Third-Party Drivers & C++20 Modules', ja: 'サードパーティ連携と C++20 モジュール', de: 'Drittbibliotheken & C++20-Module' } }
+      { id: 'glossary', title: { 'zh-CN': '术语表', 'zh-TW': '術語表', en: 'Glossary', ja: '用語集', de: 'Glossar' } },
+      { id: 'api-index', title: { 'zh-CN': 'API 与参数索引', 'zh-TW': 'API 與參數索引', en: 'API & Parameter Index', ja: 'API・パラメータ索引', de: 'API- & Parameter-Index' } },
+      { id: 'header-map', title: { 'zh-CN': '头文件速查地图', 'zh-TW': '標頭檔速查地圖', en: 'Header Map', ja: 'ヘッダーマップ', de: 'Header-Übersicht' } }
+    ]
+  },
+
+  /* ============================= DEVELOPER DOCS =========================== */
+  {
+    id: 'd-design', part: 'dev', icon: 'grid',
+    title: { 'zh-CN': '为什么这样设计 (CDP)', 'zh-TW': '為何如此設計 (CDP)', en: 'Design & CDP Architecture', ja: '設計思想と CDP', de: 'Design & CDP-Architektur' },
+    pages: [
+      { id: 'cdp-intro', title: { 'zh-CN': '面向概念实例化编程 (CDP)', 'zh-TW': '面向概念實例化程式設計 (CDP)', en: 'Concept-Driven Programming (CDP)', ja: 'コンセプト駆動プログラミング (CDP)', de: 'Konzeptgetriebene Programmierung (CDP)' } },
+      { id: 'architecture', title: { 'zh-CN': '五层头文件与模块架构', 'zh-TW': '五層標頭檔與模組架構', en: 'Layered Header Architecture', ja: '5 層ヘッダー構造', de: 'Schichtarchitektur der Header' } }
     ]
   },
   {
-    id: 'lab', icon: 'lab',
-    title: { 'zh-CN': '交互实验室', 'zh-TW': '互動實驗室', en: 'Interactive Lab', ja: 'インタラクティブ・ラボ', de: 'Interaktives Labor' },
+    id: 'd-concepts', part: 'dev', icon: 'tree',
+    title: { 'zh-CN': '概念、分派网络与自定义扩展', 'zh-TW': '概念、分派網路與自訂擴充', en: 'Concepts, CPO Dispatch & Extension', ja: 'コンセプト・CPO・独自型拡張', de: 'Konzepte, CPO-Netz & Erweiterung' },
     pages: [
-      { id: 'playground', title: { 'zh-CN': '四象限 mnp 组合与代码生成沙盒', 'zh-TW': '四象限 mnp 組合與程式碼生成沙盒', en: '4-Quadrant mnp Composer & Code Sandbox', ja: '4 象限 mnp 合成＆コード生成サンドボックス', de: '4-Quadranten-mnp-Baukasten & Code-Sandbox' } },
-      { id: 'memory-file-anim', title: { 'zh-CN': '工作窃取、并行管线与非时态内存动画', 'zh-TW': '工作竊取、平行管線與非時態記憶體動畫', en: 'Work-Stealing, Pipeline & Non-Temporal Animations', ja: 'ワークスティーリング・パイプライン・非時間的メモリアニメ', de: 'Work-Stealing-, Pipeline- & Speicher-Animationen' } }
+      { id: 'concept-tree', title: { 'zh-CN': '基础概念树与最小基元', 'zh-TW': '基礎概念樹與最小基元', en: 'Concept Hierarchy & Primitives', ja: 'コンセプト階層と基本プリミティブ', de: 'Konzepthierarchie & Primitive' } },
+      { id: 'cpo-network', title: { 'zh-CN': '概念 CPO 分派网络图', 'zh-TW': '概念 CPO 分派網路圖', en: 'CPO Dispatch Network Graph', ja: 'CPO ディスパッチネットワーク図', de: 'CPO-Dispatch-Netzwerkgraph' } },
+      { id: 'print-dispatch', title: { 'zh-CN': 'print 与 reserve 路径静态选择', 'zh-TW': 'print 與 reserve 路徑靜態選擇', en: 'Compile-Time Print Dispatch', ja: 'print / reserve 経路の静的選択', de: 'Statische Print-Dispatch-Auswahl' } },
+      { id: 'custom-types', title: { 'zh-CN': '为自定义类型实现 print / scan 扩展', 'zh-TW': '為自訂型別實作 print / scan 擴充', en: 'Extending Custom Types (print / scan)', ja: '独自型の print / scan 拡張', de: 'Eigene Typen erweitern (print / scan)' } },
+      { id: 'manipulators', title: { 'zh-CN': '修饰器协议与自定义扩展', 'zh-TW': '修飾器協定與自訂擴充', en: 'Manipulator Protocol & Custom Wrappers', ja: '修飾子プロトコルと独自ラッパー', de: 'Manipulator-Protokoll & Erweiterung' } }
     ]
   },
   {
-    id: 'formal', icon: 'proof',
+    id: 'd-ops', part: 'dev', icon: 'ops', layer: 'stream',
+    title: { 'zh-CN': '四层基础操作与转换管线', 'zh-TW': '四層基礎操作與轉換管線', en: 'Four Operation Layers', ja: '4 層の基本操作パイプライン', de: 'Vier Grundoperationen' },
+    pages: [
+      { id: 'print', title: { 'zh-CN': 'Print 分派与散射格式化', 'zh-TW': 'Print 分派與散射格式化', en: 'Print Dispatch & Scatter Formatting', ja: 'Print ディスパッチと散乱書式化', de: 'Print-Dispatch & Scatter-Formatierung' } },
+      { id: 'scan', title: { 'zh-CN': 'Scan 状态机与字符类别', 'zh-TW': 'Scan 狀態機與字元類別', en: 'Scan State Machines & Categories', ja: 'Scan 状態機械と文字カテゴリ', de: 'Scan-Zustandsautomaten & Kategorien' } },
+      { id: 'to-concat', title: { 'zh-CN': 'To / Concat 零堆测长与原位写', 'zh-TW': 'To / Concat 零堆積測長與原位寫', en: 'To / Concat Exact Sizing & Inplace', ja: 'To / Concat 厳密サイジングと原地書込', de: 'To / Concat Längenberechnung & Inplace' } },
+      { id: 'transmit', title: { 'zh-CN': 'Transmit 3×3 零拷贝传输矩阵', 'zh-TW': 'Transmit 3×3 零拷貝傳輸矩陣', en: 'Transmit 3×3 Transfer Matrix', ja: 'Transmit 3×3 ゼロコピー転送行列', de: 'Transmit 3×3 Transfermatrix' } }
+    ]
+  },
+  {
+    id: 'd-models', part: 'dev', icon: 'stream', layer: 'stream',
+    title: { 'zh-CN': 'S · P · R 三层模型与六层文件栈', 'zh-TW': 'S · P · R 三層模型與六層檔案棧', en: 'S · P · R Models & File Layers', ja: 'S · P · R 3 層モデルと 6 層ファイル', de: 'S · P · R-Modelle & Dateischichten' },
+    pages: [
+      { id: 'stream', layer: 'stream', title: { 'zh-CN': 'S · 流式语义与衰变协议', 'zh-TW': 'S · 串流語義與衰變協定', en: 'S · Stream Concepts & Decay', ja: 'S · ストリーム概念とディケイ', de: 'S · Stream-Konzepte & Decay' } },
+      { id: 'positioned', layer: 'positioned', title: { 'zh-CN': 'P · 定位语义与锚点约束', 'zh-TW': 'P · 定位語義與錨點約束', en: 'P · Positioned Concepts & Anchors', ja: 'P · 位置指定概念と基準制約', de: 'P · Positionierte Konzepte & Anker' } },
+      { id: 'region', layer: 'region', title: { 'zh-CN': 'R · 区域语义与 beg/end 编译期校验', 'zh-TW': 'R · 區域語義與 beg/end 編譯期校驗', en: 'R · Region Concepts & Compile-Time Bounds', ja: 'R · 領域概念と静的基準検証', de: 'R · Regionskonzepte & Statische Grenzen' } },
+      { id: 'device-layers', layer: 'stream', title: { 'zh-CN': '六层文件栈：Win32 / NT / POSIX / FILE*', 'zh-TW': '六層檔案棧：Win32 / NT / POSIX / FILE*', en: 'Six File Layers & Handle Conversion', ja: '6 層ファイルスタックとハンドル変換', de: 'Sechs Dateischichten & Handle-Cast' } }
+    ]
+  },
+  {
+    id: 'd-indicators', part: 'dev', icon: 'indicators', layer: 'async',
+    title: { 'zh-CN': '执行指示器协议与实现细节', 'zh-TW': '執行指示器協定與實作細節', en: 'Indicator Protocols & Internals', ja: '実行指示子プロトコルと内部実装', de: 'Indikator-Protokolle & Internals' },
+    pages: [
+      { id: 'sync-async', layer: 'async', title: { 'zh-CN': '异步点图与 mnp::async 语义', 'zh-TW': '非同步點圖與 mnp::async 語義', en: 'Async Point Graph & mnp::async', ja: '非同期ポイントグラフと mnp::async', de: 'Async-Point-Graph & mnp::async' } },
+      { id: 'async-backends', layer: 'async', title: { 'zh-CN': 'OS 原生环与用户态协程/纤程桥接', 'zh-TW': 'OS 原生環與使用者態協程/纖程橋接', en: 'OS Async Rings & User-Space Bridges', ja: 'OS リングとユーザー空間ブリッジ', de: 'OS-Async-Ringe & Userspace-Bridge' } },
+      { id: 'parallel', layer: 'parallel', title: { 'zh-CN': '并行概念与工作分解协议', 'zh-TW': '平行概念與工作分解協定', en: 'Parallel Concepts & Chunk Protocol', ja: '並列概念とチャンク分割プロトコル', de: 'Parallel-Konzepte & Chunk-Protokoll' } },
+      { id: 'parallel-algorithms', layer: 'parallel', title: { 'zh-CN': '调度器格、工作窃取与 NUMA 感知', 'zh-TW': '排程器格、工作竊取與 NUMA 感知', en: 'Scheduler Lattice, Work Stealing & NUMA', ja: 'スケジューラ束・WS・NUMA', de: 'Scheduler-Verband, Work Stealing & NUMA' } },
+      { id: 'transactional', layer: 'tx', title: { 'zh-CN': '事务概念：原子写、硬件 CRC32C 与持久化', 'zh-TW': '交易概念：原子寫、硬體 CRC32C 與持久化', en: 'Tx Concepts: Atomic Write, CRC32C & Persist', ja: 'Tx 概念：原子書込・CRC32C・永続化', de: 'Tx-Konzepte: Atomic Write, CRC32C & Persist' } },
+      { id: 'tx-batch', layer: 'tx', title: { 'zh-CN': 'WAL 批提交状态机、保存点与恢复', 'zh-TW': 'WAL 批次提交狀態機、儲存點與恢復', en: 'WAL Batch State Machine & Recovery', ja: 'WAL バッチ状態機械とリカバリ', de: 'WAL-Batch-Automat & Recovery' } },
+      { id: 'composition', layer: 'tx', title: { 'zh-CN': '正交降级格：Async × Parallel × Tx', 'zh-TW': '正交降級格：Async × Parallel × Tx', en: 'Orthogonal Composition & Fallback Lattice', ja: '直交合成とフォールバック束', de: 'Orthogonale Komposition & Fallback' } }
+    ]
+  },
+  {
+    id: 'd-algo', part: 'dev', icon: 'cpu',
+    title: { 'zh-CN': '核心数值算法', 'zh-TW': '核心數值演算法', en: 'Core Numeric Algorithms', ja: 'コア数値アルゴリズム', de: 'Numerische Kernalgorithmen' },
+    pages: [
+      { id: 'numeric', title: { 'zh-CN': '整数查表、Ryu 与 Dragonbox 实现', 'zh-TW': '整數查表、Ryu 與 Dragonbox 實作', en: 'Integer LUTs, Ryu & Dragonbox', ja: '整数テーブル・Ryu・Dragonbox', de: 'Integer-LUTs, Ryu & Dragonbox' } }
+    ]
+  },
+  {
+    id: 'd-formal', part: 'dev', icon: 'proof',
     title: { 'zh-CN': '形式化验证 (Lean 4)', 'zh-TW': '形式化驗證 (Lean 4)', en: 'Formal Verification (Lean 4)', ja: '形式検証 (Lean 4)', de: 'Formale Verifikation (Lean 4)' },
     pages: [
-      { id: 'formal-overview', title: { 'zh-CN': '验证方法与 Lean 4.36 工程 (30 定理 0 sorry)', 'zh-TW': '驗證方法與 Lean 4.36 專案 (30 定理 0 sorry)', en: 'Method & Lean 4.36 Suite (30 Theorems, 0 sorry)', ja: '検証方法と Lean 4.36 スイート (全 30 定理・0 sorry)', de: 'Methodik & Lean-4.36-Suite (30 Sätze, 0 sorry)' } },
-      { id: 'formal-cdp', title: { 'zh-CN': '概念偏序、指针收敛与四象限正交证明', 'zh-TW': '概念偏序、指標收斂與四象限正交證明', en: 'Proofs: CDP, Pointer Convergence & 4-Quadrant Partition', ja: '証明：CDP・ポインタ収束・4 象限直交分割', de: 'Beweise: CDP, Zeigerkonvergenz & 4-Quadranten-Partition' } },
-      { id: 'formal-numeric', title: { 'zh-CN': '数值格式与系统调用合并证明', 'zh-TW': '數值格式與系統呼叫合併證明', en: 'Proofs: Numeric Cohort & Syscall Coalescing', ja: '証明：数値コホートとシステムコール合体', de: 'Beweise: Numerik & Syscall-Koaleszenz' } },
-      { id: 'formal-streams', title: { 'zh-CN': '随机访问转码器、边界同步与 BLAKE3 子树证明', 'zh-TW': '隨機存取轉碼器、邊界同步與 BLAKE3 子樹證明', en: 'Proofs: Parallel Transcoders & BLAKE3 Subtree Invariant', ja: '証明：並列トランスコーダと BLAKE3 部分木不変条件', de: 'Beweise: Parallele Transkoder & BLAKE3-Teilbaum-Invariante' } },
-      { id: 'formal-async-parallel', title: { 'zh-CN': '三级局部性窃取、缓存行无伪共享与无死锁活性', 'zh-TW': '三級局部性竊取、快取行無偽共享與無死鎖活性', en: 'Proofs: 3-Tier Locality, Cachelines & Deadlock Freedom', ja: '証明：3 階層局所性・偽共有防止・デッドロック自由性', de: 'Beweise: 3-Stufen-Lokalität, Cachelines & Deadlock-Freiheit' } }
+      { id: 'formal-overview', title: { 'zh-CN': '验证方法与 Lean 工程', 'zh-TW': '驗證方法與 Lean 專案', en: 'Method & Lean Project', ja: '検証方法と Lean プロジェクト', de: 'Methode & Lean-Projekt' } },
+      { id: 'formal-cdp', title: { 'zh-CN': '概念与分派的证明', 'zh-TW': '概念與分派的證明', en: 'Proofs: Concepts & Dispatch', ja: '証明：コンセプトとディスパッチ', de: 'Beweise: Konzepte & Dispatch' } },
+      { id: 'formal-numeric', title: { 'zh-CN': '数值算法的证明', 'zh-TW': '數值演算法的證明', en: 'Proofs: Numeric Algorithms', ja: '証明：数値アルゴリズム', de: 'Beweise: Numerische Algorithmen' } },
+      { id: 'formal-streams', title: { 'zh-CN': '流、缓冲与转码的证明', 'zh-TW': '串流、緩衝與轉碼的證明', en: 'Proofs: Streams, Buffers & Transcoding', ja: '証明：ストリーム・バッファ・トランスコード', de: 'Beweise: Streams, Puffer & Transkodierung' } },
+      { id: 'formal-models-indicators', title: { 'zh-CN': 'SRP、并行、异步与事务的证明', 'zh-TW': 'SRP、平行、非同步與交易的證明', en: 'Proofs: SRP, Parallel, Async & Tx', ja: '証明：SRP・並列・非同期・トランザクション', de: 'Beweise: SRP, Parallel, Async & Tx' } }
     ]
   },
   {
-    id: 'perf', icon: 'chart',
-    title: { 'zh-CN': '性能基准', 'zh-TW': '效能基準', en: 'Performance', ja: 'パフォーマンス', de: 'Leistung' },
+    id: 'd-perf', part: 'dev', icon: 'chart',
+    title: { 'zh-CN': '性能基准测试', 'zh-TW': '效能基準測試', en: 'Benchmarks & Performance', ja: 'ベンチマークと性能', de: 'Benchmarks & Leistung' },
     pages: [
-      { id: 'benchmarks', title: { 'zh-CN': '实测基准：7 战全胜 oneTBB 与 mold v2.40.4 加速', 'zh-TW': '實測基準：7 戰全勝 oneTBB 與 mold v2.40.4 加速', en: 'Measured Benchmarks: 7/7 vs oneTBB & mold v2.40.4', ja: '実測ベンチマーク：対 oneTBB 7 戦全勝＆mold v2.40.4 高速化', de: 'Messergebnisse: 7/7 gegen oneTBB & mold v2.40.4' } },
-      { id: 'bench-method', title: { 'zh-CN': '测量方法、硬件环境与一键复现', 'zh-TW': '量測方法、硬體環境與一鍵重現', en: 'Methodology, Hardware & Reproduction', ja: '測定方法・ハードウェア・再現手順', de: 'Methodik, Hardware & Reproduktion' } }
-    ]
-  },
-  {
-    id: 'ref', icon: 'book',
-    title: { 'zh-CN': '参考手册', 'zh-TW': '參考手冊', en: 'Reference', ja: 'リファレンス', de: 'Referenz' },
-    pages: [
-      { id: 'header-map', title: { 'zh-CN': '头文件、命名空间与模块地图', 'zh-TW': '標頭檔、命名空間與模組地圖', en: 'Header, Namespace & Module Map', ja: 'ヘッダー・名前空間・モジュールマップ', de: 'Header-, Namensraum- & Modul-Übersicht' } },
-      { id: 'glossary', title: { 'zh-CN': '术语表', 'zh-TW': '術語表', en: 'Glossary', ja: '用語集', de: 'Glossar' } }
+      { id: 'benchmarks', title: { 'zh-CN': '当前提交的基准测试', 'zh-TW': '目前提交的基準測試', en: 'Benchmarks at This Commit', ja: '現在のコミットのベンチマーク', de: 'Benchmarks dieses Commits' } },
+      { id: 'bench-method', title: { 'zh-CN': '测量方法与复现', 'zh-TW': '量測方法與重現', en: 'Methodology & Reproduction', ja: '測定方法と再現', de: 'Methodik & Reproduktion' } }
     ]
   }
 ];

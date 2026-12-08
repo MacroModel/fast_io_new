@@ -5,6 +5,12 @@
 
 #include <fast_io_core.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_TEST_THROWS throws
+#else
+#define FAST_IO_TEST_THROWS
+#endif
+
 namespace primitive_mutex_protocol_test
 {
 
@@ -173,40 +179,40 @@ inline void scatter_read_all_bytes_underflow_define(unlocked_io_ref stream, ::fa
 }
 
 inline char *pread_some_underflow_define(unlocked_io_ref stream, char *, char *last,
-										 ::fast_io::intfpos_t) noexcept
+										 ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pread_some);
 	return last;
 }
 
-inline void pread_all_underflow_define(unlocked_io_ref stream, char *, char *, ::fast_io::intfpos_t) noexcept
+inline void pread_all_underflow_define(unlocked_io_ref stream, char *, char *, ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pread_all);
 }
 
 inline ::std::byte *pread_some_bytes_underflow_define(unlocked_io_ref stream, ::std::byte *, ::std::byte *last,
-													  ::fast_io::intfpos_t) noexcept
+													  ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pread_some_bytes);
 	return last;
 }
 
 inline void pread_all_bytes_underflow_define(unlocked_io_ref stream, ::std::byte *, ::std::byte *,
-											 ::fast_io::intfpos_t) noexcept
+											 ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pread_all_bytes);
 }
 
 inline ::fast_io::io_scatter_status_t scatter_pread_some_bytes_underflow_define(
 	unlocked_io_ref stream, ::fast_io::io_scatter_t const *, ::std::size_t count,
-	::fast_io::intfpos_t) noexcept
+	::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::scatter_pread_some_bytes);
 	return {count, 0u};
 }
 
 inline void scatter_pread_all_bytes_underflow_define(unlocked_io_ref stream, ::fast_io::io_scatter_t const *,
-													 ::std::size_t, ::fast_io::intfpos_t) noexcept
+													 ::std::size_t, ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::scatter_pread_all_bytes);
 }
@@ -254,42 +260,42 @@ inline void scatter_write_all_bytes_overflow_define(unlocked_io_ref stream, ::fa
 }
 
 inline char const *pwrite_some_overflow_define(unlocked_io_ref stream, char const *, char const *last,
-											   ::fast_io::intfpos_t) noexcept
+											   ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pwrite_some);
 	return last;
 }
 
 inline void pwrite_all_overflow_define(unlocked_io_ref stream, char const *, char const *,
-									   ::fast_io::intfpos_t) noexcept
+									   ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pwrite_all);
 }
 
 inline ::std::byte const *pwrite_some_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *,
 															::std::byte const *last,
-															::fast_io::intfpos_t) noexcept
+															::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pwrite_some_bytes);
 	return last;
 }
 
 inline void pwrite_all_bytes_overflow_define(unlocked_io_ref stream, ::std::byte const *, ::std::byte const *,
-											 ::fast_io::intfpos_t) noexcept
+											 ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::pwrite_all_bytes);
 }
 
 inline ::fast_io::io_scatter_status_t scatter_pwrite_some_bytes_overflow_define(
 	unlocked_io_ref stream, ::fast_io::io_scatter_t const *, ::std::size_t count,
-	::fast_io::intfpos_t) noexcept
+	::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::scatter_pwrite_some_bytes);
 	return {count, 0u};
 }
 
 inline void scatter_pwrite_all_bytes_overflow_define(unlocked_io_ref stream, ::fast_io::io_scatter_t const *,
-													 ::std::size_t, ::fast_io::intfpos_t) noexcept
+													 ::std::size_t, ::fast_io::intfpos_t, ::fast_io::seekdir) noexcept
 {
 	observe(stream, primitive_kind::scatter_pwrite_all_bytes);
 }
@@ -401,7 +407,7 @@ static_assert(!has_complete_output_stream_mutex_protocol<malformed_mutex_ref>);
 
 template <typename function_type>
 inline void expect_one_guard(operation_state &state, primitive_kind kind, ::std::size_t primitive_calls,
-							 function_type &&function)
+							 function_type &&function) FAST_IO_TEST_THROWS
 {
 	::std::size_t const index{static_cast<::std::size_t>(kind)};
 	::std::size_t const calls_before{state.calls[index]};
@@ -415,14 +421,12 @@ inline void expect_one_guard(operation_state &state, primitive_kind kind, ::std:
 }
 
 template <typename function_type>
-inline void expect_one_guard(operation_state &state, primitive_kind kind, function_type &&function)
+inline void expect_one_guard(operation_state &state, primitive_kind kind, function_type &&function) FAST_IO_TEST_THROWS
 {
 	expect_one_guard(state, kind, 1u, static_cast<function_type &&>(function));
 }
 
-} // namespace primitive_mutex_protocol_test
-
-int main()
+inline void run_test() FAST_IO_TEST_THROWS
 {
 	using namespace ::primitive_mutex_protocol_test;
 
@@ -435,136 +439,166 @@ int main()
 	::std::array<::fast_io::io_scatter_t, 1u> byte_scatters{
 		::fast_io::io_scatter_t{bytes.data(), bytes.size()}};
 
-	expect_one_guard(state, primitive_kind::read_some, [&] {
+	expect_one_guard(state, primitive_kind::read_some, [&]() FAST_IO_TEST_THROWS {
 		require(::fast_io::operations::read_some(stream, characters.data(), characters.data() + characters.size()) ==
 				characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::read_all, [&] {
+	expect_one_guard(state, primitive_kind::read_all, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::read_all(stream, characters.data(), characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::read_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::read_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		require(::fast_io::operations::read_some_bytes(stream, bytes.data(), bytes.data() + bytes.size()) ==
 				bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::read_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::read_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::read_all_bytes(stream, bytes.data(), bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_read_some(stream, character_scatters.data(),
 																   character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::scatter_read_all(stream, character_scatters.data(), character_scatters.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_read_some_bytes(stream, byte_scatters.data(),
 																		 byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_read_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::scatter_read_all_bytes(stream, byte_scatters.data(), byte_scatters.size());
 	});
 
 	constexpr ::fast_io::intfpos_t offset{17};
-	expect_one_guard(state, primitive_kind::pread_some, [&] {
-		require(::fast_io::operations::pread_some(stream, characters.data(), characters.data() + characters.size(),
-												  offset) == characters.data() + characters.size());
+	expect_one_guard(state, primitive_kind::pread_some, [&]() FAST_IO_TEST_THROWS {
+		require(::fast_io::operations::pread_some(stream, ::fast_io::mnp::beg(offset), characters.data(),
+												  characters.data() + characters.size()) ==
+				characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::pread_all, [&] {
-		::fast_io::operations::pread_all(stream, characters.data(), characters.data() + characters.size(), offset);
+	expect_one_guard(state, primitive_kind::pread_all, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::pread_all(stream, ::fast_io::mnp::beg(offset), characters.data(),
+										 characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::pread_some_bytes, [&] {
-		require(::fast_io::operations::pread_some_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset) ==
+	expect_one_guard(state, primitive_kind::pread_some_bytes, [&]() FAST_IO_TEST_THROWS {
+		require(::fast_io::operations::pread_some_bytes(stream, ::fast_io::mnp::beg(offset), bytes.data(),
+														bytes.data() + bytes.size()) ==
 				bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::pread_all_bytes, [&] {
-		::fast_io::operations::pread_all_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset);
+	expect_one_guard(state, primitive_kind::pread_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::pread_all_bytes(stream, ::fast_io::mnp::beg(offset), bytes.data(),
+											   bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_pread_some(
-			stream, character_scatters.data(), character_scatters.size(), offset)};
+			stream, ::fast_io::mnp::beg(offset), character_scatters.data(), character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_all_bytes, [&] {
-		::fast_io::operations::scatter_pread_all(stream, character_scatters.data(), character_scatters.size(), offset);
+	expect_one_guard(state, primitive_kind::scatter_pread_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::scatter_pread_all(stream, ::fast_io::mnp::beg(offset), character_scatters.data(),
+												 character_scatters.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pread_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_pread_some_bytes(
-			stream, byte_scatters.data(), byte_scatters.size(), offset)};
+			stream, ::fast_io::mnp::beg(offset), byte_scatters.data(), byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pread_all_bytes, [&] {
-		::fast_io::operations::scatter_pread_all_bytes(stream, byte_scatters.data(), byte_scatters.size(), offset);
+	expect_one_guard(state, primitive_kind::scatter_pread_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::scatter_pread_all_bytes(stream, ::fast_io::mnp::beg(offset), byte_scatters.data(),
+													   byte_scatters.size());
 	});
 
-	expect_one_guard(state, primitive_kind::write_some, [&] {
+	expect_one_guard(state, primitive_kind::write_some, [&]() FAST_IO_TEST_THROWS {
 		require(::fast_io::operations::write_some(stream, characters.data(), characters.data() + characters.size()) ==
 				characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::write_all, [&] {
+	expect_one_guard(state, primitive_kind::write_all, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::write_all(stream, characters.data(), characters.data() + characters.size());
 	});
 	expect_one_guard(state, primitive_kind::char_put,
-					 [&] { ::fast_io::operations::char_put(stream, 'c'); });
-	expect_one_guard(state, primitive_kind::write_some_bytes, [&] {
+					 [&]() FAST_IO_TEST_THROWS { ::fast_io::operations::char_put(stream, 'c'); });
+	expect_one_guard(state, primitive_kind::write_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		require(::fast_io::operations::write_some_bytes(stream, bytes.data(), bytes.data() + bytes.size()) ==
 				bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::write_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::write_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::write_all_bytes(stream, bytes.data(), bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_write_some(stream, character_scatters.data(),
 																	character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::scatter_write_all(stream, character_scatters.data(), character_scatters.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_write_some_bytes(stream, byte_scatters.data(),
 																		  byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_write_all_bytes, [&]() FAST_IO_TEST_THROWS {
 		::fast_io::operations::scatter_write_all_bytes(stream, byte_scatters.data(), byte_scatters.size());
 	});
 
-	expect_one_guard(state, primitive_kind::pwrite_some, [&] {
-		require(::fast_io::operations::pwrite_some(stream, characters.data(), characters.data() + characters.size(),
-												   offset) == characters.data() + characters.size());
+	expect_one_guard(state, primitive_kind::pwrite_some, [&]() FAST_IO_TEST_THROWS {
+		require(::fast_io::operations::pwrite_some(stream, ::fast_io::mnp::beg(offset), characters.data(),
+												   characters.data() + characters.size()) ==
+				characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::pwrite_all, [&] {
-		::fast_io::operations::pwrite_all(stream, characters.data(), characters.data() + characters.size(), offset);
+	expect_one_guard(state, primitive_kind::pwrite_all, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::pwrite_all(stream, ::fast_io::mnp::beg(offset), characters.data(),
+										  characters.data() + characters.size());
 	});
-	expect_one_guard(state, primitive_kind::pwrite_some_bytes, [&] {
-		require(::fast_io::operations::pwrite_some_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset) ==
+	expect_one_guard(state, primitive_kind::pwrite_some_bytes, [&]() FAST_IO_TEST_THROWS {
+		require(::fast_io::operations::pwrite_some_bytes(stream, ::fast_io::mnp::beg(offset), bytes.data(),
+														 bytes.data() + bytes.size()) ==
 				bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::pwrite_all_bytes, [&] {
-		::fast_io::operations::pwrite_all_bytes(stream, bytes.data(), bytes.data() + bytes.size(), offset);
+	expect_one_guard(state, primitive_kind::pwrite_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::pwrite_all_bytes(stream, ::fast_io::mnp::beg(offset), bytes.data(),
+												bytes.data() + bytes.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_pwrite_some(
-			stream, character_scatters.data(), character_scatters.size(), offset)};
+			stream, ::fast_io::mnp::beg(offset), character_scatters.data(), character_scatters.size())};
 		require(result.position == character_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_all_bytes, [&] {
-		::fast_io::operations::scatter_pwrite_all(stream, character_scatters.data(), character_scatters.size(), offset);
+	expect_one_guard(state, primitive_kind::scatter_pwrite_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::scatter_pwrite_all(stream, ::fast_io::mnp::beg(offset), character_scatters.data(),
+												  character_scatters.size());
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&] {
+	expect_one_guard(state, primitive_kind::scatter_pwrite_some_bytes, [&]() FAST_IO_TEST_THROWS {
 		auto const result{::fast_io::operations::scatter_pwrite_some_bytes(
-			stream, byte_scatters.data(), byte_scatters.size(), offset)};
+			stream, ::fast_io::mnp::beg(offset), byte_scatters.data(), byte_scatters.size())};
 		require(result.position == byte_scatters.size() && result.position_in_scatter == 0u);
 	});
-	expect_one_guard(state, primitive_kind::scatter_pwrite_all_bytes, [&] {
-		::fast_io::operations::scatter_pwrite_all_bytes(stream, byte_scatters.data(), byte_scatters.size(), offset);
+	expect_one_guard(state, primitive_kind::scatter_pwrite_all_bytes, [&]() FAST_IO_TEST_THROWS {
+		::fast_io::operations::scatter_pwrite_all_bytes(stream, ::fast_io::mnp::beg(offset), byte_scatters.data(),
+														byte_scatters.size());
 	});
 
 	// A noncontiguous range takes the iterator dispatcher. Two leaf writes are expected, but the outer range operation
 	// owns one guard; locking each recursive scalar write would change the observed count from one to two.
 	::std::list<char> range{'x', 'y'};
 	expect_one_guard(state, primitive_kind::write_all, 2u,
-					 [&] { ::fast_io::operations::write_all_range(stream, range); });
+					 [&]() FAST_IO_TEST_THROWS { ::fast_io::operations::write_all_range(stream, range); });
+}
+
+} // namespace primitive_mutex_protocol_test
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		primitive_mutex_protocol_test::run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	primitive_mutex_protocol_test::run_test();
+#endif
 }

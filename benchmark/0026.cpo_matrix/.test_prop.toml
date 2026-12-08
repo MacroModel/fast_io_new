@@ -21,3 +21,30 @@ ignore = true
 
 ["concat_ordered_staging_case.cc"] # Macro-selected old/new runtime, compile-cost, and image-size regression case.
 ignore = true
+
+["concat_dynamic_decay_abi_probe.cc"] # Manual dynamic-concat decay ABI lowering probe with no standalone main function.
+ignore = true
+
+["concat_dynamic_length_case.cc"] # Macro-parameterized dynamic-concat benchmark built via Makefile.
+ignore = true
+
+["print_std_dynamic_length_case.cc"] # Macro-parameterized std::print dynamic-length benchmark built via Makefile.
+ignore = true
+
+["semantic_barrier_partition_compile.cc"] # Manual compile-only semantic barrier partition probe with no main function.
+ignore = true
+
+["semantic_status_probe_compile.cc"] # Manual compile-only semantic status probe with no main function.
+ignore = true
+
+["uwvm_condition_compile.cc"] # Manual compile-only UWVM condition probe with no main function.
+ignore = true
+
+["uwvm_compile_contract.cc"] # External uwvm2 dependency benchmark probe.
+ignore = true
+
+["uwvm_condition_equivalence.cc"] # External uwvm2 dependency benchmark probe.
+ignore = true
+
+["uwvm_condition_bench.cc"] # External uwvm2 dependency benchmark probe.
+ignore = true

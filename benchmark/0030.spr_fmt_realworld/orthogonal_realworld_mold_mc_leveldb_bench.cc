@@ -162,7 +162,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 				::fast_io::oregion_view slot{out_arena.data() + i * slot_stride, slot_stride};
 				auto b64{::fast_io::make_otranscoder<char>(slot, ::fast_io::transcoders::base64_encode{})};
 				sum += ::fast_io::fmt::rprint<"{:016x}|{:#010x}|{:.2f}|{:.2f}|{}\n">(
-					b64, 0u, p.tick, p.entity_id, p.x, p.z, p.tag);
+					b64, ::fast_io::mnp::beg(0u), p.tick, p.entity_id, p.x, p.z, p.tag);
 			}
 			sink = sum;
 		})};
@@ -173,7 +173,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 			::fast_io::oregion_view slot{arena_r.data() + i * slot_stride, slot_stride};
 			auto b64{::fast_io::make_otranscoder<char>(slot, ::fast_io::transcoders::base64_encode{})};
 			sum_r += co_await ::fast_io::fmt::rprint<"{:016x}|{:#010x}|{:.2f}|{:.2f}|{}\n">(
-				::fast_io::mnp::async(b64), 0u, p.tick, p.entity_id, p.x, p.z, p.tag);
+				::fast_io::mnp::async(b64), ::fast_io::mnp::beg(0u), p.tick, p.entity_id, p.x, p.z, p.tag);
 		};
 		double const ns_r_b64_async{measure_median_ns(profile_only ? 3 : 5, N_pkt, [&] {
 			::std::size_t sum{};
@@ -193,7 +193,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 						::fast_io::oregion_view slot{out_arena.data() + i * slot_stride, slot_stride};
 						auto b64{::fast_io::make_otranscoder<char>(slot, ::fast_io::transcoders::base64_encode{})};
 						(void)::fast_io::fmt::rprint<"{:016x}|{:#010x}|{:.2f}|{:.2f}|{}\n">(
-							b64, 0u, p.tick, p.entity_id, p.x, p.z, p.tag);
+							b64, ::fast_io::mnp::beg(0u), p.tick, p.entity_id, p.x, p.z, p.tag);
 					}
 				});
 		})};
@@ -211,7 +211,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 							::fast_io::transcoders::aes_ctr<16>{aes_key, aes_iv},
 							::fast_io::transcoders::base64_encode{})};
 						(void)::fast_io::fmt::rprint<"{:016x}|{:#010x}|{:.2f}|{:.2f}|{}\n">(
-							stacked, 0u, p.tick, p.entity_id, p.x, p.z, p.tag);
+							stacked, ::fast_io::mnp::beg(0u), p.tick, p.entity_id, p.x, p.z, p.tag);
 					}
 				});
 		})};
@@ -319,25 +319,25 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 
 		double const ns_b64_mt{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::rtranscode(
-				::fast_io::mnp::parallel(pool, in_reg), 0u, raw_bytes,
-				out_b64_reg, 0u, ::fast_io::transcoders::base64_encode{});
+				::fast_io::mnp::parallel(pool, in_reg), ::fast_io::mnp::beg(0u), raw_bytes,
+				out_b64_reg, ::fast_io::mnp::beg(0u), ::fast_io::transcoders::base64_encode{});
 		})};
 
 		double const ns_b64_1t{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::rtranscode(
-				in_reg, 0u, raw_bytes, out_b64_reg, 0u, ::fast_io::transcoders::base64_encode{});
+				in_reg, ::fast_io::mnp::beg(0u), raw_bytes, out_b64_reg, ::fast_io::mnp::beg(0u), ::fast_io::transcoders::base64_encode{});
 		})};
 
 		double const ns_aes_mt{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::rtranscode(
-				::fast_io::mnp::parallel(pool, in_byte_reg), 0u, raw_bytes,
-				out_aes_reg, 0u,
+				::fast_io::mnp::parallel(pool, in_byte_reg), ::fast_io::mnp::beg(0u), raw_bytes,
+				out_aes_reg, ::fast_io::mnp::beg(0u),
 				::fast_io::transcoders::aes_ctr<16>{aes_key, aes_iv});
 		})};
 
 		double const ns_aes_1t{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::rtranscode(
-				in_byte_reg, 0u, raw_bytes, out_aes_reg, 0u,
+				in_byte_reg, ::fast_io::mnp::beg(0u), raw_bytes, out_aes_reg, ::fast_io::mnp::beg(0u),
 				::fast_io::transcoders::aes_ctr<16>{aes_key, aes_iv});
 		})};
 
@@ -352,15 +352,15 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 
 		double const ns_ptc_async{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::ptranscode(
-				::fast_io::mnp::async(pf_in), 0, raw_bytes,
-				::fast_io::mnp::async(pf_out), 0, ::fast_io::transcoders::base64_encode{})
+				::fast_io::mnp::async(pf_in), ::fast_io::mnp::beg(0), raw_bytes,
+				::fast_io::mnp::async(pf_out), ::fast_io::mnp::beg(0), ::fast_io::transcoders::base64_encode{})
 				.get();
 		})};
 
 		double const ns_ptc_mt{measure_median_ns(3, 1u, [&] {
 			(void)::fast_io::operations::ptranscode(
-				::fast_io::mnp::parallel(pool, pf_in), 0, raw_bytes,
-				pf_out, 0, ::fast_io::transcoders::base64_encode{});
+				::fast_io::mnp::parallel(pool, pf_in), ::fast_io::mnp::beg(0), raw_bytes,
+				pf_out, ::fast_io::mnp::beg(0), ::fast_io::transcoders::base64_encode{});
 		})};
 
 		print_row("fast_io rtranscode Base64 (MT 16T SIMD)", ns_b64_mt, raw_bytes, ns_b64_1t);
@@ -385,7 +385,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 			run_batched_wait_all<64u>(N_slots, [&](::std::size_t i) {
 				auto const &p{pkts[i]};
 				return ::fast_io::fmt::pprint<"{:016x} 0x{:08x} {}\n">(
-					::fast_io::mnp::async(pf), static_cast<::fast_io::intfpos_t>(i * 64u),
+					::fast_io::mnp::async(pf), ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(i * 64u)),
 					p.tick, p.entity_id, p.tag);
 			});
 		})};
@@ -415,7 +415,7 @@ void run_section1_orthogonal_matrix(::std::string const &tmp_dir, ::fast_io::par
 			::std::uint_least64_t tick{};
 			::std::uint_least32_t eid{};
 			(void)(co_await ::fast_io::io::pscan(
-				::fast_io::mnp::async(pf_r), static_cast<::fast_io::intfpos_t>(i * 64u),
+				::fast_io::mnp::async(pf_r), ::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(i * 64u)),
 				::fast_io::mnp::hex_get<false, true>(tick), ::fast_io::mnp::hex0x_get<false, true>(eid)));
 			sum_r += tick ^ eid;
 		};
@@ -511,7 +511,8 @@ void run_section2_mold_linker(::std::string const &tmp_dir, ::fast_io::parallel:
 				for (::std::size_t o{rng.begin()}; o != rng.end(); ++o)
 				{
 					::fast_io::byte_iregion_view src{obj_sections[o].data(), sec_sz};
-					(void)::fast_io::io::rrtransmit_all(src, 0u, exe_w, o * sec_sz, sec_sz);
+					(void)::fast_io::io::rrtransmit_all(
+						src, ::fast_io::mnp::beg(0u), exe_w, ::fast_io::mnp::beg(o * sec_sz), sec_sz);
 				}
 			});
 
@@ -536,7 +537,7 @@ void run_section2_mold_linker(::std::string const &tmp_dir, ::fast_io::parallel:
 					::std::uint_least64_t const vma{0x401000ULL + s * 16ULL};
 					::std::uint_least32_t const sz{static_cast<::std::uint_least32_t>(16u + (s & 63u))};
 					(void)::fast_io::fmt::rprint<"{:016x} {:#010x}     1 .text.sym_{:016x}   \n">(
-						map_w, s * map_row_stride, vma, sz, s);
+						map_w, ::fast_io::mnp::beg(s * map_row_stride), vma, sz, s);
 				}
 			});
 		::fast_io::operations::commit(exe_w, total_img);
@@ -676,7 +677,7 @@ void run_section3_mcserver(::std::string const &tmp_dir, ::fast_io::parallel::wo
 		(void)ob;
 		::fast_io::oregion_view hv{reinterpret_cast<char *>(chunk_payloads[c].data()), sector_sz};
 		auto const n{::fast_io::fmt::rprint<"{:08x} {:02x} {:08x} {:016x}\n">(
-			hv, 0u, static_cast<unsigned>(4091u), 2u, static_cast<unsigned>(c), 1700000000ULL + c)};
+			hv, ::fast_io::mnp::beg(0u), static_cast<unsigned>(4091u), 2u, static_cast<unsigned>(c), 1700000000ULL + c)};
 		::std::memset(chunk_payloads[c].data() + n, static_cast<int>(c & 0xFFu), sector_sz - n);
 	}
 
@@ -699,7 +700,7 @@ void run_section3_mcserver(::std::string const &tmp_dir, ::fast_io::parallel::wo
 							__builtin_memcpy(base + c * 4u, &loc_entry, 4u);
 						}
 						::fast_io::operations::rwrite_all_bytes(
-							mca_w, header_bytes + c * sector_sz,
+							mca_w, ::fast_io::mnp::beg(header_bytes + c * sector_sz),
 							chunk_payloads[c].data(), chunk_payloads[c].data() + sector_sz);
 					}
 				});
@@ -714,7 +715,7 @@ void run_section3_mcserver(::std::string const &tmp_dir, ::fast_io::parallel::wo
 			::std::uint_least64_t ts{};
 			(void)(co_await ::fast_io::io::pscan(
 				::fast_io::mnp::async(pf_r),
-				static_cast<::fast_io::intfpos_t>(header_bytes + c * sector_sz),
+				::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(header_bytes + c * sector_sz)),
 				::fast_io::mnp::hex_get<false, true>(len), ::fast_io::mnp::hex_get<false, true>(comp),
 				::fast_io::mnp::hex_get<false, true>(cid), ::fast_io::mnp::hex_get<false, true>(ts)));
 			sum_r += ts ^ cid ^ len ^ comp;
@@ -852,12 +853,12 @@ void run_section4_leveldb(::std::string const &tmp_dir, ::fast_io::parallel::wor
 					::std::uint_least64_t const val{i * 11400714819323198485ULL};
 					::std::uint_least32_t const crc{static_cast<::std::uint_least32_t>(val ^ (val >> 32u))};
 					(void)::fast_io::fmt::rprint<"{:016x} {:016x} 0x{:08x}                    \n">(
-						sst_w, i * kv_record_stride, i, val, crc);
+						sst_w, ::fast_io::mnp::beg(i * kv_record_stride), i, val, crc);
 				}
 			});
 		// 64B SSTable Footer magic at end of region
 		(void)::fast_io::fmt::rprint<"LEVELDB_SST_FOOTER_V1 {:016x} {:016x}        \n">(
-			sst_w, N_kv * kv_record_stride, 0ULL, static_cast<::std::uint_least64_t>(N_kv));
+			sst_w, ::fast_io::mnp::beg(N_kv * kv_record_stride), 0ULL, static_cast<::std::uint_least64_t>(N_kv));
 		::fast_io::operations::commit(sst_w, sst_total_bytes);
 	})};
 
@@ -918,7 +919,7 @@ void run_section4_leveldb(::std::string const &tmp_dir, ::fast_io::parallel::wor
 					::std::uint_least64_t k{}, v{};
 					::std::uint_least32_t crc{};
 					(void)::fast_io::io::rscan(
-						loader, k_idx * kv_record_stride,
+						loader, ::fast_io::mnp::beg(k_idx * kv_record_stride),
 						::fast_io::mnp::hex_get<false, true>(k), ::fast_io::mnp::hex_get<false, true>(v), ::fast_io::mnp::hex0x_get<false, true>(crc));
 					local_xor ^= (k ^ v ^ crc);
 				}
@@ -936,7 +937,7 @@ void run_section4_leveldb(::std::string const &tmp_dir, ::fast_io::parallel::wor
 			::std::uint_least64_t k{}, v{};
 			::std::uint_least32_t crc{};
 			(void)::fast_io::io::rscan(
-				loader, k_idx * kv_record_stride,
+				loader, ::fast_io::mnp::beg(k_idx * kv_record_stride),
 				::fast_io::mnp::hex_get<false, true>(k), ::fast_io::mnp::hex_get<false, true>(v), ::fast_io::mnp::hex0x_get<false, true>(crc));
 			local_xor ^= (k ^ v ^ crc);
 		}
@@ -953,7 +954,7 @@ void run_section4_leveldb(::std::string const &tmp_dir, ::fast_io::parallel::wor
 		::std::uint_least32_t crc{};
 		(void)(co_await ::fast_io::io::pscan(
 			::fast_io::mnp::async(pf_r),
-			static_cast<::fast_io::intfpos_t>(k_idx * kv_record_stride),
+			::fast_io::mnp::beg(static_cast<::fast_io::intfpos_t>(k_idx * kv_record_stride)),
 			::fast_io::mnp::hex_get<false, true>(k), ::fast_io::mnp::hex_get<false, true>(v), ::fast_io::mnp::hex0x_get<false, true>(crc)));
 		xor_r ^= (k ^ v ^ crc);
 	};

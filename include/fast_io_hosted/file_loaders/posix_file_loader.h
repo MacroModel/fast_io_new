@@ -549,6 +549,23 @@ public:
 	{
 		return storage.address_begin[size];
 	}
+	template <::fast_io::region_coordinate Pos>
+	[[nodiscard]] inline constexpr padded_iregion_view
+	subregion(Pos byte_pos, ::std::size_t byte_length) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		char const *const p{data() == details::posix_file_loader_empty_address() ? nullptr : data()};
+		return padded_iregion_view{p, size(), padding_size()}.subregion(byte_pos, byte_length);
+	}
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, Anchor, ::std::size_t) const
+		FAST_IO_DELETED_REASON("posix_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <::fast_io::io_offset_value Off, ::fast_io::loose_seekdir_anchor_arg Anchor>
+	inline constexpr padded_iregion_view subregion(Off, ::std::size_t, Anchor) const
+		FAST_IO_DELETED_REASON("posix_file_loader::subregion() forbids two-argument (offset, seekdir) positioning; pass fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir).");
+	template <typename BadPos>
+		requires(!::fast_io::region_coordinate<BadPos>)
+	inline constexpr padded_iregion_view subregion(BadPos, ::std::size_t) const
+		FAST_IO_DELETED_REASON("posix_file_loader::subregion() requires a single-argument region_coordinate (fast_io::mnp::beg(off), fast_io::mnp::end(-off), or fast_io::fpos(off, sdir)).");
 	inline void close()
 	{
 		::fast_io::details::posix_unload_address(storage.address_begin,
@@ -609,11 +626,11 @@ inline constexpr char const *region_input_data_define(posix_file_loader const &l
 }
 
 inline constexpr padded_iregion_view
-region_subregion_define(posix_file_loader const &load, ::std::size_t byte_offset,
+region_subregion_define(posix_file_loader const &load, ::fast_io::intfpos_t byte_off, ::fast_io::seekdir sdir,
 						::std::size_t byte_length) FAST_IO_HERBCEPTIONS_THROWS
 {
 	char const *const p{load.data() == details::posix_file_loader_empty_address() ? nullptr : load.data()};
-	return padded_iregion_view{p, load.size(), load.padding_size()}.subregion(byte_offset, byte_length);
+	return padded_iregion_view{p, load.size(), load.padding_size()}.subregion(::fast_io::fpos(byte_off, sdir), byte_length);
 }
 
 namespace freestanding

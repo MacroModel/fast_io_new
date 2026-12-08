@@ -196,7 +196,7 @@ inline bool equivalent_define(error_type_t<::fast_io::freestanding::errc>, error
 
 inline ::fast_io::freestanding::errc to_code_define(error_type_t<::fast_io::freestanding::errc>, error e) noexcept
 {
-	return ::fast_io::freestanding::errc{::fast_io::details::to_posix_code_impl(e.domain, e.code)};
+	return static_cast<::fast_io::freestanding::errc>(::fast_io::details::to_posix_code_impl(e.domain, e.code));
 }
 
 inline win32_code to_code_define(error_type_t<win32_code>, error e) noexcept

@@ -9,6 +9,12 @@
 
 #include <fast_io_core.h>
 
+#if defined(__HERBCEPTIONS__)
+#define FAST_IO_TEST_THROWS throws
+#else
+#define FAST_IO_TEST_THROWS
+#endif
+
 namespace
 {
 
@@ -166,7 +172,7 @@ inline ::fast_io::io_scatter_status_t scatter_read_some_bytes_underflow_define(
 
 inline ::fast_io::io_scatter_status_t scatter_pread_some_bytes_underflow_define(
 	scatter_some_source source, ::fast_io::io_scatter_t const *scatters, ::std::size_t count,
-	::fast_io::intfpos_t offset)
+	::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	assert(offset >= 0);
 	source.state->calls.push_back({call_kind::byte_pread_some, count, offset});
@@ -198,7 +204,7 @@ inline ::std::byte *read_some_bytes_underflow_define(
 }
 
 inline char *pread_some_underflow_define(
-	scatter_some_source source, char *first, char *last, ::fast_io::intfpos_t offset)
+	scatter_some_source source, char *first, char *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	assert(offset >= 0);
 	::fast_io::basic_io_scatter_t<char> scatter{first, static_cast<::std::size_t>(last - first)};
@@ -208,7 +214,7 @@ inline char *pread_some_underflow_define(
 }
 
 inline ::std::byte *pread_some_bytes_underflow_define(
-	scatter_some_source source, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t offset)
+	scatter_some_source source, ::std::byte *first, ::std::byte *last, ::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	assert(offset >= 0);
 	::fast_io::io_scatter_t scatter{first, static_cast<::std::size_t>(last - first)};
@@ -234,7 +240,7 @@ inline void scatter_read_all_bytes_underflow_define(
 
 inline void scatter_pread_all_bytes_underflow_define(
 	scatter_all_source source, ::fast_io::io_scatter_t const *scatters, ::std::size_t count,
-	::fast_io::intfpos_t offset)
+	::fast_io::intfpos_t offset, ::fast_io::seekdir)
 {
 	assert(offset >= 0);
 	source.state->calls.push_back({call_kind::byte_pread_all, count, offset});
@@ -350,7 +356,7 @@ inline void test_scatter_some_continuation()
 				 {sequential_offset, sequential_offset, sequential_offset});
 }
 
-inline void test_scatter_pread_some_continuation()
+inline void test_scatter_pread_some_continuation() FAST_IO_TEST_THROWS
 {
 	constexpr ::fast_io::intfpos_t initial_offset{5};
 	source_state state{"01234abcdefgh", {}, {}};
@@ -359,7 +365,7 @@ inline void test_scatter_pread_some_continuation()
 	::std::array<char, 8u> characters{};
 	auto character_scatters{make_character_scatters(characters)};
 	auto const character_status{::fast_io::operations::scatter_pread_some(
-		source, character_scatters.data(), character_scatters.size(), initial_offset)};
+		source, ::fast_io::mnp::beg(initial_offset), character_scatters.data(), character_scatters.size())};
 	assert(character_status.position == native_maximum);
 	assert(character_status.position_in_scatter == 0u);
 	expect_calls(state, call_kind::byte_pread_some, {4u}, {initial_offset});
@@ -367,7 +373,7 @@ inline void test_scatter_pread_some_continuation()
 	state.calls.clear();
 	characters.fill(char{});
 	::fast_io::operations::scatter_pread_all(
-		source, character_scatters.data(), character_scatters.size(), initial_offset);
+		source, ::fast_io::mnp::beg(initial_offset), character_scatters.data(), character_scatters.size());
 	expect_character_payload(characters);
 	// Four empty descriptors preserve the initial origin. The partial second call plus its scalar remainder consumes
 	// five characters, so the final native prefix starts at 10 rather than at a descriptor-count-derived offset.
@@ -377,7 +383,7 @@ inline void test_scatter_pread_some_continuation()
 	::std::array<::std::byte, 8u> bytes{};
 	auto byte_scatters{make_byte_scatters(bytes)};
 	auto const byte_status{::fast_io::operations::scatter_pread_some_bytes(
-		source, byte_scatters.data(), byte_scatters.size(), initial_offset)};
+		source, ::fast_io::mnp::beg(initial_offset), byte_scatters.data(), byte_scatters.size())};
 	assert(byte_status.position == native_maximum);
 	assert(byte_status.position_in_scatter == 0u);
 	expect_calls(state, call_kind::byte_pread_some, {4u}, {initial_offset});
@@ -385,7 +391,7 @@ inline void test_scatter_pread_some_continuation()
 	state.calls.clear();
 	bytes.fill(::std::byte{});
 	::fast_io::operations::scatter_pread_all_bytes(
-		source, byte_scatters.data(), byte_scatters.size(), initial_offset);
+		source, ::fast_io::mnp::beg(initial_offset), byte_scatters.data(), byte_scatters.size());
 	expect_byte_payload(bytes);
 	expect_calls(state, call_kind::byte_pread_some, {4u, 4u, 2u}, {5, 5, 10});
 }
@@ -412,7 +418,7 @@ inline void test_direct_scatter_all_batching()
 				 {sequential_offset, sequential_offset, sequential_offset});
 }
 
-inline void test_direct_scatter_pread_all_batching()
+inline void test_direct_scatter_pread_all_batching() FAST_IO_TEST_THROWS
 {
 	constexpr ::fast_io::intfpos_t initial_offset{5};
 	source_state state{"01234abcdefgh", {}, {}};
@@ -421,7 +427,7 @@ inline void test_direct_scatter_pread_all_batching()
 	::std::array<char, 8u> characters{};
 	auto character_scatters{make_character_scatters(characters)};
 	::fast_io::operations::scatter_pread_all(
-		source, character_scatters.data(), character_scatters.size(), initial_offset);
+		source, ::fast_io::mnp::beg(initial_offset), character_scatters.data(), character_scatters.size());
 	expect_character_payload(characters);
 	// The zero-only first batch leaves off at 5. The second batch contains six characters, placing the final batch at
 	// 11. This proves that positional batching advances by payload length, never by descriptor count.
@@ -431,14 +437,12 @@ inline void test_direct_scatter_pread_all_batching()
 	::std::array<::std::byte, 8u> bytes{};
 	auto byte_scatters{make_byte_scatters(bytes)};
 	::fast_io::operations::scatter_pread_all_bytes(
-		source, byte_scatters.data(), byte_scatters.size(), initial_offset);
+		source, ::fast_io::mnp::beg(initial_offset), byte_scatters.data(), byte_scatters.size());
 	expect_byte_payload(bytes);
 	expect_calls(state, call_kind::byte_pread_all, {4u, 4u, 1u}, {5, 5, 11});
 }
 
-} // namespace
-
-int main()
+inline void run_test() FAST_IO_TEST_THROWS
 {
 	static_assert(::fast_io::scatter_read_maximum_count_stream<char, scatter_some_source>);
 	static_assert(::fast_io::scatter_read_maximum_count_stream<char, scatter_all_source>);
@@ -449,4 +453,22 @@ int main()
 	test_scatter_pread_some_continuation();
 	test_direct_scatter_all_batching();
 	test_direct_scatter_pread_all_batching();
+}
+
+} // namespace
+
+int main()
+{
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+		run_test();
+	}
+	catch throws(::std::error)
+	{
+		return 99;
+	}
+#else
+	run_test();
+#endif
 }

@@ -39,12 +39,22 @@ using ::fast_io::obuffer_begin;
 using ::fast_io::obuffer_curr;
 using ::fast_io::obuffer_end;
 using ::fast_io::obuffer_set_curr;
-using ::fast_io::obuffer_overflow;
+using ::fast_io::output_stream_char_put_overflow_define;
 
 using ::fast_io::pread_some_bytes_underflow_define;
 using ::fast_io::pwrite_some_bytes_overflow_define;
 using ::fast_io::scatter_pread_some_bytes_underflow_define;
 using ::fast_io::scatter_pwrite_some_bytes_overflow_define;
+
+#if !defined(__AVR__) && !defined(_PICOLIBC__)
+using ::fast_io::atomic_write_granularity_define;
+using ::fast_io::device_sync_define;
+using ::fast_io::device_sync_range_define;
+using ::fast_io::atomic_pwrite_all_bytes_define;
+using ::fast_io::scatter_atomic_pwrite_all_bytes_define;
+using ::fast_io::durable_pwrite_all_bytes_define;
+using ::fast_io::durable_scatter_pwrite_all_bytes_define;
+#endif
 
 using ::fast_io::read_some_bytes_underflow_define;
 using ::fast_io::write_some_bytes_overflow_define;

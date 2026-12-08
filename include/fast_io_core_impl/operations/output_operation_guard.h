@@ -60,7 +60,12 @@ private:
 
 public:
 	/** @brief Normalizes the public output exactly once for the operation. */
-	inline explicit constexpr basic_output_operation_guard(output_type &output) noexcept(noexcept(::fast_io::operations::output_stream_ref(output)))
+	inline explicit constexpr basic_output_operation_guard(output_type &output)
+#if defined(__HERBCEPTIONS__)
+		throws(throws(::fast_io::operations::output_stream_ref(output)))
+#else
+		noexcept(noexcept(::fast_io::operations::output_stream_ref(output)))
+#endif
 		: normalized_ref(::fast_io::operations::output_stream_ref(output))
 	{}
 
@@ -77,6 +82,18 @@ public:
 
 	/** @brief Performs checked terminal finish after a successful operation. */
 	inline constexpr void commit()
+#if defined(__HERBCEPTIONS__)
+		throws([]() consteval {
+			if constexpr (checked_finish)
+			{
+				return throws(output_stream_finish_define(::std::declval<normalized_ref_type &>()));
+			}
+			else
+			{
+				return false;
+			}
+		}())
+#endif
 	{
 		// Commit is intentionally explicit and has no destructor fallback. It is
 		// reached only after the operation body succeeds, so a finish exception
@@ -96,6 +113,9 @@ public:
 template <typename guard_type, typename operation>
 inline constexpr decltype(auto) output_operation_guard_invoke(
 	guard_type &guard, operation &&body)
+#if defined(__HERBCEPTIONS__)
+	throws(throws(body(guard.ref())) || throws(guard.commit()))
+#endif
 {
 	// Preserve both void and value-returning public APIs while imposing the same
 	// success-then-finish ordering. The result is captured before finish so its
