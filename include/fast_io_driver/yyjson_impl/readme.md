@@ -24,6 +24,7 @@ This manual provides the complete reference and engineering guide for **`<fast_i
 8. [Multi-Threaded (`mnp::parallel`), Async, & NDJSON Batch Pipelines](#8-multi-threaded-mnpparallel-async--ndjson-batch-pipelines)
 9. [Error Handling (`-fherbceptions`, C++ Exceptions, `-fno-exceptions`)](#9-error-handling--fherbceptions-c-exceptions--fno-exceptions)
 10. [Compile-Time (`constexpr`) & Freestanding Usage](#10-compile-time-constexpr--freestanding-usage)
+11. [Benchmarks — `aarch64-apple-darwin` (Apple Series M4)](#11-benchmarks--aarch64-apple-darwin-apple-series-m4)
 
 ---
 
@@ -497,3 +498,149 @@ fast_io::io::print(mnp::tx::atomic_record(tx_sink), mnp::yyjson_ndjson(doc));
 
 - **`constexpr` Evaluation**: Core DOM parsing (`read`, `try_read`), querying (`operator[]`, `at_pointer`, `get<T>`), mutation (`mut_doc`, `apply_patch`), and serialization (`write_to_string`, `write_to_buffer`, `io::rprint`) are `constexpr`-capable in C++20/23/26.
 - **Freestanding / Custom Allocators**: Supply a `fast_io::custom_global_allocator` (or pass an allocator directly as the 6th template parameter of `basic_config`) and `#include <fast_io_driver/yyjson.h>` with `-ffreestanding -fno-exceptions -fno-rtti` — zero OS or libc++ runtime dependencies are required for core JSON processing.
+
+---
+
+## 11. Benchmarks — `aarch64-apple-darwin` (Apple Series M4)
+
+### 11.1 Experimental Setup, Baselines, & Measurement Protocol
+
+| Parameter | Specification |
+| :--- | :--- |
+| **SoC & Architecture** | **Apple M4** (`aarch64-apple-darwin`, ARMv9.2-A, 128-bit NEON / ASIMD, 128 B cache line, 16 KiB OS page) |
+| **Hybrid Core Topology** | **10 physical cores** = **4 Performance (P) cores** (8-wide decode/retire OOO, ~4.4 GHz, 192 KiB L1I + 128 KiB L1D, **16 MiB shared L2**) + **6 Efficiency (E) cores** (4-wide OOO, 128 KiB L1I + 64 KiB L1D, **4 MiB shared L2**) |
+| **Memory & Storage** | 16 GiB LPDDR5X unified memory (~120 GB/s peak bandwidth), macOS Darwin XNU APFS NVMe SSD |
+| **Compiler & Flags** | Apple Clang `21.0.0` (`clang-2100.4.1.1`), `-O3 -DNDEBUG -std=c++20 -mcpu=apple-m4` (identical flags across all C and C++ targets) |
+| **Compared Engines** | 1. **`fast_io::yyjson`** (`<fast_io_driver/yyjson.h>`, header-only C++20 native vector builtins, zero `<arm_neon.h>`)<br>2. **Upstream C `yyjson` (trunk)** (`ibireme/yyjson` commit `be9bd74bb3`, compiled with `-O3 -DNDEBUG -mcpu=apple-m4`)<br>3. **Upstream C++ `simdjson` (trunk)** (`simdjson/simdjson` commit `3895ad6ffd`, `arm64` NEON kernel; isolated 1T TU without `SIMDJSON_THREADS_ENABLED` + 2T pipelined TU with `-DSIMDJSON_THREADS_ENABLED=1`) |
+| **Timing & PMU Protocol** | `QOS_CLASS_USER_INTERACTIVE` P-core scheduling; **2 warmup + 11 interleaved forward/reverse timed rounds** (`clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`, `1.87%` median CV across 258 in-memory series); hardware PMU cycles, retired instructions, and IPC collected via XNU `proc_pid_rusage(RUSAGE_INFO_V6)` (`ri_cycles`, `ri_instructions`); **1 GB/s = 10⁹ bytes/s** (input bytes/s for parsing & queries; exact serialized output bytes/s for writing). |
+
+---
+
+### 11.2 Single-Threaded DOM Parsing & Serialization (7 Standard Corpora)
+
+![Apple M4 Single-Threaded DOM Parsing and Serialization](./benchmarks/fig1_dom_parse_serialize_m4.svg)
+
+#### Table 11.1 — Single-Threaded DOM Parsing Throughput (`GB/s`, Median of 11 Interleaved Rounds, 1T P-Core)
+
+`fast_io::yyjson` achieves a **7 / 7 clean sweep** across every single-document corpus against both upstream C `yyjson` (trunk) and `simdjson` (trunk), reaching **9.998 GB/s** on `gsoc-2018.json` and **7.350 GB/s** on `citm_catalog.json`:
+
+| Corpus (Size) | `fast_io` (`reuse+borrow`) | `fast_io` (`reuse+insitu`) | `fast_io` (`reuse`) | `fast_io` (`fresh`) | `yyjson` trunk (`pool`) | `yyjson` trunk (`pool+insitu`) | `yyjson` trunk (`fresh`) | `simdjson` DOM (`reuse`) | `fast_io` Speedup vs `yyjson` (`pool`) / `simdjson` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `twitter.json` (0.63 MB) | **5.167** | 5.092 | 4.934 | 4.913 | 4.754 | 5.017 | 4.745 | 5.134 | **1.09×** / **1.01×** |
+| `twitterescaped.json` (0.56 MB) | **4.274** | 4.221 | 4.088 | 4.117 | 3.583 | 3.716 | 3.590 | 3.552 | **1.19×** / **1.20×** |
+| `canada.json` (2.25 MB) | **2.605** | 2.596 | 2.553 | 2.560 | 1.976 | 2.036 | 1.979 | 1.812 | **1.32×** / **1.44×** |
+| `citm_catalog.json` (1.73 MB) | 7.174 | 7.329 | **7.350** | 7.272 | 4.984 | 5.311 | 4.993 | 5.616 | **1.47×** / **1.31×** |
+| `gsoc-2018.json` (3.33 MB) | **9.998** | 9.828 | 9.639 | 9.754 | 4.958 | 5.282 | 4.867 | 6.580 | **2.02×** / **1.52×** |
+| `marine_ik.json` (2.98 MB) | **2.332** | 2.326 | 2.324 | 2.316 | 2.001 | 2.061 | 1.682 | 1.798 | **1.17×** / **1.30×** |
+| `semanticscholar` (8.59 MB) | **4.729** | 4.658 | 4.589 | 4.635 | 3.282 | 3.476 | 3.194 | 3.772 | **1.44×** / **1.25×** |
+| **7-Corpus GeoMean** | **4.628** | **4.599** | **4.526** | **4.535** | 3.419 | 3.586 | 3.315 | 3.628 | **+35.4%** (`1.35×`) / **+27.6%** (`1.28×`) |
+
+#### Table 11.2 — Single-Threaded DOM Serialization Throughput (`GB/s` Output, Minified & 4-Space Pretty-Printed)
+
+`fast_io::yyjson` leads on **7 / 7 corpora** in both minified and pretty-printed serialization (`simdjson` provides no built-in pretty printer):
+
+| Corpus | Minify: `fast_io` (`write_to_string`) | Minify: `fast_io` (`rprint`) | Minify: `yyjson` (`pool`) | Minify: `simdjson` (`to_string`) | Pretty (4-sp): `fast_io` (`string`) | Pretty (4-sp): `fast_io` (`rprint`) | Pretty (4-sp): `yyjson` (`pool`) | `fast_io` Speedup (Minify vs `yy`/`sj` · Pretty vs `yy`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `twitter.json` | **7.566** | 6.813 | 6.789 | 2.633 | **10.363** | 9.880 | 7.263 | **1.11×** / **2.87×** · **1.43×** |
+| `twitterescaped.json` | **5.519** | 5.146 | 4.945 | 2.587 | **7.973** | 7.748 | 5.797 | **1.12×** / **2.13×** · **1.38×** |
+| `canada.json` | 2.370 | **2.389** | 1.710 | 1.260 | 7.739 | **8.321** | 5.402 | **1.40×** / **1.90×** · **1.54×** |
+| `citm_catalog.json` | **5.347** | 4.890 | 4.535 | 1.237 | **14.289** | 13.138 | 9.565 | **1.18×** / **4.32×** · **1.49×** |
+| `gsoc-2018.json` | **10.613** | 10.242 | 6.203 | 6.323 | **10.794** | 10.619 | 6.375 | **1.71×** / **1.68×** · **1.69×** |
+| `marine_ik.json` | 1.564 | **1.580** | 1.413 | 0.807 | 8.738 | **9.073** | 6.368 | **1.12×** / **1.96×** · **1.42×** |
+| `semanticscholar` | **12.980** | 11.461 | 7.162 | 2.994 | **14.110** | 13.319 | 8.346 | **1.81×** / **4.34×** · **1.69×** |
+| **7-Corpus GeoMean** | **5.278** | **4.980** | 3.999 | 2.069 | **10.283** | **10.102** | 6.890 | **1.32×** / **2.55×** · **1.49×** |
+
+---
+
+### 11.3 NDJSON (JSON Lines) Throughput & Hybrid `4P + 6E` Multi-Core Scaling
+
+![Apple M4 NDJSON Throughput and Hybrid 4P+6E Scaling](./benchmarks/fig2_ndjson_throughput_scaling_m4.svg)
+
+#### Table 11.3 — Single-Threaded NDJSON Parse & Serialize (`GB/s`) vs `yyjson` Trunk & `simdjson` (`1T` / `2T` Pipelined)
+
+Note the architectural distinction: `fast_io::yyjson` materializes a **random-access, simultaneously live multi-record DOM batch** (`ndjson_batch`, where all `N` parsed records remain queryable, mutable, and parallel-serializable at once), whereas `simdjson::parse_many` / `iterate_many` reuses a **single rolling 1-document tape buffer** whose previous document is invalidated on `++it` (and caps parallelism at a 2-thread Stage-1 / Stage-2 pipeline):
+
+| NDJSON Corpus (Size, Records) | `fast_io` Batch (`1T borrow`) | `fast_io` `io::scan` (`1T`) | `yyjson` (`1T pool`) | `yyjson` (`1T insitu`) | `simdjson` `parse_many` (`1T` / `2T pipe`) | Serialize: `fast_io` (`1T rprint`) | Serialize: `yyjson` (`1T pool`) | Serialize: `simdjson` (`1T to_string`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `amazon_cellphones` (0.28 MB, 793L) | **4.511** | 3.863 | 3.145 | 3.668 | 4.665 / 4.670 | 6.411 | **6.465** | 2.017 |
+| `semanticscholar` (8.59 MB, 5,000L) | **4.564** | 4.402 | 3.113 | 3.398 | 7.181 / 6.004 | **10.109** | 5.258 | 2.629 |
+| `semanticscholar_4x` (34.35 MB, 20,000L) | **4.618** | 4.482 | 3.143 | 3.397 | 5.896 / 5.794 | **10.452** | 4.630 | 2.628 |
+| `twitter_statuses` (33.13 MB, 7,100L) | **4.603** | 4.269 | 3.828 | 4.104 | 7.231 / 6.972 | **6.585** | 5.138 | 2.434 |
+
+#### Table 11.4 — Multi-Core NDJSON Scaling Across Apple M4's Hybrid `4P + 6E` Topology (`1T` → `10T`, `GB/s`)
+
+With `fast_io::parallel::work_stealing_pool`, `parallel_parse_ndjson_batch` scales nearly linearly across the 4 Performance cores (`3.69×` at `4T`) and continues harvesting all 6 Efficiency cores cleanly without straggler collapse — reaching **26.19 GB/s** (`7.71×` faster than `yyjson` trunk `insitu` and `4.44×` faster than `simdjson::parse_many`):
+
+| Workload & Corpus | `1T` (1P) | `2T` (2P) | `4T` (4P) | `6T` (4P+2E) | `8T` (4P+4E) | `10T` (4P+6E) | Peak Speedup vs `1T` / vs `simdjson` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `semanticscholar_4x.ndjson` — Parse (`borrow`) | 4.740 | 9.216 | 17.497 | 21.582 | 24.441 | **26.190** | **5.53×** vs 1T / **4.44×** vs `simdjson` |
+| `semanticscholar_4x.ndjson` — Parse (`copy`) | 4.337 | 8.273 | 14.605 | 16.605 | 18.375 | **19.405** | **4.47×** vs 1T / **3.29×** vs `simdjson` |
+| `semanticscholar_4x.ndjson` — Serialize (`parallel_rprint`) | 10.480 | 16.536 | 17.754 | 18.935 | 19.601 | **19.790** | **4.27×** vs `yyjson` / **7.53×** vs `simdjson` |
+| `twitter_statuses.ndjson` — Parse (`borrow`) | 4.552 | 8.728 | 16.255 | 19.834 | 23.091 | **24.284** | **5.33×** vs 1T / **3.36×** vs `simdjson` |
+| `twitter_statuses.ndjson` — Parse (`copy`) | 4.152 | 7.957 | 13.841 | 15.644 | 16.941 | **18.233** | **4.39×** vs 1T / **2.52×** vs `simdjson` |
+| `twitter_statuses.ndjson` — Serialize (`parallel_rprint`) | 6.375 | 10.915 | 15.890 | 17.253 | **17.304** | 16.952 | **3.37×** vs `yyjson` / **7.11×** vs `simdjson` |
+
+---
+
+### 11.4 Single-Document Parallelism & End-to-End macOS APFS / `/dev/null` File I/O
+
+![Apple M4 Single-Document Parallelism and Hosted File I/O](./benchmarks/fig3_doc_scaling_fileio_m4.svg)
+
+#### Table 11.5 — Large Single-Document (`semanticscholar_4x.json`, 34.37 MB) Parallel Scaling & Hosted File I/O (`GB/s`)
+
+Neither upstream C `yyjson` nor `simdjson` supports multi-threaded parsing or serialization of a single JSON document. `fast_io::yyjson::parallel_read` partitions a single RFC 8259 container via 64-byte NEON structural bracket/quote/escape summarization and merges into one contiguous flat `doc`:
+
+| Benchmark Category & Workload | `1T` | `2T` | `4T` (4P) | `8T` (4P+4E) | `10T` (4P+6E) | `yyjson` Trunk (`1T`) | `simdjson` (`1T`) | Peak `fast_io` Advantage |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **In-Memory `parallel_read` (`borrow`, 34.4 MB)** | 3.426 | 6.509 | 11.215 | 15.109 | **15.776** | 3.136 | 3.656 | **5.03×** vs `yyjson` / **4.31×** vs `simdjson` |
+| **In-Memory `parallel_rprint` (Minify, 34.4 MB)** | 11.466 | 11.638 | **13.200** | 12.063 | 11.439 | 7.159 | 2.908 | **1.84×** vs `yyjson` / **4.54×** vs `simdjson` |
+| **In-Memory `parallel_rprint` (Pretty, 47.1 MB out)** | 13.228 | 13.060 | **14.620** | 13.582 | 13.255 | 8.253 | N/A | **1.77×** vs `yyjson` |
+| **APFS `read_file` / `parallel_read_file` (8.59 MB)** | 4.139 | — | 9.063 | 11.106 | **11.916** | 3.115 | 3.313 | **3.83×** vs `yyjson` / **3.60×** vs `simdjson` |
+| **APFS `read_file` / `parallel_read_file` (34.4 MB)** | 3.924 | — | 8.628 | 10.460 | **11.461** | 2.775 | 2.973 | **4.13×** vs `yyjson` / **3.86×** vs `simdjson` |
+| **APFS File Write (`obuf_file` / `write_file`, 8.59 MB)** | **1.383** / 1.253 | — | 1.212 | 0.940 | — | 0.932 | 0.919 | **1.48×** vs `yyjson` / **1.50×** vs `simdjson` |
+| **Zero-Compaction `/dev/null` (`native_file` / `writev`, 34.4 MB)** | 13.563 | — | **16.548** | 15.760 | 14.605 | 7.402 | N/A | **2.24×** vs `yyjson_write_fp` |
+
+> **Hybrid P+E Guidance on Apple Silicon**: Read-dominated and compute-dense tasks (`parallel_read`, `parallel_read_file`, `parallel_parse_ndjson_batch`) scale monotonically all the way to **`10T` (`4P + 6E`)** via dynamic work-stealing. Conversely, pure memory-bandwidth-saturated single-document serialization (`parallel_rprint` and `parallel writev`) reaches peak efficiency on the **`4P` pool (`4T`)** (`13.20–16.55 GB/s`), avoiding E-core barrier stragglers and unified memory controller contention; on real APFS single-file writes, XNU's per-inode VFS write lock makes `1T` `fast_io::obuf_file` (`1.383 GB/s`) optimal.
+
+---
+
+### 11.5 Hardware PMU Microarchitecture, Selective On-Demand Queries, & Engineering Analysis
+
+![Apple M4 Hardware PMU Microarchitecture, Selective Extraction, and Speedup Summary](./benchmarks/fig4_ondemand_pmu_summary_m4.svg)
+
+#### Table 11.6 — Apple M4 Hardware PMU Counters (`proc_pid_rusage(RUSAGE_INFO_V6)`, 1T P-Core)
+
+Direct hardware PMU telemetry explains *why* `fast_io::yyjson` outperforms both `yyjson` trunk and `simdjson` on Apple M4: `fast_io::yyjson` retires **24.8% fewer instructions/byte than `yyjson`** and **20.3% fewer instructions/byte than `simdjson`** while simultaneously sustaining **6.51 average IPC** (peaking at **7.57–7.58 IPC** out of Apple M4's 8-wide retirement ceiling!):
+
+| Corpus | `fast_io::yyjson (borrow)` (`GB/s` · `Cyc/B` · `Ins/B` · `IPC`) | `yyjson trunk (pool)` (`GB/s` · `Cyc/B` · `Ins/B` · `IPC`) | `simdjson DOM (reuse)` (`GB/s` · `Cyc/B` · `Ins/B` · `IPC`) | Minify Serialize PMU: `fast_io (rprint)` vs `yyjson` vs `simdjson` (`Cyc/B` · `IPC`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `twitter.json` | `5.353` · `0.822` · **5.117** · `6.22` | `5.125` · `0.856` · `5.585` · `6.53` | `5.413` · **0.800** · `5.599` · **7.00** | `0.619` (`5.07`) vs **0.598** (`6.30`) vs `1.577` (`4.35`) |
+| `twitterescaped.json` | **4.463** · **0.951** · **7.204** · **7.57** | `3.712` · `1.139` · `8.242` · `7.24` | `3.582` · `1.169` · `8.190` · `7.00` | **0.813** (`5.60`) vs `0.824` (`6.47`) vs `1.560` (`4.40`) |
+| `canada.json` | **2.698** · **1.592** · **10.563** · `6.63` | `2.051` · `2.065` · `14.578` · **7.06** | `1.889` · `2.264` · `15.264` · `6.74` | **1.742** (**7.42**) vs `2.437` (`5.65`) vs `3.327` (`4.06`) |
+| `citm_catalog.json` | **6.738** · **0.567** · **4.220** · **7.45** | `5.112` · `0.846` · `5.717` · `6.76` | `5.803` · `0.744` · `5.139` · `6.91` | **0.829** (`6.78`) vs `0.906` (`7.95`) vs `3.382` (`3.75`) |
+| `gsoc-2018.json` | **10.660** · **0.399** · **2.499** · **6.27** | `5.228` · `0.839` · `4.641` · `5.53` | `6.800` · `0.637` · `3.450` · `5.42` | **0.412** (**5.51**) vs `0.666` (`5.13`) vs `0.655` (`4.84`) |
+| `marine_ik.json` | **2.437** · **1.795** · **10.642** · `5.93` | `2.052` · `2.049` · `13.058` · **6.37** | `1.855` · `2.307` · `14.647` · `6.35` | **2.585** (**7.08**) vs `2.890` (`5.94`) vs `5.115` (`4.71`) |
+| `semanticscholar` | **5.122** · **0.847** · **4.675** · **5.52** | `3.410` · `1.284` · `6.450` · `5.02` | `4.205` · `1.018` · `5.495` · `5.40` | **0.364** (**4.58**) vs `0.579` (`4.22`) vs `1.428` (`3.85`) |
+| **7-Corpus GeoMean / Mean IPC** | **4.789** · **0.886** · **5.736** · **6.51** | `3.563` · `1.208` · `7.626` · `6.36` | `3.792` · `1.130` · `7.196` · `6.40` | **0.834** (**6.01**) vs `1.028` (`5.95`) vs `2.010` (`4.28`) |
+
+#### Table 11.7 — Selective / On-Demand Field Extraction (`GB/s`)
+
+| Selective Query Workload | `fast_io` `ondemand_value` (`1T`) | `fast_io` `lazy_subtree` (`1T`) | `fast_io` Batch+Query (`1T` / `4T` / `10T`) | `simdjson` On-Demand / `iterate_many` (`1T` / `2T`) | `simdjson` DOM / `parse_many` (`1T`) | `yyjson` Trunk (`1T pool`) | `fast_io` Speedup vs `simdjson` On-Demand |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`twitter.json` (`search_metadata` lookup, skipping 100 tweets)** | **19.147** (`33.0 µs`) | **19.120** (`33.0 µs`) | `5.165` (1T full DOM) | `7.793` (`81.0 µs`) | `5.147` | `4.777` | **2.46×** (`1T` vs `1T`) |
+| **`semanticscholar.ndjson` (5,000 papers `year` aggregation)** | — | — | `4.651` / **14.650** / **20.576** | `8.165` / `6.887` | `7.166` | `3.133` | **2.52×** (`10T` vs `1T` OD) |
+
+#### 11.6 Key AArch64 / Apple M4 Microarchitectural Optimizations
+
+1. **Breaking the NEON `fmov` SIMD→GPR Pointer Data-Dependency Wall (3-Tier Hybrid String Scanner)**:
+   - On `x86_64`, `_mm_movemask_epi8` (`pmovmskb`) transfers a 16-byte vector mask to a GPR in ~2–3 cycles. On Apple M4, extracting a byte index from NEON (`shrn.8b` + `fmov` + `rbit`/`clz`) crosses the SIMD→GPR cluster boundary (~5–6 cycles extra transfer stall, ~18–19 cycles end-to-end from `ldr q` to the next token's `cur` pointer). In a single-pass parser where token `N+1`'s address depends on token `N`'s string length, pure NEON string scanning serializes token dispatch and collapses IPC from `>6.5` down to `~2.8–3.1`.
+   - `fast_io::yyjson` solves this on AArch64 with a **3-tier hybrid scanner** (`try_scan_string_rfc8259_short64` + `try_finish_string_rfc8259_neon_utf8` in `simd.h`):
+     - **Tier-1a (`0..15 B` fixed-schema keys & short values)**: A 16-step TAGE-branch-predicted `ascii_plain_str_lut` check computes `cur = str_begin + (idx + 1u)` using **compile-time immediate offsets**, converting a 19-cycle data dependency into 1-cycle speculative control-flow pointer forwarding across 5–6 tokens simultaneously (**IPC 7.45–7.57**).
+     - **Tier-1b (`16..31 B` timestamps, URLs, & snowflake IDs)**: Two branchless 64-bit GPR SWAR words (`0` NEON `fmov` stalls and `0` variable-length TAGE mispredictions).
+     - **Tier-2 (`>= 32 B` & multi-byte UTF-8)**: A register-pair leaf finisher (`try_finish_string_rfc8259_neon_utf8`) combining 64-bit dual-`seq3` (`6 B/iter`) RFC 3629 UTF-8 validation with 32-byte dual-NEON vector sweeping (**10.66 GB/s** on `gsoc-2018.json`) while keeping 15 UTF-8 mask constants completely out of the hot parser's GPR allocator.
+2. **64-Byte Branchless NEON Structural & Escape Folding (`movemask64` + `addp.16b`)**:
+   - Pairwise `addp.16b` (`__builtin_neon_vpaddq_v` with bitmasks `0x01, 0x02, ..., 0x80`) packs four 16-byte NEON comparisons into a single 64-bit bitmask via **one `fmov` per 64 bytes**. Combined with branchless `resolve_unescaped_quotes64` and `prefix_xor64`, `skip_balanced_container_rfc8259_simd` sweeps escaped tweets and nested containers at **19.15 GB/s** on 1 core (`2.46×` faster than `simdjson` On-Demand).
+3. **4-Byte Constant-Offset Pretty-Indent Folding & BTB Set-Aliasing Elimination**:
+   - `PrettyHint` specialization (`read_doc_rfc8259_flat<..., true>`) folds leading 4-space indentation via `0x20202020u` 32-bit checks (`skip_pretty_indent_known64`) into a single shared `indent_check4` exit block and fuses `": "` + `",\n"` delimiter loads, cutting instruction count on `citm_catalog.json` to **4.22 Ins/B** (`0.567 Cyc/B`, **7.35 GB/s**) while shrinking hot loop footprint below Apple M4's 8 KiB BTB set-aliasing boundary.
+4. **Eliminating Apple Clang 21 `HotColdSplitting`, `-Oz` `MachineOutliner`, & `preserve_most` Traps on Darwin ARM64**:
+   - Removing `[[clang::preserve_most]]` on AArch64 (which saved/restored 208 bytes of `x1..x15`/`q0..q7` on cold calls), hoisting scalar parser state out of aliased `flat_cold_ctx &`, and eliminating `.cold.*` splits inside `read_doc_rfc8259_flat` and `read_multi_chunk_rfc8259_flat` removed 100% of hot-loop stack spills.

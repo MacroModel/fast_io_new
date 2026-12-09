@@ -710,6 +710,68 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr void copy_noesc_fast(
 	}
 }
 
+/// @brief Overlap-safe register head+tail move for in-situ string unescaping (`dst <= src`),
+///        loading both head and tail before storing so `dst < src < dst + len` never corrupts overlapping bytes or trips ASan.
+template <::std::integral char_type>
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr void move_noesc_fast(
+	char_type *dst, char_type const *src, ::std::size_t len) noexcept
+{
+	FAST_IO_IF_CONSTEVAL
+	{
+		for (::std::size_t i{}; i != len; ++i)
+		{
+			dst[i] = src[i];
+		}
+	}
+	else
+	{
+		if constexpr (sizeof(char_type) == 1u)
+		{
+			if (len <= 32u) [[likely]]
+			{
+				if (len >= 16u)
+				{
+					char buf_h[16];
+					char buf_t[16];
+					__builtin_memcpy(buf_h, src, 16u);
+					__builtin_memcpy(buf_t, src + len - 16u, 16u);
+					__builtin_memcpy(dst, buf_h, 16u);
+					__builtin_memcpy(dst + len - 16u, buf_t, 16u);
+				}
+				else if (len >= 8u)
+				{
+					::std::uint_least64_t bh{};
+					::std::uint_least64_t bt{};
+					__builtin_memcpy(__builtin_addressof(bh), src, 8u);
+					__builtin_memcpy(__builtin_addressof(bt), src + len - 8u, 8u);
+					__builtin_memcpy(dst, __builtin_addressof(bh), 8u);
+					__builtin_memcpy(dst + len - 8u, __builtin_addressof(bt), 8u);
+				}
+				else if (len >= 4u)
+				{
+					::std::uint_least32_t bh{};
+					::std::uint_least32_t bt{};
+					__builtin_memcpy(__builtin_addressof(bh), src, 4u);
+					__builtin_memcpy(__builtin_addressof(bt), src + len - 4u, 4u);
+					__builtin_memcpy(dst, __builtin_addressof(bh), 4u);
+					__builtin_memcpy(dst + len - 4u, __builtin_addressof(bt), 4u);
+				}
+				else if (len != 0u)
+				{
+					char_type const c0{src[0]};
+					char_type const cm{src[len >> 1u]};
+					char_type const c1{src[len - 1u]};
+					dst[0] = c0;
+					dst[len >> 1u] = cm;
+					dst[len - 1u] = c1;
+				}
+				return;
+			}
+		}
+		::fast_io::freestanding::my_memmove(dst, src, len * sizeof(char_type));
+	}
+}
+
 /// @brief Branch-minimal 8B/16B/32B SIMD/GPR quoted-string emitter when `src` is guaranteed to have `>= 32` readable
 ///        bytes (`strings_padded32` arena slab or interior of `[first, last - 32]`) and `dst` has `>= 64` slack bytes.
 ///        Adapts chunk width to the active ISA (`32B` on AVX/LASX, `16B` fast-tier on 128-bit SSE2/NEON/LSX,

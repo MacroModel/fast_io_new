@@ -26,7 +26,7 @@
 #include <immintrin.h>
 #elif (defined(__aarch64__) || defined(_M_ARM64) || defined(__ARM_NEON)) && __has_include(<arm_neon.h>)
 #include <arm_neon.h>
-#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SME)) && __has_include(<arm_sve.h>)
+#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2)) && __has_include(<arm_sve.h>)
 #include <arm_sve.h>
 #endif
 #elif defined(__riscv_vector) && __has_include(<riscv_vector.h>)

@@ -3564,8 +3564,8 @@ parallel_parse_rfc8259_document(
 		constexpr ::std::size_t max_descent{8u};
 		::std::size_t outer_depth{};
 		::std::size_t child_path[max_descent]{};
-		comma_slice_span<char_type> slices[64];
-		::std::size_t slice_start_win[64]{};
+		comma_slice_span<char_type> slices[65];
+		::std::size_t slice_start_win[65]{};
 		::std::size_t overlap_wins{};
 		::std::size_t num_slices{};
 
@@ -3729,7 +3729,7 @@ parallel_parse_rfc8259_document(
 		};
 		::fast_io::containers::vector<slice_parse_state, alloc_t> states{};
 		states.resize(num_slices);
-		::std::size_t scratch_val_offs[65]{};
+		::std::size_t scratch_val_offs[66]{};
 		for (::std::size_t s{}; s != num_slices; ++s)
 		{
 			::std::size_t const slen{static_cast<::std::size_t>(slices[s].e - slices[s].b)};
@@ -3743,6 +3743,20 @@ parallel_parse_rfc8259_document(
 				scratch_vals_base + scratch_val_offs[s], scratch_val_offs[s + 1u] - scratch_val_offs[s]);
 		}
 		doc_t wrapper_doc{};
+		::std::size_t const wrap_pre_len{
+			(outer_depth != 0u) ? static_cast<::std::size_t>((ctn_open - json_sv.data()) + 1) : 0u};
+		::std::size_t const wrap_suf_len{
+			(outer_depth != 0u) ? static_cast<::std::size_t>(full_end - ctn_close) : 0u};
+		::std::size_t const wrap_len{wrap_pre_len + wrap_suf_len};
+		char_type *wbuf{};
+		if (outer_depth != 0u)
+		{
+			wbuf = merged.arena().template allocate_chars<char_type>(wrap_len + 68u);
+			if (wbuf == nullptr) [[unlikely]]
+			{
+				throw_yyjson_error(errc::memory_allocation);
+			}
+		}
 		::std::atomic<unsigned> first_err{0u};
 		::std::size_t const total_tasks{num_slices + (outer_depth != 0u ? 1u : 0u)};
 
@@ -3758,17 +3772,8 @@ parallel_parse_rfc8259_document(
 					if (t == num_slices)
 					{
 						// Parse outer wrapper (`json_sv[0..ctn_open] + json_sv[ctn_close..end]`, replacing inner body with `[]`/`{}`)!
-						::std::size_t const pre_len{static_cast<::std::size_t>((ctn_open - json_sv.data()) + 1)};
-						::std::size_t const suf_len{static_cast<::std::size_t>(full_end - ctn_close)};
-						::std::size_t const wrap_len{pre_len + suf_len};
-						auto *wbuf{wrapper_doc.arena().template allocate_chars<char_type>(wrap_len + 68u)};
-						if (wbuf == nullptr) [[unlikely]]
-						{
-							first_err.store(static_cast<unsigned>(errc::memory_allocation), ::std::memory_order_relaxed);
-							return;
-						}
-						copy_elems(wbuf, json_sv.data(), pre_len);
-						copy_elems(wbuf + pre_len, ctn_close, suf_len);
+						copy_elems(wbuf, json_sv.data(), wrap_pre_len);
+						copy_elems(wbuf + wrap_pre_len, ctn_close, wrap_suf_len);
 						__builtin_memset(wbuf + wrap_len, 0, 68u * sizeof(char_type));
 						read_options wrap_opts{opts};
 						wrap_opts.version = spec::rfc8259;
@@ -3825,7 +3830,7 @@ parallel_parse_rfc8259_document(
 			throw_yyjson_error(static_cast<errc>(static_cast<unsigned char>(err_u)));
 		}
 
-		::std::size_t slice_val_offs[65];
+		::std::size_t slice_val_offs[66];
 		slice_val_offs[0] = 0u;
 		::std::size_t total_inner_items{};
 		::std::size_t total_write_extra{};

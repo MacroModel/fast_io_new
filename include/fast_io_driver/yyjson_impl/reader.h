@@ -9,18 +9,27 @@ inline constexpr double exact_pow10_f64[23]{
 	1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
 	1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
-[[nodiscard]] inline constexpr unsigned hex_digit_val(unsigned char c) noexcept
+inline constexpr unsigned char hex_conv_lut256[256]{
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0x0Au, 0x0Bu, 0x0Cu, 0x0Du, 0x0Eu, 0x0Fu, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0x0Au, 0x0Bu, 0x0Cu, 0x0Du, 0x0Eu, 0x0Fu, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u,
+	0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u, 0xF0u};
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr unsigned hex_digit_val(unsigned char c) noexcept
 {
-	if (c >= static_cast<unsigned char>('0') && c <= static_cast<unsigned char>('9'))
-	{
-		return static_cast<unsigned>(c - static_cast<unsigned char>('0'));
-	}
-	unsigned char const lower{static_cast<unsigned char>(c | 0x20u)};
-	if (lower >= static_cast<unsigned char>('a') && lower <= static_cast<unsigned char>('f'))
-	{
-		return static_cast<unsigned>(lower - static_cast<unsigned char>('a') + 10u);
-	}
-	return 0xFFu;
+	return hex_conv_lut256[c];
 }
 
 template <::std::integral char_type>
@@ -154,13 +163,10 @@ struct null_string_arena
 	}
 };
 
-/// @brief Cold out-of-line escaped JSON string materializer (`*scan_utf == '\\'`), keeping `parse_json_string_into`
-///        small and register-resident inside `read_doc_contiguous_core`!
+/// @brief Always-inline escaped JSON string body materializer (`*scan_utf == '\\'`), shared by `parse_string_rfc8259_cold`
+///        (zero 11-argument stack-reference call overhead!) and `parse_json_string_escaped_slow`.
 template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixAlreadyCopied = false, ::std::integral char_type, typename Arena>
-#if __has_cpp_attribute(__gnu__::__noinline__)
-[[__gnu__::__noinline__]]
-#endif
-[[nodiscard]] inline constexpr bool parse_json_string_escaped_slow(
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool parse_json_string_escaped_body(
 	char_type const *str_begin,
 	char_type const *scan_utf,
 	char_type const *&cur,
@@ -203,6 +209,11 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 		dst = dst_base + prefix_len;
 	}
 
+	::std::size_t extra_acc{4u};
+	if constexpr (QuoteCh != 0x22u)
+	{
+		extra_acc += prefix_len;
+	}
 	char_type const *p{scan_utf};
 	while (p != end)
 	{
@@ -215,7 +226,7 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 			{
 				str_cursor = dst + 1u;
 			}
-			write_extra_out += final_len * 6u + 4u;
+			write_extra_out += extra_acc;
 			tag_out = (static_cast<::std::uint_least64_t>(final_len) << tag_len_shift) |
 					  static_cast<::std::uint_least64_t>(type::str);
 			ptr_out = dst_base;
@@ -236,82 +247,135 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 			{
 			case '"':
 				*dst++ = static_cast<char_type>(u8'"');
+				extra_acc += 2u;
 				break;
 			case '\\':
 				*dst++ = static_cast<char_type>(u8'\\');
+				extra_acc += 2u;
 				break;
 			case '/':
 				*dst++ = static_cast<char_type>(u8'/');
 				break;
 			case 'b':
 				*dst++ = static_cast<char_type>(u8'\b');
+				extra_acc += 2u;
 				break;
 			case 'f':
 				*dst++ = static_cast<char_type>(u8'\f');
+				extra_acc += 2u;
 				break;
 			case 'n':
 				*dst++ = static_cast<char_type>(u8'\n');
+				extra_acc += 2u;
 				break;
 			case 'r':
 				*dst++ = static_cast<char_type>(u8'\r');
+				extra_acc += 2u;
 				break;
 			case 't':
 				*dst++ = static_cast<char_type>(u8'\t');
+				extra_acc += 2u;
 				break;
 			case 'u':
 			{
-				if (end - p < 4) [[unlikely]]
+				for (;;)
 				{
-					err_out = errc::unexpected_end;
-					cur = p;
-					return false;
-				}
-				unsigned const h0{hex_digit_val(static_cast<unsigned char>(p[0]))};
-				unsigned const h1{hex_digit_val(static_cast<unsigned char>(p[1]))};
-				unsigned const h2{hex_digit_val(static_cast<unsigned char>(p[2]))};
-				unsigned const h3{hex_digit_val(static_cast<unsigned char>(p[3]))};
-				if ((h0 | h1 | h2 | h3) > 0x0Fu) [[unlikely]]
-				{
-					err_out = errc::invalid_string;
-					cur = p;
-					return false;
-				}
-				p += 4;
-				::std::uint_least32_t cp{(h0 << 12u) | (h1 << 8u) | (h2 << 4u) | h3};
-				if (cp >= 0xD800u && cp <= 0xDBFFu)
-				{
-					if (end - p >= 6 && p[0] == static_cast<char_type>(u8'\\') && p[1] == static_cast<char_type>(u8'u'))
+					if (end - p < 4) [[unlikely]]
 					{
-						unsigned const l0{hex_digit_val(static_cast<unsigned char>(p[2]))};
-						unsigned const l1{hex_digit_val(static_cast<unsigned char>(p[3]))};
-						unsigned const l2{hex_digit_val(static_cast<unsigned char>(p[4]))};
-						unsigned const l3{hex_digit_val(static_cast<unsigned char>(p[5]))};
-						if ((l0 | l1 | l2 | l3) <= 0x0Fu)
-						{
-							::std::uint_least32_t const low{(l0 << 12u) | (l1 << 8u) | (l2 << 4u) | l3};
-							if (low >= 0xDC00u && low <= 0xDFFFu)
-							{
-								p += 6;
-								cp = 0x10000u + (((cp - 0xD800u) << 10u) | (low - 0xDC00u));
-								dst = encode_utf8_codepoint(dst, cp);
-								break;
-							}
-						}
+						err_out = errc::unexpected_end;
+						cur = p;
+						return false;
 					}
-					if (!has_read_flag(flg, read_flag::allow_invalid_unicode)) [[unlikely]]
+					unsigned const h0{hex_digit_val(static_cast<unsigned char>(p[0]))};
+					unsigned const h1{hex_digit_val(static_cast<unsigned char>(p[1]))};
+					unsigned const h2{hex_digit_val(static_cast<unsigned char>(p[2]))};
+					unsigned const h3{hex_digit_val(static_cast<unsigned char>(p[3]))};
+					if (((h0 | h1 | h2 | h3) & 0xF0u) != 0u) [[unlikely]]
 					{
 						err_out = errc::invalid_string;
 						cur = p;
 						return false;
 					}
+					p += 4;
+					::std::uint_least32_t cp{(h0 << 12u) | (h1 << 8u) | (h2 << 4u) | h3};
+					if ((cp & 0xF800u) != 0xD800u) [[likely]]
+					{
+						if (cp >= 0x800u)
+						{
+							dst[0] = static_cast<char_type>(static_cast<unsigned char>(0xE0u | (cp >> 12u)));
+							dst[1] = static_cast<char_type>(static_cast<unsigned char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+							dst[2] = static_cast<char_type>(static_cast<unsigned char>(0x80u | (cp & 0x3Fu)));
+							dst += 3;
+						}
+						else if (cp >= 0x80u)
+						{
+							dst[0] = static_cast<char_type>(static_cast<unsigned char>(0xC0u | (cp >> 6u)));
+							dst[1] = static_cast<char_type>(static_cast<unsigned char>(0x80u | (cp & 0x3Fu)));
+							dst += 2;
+						}
+						else
+						{
+							if (cp < 0x20u || cp == 0x22u || cp == 0x5Cu)
+							{
+								extra_acc += 6u;
+							}
+							*dst++ = static_cast<char_type>(static_cast<unsigned char>(cp));
+						}
+					}
+					else if (cp <= 0xDBFFu)
+					{
+						if (end - p >= 6 && p[0] == static_cast<char_type>(u8'\\') && p[1] == static_cast<char_type>(u8'u'))
+						{
+							unsigned const l0{hex_digit_val(static_cast<unsigned char>(p[2]))};
+							unsigned const l1{hex_digit_val(static_cast<unsigned char>(p[3]))};
+							unsigned const l2{hex_digit_val(static_cast<unsigned char>(p[4]))};
+							unsigned const l3{hex_digit_val(static_cast<unsigned char>(p[5]))};
+							if (((l0 | l1 | l2 | l3) & 0xF0u) == 0u)
+							{
+								::std::uint_least32_t const low{(l0 << 12u) | (l1 << 8u) | (l2 << 4u) | l3};
+								if (low >= 0xDC00u && low <= 0xDFFFu) [[likely]]
+								{
+									p += 6;
+									cp = 0x10000u + (((cp - 0xD800u) << 10u) | (low - 0xDC00u));
+									dst[0] = static_cast<char_type>(static_cast<unsigned char>(0xF0u | (cp >> 18u)));
+									dst[1] = static_cast<char_type>(static_cast<unsigned char>(0x80u | ((cp >> 12u) & 0x3Fu)));
+									dst[2] = static_cast<char_type>(static_cast<unsigned char>(0x80u | ((cp >> 6u) & 0x3Fu)));
+									dst[3] = static_cast<char_type>(static_cast<unsigned char>(0x80u | (cp & 0x3Fu)));
+									dst += 4;
+									if (end - p >= 6 && p[0] == static_cast<char_type>(u8'\\') && p[1] == static_cast<char_type>(u8'u'))
+									{
+										p += 2;
+										continue;
+									}
+									break;
+								}
+							}
+						}
+						if (!has_read_flag(flg, read_flag::allow_invalid_unicode)) [[unlikely]]
+						{
+							err_out = errc::invalid_string;
+							cur = p;
+							return false;
+						}
+						dst = encode_utf8_codepoint(dst, cp);
+					}
+					else
+					{
+						if (!has_read_flag(flg, read_flag::allow_invalid_unicode)) [[unlikely]]
+						{
+							err_out = errc::invalid_string;
+							cur = p;
+							return false;
+						}
+						dst = encode_utf8_codepoint(dst, cp);
+					}
+					if (end - p >= 6 && p[0] == static_cast<char_type>(u8'\\') && p[1] == static_cast<char_type>(u8'u'))
+					{
+						p += 2;
+						continue;
+					}
+					break;
 				}
-				else if (cp >= 0xDC00u && cp <= 0xDFFFu && !has_read_flag(flg, read_flag::allow_invalid_unicode)) [[unlikely]]
-				{
-					err_out = errc::invalid_string;
-					cur = p;
-					return false;
-				}
-				dst = encode_utf8_codepoint(dst, cp);
 				break;
 			}
 			default:
@@ -325,16 +389,19 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 					if (esc == '0' && (p == end || static_cast<unsigned>(static_cast<unsigned char>(*p) - '0') >= 10u))
 					{
 						*dst++ = char_type{};
+						extra_acc += 6u;
 						break;
 					}
 					if (esc == 'v')
 					{
 						*dst++ = static_cast<char_type>(u8'\v');
+						extra_acc += 6u;
 						break;
 					}
 					if (esc == 'a')
 					{
 						*dst++ = static_cast<char_type>(u8'\a');
+						extra_acc += 6u;
 						break;
 					}
 					if (esc == 'x' && end - p >= 2)
@@ -344,7 +411,12 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 						if ((x0 | x1) <= 0x0Fu)
 						{
 							p += 2;
-							dst = encode_utf8_codepoint(dst, (x0 << 4u) | x1);
+							unsigned const xcp{(x0 << 4u) | x1};
+							if (xcp < 0x20u || xcp == 0x22u || xcp == 0x5Cu)
+							{
+								extra_acc += 6u;
+							}
+							dst = encode_utf8_codepoint(dst, xcp);
 							break;
 						}
 					}
@@ -367,55 +439,155 @@ template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixA
 			}
 			continue;
 		}
-		if (ch < 0x20u && !has_read_flag(flg, read_flag::allow_unescaped_ctrl)) [[unlikely]]
+		if (ch < 0x20u) [[unlikely]]
 		{
-			err_out = errc::invalid_string;
-			cur = p;
-			return false;
+			if (!has_read_flag(flg, read_flag::allow_unescaped_ctrl))
+			{
+				err_out = errc::invalid_string;
+				cur = p;
+				return false;
+			}
+			extra_acc += 6u;
+			*dst++ = *p++;
+			continue;
 		}
 		if (ch < 0x80u)
 		{
+			if constexpr (QuoteCh == 0x22u)
+			{
+				// Fast 1..4-byte ASCII copy for single-char separators (`':'`, `' '`, `'/'`) between UTF-8 & `\n` escapes!
+				*dst++ = *p++;
+				bool short_stopped{false};
+				for (unsigned k{}; k != 3u && p != end; ++k)
+				{
+					if (!simd::swar_ops::ascii_plain_str_lut[static_cast<unsigned char>(*p)])
+					{
+						short_stopped = true;
+						break;
+					}
+					*dst++ = *p++;
+				}
+				if (short_stopped || p == end || !simd::swar_ops::ascii_plain_str_lut[static_cast<unsigned char>(*p)])
+				{
+					continue;
+				}
+			}
+			FAST_IO_IF_NOT_CONSTEVAL
+			{
+				if constexpr (sizeof(::std::size_t) >= 8u && sizeof(char_type) == 1u)
+				{
+					if (static_cast<::std::size_t>(end - p) >= 8u)
+					{
+						auto const stop_m{simd::swar_ops::string_stop_mask(simd::swar_ops::load_le(p), QuoteCh)};
+						if (stop_m != 0ULL)
+						{
+							unsigned const run_n{simd::swar_ops::first_byte(stop_m)};
+							if constexpr (QuoteCh != 0x22u)
+							{
+								extra_acc += run_n;
+							}
+							if constexpr (!Insitu)
+							{
+								simd::swar_ops::copy_word(dst, p);
+							}
+							else if (dst != p)
+							{
+								move_noesc_fast(dst, p, run_n);
+							}
+							dst += run_n;
+							p += run_n;
+							continue;
+						}
+					}
+				}
+			}
 			char_type const *run_end{simd::scan_string_plain_ascii<QuoteCh>(p, end)};
 			::std::size_t const run_n{static_cast<::std::size_t>(run_end - p)};
-			if (run_n != 0u)
+			if (run_n != 0u) [[likely]]
 			{
-				if (dst != p)
+				if constexpr (QuoteCh != 0x22u)
 				{
-					for (::std::size_t k{}; k != run_n; ++k)
+					extra_acc += run_n;
+				}
+				if constexpr (Insitu)
+				{
+					if (dst != p)
 					{
-						dst[k] = p[k];
+						move_noesc_fast(dst, p, run_n);
 					}
+				}
+				else
+				{
+					copy_noesc_fast(dst, p, run_n);
 				}
 				dst += run_n;
 				p = run_end;
 				continue;
 			}
+			if constexpr (QuoteCh != 0x22u)
+			{
+				extra_acc += 2u;
+			}
 			*dst++ = *p++;
 		}
 		else
 		{
-			char_type const *utf_start{p};
-			while (p != end && static_cast<unsigned char>(*p) >= 0x80u)
+			if (!has_read_flag(flg, read_flag::allow_invalid_unicode)) [[likely]]
 			{
-				++p;
+				if (!simd::consume_valid_utf8_fast<true>(p, end, dst)) [[unlikely]]
+				{
+					err_out = errc::invalid_string;
+					cur = p;
+					return false;
+				}
 			}
-			if (!has_read_flag(flg, read_flag::allow_invalid_unicode) && !simd::validate_utf8_exact(utf_start, p)) [[unlikely]]
+			else
 			{
-				err_out = errc::invalid_string;
-				cur = utf_start;
-				return false;
+				char_type const *const utf_start{p};
+				while (p != end && static_cast<unsigned char>(*p) >= 0x80u)
+				{
+					++p;
+				}
+				::std::size_t const un{static_cast<::std::size_t>(p - utf_start)};
+				if constexpr (Insitu)
+				{
+					if (dst != utf_start)
+					{
+						move_noesc_fast(dst, utf_start, un);
+					}
+				}
+				else
+				{
+					copy_noesc_fast(dst, utf_start, un);
+				}
+				dst += un;
 			}
-			::std::size_t const un{static_cast<::std::size_t>(p - utf_start)};
-			for (::std::size_t k{}; k != un; ++k)
-			{
-				dst[k] = utf_start[k];
-			}
-			dst += un;
 		}
 	}
 	err_out = errc::unexpected_end;
 	cur = end;
 	return false;
+}
+
+template <unsigned char QuoteCh, bool BorrowUnescaped, bool Insitu, bool PrefixAlreadyCopied = false, ::std::integral char_type, typename Arena>
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline constexpr bool parse_json_string_escaped_slow(
+	char_type const *str_begin,
+	char_type const *scan_utf,
+	char_type const *&cur,
+	char_type const *end,
+	char_type *&str_cursor,
+	Arena &arena,
+	read_flag flg,
+	::std::size_t &write_extra_out,
+	::std::uint_least64_t &tag_out,
+	char_type const *&ptr_out,
+	errc &err_out) noexcept
+{
+	return parse_json_string_escaped_body<QuoteCh, BorrowUnescaped, Insitu, PrefixAlreadyCopied>(
+		str_begin, scan_utf, cur, end, str_cursor, arena, flg, write_extra_out, tag_out, ptr_out, err_out);
 }
 /// @brief Decodes a JSON string starting at `*cur == quote_ch` (`"` or `'`), using SIMD plain-ASCII fast skip,
 ///        single-pass inline UTF-8 codepoint validation, and out-of-line cold `\uXXXX` escape decoding.
@@ -1074,7 +1246,7 @@ template <typename Config>
 				  sizeof(double) == 8u &&
 				  ::std::numeric_limits<double>::is_iec559)
 	{
-		if (sig == 0ULL) [[unlikely]]
+		if (sig == 0ULL)
 		{
 			if (tok_n < max_real_chars)
 			{
@@ -1084,7 +1256,7 @@ template <typename Config>
 			val_out.uni.r = __builtin_bit_cast(double, static_cast<::std::uint_least64_t>(neg) << 63u);
 			return true;
 		}
-		if (static_cast<unsigned>(net_exp + 342) <= 650u) [[likely]]
+		if (static_cast<unsigned>(net_exp + 342) <= 650u)
 		{
 			::std::int_least32_t const lz{static_cast<::std::int_least32_t>(::std::countl_zero(sig))};
 			::std::uint_least64_t const sig_norm{sig << static_cast<unsigned>(lz)};
@@ -1096,16 +1268,16 @@ template <typename Config>
 			::std::uint_least64_t const tail{ph & sh_mask};
 			::std::int_least32_t p2{static_cast<::std::int_least32_t>(
 				::fast_io::details::scan_decfloat_binary_power(net_exp) + ub - lz + 1023)};
-			if (static_cast<unsigned>(p2 - 1) < 0x7FEu && (tail - 1u) < (sh_mask - 1u)) [[likely]]
+			if (static_cast<unsigned>(p2 - 1) < 0x7FEu && (tail - 1u) < (sh_mask - 1u))
 			{
 				::std::uint_least64_t m{ph >> sh};
 				m = (m + (m & 1u)) >> 1u;
-				if (m >= (::std::uint_least64_t{1u} << 53u)) [[unlikely]]
+				if (m >= (::std::uint_least64_t{1u} << 53u))
 				{
 					m >>= 1u;
 					++p2;
 				}
-				if (p2 < 0x7FF) [[likely]]
+				if (p2 < 0x7FF)
 				{
 					if (tok_n < max_real_chars)
 					{
@@ -1125,11 +1297,11 @@ template <typename Config>
 
 	::fast_io::details::scan_decfloat_adjusted_mantissa adj{};
 	if (::fast_io::details::scan_decfloat_compute_adjusted<real_type>(net_exp, sig, neg, adj) &&
-		adj.power2 >= 0) [[likely]]
+		adj.power2 >= 0)
 	{
 		real_type rv{};
 		auto const fc{::fast_io::details::scan_decfloat_assign_adjusted(rv, neg, sig, adj)};
-		if (fc == ::fast_io::parse_code::ok) [[likely]]
+		if (fc == ::fast_io::parse_code::ok)
 		{
 			if (tok_n < max_real_chars)
 			{
@@ -1704,7 +1876,7 @@ template <bool ExtendedSyntax, ::std::integral char_type>
 }
 
 #if defined(__clang__) && __has_cpp_attribute(clang::preserve_most) && \
-	!defined(_WIN32) && !defined(__CYGWIN__) && (defined(__x86_64__) || defined(__aarch64__))
+	!defined(_WIN32) && !defined(__CYGWIN__) && defined(__x86_64__)
 #define FAST_IO_YYJSON_COLD_CC [[clang::preserve_most]]
 #else
 #define FAST_IO_YYJSON_COLD_CC
@@ -1791,6 +1963,27 @@ FAST_IO_YYJSON_COLD_CC [[nodiscard]] inline cold_str_result<typename Config::cha
 	}
 	char_type *const dst_base{str_cursor};
 	char_type const *const last{ctx.last};
+	if (p_resume != nullptr && p_resume != last && static_cast<unsigned char>(*p_resume) == 0x5Cu)
+	{
+		char_type const *next_cur{};
+		::std::size_t extra{};
+		char_type const *str_p{};
+		errc err{errc::ok};
+		if (!parse_json_string_escaped_body<0x22u, BorrowStrings, Insitu, copy_to_dst>(
+				str_begin, p_resume, next_cur, last, str_cursor, ctx.doc->arena(), ctx.flg, extra, dst_val->tag, str_p, err))
+		{
+			ctx.err = err;
+			ctx.err_cur = next_cur;
+			return {nullptr, str_cursor};
+		}
+		if constexpr (!copy_to_dst)
+		{
+			ctx.cold_str_cursor = str_cursor;
+		}
+		ctx.write_extra_acc += extra;
+		dst_val->uni.str = str_p;
+		return {next_cur, str_cursor};
+	}
 	char_type const *stop_or_next{};
 	::std::size_t len{};
 	auto const st{simd::scan_string_rfc8259_fast<copy_to_dst, Insitu>(
@@ -1817,7 +2010,7 @@ FAST_IO_YYJSON_COLD_CC [[nodiscard]] inline cold_str_result<typename Config::cha
 		::std::size_t extra{};
 		char_type const *str_p{};
 		errc err{errc::ok};
-		if (!parse_json_string_escaped_slow<0x22u, BorrowStrings, Insitu, copy_to_dst>(
+		if (!parse_json_string_escaped_body<0x22u, BorrowStrings, Insitu, copy_to_dst>(
 				str_begin, stop_or_next, next_cur, last, str_cursor, ctx.doc->arena(), ctx.flg, extra, dst_val->tag, str_p, err))
 		{
 			ctx.err = err;
@@ -1855,21 +2048,25 @@ FAST_IO_YYJSON_COLD_CC [[nodiscard]] inline cold_str_result<typename Config::cha
 
 /// @brief Tier-1 inline zero-bounds-branch string parser when `last - (cur_io + 1) >= 64` holds!
 ///        Returns 16-byte register pair from cold fallback (zero `sret` stack buffers, zero `&` spills!).
-template <bool BorrowStrings, bool Insitu, typename Config>
+template <bool BorrowStrings, bool Insitu, bool AllowInlineUtf8 = false, typename Config>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool parse_string_rfc8259_known64(
 	typename Config::char_type const *&cur_io,
 	[[maybe_unused]] typename Config::char_type *&str_cursor,
 	flat_cold_ctx<Config> &ctx,
-	basic_val<Config> *const dst_val) noexcept
+	basic_val<Config> *const dst_val,
+	typename Config::char_type const *const last_in = nullptr,
+	bool const check_utf8_in = true) noexcept
 {
 	using char_type = typename Config::char_type;
 	constexpr bool copy_to_dst{!BorrowStrings && !Insitu};
 	char_type const *const str_begin{cur_io + 1};
 	char_type *const dst_base{copy_to_dst ? str_cursor : nullptr};
+	char_type const *const end_p{last_in != nullptr ? last_in : ctx.last};
+	bool const chk_utf8{last_in != nullptr ? check_utf8_in : ctx.check_utf8};
 	char_type const *next_or_resume{};
 	::std::size_t len{};
-	if (simd::try_scan_string_rfc8259_short64<copy_to_dst, Insitu>(
-			str_begin, ctx.last, dst_base, next_or_resume, len)) [[likely]]
+	if (simd::try_scan_string_rfc8259_short64<copy_to_dst, Insitu, AllowInlineUtf8>(
+			str_begin, end_p, dst_base, next_or_resume, len, chk_utf8))
 	{
 		dst_val->tag = (static_cast<::std::uint_least64_t>(len) << tag_len_shift) |
 					   static_cast<::std::uint_least64_t>(type::str) |
@@ -1888,7 +2085,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	}
 	auto const cold{parse_string_rfc8259_cold<BorrowStrings, Insitu>(
 		ctx, str_begin, next_or_resume, dst_base, dst_val)};
-	if (cold.cur == nullptr) [[unlikely]]
+	if (cold.cur == nullptr)
 	{
 		return false;
 	}
@@ -1956,9 +2153,52 @@ template <typename Config, bool BorrowRaw>
 		::std::uint_least64_t sig{};
 		unsigned int_digits{};
 		unsigned d{static_cast<unsigned>(static_cast<unsigned char>(p[0]) - static_cast<unsigned char>('0'))};
-		if (d != 0u) [[likely]]
+		if (d == 0u)
 		{
-			if (d >= 10u) [[unlikely]]
+			++p;
+			d = static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0'));
+			if (d != static_cast<unsigned>(0u - 2u))
+			{
+				if (d < 10u)
+				{
+					goto cold_fallback;
+				}
+				if ((d & ~0x20u) != 21u)
+				{
+					if (!neg)
+					{
+						uint_type uv{};
+						if (try_convert_number(0ULL, uv))
+						{
+							val_out->tag = static_cast<::std::uint_least64_t>(type::num) | static_cast<::std::uint_least64_t>(subtype::uint);
+							val_out->uni.u = uv;
+							cur_io = p;
+							return true;
+						}
+					}
+					else if constexpr (!yyjson_decimal<real_type>)
+					{
+						real_type rv{};
+						if (try_convert_number(-0.0, rv))
+						{
+							constexpr ::std::size_t max_real_chars{json_float_reserve_bound<char_type, real_type>()};
+							if constexpr (2u < max_real_chars)
+							{
+								ctx.write_extra_acc += (max_real_chars - 2u);
+							}
+							val_out->tag = static_cast<::std::uint_least64_t>(type::num) | static_cast<::std::uint_least64_t>(subtype::real);
+							val_out->uni.r = rv;
+							cur_io = p;
+							return true;
+						}
+					}
+				}
+			}
+			int_digits = 1u;
+		}
+		else
+		{
+			if (d >= 10u)
 			{
 				goto cold_fallback;
 			}
@@ -1988,32 +2228,6 @@ template <typename Config, bool BorrowRaw>
 				FAST_IO_YYJSON_SCAN_INT_DIGIT32(8u)
 #undef FAST_IO_YYJSON_SCAN_INT_DIGIT32
 				sig = sig32;
-			}
-			else
-			{
-				sig = d;
-#define FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(idx)                                                      \
-	d = static_cast<unsigned>(static_cast<unsigned char>(p[idx]) - static_cast<unsigned char>('0')); \
-	if (d < 10u)                                                                                     \
-	{                                                                                                \
-		sig = sig * 10u + d;                                                                         \
-	}                                                                                                \
-	else                                                                                             \
-	{                                                                                                \
-		p += (idx);                                                                                  \
-		int_digits = (idx);                                                                          \
-		goto int_done;                                                                               \
-	}
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(1u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(2u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(3u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(4u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(5u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(6u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(7u)
-				FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO(8u)
-#undef FAST_IO_YYJSON_SCAN_INT_DIGIT64_LO
-			}
 #define FAST_IO_YYJSON_SCAN_INT_DIGIT(idx)                                                           \
 	d = static_cast<unsigned>(static_cast<unsigned char>(p[idx]) - static_cast<unsigned char>('0')); \
 	if (d < 10u)                                                                                     \
@@ -2026,34 +2240,69 @@ template <typename Config, bool BorrowRaw>
 		int_digits = (idx);                                                                          \
 		goto int_done;                                                                               \
 	}
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(9u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(10u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(11u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(12u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(13u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(14u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(15u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(16u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(17u)
-			FAST_IO_YYJSON_SCAN_INT_DIGIT(18u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(9u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(10u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(11u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(12u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(13u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(14u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(15u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(16u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(17u)
+				FAST_IO_YYJSON_SCAN_INT_DIGIT(18u)
 #undef FAST_IO_YYJSON_SCAN_INT_DIGIT
-			d = static_cast<unsigned>(static_cast<unsigned char>(p[19u]) - static_cast<unsigned char>('0'));
-			if (d < 10u) [[unlikely]]
-			{
-				goto cold_fallback;
+				d = static_cast<unsigned>(static_cast<unsigned char>(p[19u]) - static_cast<unsigned char>('0'));
+				if (d < 10u) [[unlikely]]
+				{
+					goto cold_fallback;
+				}
+				p += 19u;
+				int_digits = 19u;
 			}
-			p += 19u;
-			int_digits = 19u;
-		}
-		else
-		{
-			++p;
-			d = static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0'));
-			if (d < 10u) [[unlikely]]
+			else
 			{
-				goto cold_fallback;
+				// Constant-offset unrolled 1..19 integer digits (enables 1-cycle TAGE branch-predicted pointer forwarding
+				// across `twitter.json` 18-digit IDs, `citm_catalog.json` 9-digit IDs, and `canada.json` 1..3-digit leads!):
+				sig = d;
+#define FAST_IO_YYJSON_SCAN_INT_HEAD64(idx)                                                          \
+	d = static_cast<unsigned>(static_cast<unsigned char>(p[idx]) - static_cast<unsigned char>('0')); \
+	if (d < 10u)                                                                                     \
+	{                                                                                                \
+		sig = sig * 10u + d;                                                                         \
+	}                                                                                                \
+	else                                                                                             \
+	{                                                                                                \
+		p += (idx);                                                                                  \
+		int_digits = (idx);                                                                          \
+		goto int_done;                                                                               \
+	}
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(1u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(2u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(3u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(4u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(5u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(6u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(7u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(8u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(9u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(10u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(11u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(12u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(13u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(14u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(15u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(16u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(17u)
+				FAST_IO_YYJSON_SCAN_INT_HEAD64(18u)
+#undef FAST_IO_YYJSON_SCAN_INT_HEAD64
+				d = static_cast<unsigned>(static_cast<unsigned char>(p[19u]) - static_cast<unsigned char>('0'));
+				if (d < 10u)
+				{
+					goto cold_fallback;
+				}
+				p += 19u;
+				int_digits = 19u;
 			}
-			int_digits = 1u;
 		}
 	int_done:;
 
@@ -2062,7 +2311,7 @@ template <typename Config, bool BorrowRaw>
 			if (!neg)
 			{
 				uint_type uv{};
-				if (try_convert_number(sig, uv)) [[likely]]
+				if (try_convert_number(sig, uv))
 				{
 					val_out->tag = static_cast<::std::uint_least64_t>(type::num) | static_cast<::std::uint_least64_t>(subtype::uint);
 					val_out->uni.u = uv;
@@ -2070,11 +2319,11 @@ template <typename Config, bool BorrowRaw>
 					return true;
 				}
 			}
-			else if ((sig - 1ULL) <= static_cast<::std::uint_least64_t>(INT64_MAX)) [[likely]]
+			else if ((sig - 1ULL) <= static_cast<::std::uint_least64_t>(INT64_MAX))
 			{
 				::std::int_least64_t const s64{static_cast<::std::int_least64_t>(0ULL - sig)};
 				sint_type sv{};
-				if (try_convert_number(s64, sv)) [[likely]]
+				if (try_convert_number(s64, sv))
 				{
 					val_out->tag = static_cast<::std::uint_least64_t>(type::num) | static_cast<::std::uint_least64_t>(subtype::sint);
 					val_out->uni.i = sv;
@@ -2088,10 +2337,10 @@ template <typename Config, bool BorrowRaw>
 		if constexpr (!yyjson_decimal<real_type> && ::fast_io::details::scan_decfloat_compute_supported<real_type>)
 		{
 			::std::int_least32_t frac_digits{};
-			if (d == static_cast<unsigned>(0u - 2u)) [[likely]]
+			if (d == static_cast<unsigned>(0u - 2u))
 			{
 				++p;
-				if (int_digits <= 3u) [[likely]]
+				if (int_digits <= 3u)
 				{
 					if constexpr (sizeof(::std::size_t) < 8u)
 					{
@@ -2177,7 +2426,7 @@ template <typename Config, bool BorrowRaw>
 						if (non0 != 0ULL)
 						{
 							unsigned const fn1{static_cast<unsigned>(__builtin_ctzll(non0)) >> 3u};
-							if (fn1 == 0u) [[unlikely]]
+							if (fn1 == 0u)
 							{
 								goto cold_fallback;
 							}
@@ -2195,7 +2444,7 @@ template <typename Config, bool BorrowRaw>
 							sig = sig * 100000000ULL + swar8_eval_shifted(d0_swar);
 							::std::uint_least64_t const d1_swar{chunk1 ^ 0x3030303030303030ULL};
 							::std::uint_least64_t const non1{(d1_swar | (d1_swar + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL};
-							if (non1 != 0ULL) [[likely]]
+							if (non1 != 0ULL)
 							{
 								unsigned const fn2{static_cast<unsigned>(__builtin_ctzll(non1)) >> 3u};
 								if (fn2 != 0u)
@@ -2213,7 +2462,7 @@ template <typename Config, bool BorrowRaw>
 								unsigned const fd16{static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0'))};
 								if (fd16 < 10u)
 								{
-									if (int_digits >= 3u) [[unlikely]]
+									if (int_digits >= 3u)
 									{
 										goto cold_fallback;
 									}
@@ -2223,14 +2472,14 @@ template <typename Config, bool BorrowRaw>
 									unsigned const fd17{static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0'))};
 									if (fd17 < 10u)
 									{
-										if (int_digits >= 2u) [[unlikely]]
+										if (int_digits >= 2u)
 										{
 											goto cold_fallback;
 										}
 										sig = sig * 10u + fd17;
 										++p;
 										frac_digits = 18;
-										if (static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0')) < 10u) [[unlikely]]
+										if (static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0')) < 10u)
 										{
 											goto cold_fallback;
 										}
@@ -2247,7 +2496,7 @@ template <typename Config, bool BorrowRaw>
 					parse_up_to_8digits_swar(reinterpret_cast<char const *>(p), fn1, fv1);
 					if (fn1 == 0u ||
 						(fn1 == 8u &&
-						 static_cast<unsigned>(static_cast<unsigned char>(p[8]) - static_cast<unsigned char>('0')) < 10u)) [[unlikely]]
+						 static_cast<unsigned>(static_cast<unsigned char>(p[8]) - static_cast<unsigned char>('0')) < 10u))
 					{
 						goto cold_fallback;
 					}
@@ -2262,7 +2511,7 @@ template <typename Config, bool BorrowRaw>
 			}
 
 			::std::int_least32_t net_exp{-frac_digits};
-			if ((static_cast<unsigned char>(*p) | 0x20u) == static_cast<unsigned char>('e')) [[unlikely]]
+			if ((static_cast<unsigned char>(*p) | 0x20u) == static_cast<unsigned char>('e'))
 			{
 				++p;
 				bool const eneg{*p == static_cast<char_type>(u8'-')};
@@ -2271,7 +2520,7 @@ template <typename Config, bool BorrowRaw>
 					++p;
 				}
 				unsigned ed{static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0'))};
-				if (ed >= 10u) [[unlikely]]
+				if (ed >= 10u)
 				{
 					goto cold_fallback;
 				}
@@ -2286,7 +2535,7 @@ template <typename Config, bool BorrowRaw>
 					{
 						ed = ed * 10u + ed2;
 						++p;
-						if (static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0')) < 10u) [[unlikely]]
+						if (static_cast<unsigned>(static_cast<unsigned char>(*p) - static_cast<unsigned char>('0')) < 10u)
 						{
 							goto cold_fallback;
 						}
@@ -2296,7 +2545,7 @@ template <typename Config, bool BorrowRaw>
 			}
 
 			if (try_store_eisel_lemire_real<Config>(
-					net_exp, sig, neg, static_cast<::std::size_t>(p - cur_in), ctx.write_extra_acc, *val_out)) [[likely]]
+					net_exp, sig, neg, static_cast<::std::size_t>(p - cur_in), ctx.write_extra_acc, *val_out))
 			{
 				cur_io = p;
 				return true;
@@ -2307,7 +2556,7 @@ template <typename Config, bool BorrowRaw>
 cold_fallback:
 	auto const cold{parse_number_rfc8259_cold<Config, BorrowRaw>(
 		ctx, cur_in, BorrowRaw ? nullptr : str_cursor, val_out)};
-	if (cold.cur == nullptr) [[unlikely]]
+	if (cold.cur == nullptr)
 	{
 		return false;
 	}
@@ -2380,10 +2629,98 @@ FAST_IO_YYJSON_COLD_CC [[nodiscard]] inline cold_str_result<typename Config::cha
 	return {nullptr, str_cursor};
 }
 
+template <::std::integral char_type>
+	requires(sizeof(char_type) == 1u)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool
+skip_pretty_indent_known64(char_type const *&cur, char_type const *const last, unsigned char &ch_out) noexcept
+{
+	if constexpr (sizeof(::std::size_t) >= 8u)
+	{
+		char_type const *const base{cur};
+		char_type const *p4{};
+#define FAST_IO_YYJSON_INDENT_STEP4(off)                             \
+	{                                                                \
+		::std::uint_least32_t s4{};                                  \
+		__builtin_memcpy(__builtin_addressof(s4), base + (off), 4u); \
+		if (s4 != 0x20202020u)                                       \
+		{                                                            \
+			p4 = base + (off);                                       \
+			goto indent_check4;                                      \
+		}                                                            \
+	}
+		FAST_IO_YYJSON_INDENT_STEP4(0u)
+		FAST_IO_YYJSON_INDENT_STEP4(4u)
+		FAST_IO_YYJSON_INDENT_STEP4(8u)
+		FAST_IO_YYJSON_INDENT_STEP4(12u)
+		FAST_IO_YYJSON_INDENT_STEP4(16u)
+		FAST_IO_YYJSON_INDENT_STEP4(20u)
+		FAST_IO_YYJSON_INDENT_STEP4(24u)
+		FAST_IO_YYJSON_INDENT_STEP4(28u)
+#undef FAST_IO_YYJSON_INDENT_STEP4
+		cur = base + 32u;
+		goto indent_tail;
+	indent_check4:
+	{
+		auto const c0{static_cast<unsigned char>(p4[0u])};
+		if (c0 != 0x20u)
+		{
+			cur = p4;
+			if (c0 > 0x20u)
+			{
+				ch_out = c0;
+				return true;
+			}
+			goto indent_tail;
+		}
+		auto const c1{static_cast<unsigned char>(p4[1u])};
+		if (c1 != 0x20u)
+		{
+			cur = p4 + 1u;
+			if (c1 > 0x20u)
+			{
+				ch_out = c1;
+				return true;
+			}
+			goto indent_tail;
+		}
+		auto const c2{static_cast<unsigned char>(p4[2u])};
+		if (c2 != 0x20u)
+		{
+			cur = p4 + 2u;
+			if (c2 > 0x20u)
+			{
+				ch_out = c2;
+				return true;
+			}
+			goto indent_tail;
+		}
+		auto const c3{static_cast<unsigned char>(p4[3u])};
+		cur = p4 + 3u;
+		if (c3 > 0x20u)
+		{
+			ch_out = c3;
+			return true;
+		}
+	}
+	indent_tail:
+		cur = simd::skip_whitespace_simd_tail(cur, last);
+	}
+	else
+	{
+		cur = simd::skip_whitespace(cur, last);
+	}
+	if (cur == last)
+	{
+		return false;
+	}
+	ch_out = static_cast<unsigned char>(*cur);
+	return true;
+}
+
 /// @brief Zero-lambda, 100%-register-resident flat `goto` RFC 8259 DOM reader (`sizeof(char_type) == 1`).
 ///        Zero local variables ever have `&` taken across non-inlined calls, keeping `cur`, `val`, `val_end`,
 ///        `ctn`, `ctn_len`, `str_cursor`, and `safe_end` permanently in CPU registers with 0 stack spills!
-template <bool BorrowStrings, bool Insitu, typename Config>
+template <bool BorrowStrings, bool Insitu, typename Config, bool PrettyHint = false>
 	requires(sizeof(typename Config::char_type) == 1u)
 [[nodiscard]] inline errc read_doc_rfc8259_flat(
 	typename Config::char_type const *const first,
@@ -2413,7 +2750,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	char_type const *cur{first};
 	err_pos_out = 0u;
 
-	if (first == last) [[unlikely]]
+	if (first == last)
 	{
 		consumed_out = first;
 		return errc::empty_content;
@@ -2430,7 +2767,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	if (static_cast<unsigned char>(*cur) <= 0x20u)
 	{
 		cur = simd::skip_whitespace(cur, last);
-		if (cur == last) [[unlikely]]
+		if (cur == last)
 		{
 			err_pos_out = static_cast<::std::size_t>(cur - first);
 			consumed_out = cur;
@@ -2443,7 +2780,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	::std::size_t const est_vals_raw{
 		stop_done
 			? (input_rem < 512u ? ((input_rem >> 2u) + 16u) : 64u)
-			: ((input_rem >> 2u) + 16u)};
+			: ((input_rem >> (PrettyHint ? 3u : 2u)) + 16u)};
 	::std::size_t const est_vals{est_vals_raw < 16u ? 16u : est_vals_raw};
 
 	char_type *str_cursor{};
@@ -2462,7 +2799,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 			{
 				::std::size_t const vals_bytes{max_vals * sizeof(val_type)};
 				char *slab{doc_out.arena().allocate_bytes(vals_bytes + str_bytes, alignof(val_type))};
-				if (slab != nullptr) [[likely]]
+				if (slab != nullptr)
 				{
 					doc_out.adopt_arena_vals(reinterpret_cast<val_type *>(slab), max_vals);
 					str_cursor = reinterpret_cast<char_type *>(slab + vals_bytes);
@@ -2475,7 +2812,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 		{
 			::std::size_t const vals_bytes{est_vals * sizeof(val_type)};
 			char *slab{doc_out.arena().allocate_bytes(vals_bytes + str_bytes, alignof(val_type))};
-			if (slab == nullptr) [[unlikely]]
+			if (slab == nullptr)
 			{
 				return errc::memory_allocation;
 			}
@@ -2487,7 +2824,7 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 		if (!combined_ok)
 		{
 			str_cursor = doc_out.arena().template allocate_chars<char_type>(str_chars);
-			if (str_cursor == nullptr || !doc_out.reserve_vals(est_vals)) [[unlikely]]
+			if (str_cursor == nullptr || !doc_out.reserve_vals(est_vals))
 			{
 				return errc::memory_allocation;
 			}
@@ -2505,14 +2842,14 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 				doc_out.arena().current_chunk_avail() >= max_vals * sizeof(val_type) + 64u)
 			{
 				char *slab{doc_out.arena().allocate_bytes(max_vals * sizeof(val_type), alignof(val_type))};
-				if (slab != nullptr) [[likely]]
+				if (slab != nullptr)
 				{
 					doc_out.adopt_arena_vals(reinterpret_cast<val_type *>(slab), max_vals);
 					pool_vals_ok = true;
 				}
 			}
 		}
-		if (!pool_vals_ok && !doc_out.reserve_vals(est_vals)) [[unlikely]]
+		if (!pool_vals_ok && !doc_out.reserve_vals(est_vals))
 		{
 			return errc::memory_allocation;
 		}
@@ -2525,8 +2862,9 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	ctx.str_alloc_end = str_alloc_end;
 	ctx.max_seen_depth = 1u;
 	ctx.max_depth = opts.max_depth;
+	bool const check_utf8{!has_read_flag(flg, read_flag::allow_invalid_unicode)};
 	ctx.flg = flg;
-	ctx.check_utf8 = !has_read_flag(flg, read_flag::allow_invalid_unicode);
+	ctx.check_utf8 = check_utf8;
 	ctx.stop_done = stop_done;
 
 	val_type *val{doc_out.vals_data_mut()};
@@ -2535,6 +2873,9 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	val_type *ctn{val};
 	::std::size_t ctn_len{};
 	::std::size_t depth{1u};
+	::std::size_t ctn_count{};
+	::std::size_t max_seen_depth{1u};
+	::std::size_t const max_depth{opts.max_depth};
 	::std::size_t const logical_span{static_cast<::std::size_t>(last - first)};
 	::std::size_t const safe_phys_span{
 		(sentinel_padded_elems <= (~::std::size_t{} - logical_span)) ? (logical_span + sentinel_padded_elems) : ~::std::size_t{}};
@@ -2542,42 +2883,42 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	char_type const *const safe_end{first + (safe_avail < logical_span ? safe_avail : logical_span)};
 
 	auto const root_ch{static_cast<unsigned char>(*cur)};
-	if (root_ch == '{') [[likely]]
+	if (root_ch == '{')
 	{
-		if (ctx.max_depth == 0u) [[unlikely]]
+		if (max_depth == 0u)
 		{
 			goto fail_depth;
 		}
 		val[0].tag = static_cast<::std::uint_least64_t>(type::obj);
 		val[0].uni.ofs = 0u;
 		++val;
-		ctx.ctn_count = 1u;
+		ctn_count = 1u;
 		++cur;
 		goto obj_first_key;
 	}
 	if (root_ch == '[')
 	{
-		if (ctx.max_depth == 0u) [[unlikely]]
+		if (max_depth == 0u)
 		{
 			goto fail_depth;
 		}
 		val[0].tag = static_cast<::std::uint_least64_t>(type::arr);
 		val[0].uni.ofs = 0u;
 		++val;
-		ctx.ctn_count = 1u;
+		ctn_count = 1u;
 		++cur;
 		goto arr_first_val;
 	}
-	if (has_read_flag(flg, read_flag::require_root_ctn)) [[unlikely]]
+	if (has_read_flag(flg, read_flag::require_root_ctn))
 	{
 		ctx.err = errc::json_structure;
 		goto fail_at_cur;
 	}
-	ctx.max_seen_depth = 0u;
+	max_seen_depth = 0u;
 	{
 		auto const rc{parse_root_scalar_rfc8259_cold<BorrowStrings, Insitu>(
 			ctx, cur, str_cursor, val)};
-		if (rc.cur == nullptr) [[unlikely]]
+		if (rc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -2591,20 +2932,45 @@ template <bool BorrowStrings, bool Insitu, typename Config>
 	goto doc_end;
 
 obj_first_key:
-	if (cur < safe_end) [[likely]]
+	if constexpr (PrettyHint)
 	{
-		if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+		if (cur < safe_end)
+		{
+			if (*cur == static_cast<char_type>(u8'\n'))
+			{
+				++cur;
+			}
+			unsigned char nch{};
+			if (!skip_pretty_indent_known64(cur, last, nch))
+			{
+				goto fail_eof;
+			}
+			if (nch == 0x22u && cur < safe_end)
+			{
+				goto obj_key_known64;
+			}
+			if (nch == static_cast<unsigned char>('}'))
+			{
+				++cur;
+				goto obj_close;
+			}
+			goto obj_key_tail;
+		}
+	}
+	if (cur < safe_end)
+	{
+		if (*cur == static_cast<char_type>(u8'"'))
 		{
 			goto obj_key_known64;
 		}
 		if (static_cast<unsigned char>(*cur) <= 0x20u)
 		{
-			cur = simd::skip_whitespace(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = simd::skip_whitespace(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end)
 			{
 				goto obj_key_known64;
 			}
@@ -2612,8 +2978,8 @@ obj_first_key:
 	}
 	else
 	{
-		cur = simd::skip_whitespace(cur, ctx.last);
-		if (cur == ctx.last) [[unlikely]]
+		cur = simd::skip_whitespace(cur, last);
+		if (cur == last)
 		{
 			goto fail_eof;
 		}
@@ -2626,20 +2992,40 @@ obj_first_key:
 	goto obj_key_tail;
 
 obj_next_key:
-	if (cur < safe_end) [[likely]]
+	if constexpr (PrettyHint)
 	{
-		if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+		if (cur < safe_end)
+		{
+			if (*cur == static_cast<char_type>(u8'\n'))
+			{
+				++cur;
+			}
+			unsigned char nch{};
+			if (!skip_pretty_indent_known64(cur, last, nch))
+			{
+				goto fail_eof;
+			}
+			if (nch == 0x22u && cur < safe_end)
+			{
+				goto obj_key_known64;
+			}
+			goto obj_key_tail;
+		}
+	}
+	if (cur < safe_end)
+	{
+		if (*cur == static_cast<char_type>(u8'"'))
 		{
 			goto obj_key_known64;
 		}
 		if (static_cast<unsigned char>(*cur) <= 0x20u)
 		{
-			cur = simd::skip_whitespace(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = simd::skip_whitespace(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end)
 			{
 				goto obj_key_known64;
 			}
@@ -2647,23 +3033,23 @@ obj_next_key:
 	}
 	else
 	{
-		cur = simd::skip_whitespace(cur, ctx.last);
-		if (cur == ctx.last) [[unlikely]]
+		cur = simd::skip_whitespace(cur, last);
+		if (cur == last)
 		{
 			goto fail_eof;
 		}
 	}
 
 obj_key_tail:
-	if (*cur != static_cast<char_type>(u8'"')) [[unlikely]]
+	if (*cur != static_cast<char_type>(u8'"'))
 	{
 		ctx.err = errc::json_structure;
 		goto fail_at_cur;
 	}
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -2674,7 +3060,7 @@ obj_key_tail:
 	{
 		auto const kc{parse_string_rfc8259_cold<BorrowStrings, Insitu>(
 			ctx, cur + 1, cur + 1, str_cursor, val)};
-		if (kc.cur == nullptr) [[unlikely]]
+		if (kc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -2688,10 +3074,10 @@ obj_key_tail:
 	goto obj_after_key;
 
 obj_key_known64:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -2700,55 +3086,85 @@ obj_key_known64:
 		val_end = ctx.val_end;
 	}
 	if (!parse_string_rfc8259_known64<BorrowStrings, Insitu>(
-			cur, str_cursor, ctx, val)) [[unlikely]]
+			cur, str_cursor, ctx, val, last, check_utf8))
 	{
 		goto fail_from_ctx;
 	}
 	++val;
 
 obj_after_key:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8':')) [[likely]]
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
+		::std::uint_least32_t ksep{};
+		__builtin_memcpy(__builtin_addressof(ksep), cur, 4u);
+		if constexpr (PrettyHint)
+		{
+			if ((ksep & 0xFFFFu) == 0x203Au && static_cast<unsigned char>(ksep >> 16u) > 0x20u)
+			{
+				cur += 2;
+				goto obj_val_known64;
+			}
+			if ((ksep & 0xFFu) == 0x3Au && static_cast<unsigned char>((ksep >> 8u) & 0xFFu) > 0x20u)
+			{
+				++cur;
+				goto obj_val_known64;
+			}
+		}
+		else
+		{
+			if ((ksep & 0xFFu) == 0x3Au && static_cast<unsigned char>((ksep >> 8u) & 0xFFu) > 0x20u)
+			{
+				++cur;
+				goto obj_val_known64;
+			}
+			if ((ksep & 0xFFFFu) == 0x203Au && static_cast<unsigned char>(ksep >> 16u) > 0x20u)
+			{
+				cur += 2;
+				goto obj_val_known64;
+			}
+		}
+#endif
+		if (*cur == static_cast<char_type>(u8':'))
 		{
 			++cur;
 			if (*cur == static_cast<char_type>(u8' '))
 			{
 				++cur;
 			}
-			if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+			if (static_cast<unsigned char>(*cur) > 0x20u)
 			{
 				goto obj_val_known64;
 			}
-			cur = simd::skip_whitespace(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = simd::skip_whitespace(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (cur < safe_end) [[likely]]
+			if (cur < safe_end)
 			{
 				goto obj_val_known64;
 			}
 			goto obj_val_tail;
 		}
 	}
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (*cur != static_cast<char_type>(u8':')) [[unlikely]]
+	if (*cur != static_cast<char_type>(u8':'))
 	{
 		ctx.err = errc::json_structure;
 		goto fail_at_cur;
 	}
 	++cur;
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto obj_val_known64;
 	}
@@ -2759,8 +3175,8 @@ obj_val_known64:
 	auto const vch{static_cast<unsigned char>(*cur)};
 	if (vch == '"')
 	{
-		if (!parse_string_rfc8259_known64<BorrowStrings, Insitu>(
-				cur, str_cursor, ctx, val)) [[unlikely]]
+		if (!parse_string_rfc8259_known64<BorrowStrings, Insitu, true>(
+				cur, str_cursor, ctx, val, last, check_utf8))
 		{
 			goto fail_from_ctx;
 		}
@@ -2770,7 +3186,7 @@ obj_val_known64:
 	}
 	if ((vch >= '0' && vch <= '9') || vch == '-')
 	{
-		if (!parse_number_rfc8259_known64<Config, (BorrowStrings || Insitu)>(cur, str_cursor, ctx, val)) [[unlikely]]
+		if (!parse_number_rfc8259_known64<Config, (BorrowStrings || Insitu)>(cur, str_cursor, ctx, val))
 		{
 			goto fail_from_ctx;
 		}
@@ -2781,7 +3197,7 @@ obj_val_known64:
 	switch (vch)
 	{
 	case '{':
-		if (depth >= ctx.max_depth) [[unlikely]]
+		if (depth >= max_depth)
 		{
 			goto fail_depth;
 		}
@@ -2792,16 +3208,16 @@ obj_val_known64:
 		ctn = val;
 		++val;
 		ctn_len = 0u;
-		++ctx.ctn_count;
+		++ctn_count;
 		++depth;
-		if (depth > ctx.max_seen_depth)
+		if (depth > max_seen_depth)
 		{
-			ctx.max_seen_depth = depth;
+			max_seen_depth = depth;
 		}
 		++cur;
 		goto obj_first_key;
 	case '[':
-		if (depth >= ctx.max_depth) [[unlikely]]
+		if (depth >= max_depth)
 		{
 			goto fail_depth;
 		}
@@ -2812,11 +3228,11 @@ obj_val_known64:
 		ctn = val;
 		++val;
 		ctn_len = 0u;
-		++ctx.ctn_count;
+		++ctn_count;
 		++depth;
-		if (depth > ctx.max_seen_depth)
+		if (depth > max_seen_depth)
 		{
-			ctx.max_seen_depth = depth;
+			max_seen_depth = depth;
 		}
 		++cur;
 		goto arr_first_val;
@@ -2824,7 +3240,7 @@ obj_val_known64:
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_true_u32) [[likely]]
+		if (w4 == lit_true_u32)
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -2833,14 +3249,14 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	case 'f':
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e')) [[likely]]
+		if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e'))
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -2849,14 +3265,14 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	case 'n':
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_null_u32) [[likely]]
+		if (w4 == lit_null_u32)
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::null);
 			++val;
@@ -2864,7 +3280,7 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	default:
@@ -2875,13 +3291,12 @@ obj_val_known64:
 
 obj_val_tail:
 {
-	auto const *const last_p{ctx.last};
 	auto const vch{static_cast<unsigned char>(*cur)};
 	if (vch == '"')
 	{
 		auto const vc{parse_string_rfc8259_cold<BorrowStrings, Insitu>(
 			ctx, cur + 1, cur + 1, str_cursor, val)};
-		if (vc.cur == nullptr) [[unlikely]]
+		if (vc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -2897,7 +3312,7 @@ obj_val_tail:
 	if ((vch >= '0' && vch <= '9') || vch == '-')
 	{
 		auto const nc{parse_number_rfc8259_cold < Config, BorrowStrings || Insitu > (ctx, cur, str_cursor, val)};
-		if (nc.cur == nullptr) [[unlikely]]
+		if (nc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -2916,7 +3331,7 @@ obj_val_tail:
 	}
 	if (vch == 't')
 	{
-		if (last_p - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
+		if (last - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -2925,12 +3340,12 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	if (vch == 'f')
 	{
-		if (last_p - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
+		if (last - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -2939,12 +3354,12 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	if (vch == 'n')
 	{
-		if (last_p - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
+		if (last - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::null);
 			++val;
@@ -2952,7 +3367,7 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	ctx.err = errc::unexpected_character;
@@ -2960,12 +3375,85 @@ obj_val_tail:
 }
 
 obj_after_val:
-	if (cur < safe_end) [[likely]]
+	if constexpr (PrettyHint)
 	{
-		if (*cur == static_cast<char_type>(u8',')) [[likely]]
+		if (cur < safe_end)
+		{
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
+			::std::uint_least16_t vsep{};
+			__builtin_memcpy(__builtin_addressof(vsep), cur, 2u);
+			if (vsep == 0x0A2Cu)
+			{
+				cur += 2;
+				unsigned char nch{};
+				if (!skip_pretty_indent_known64(cur, last, nch))
+				{
+					goto fail_eof;
+				}
+				if (nch == 0x22u && cur < safe_end)
+				{
+					goto obj_key_known64;
+				}
+				goto obj_key_tail;
+			}
+#endif
+			if (*cur == static_cast<char_type>(u8','))
+			{
+				++cur;
+				if (*cur == static_cast<char_type>(u8'\n'))
+				{
+					++cur;
+					unsigned char nch{};
+					if (!skip_pretty_indent_known64(cur, last, nch))
+					{
+						goto fail_eof;
+					}
+					if (nch == 0x22u && cur < safe_end)
+					{
+						goto obj_key_known64;
+					}
+					goto obj_key_tail;
+				}
+				if (*cur == static_cast<char_type>(u8'"'))
+				{
+					goto obj_key_known64;
+				}
+				goto obj_next_key;
+			}
+			if (*cur == static_cast<char_type>(u8'\n'))
+			{
+				++cur;
+				unsigned char nch{};
+				if (!skip_pretty_indent_known64(cur, last, nch))
+				{
+					goto fail_eof;
+				}
+				if (nch == static_cast<unsigned char>('}'))
+				{
+					++cur;
+					goto obj_close;
+				}
+				if (nch == static_cast<unsigned char>(','))
+				{
+					++cur;
+					goto obj_next_key;
+				}
+				ctx.err = errc::json_structure;
+				goto fail_at_cur;
+			}
+			if (*cur == static_cast<char_type>(u8'}'))
+			{
+				++cur;
+				goto obj_close;
+			}
+		}
+	}
+	if (cur < safe_end)
+	{
+		if (*cur == static_cast<char_type>(u8','))
 		{
 			++cur;
-			if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"'))
 			{
 				goto obj_key_known64;
 			}
@@ -2977,12 +3465,12 @@ obj_after_val:
 			goto obj_close;
 		}
 	}
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (*cur == static_cast<char_type>(u8',')) [[likely]]
+	if (*cur == static_cast<char_type>(u8','))
 	{
 		++cur;
 		goto obj_next_key;
@@ -3002,7 +3490,7 @@ obj_close:
 			   static_cast<::std::uint_least64_t>(type::obj);
 	ctn->uni.ofs = static_cast<::std::size_t>(val - ctn);
 	--depth;
-	if (pdelta == 0u) [[unlikely]]
+	if (pdelta == 0u)
 	{
 		goto doc_end;
 	}
@@ -3016,9 +3504,43 @@ obj_close:
 }
 
 arr_first_val:
-	if (cur < safe_end) [[likely]]
+	if constexpr (PrettyHint)
 	{
-		if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+		if (cur < safe_end)
+		{
+			if (static_cast<unsigned char>(*cur) > 0x20u)
+			{
+				if (*cur == static_cast<char_type>(u8']'))
+				{
+					++cur;
+					goto arr_close;
+				}
+				goto arr_val_known64;
+			}
+			if (*cur == static_cast<char_type>(u8'\n'))
+			{
+				++cur;
+			}
+			unsigned char nch{};
+			if (!skip_pretty_indent_known64(cur, last, nch))
+			{
+				goto fail_eof;
+			}
+			if (nch == static_cast<unsigned char>(']'))
+			{
+				++cur;
+				goto arr_close;
+			}
+			if (cur < safe_end)
+			{
+				goto arr_val_known64;
+			}
+			goto arr_val_tail;
+		}
+	}
+	if (cur < safe_end)
+	{
+		if (static_cast<unsigned char>(*cur) > 0x20u)
 		{
 			if (*cur == static_cast<char_type>(u8']'))
 			{
@@ -3028,8 +3550,8 @@ arr_first_val:
 			goto arr_val_known64;
 		}
 	}
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
@@ -3038,36 +3560,36 @@ arr_first_val:
 		++cur;
 		goto arr_close;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto arr_val_known64;
 	}
 	goto arr_val_tail;
 
 arr_next_val:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+		if (static_cast<unsigned char>(*cur) > 0x20u)
 		{
 			goto arr_val_known64;
 		}
 	}
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto arr_val_known64;
 	}
 	goto arr_val_tail;
 
 arr_val_known64:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -3079,7 +3601,7 @@ arr_val_known64:
 		auto const vch{static_cast<unsigned char>(*cur)};
 		if ((vch >= '0' && vch <= '9') || vch == '-')
 		{
-			if (!parse_number_rfc8259_known64<Config, (BorrowStrings || Insitu)>(cur, str_cursor, ctx, val)) [[unlikely]]
+			if (!parse_number_rfc8259_known64<Config, (BorrowStrings || Insitu)>(cur, str_cursor, ctx, val))
 			{
 				goto fail_from_ctx;
 			}
@@ -3089,8 +3611,8 @@ arr_val_known64:
 		}
 		if (vch == '"')
 		{
-			if (!parse_string_rfc8259_known64<BorrowStrings, Insitu>(
-					cur, str_cursor, ctx, val)) [[unlikely]]
+			if (!parse_string_rfc8259_known64<BorrowStrings, Insitu, true>(
+					cur, str_cursor, ctx, val, last))
 			{
 				goto fail_from_ctx;
 			}
@@ -3101,7 +3623,7 @@ arr_val_known64:
 		switch (vch)
 		{
 		case '[':
-			if (depth >= ctx.max_depth) [[unlikely]]
+			if (depth >= max_depth)
 			{
 				goto fail_depth;
 			}
@@ -3112,16 +3634,16 @@ arr_val_known64:
 			ctn = val;
 			++val;
 			ctn_len = 0u;
-			++ctx.ctn_count;
+			++ctn_count;
 			++depth;
-			if (depth > ctx.max_seen_depth)
+			if (depth > max_seen_depth)
 			{
-				ctx.max_seen_depth = depth;
+				max_seen_depth = depth;
 			}
 			++cur;
 			goto arr_first_val;
 		case '{':
-			if (depth >= ctx.max_depth) [[unlikely]]
+			if (depth >= max_depth)
 			{
 				goto fail_depth;
 			}
@@ -3132,11 +3654,11 @@ arr_val_known64:
 			ctn = val;
 			++val;
 			ctn_len = 0u;
-			++ctx.ctn_count;
+			++ctn_count;
 			++depth;
-			if (depth > ctx.max_seen_depth)
+			if (depth > max_seen_depth)
 			{
-				ctx.max_seen_depth = depth;
+				max_seen_depth = depth;
 			}
 			++cur;
 			goto obj_first_key;
@@ -3144,7 +3666,7 @@ arr_val_known64:
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_true_u32) [[likely]]
+			if (w4 == lit_true_u32)
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -3153,14 +3675,14 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		case 'f':
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e')) [[likely]]
+			if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e'))
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -3169,14 +3691,14 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		case 'n':
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_null_u32) [[likely]]
+			if (w4 == lit_null_u32)
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::null);
 				++val;
@@ -3184,7 +3706,7 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		default:
@@ -3194,10 +3716,10 @@ arr_val_known64:
 	}
 
 arr_val_tail:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -3206,12 +3728,11 @@ arr_val_tail:
 		val_end = ctx.val_end;
 	}
 	{
-		auto const *const last_p{ctx.last};
 		auto const vch{static_cast<unsigned char>(*cur)};
 		if ((vch >= '0' && vch <= '9') || vch == '-')
 		{
 			auto const nc{parse_number_rfc8259_cold < Config, BorrowStrings || Insitu > (ctx, cur, str_cursor, val)};
-			if (nc.cur == nullptr) [[unlikely]]
+			if (nc.cur == nullptr)
 			{
 				goto fail_from_ctx;
 			}
@@ -3228,7 +3749,7 @@ arr_val_tail:
 		{
 			auto const vc{parse_string_rfc8259_cold<BorrowStrings, Insitu>(
 				ctx, cur + 1, cur + 1, str_cursor, val)};
-			if (vc.cur == nullptr) [[unlikely]]
+			if (vc.cur == nullptr)
 			{
 				goto fail_from_ctx;
 			}
@@ -3247,7 +3768,7 @@ arr_val_tail:
 		}
 		if (vch == 't')
 		{
-			if (last_p - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
+			if (last - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -3256,12 +3777,12 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		if (vch == 'f')
 		{
-			if (last_p - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
+			if (last - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -3270,12 +3791,12 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		if (vch == 'n')
 		{
-			if (last_p - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
+			if (last - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::null);
 				++val;
@@ -3283,7 +3804,7 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		ctx.err = errc::unexpected_character;
@@ -3291,18 +3812,87 @@ arr_val_tail:
 	}
 
 arr_after_val:
-	if (cur < safe_end) [[likely]]
+	if constexpr (PrettyHint)
 	{
-		if (*cur == static_cast<char_type>(u8',')) [[likely]]
+		if (cur < safe_end)
 		{
-			++cur;
-			if (*cur == static_cast<char_type>(u8' '))
+			if (*cur == static_cast<char_type>(u8','))
 			{
 				++cur;
+				auto next_ch{static_cast<unsigned char>(*cur)};
+				if (next_ch > 0x20u)
+				{
+					goto arr_val_known64;
+				}
+				if (next_ch == 0x20u)
+				{
+					++cur;
+					next_ch = static_cast<unsigned char>(*cur);
+					if (next_ch > 0x20u)
+					{
+						goto arr_val_known64;
+					}
+				}
+				if (next_ch == 0x0Au)
+				{
+					++cur;
+				}
+				unsigned char nch{};
+				if (!skip_pretty_indent_known64(cur, last, nch))
+				{
+					goto fail_eof;
+				}
+				if (cur < safe_end)
+				{
+					goto arr_val_known64;
+				}
+				goto arr_val_tail;
 			}
-			if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+			if (*cur == static_cast<char_type>(u8'\n'))
+			{
+				++cur;
+				unsigned char nch{};
+				if (!skip_pretty_indent_known64(cur, last, nch))
+				{
+					goto fail_eof;
+				}
+				if (nch == static_cast<unsigned char>(']'))
+				{
+					++cur;
+					goto arr_close;
+				}
+				if (nch == static_cast<unsigned char>(','))
+				{
+					++cur;
+					goto arr_next_val;
+				}
+				ctx.err = errc::json_structure;
+				goto fail_at_cur;
+			}
+			if (*cur == static_cast<char_type>(u8']'))
+			{
+				++cur;
+				goto arr_close;
+			}
+		}
+	}
+	if (cur < safe_end)
+	{
+		if (*cur == static_cast<char_type>(u8','))
+		{
+			++cur;
+			auto next_ch{static_cast<unsigned char>(*cur)};
+			if (next_ch > 0x20u)
 			{
 				goto arr_val_known64;
+			}
+			if (next_ch == 0x20u)
+			{
+				++cur;
+				if (static_cast<unsigned char>(*cur) > 0x20u)
+				{
+					goto arr_val_known64;
+				}
 			}
 			goto arr_next_val;
 		}
@@ -3312,12 +3902,12 @@ arr_after_val:
 			goto arr_close;
 		}
 	}
-	cur = simd::skip_whitespace(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = simd::skip_whitespace(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (*cur == static_cast<char_type>(u8',')) [[likely]]
+	if (*cur == static_cast<char_type>(u8','))
 	{
 		++cur;
 		goto arr_next_val;
@@ -3337,7 +3927,7 @@ arr_close:
 			   static_cast<::std::uint_least64_t>(type::arr);
 	ctn->uni.ofs = static_cast<::std::size_t>(val - ctn);
 	--depth;
-	if (pdelta == 0u) [[unlikely]]
+	if (pdelta == 0u)
 	{
 		goto doc_end;
 	}
@@ -3351,29 +3941,29 @@ arr_close:
 }
 
 doc_end:
-	if (!ctx.stop_done && cur != ctx.last)
+	if (!stop_done && cur != last)
 	{
-		char_type const *const after{simd::skip_whitespace(cur, ctx.last)};
-		if (after != ctx.last) [[unlikely]]
+		char_type const *const after{simd::skip_whitespace(cur, last)};
+		if (after != last)
 		{
-			err_pos_out = static_cast<::std::size_t>(after - ctx.first);
+			err_pos_out = static_cast<::std::size_t>(after - first);
 			consumed_out = after;
-			ctx.doc->clear();
+			doc_out.clear();
 			return errc::unexpected_content;
 		}
 		cur = after;
 	}
 
 	{
-		auto &doc_ref{*ctx.doc};
-		::std::size_t const consumed_bytes{static_cast<::std::size_t>(cur - ctx.first)};
+		auto &doc_ref{doc_out};
+		::std::size_t const consumed_bytes{static_cast<::std::size_t>(cur - first)};
 		::std::size_t const total_vals{static_cast<::std::size_t>(val - doc_ref.vals_data_mut())};
 		if constexpr (!Insitu && !BorrowStrings)
 		{
-			if (str_cursor != nullptr && static_cast<::std::size_t>(ctx.str_alloc_end - str_cursor) >= 32u) [[likely]]
+			if (str_cursor != nullptr && static_cast<::std::size_t>(str_alloc_end - str_cursor) >= 32u)
 			{
 				__builtin_memset(str_cursor, 0, 32u);
-				doc_ref.arena().trim_last_allocation(ctx.str_alloc_end, str_cursor + 32u);
+				doc_ref.arena().trim_last_allocation(str_alloc_end, str_cursor + 32u);
 				doc_ref.set_string_pad32_info(true);
 			}
 			else
@@ -3386,18 +3976,18 @@ doc_end:
 			if (padding_elems >= 32u)
 			{
 				bool const arena_ok{doc_ref.arena().empty() || doc_ref.arena().ensure_simd_tail_pad32()};
-				doc_ref.set_string_pad32_info(arena_ok, ctx.first, ctx.last);
+				doc_ref.set_string_pad32_info(arena_ok, first, last);
 			}
 			else
 			{
-				::std::size_t const lspan{static_cast<::std::size_t>(ctx.last - ctx.first)};
+				::std::size_t const lspan{static_cast<::std::size_t>(last - first)};
 				char_type const *const lim32{
-					(lspan + padding_elems >= 32u) ? (ctx.first + (lspan + padding_elems - 32u)) : nullptr};
-				doc_ref.set_string_pad32_info(false, lim32 != nullptr ? ctx.first : nullptr, lim32);
+					(lspan + padding_elems >= 32u) ? (first + (lspan + padding_elems - 32u)) : nullptr};
+				doc_ref.set_string_pad32_info(false, lim32 != nullptr ? first : nullptr, lim32);
 			}
 		}
 		doc_ref.add_write_extra(ctx.write_extra_acc);
-		doc_ref.set_counts(total_vals, consumed_bytes, ctx.max_seen_depth, ctx.ctn_count);
+		doc_ref.set_counts(total_vals, consumed_bytes, max_seen_depth, ctn_count);
 		consumed_out = cur;
 		return errc::ok;
 	}
@@ -3527,8 +4117,9 @@ template <chunk_read_mode Mode, bool BorrowStrings, typename Config, typename Re
 	ctx.str_alloc_end = str_alloc_end;
 	ctx.max_seen_depth = 1u;
 	ctx.max_depth = effective_max_depth;
+	bool const check_utf8{!has_read_flag(flg, read_flag::allow_invalid_unicode)};
 	ctx.flg = flg;
-	ctx.check_utf8 = !has_read_flag(flg, read_flag::allow_invalid_unicode);
+	ctx.check_utf8 = check_utf8;
 	ctx.stop_done = (Mode == chunk_read_mode::ndjson);
 
 	val_type *val{doc_out.vals_data_mut()};
@@ -3537,6 +4128,9 @@ template <chunk_read_mode Mode, bool BorrowStrings, typename Config, typename Re
 	val_type *ctn{val};
 	::std::size_t ctn_len{};
 	::std::size_t depth{1u};
+	::std::size_t ctn_count{};
+	::std::size_t max_seen_depth{1u};
+	::std::size_t const max_depth{effective_max_depth};
 
 	::std::size_t const logical_span{static_cast<::std::size_t>(last - first)};
 	::std::size_t const safe_phys_span{
@@ -3567,7 +4161,7 @@ template <chunk_read_mode Mode, bool BorrowStrings, typename Config, typename Re
 
 	if constexpr (Mode == chunk_read_mode::array_slice)
 	{
-		if (ctx.max_depth == 0u) [[unlikely]]
+		if (max_depth == 0u)
 		{
 			goto fail_depth;
 		}
@@ -3577,12 +4171,12 @@ template <chunk_read_mode Mode, bool BorrowStrings, typename Config, typename Re
 		++val;
 		ctn_len = 0u;
 		depth = 1u;
-		ctx.ctn_count = 1u;
+		ctn_count = 1u;
 		goto arr_next_val;
 	}
 	else if constexpr (Mode == chunk_read_mode::object_slice)
 	{
-		if (ctx.max_depth == 0u) [[unlikely]]
+		if (max_depth == 0u)
 		{
 			goto fail_depth;
 		}
@@ -3592,7 +4186,7 @@ template <chunk_read_mode Mode, bool BorrowStrings, typename Config, typename Re
 		++val;
 		ctn_len = 0u;
 		depth = 1u;
-		ctx.ctn_count = 1u;
+		ctn_count = 1u;
 		goto obj_next_key;
 	}
 
@@ -3614,10 +4208,10 @@ ndjson_next_record:
 				goto chunk_all_done;
 			}
 		}
-		if (val >= val_end) [[unlikely]]
+		if (val >= val_end)
 		{
 			auto const gr{grow_flat_vals_slow(ctx, val, val)};
-			if (gr.val == nullptr) [[unlikely]]
+			if (gr.val == nullptr)
 			{
 				goto fail_oom;
 			}
@@ -3627,48 +4221,48 @@ ndjson_next_record:
 		rec_val_off = static_cast<::std::size_t>(val - doc_out.vals_data_mut());
 		rec_char_start = cur;
 		ctx.write_extra_acc = 0u;
-		ctx.max_seen_depth = 1u;
-		ctx.ctn_count = 0u;
+		max_seen_depth = 1u;
+		ctn_count = 0u;
 		ctn = val;
 		ctn_len = 0u;
 		depth = 1u;
 
 		auto const root_ch{static_cast<unsigned char>(*cur)};
-		if (root_ch == '{') [[likely]]
+		if (root_ch == '{')
 		{
-			if (ctx.max_depth == 0u) [[unlikely]]
+			if (max_depth == 0u)
 			{
 				goto fail_depth;
 			}
 			val[0].tag = static_cast<::std::uint_least64_t>(type::obj);
 			val[0].uni.ofs = 0u;
 			++val;
-			ctx.ctn_count = 1u;
+			ctn_count = 1u;
 			++cur;
 			goto obj_first_key;
 		}
 		if (root_ch == '[')
 		{
-			if (ctx.max_depth == 0u) [[unlikely]]
+			if (max_depth == 0u)
 			{
 				goto fail_depth;
 			}
 			val[0].tag = static_cast<::std::uint_least64_t>(type::arr);
 			val[0].uni.ofs = 0u;
 			++val;
-			ctx.ctn_count = 1u;
+			ctn_count = 1u;
 			++cur;
 			goto arr_first_val;
 		}
-		if (has_read_flag(flg, read_flag::require_root_ctn)) [[unlikely]]
+		if (has_read_flag(flg, read_flag::require_root_ctn))
 		{
 			ctx.err = errc::json_structure;
 			goto fail_at_cur;
 		}
-		ctx.max_seen_depth = 0u;
+		max_seen_depth = 0u;
 		{
 			auto const rc{parse_root_scalar_rfc8259_cold<BorrowStrings, false>(ctx, cur, str_cursor, val)};
-			if (rc.cur == nullptr) [[unlikely]]
+			if (rc.cur == nullptr)
 			{
 				goto fail_from_ctx;
 			}
@@ -3683,20 +4277,20 @@ ndjson_next_record:
 	}
 
 obj_first_key:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+		if (*cur == static_cast<char_type>(u8'"'))
 		{
 			goto obj_key_known64;
 		}
 		if (static_cast<unsigned char>(*cur) <= 0x20u)
 		{
-			cur = skip_ctn_ws(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = skip_ctn_ws(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end)
 			{
 				goto obj_key_known64;
 			}
@@ -3704,8 +4298,8 @@ obj_first_key:
 	}
 	else
 	{
-		cur = skip_ctn_ws(cur, ctx.last);
-		if (cur == ctx.last) [[unlikely]]
+		cur = skip_ctn_ws(cur, last);
+		if (cur == last)
 		{
 			goto fail_eof;
 		}
@@ -3718,20 +4312,20 @@ obj_first_key:
 	goto obj_key_tail;
 
 obj_next_key:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+		if (*cur == static_cast<char_type>(u8'"'))
 		{
 			goto obj_key_known64;
 		}
 		if (static_cast<unsigned char>(*cur) <= 0x20u)
 		{
-			cur = skip_ctn_ws(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = skip_ctn_ws(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"') && cur < safe_end)
 			{
 				goto obj_key_known64;
 			}
@@ -3739,23 +4333,23 @@ obj_next_key:
 	}
 	else
 	{
-		cur = skip_ctn_ws(cur, ctx.last);
-		if (cur == ctx.last) [[unlikely]]
+		cur = skip_ctn_ws(cur, last);
+		if (cur == last)
 		{
 			goto fail_eof;
 		}
 	}
 
 obj_key_tail:
-	if (*cur != static_cast<char_type>(u8'"')) [[unlikely]]
+	if (*cur != static_cast<char_type>(u8'"'))
 	{
 		ctx.err = errc::json_structure;
 		goto fail_at_cur;
 	}
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -3765,7 +4359,7 @@ obj_key_tail:
 	}
 	{
 		auto const kc{parse_string_rfc8259_cold<BorrowStrings, false>(ctx, cur + 1, cur + 1, str_cursor, val)};
-		if (kc.cur == nullptr) [[unlikely]]
+		if (kc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -3779,10 +4373,10 @@ obj_key_tail:
 	goto obj_after_key;
 
 obj_key_known64:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -3790,55 +4384,69 @@ obj_key_known64:
 		ctn = gr.ctn;
 		val_end = ctx.val_end;
 	}
-	if (!parse_string_rfc8259_known64<BorrowStrings, false>(cur, str_cursor, ctx, val)) [[unlikely]]
+	if (!parse_string_rfc8259_known64<BorrowStrings, false>(cur, str_cursor, ctx, val, last, check_utf8))
 	{
 		goto fail_from_ctx;
 	}
 	++val;
 
 obj_after_key:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8':')) [[likely]]
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
+		::std::uint_least32_t ksep{};
+		__builtin_memcpy(__builtin_addressof(ksep), cur, 4u);
+		if ((ksep & 0xFFu) == 0x3Au && static_cast<unsigned char>((ksep >> 8u) & 0xFFu) > 0x20u)
+		{
+			++cur;
+			goto obj_val_known64;
+		}
+		if ((ksep & 0xFFFFu) == 0x203Au && static_cast<unsigned char>(ksep >> 16u) > 0x20u)
+		{
+			cur += 2;
+			goto obj_val_known64;
+		}
+#endif
+		if (*cur == static_cast<char_type>(u8':'))
 		{
 			++cur;
 			if (*cur == static_cast<char_type>(u8' '))
 			{
 				++cur;
 			}
-			if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+			if (static_cast<unsigned char>(*cur) > 0x20u)
 			{
 				goto obj_val_known64;
 			}
-			cur = skip_ctn_ws(cur, ctx.last);
-			if (cur == ctx.last) [[unlikely]]
+			cur = skip_ctn_ws(cur, last);
+			if (cur == last)
 			{
 				goto fail_eof;
 			}
-			if (cur < safe_end) [[likely]]
+			if (cur < safe_end)
 			{
 				goto obj_val_known64;
 			}
 			goto obj_val_tail;
 		}
 	}
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (*cur != static_cast<char_type>(u8':')) [[unlikely]]
+	if (*cur != static_cast<char_type>(u8':'))
 	{
 		ctx.err = errc::json_structure;
 		goto fail_at_cur;
 	}
 	++cur;
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto obj_val_known64;
 	}
@@ -3849,7 +4457,7 @@ obj_val_known64:
 	auto const vch{static_cast<unsigned char>(*cur)};
 	if (vch == '"')
 	{
-		if (!parse_string_rfc8259_known64<BorrowStrings, false>(cur, str_cursor, ctx, val)) [[unlikely]]
+		if (!parse_string_rfc8259_known64<BorrowStrings, false, true>(cur, str_cursor, ctx, val, last, check_utf8))
 		{
 			goto fail_from_ctx;
 		}
@@ -3859,7 +4467,7 @@ obj_val_known64:
 	}
 	if ((vch >= '0' && vch <= '9') || vch == '-')
 	{
-		if (!parse_number_rfc8259_known64<Config, BorrowStrings>(cur, str_cursor, ctx, val)) [[unlikely]]
+		if (!parse_number_rfc8259_known64<Config, BorrowStrings>(cur, str_cursor, ctx, val))
 		{
 			goto fail_from_ctx;
 		}
@@ -3870,7 +4478,7 @@ obj_val_known64:
 	switch (vch)
 	{
 	case '{':
-		if (depth >= ctx.max_depth) [[unlikely]]
+		if (depth >= max_depth)
 		{
 			goto fail_depth;
 		}
@@ -3881,16 +4489,16 @@ obj_val_known64:
 		ctn = val;
 		++val;
 		ctn_len = 0u;
-		++ctx.ctn_count;
+		++ctn_count;
 		++depth;
-		if (depth > ctx.max_seen_depth)
+		if (depth > max_seen_depth)
 		{
-			ctx.max_seen_depth = depth;
+			max_seen_depth = depth;
 		}
 		++cur;
 		goto obj_first_key;
 	case '[':
-		if (depth >= ctx.max_depth) [[unlikely]]
+		if (depth >= max_depth)
 		{
 			goto fail_depth;
 		}
@@ -3901,11 +4509,11 @@ obj_val_known64:
 		ctn = val;
 		++val;
 		ctn_len = 0u;
-		++ctx.ctn_count;
+		++ctn_count;
 		++depth;
-		if (depth > ctx.max_seen_depth)
+		if (depth > max_seen_depth)
 		{
-			ctx.max_seen_depth = depth;
+			max_seen_depth = depth;
 		}
 		++cur;
 		goto arr_first_val;
@@ -3913,7 +4521,7 @@ obj_val_known64:
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_true_u32) [[likely]]
+		if (w4 == lit_true_u32)
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -3922,14 +4530,14 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	case 'f':
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e')) [[likely]]
+		if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e'))
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -3938,14 +4546,14 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	case 'n':
 	{
 		::std::uint_least32_t w4{};
 		__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-		if (w4 == lit_null_u32) [[likely]]
+		if (w4 == lit_null_u32)
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::null);
 			++val;
@@ -3953,7 +4561,7 @@ obj_val_known64:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	default:
@@ -3964,12 +4572,11 @@ obj_val_known64:
 
 obj_val_tail:
 {
-	auto const *const last_p{ctx.last};
 	auto const vch{static_cast<unsigned char>(*cur)};
 	if (vch == '"')
 	{
 		auto const vc{parse_string_rfc8259_cold<BorrowStrings, false>(ctx, cur + 1, cur + 1, str_cursor, val)};
-		if (vc.cur == nullptr) [[unlikely]]
+		if (vc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -3985,7 +4592,7 @@ obj_val_tail:
 	if ((vch >= '0' && vch <= '9') || vch == '-')
 	{
 		auto const nc{parse_number_rfc8259_cold<Config, BorrowStrings>(ctx, cur, str_cursor, val)};
-		if (nc.cur == nullptr) [[unlikely]]
+		if (nc.cur == nullptr)
 		{
 			goto fail_from_ctx;
 		}
@@ -4004,7 +4611,7 @@ obj_val_tail:
 	}
 	if (vch == 't')
 	{
-		if (last_p - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
+		if (last - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -4013,12 +4620,12 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	if (vch == 'f')
 	{
-		if (last_p - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
+		if (last - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 					   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -4027,12 +4634,12 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	if (vch == 'n')
 	{
-		if (last_p - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
+		if (last - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
 		{
 			val->tag = static_cast<::std::uint_least64_t>(type::null);
 			++val;
@@ -4040,7 +4647,7 @@ obj_val_tail:
 			++ctn_len;
 			goto obj_after_val;
 		}
-		ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+		ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 		goto fail_at_cur;
 	}
 	ctx.err = errc::unexpected_character;
@@ -4048,12 +4655,12 @@ obj_val_tail:
 }
 
 obj_after_val:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8',')) [[likely]]
+		if (*cur == static_cast<char_type>(u8','))
 		{
 			++cur;
-			if (*cur == static_cast<char_type>(u8'"')) [[likely]]
+			if (*cur == static_cast<char_type>(u8'"'))
 			{
 				goto obj_key_known64;
 			}
@@ -4063,7 +4670,7 @@ obj_after_val:
 		{
 			if constexpr (Mode == chunk_read_mode::object_slice)
 			{
-				if (depth == 1u) [[unlikely]]
+				if (depth == 1u)
 				{
 					ctx.err = errc::json_structure;
 					goto fail_at_cur;
@@ -4073,19 +4680,19 @@ obj_after_val:
 			goto obj_close;
 		}
 	}
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		if constexpr (Mode == chunk_read_mode::object_slice)
 		{
-			if (depth == 1u) [[likely]]
+			if (depth == 1u)
 			{
 				goto slice_done;
 			}
 		}
 		goto fail_eof;
 	}
-	if (*cur == static_cast<char_type>(u8',')) [[likely]]
+	if (*cur == static_cast<char_type>(u8','))
 	{
 		++cur;
 		goto obj_next_key;
@@ -4094,7 +4701,7 @@ obj_after_val:
 	{
 		if constexpr (Mode == chunk_read_mode::object_slice)
 		{
-			if (depth == 1u) [[unlikely]]
+			if (depth == 1u)
 			{
 				ctx.err = errc::json_structure;
 				goto fail_at_cur;
@@ -4113,7 +4720,7 @@ obj_close:
 			   static_cast<::std::uint_least64_t>(type::obj);
 	ctn->uni.ofs = static_cast<::std::size_t>(val - ctn);
 	--depth;
-	if (pdelta == 0u) [[unlikely]]
+	if (pdelta == 0u)
 	{
 		goto ndjson_record_done;
 	}
@@ -4127,9 +4734,9 @@ obj_close:
 }
 
 arr_first_val:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+		if (static_cast<unsigned char>(*cur) > 0x20u)
 		{
 			if (*cur == static_cast<char_type>(u8']'))
 			{
@@ -4139,8 +4746,8 @@ arr_first_val:
 			goto arr_val_known64;
 		}
 	}
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
@@ -4149,36 +4756,36 @@ arr_first_val:
 		++cur;
 		goto arr_close;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto arr_val_known64;
 	}
 	goto arr_val_tail;
 
 arr_next_val:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+		if (static_cast<unsigned char>(*cur) > 0x20u)
 		{
 			goto arr_val_known64;
 		}
 	}
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		goto fail_eof;
 	}
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
 		goto arr_val_known64;
 	}
 	goto arr_val_tail;
 
 arr_val_known64:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -4190,7 +4797,7 @@ arr_val_known64:
 		auto const vch{static_cast<unsigned char>(*cur)};
 		if ((vch >= '0' && vch <= '9') || vch == '-')
 		{
-			if (!parse_number_rfc8259_known64<Config, BorrowStrings>(cur, str_cursor, ctx, val)) [[unlikely]]
+			if (!parse_number_rfc8259_known64<Config, BorrowStrings>(cur, str_cursor, ctx, val))
 			{
 				goto fail_from_ctx;
 			}
@@ -4200,7 +4807,7 @@ arr_val_known64:
 		}
 		if (vch == '"')
 		{
-			if (!parse_string_rfc8259_known64<BorrowStrings, false>(cur, str_cursor, ctx, val)) [[unlikely]]
+			if (!parse_string_rfc8259_known64<BorrowStrings, false, true>(cur, str_cursor, ctx, val, last, check_utf8))
 			{
 				goto fail_from_ctx;
 			}
@@ -4211,7 +4818,7 @@ arr_val_known64:
 		switch (vch)
 		{
 		case '[':
-			if (depth >= ctx.max_depth) [[unlikely]]
+			if (depth >= max_depth)
 			{
 				goto fail_depth;
 			}
@@ -4222,16 +4829,16 @@ arr_val_known64:
 			ctn = val;
 			++val;
 			ctn_len = 0u;
-			++ctx.ctn_count;
+			++ctn_count;
 			++depth;
-			if (depth > ctx.max_seen_depth)
+			if (depth > max_seen_depth)
 			{
-				ctx.max_seen_depth = depth;
+				max_seen_depth = depth;
 			}
 			++cur;
 			goto arr_first_val;
 		case '{':
-			if (depth >= ctx.max_depth) [[unlikely]]
+			if (depth >= max_depth)
 			{
 				goto fail_depth;
 			}
@@ -4242,11 +4849,11 @@ arr_val_known64:
 			ctn = val;
 			++val;
 			ctn_len = 0u;
-			++ctx.ctn_count;
+			++ctn_count;
 			++depth;
-			if (depth > ctx.max_seen_depth)
+			if (depth > max_seen_depth)
 			{
-				ctx.max_seen_depth = depth;
+				max_seen_depth = depth;
 			}
 			++cur;
 			goto obj_first_key;
@@ -4254,7 +4861,7 @@ arr_val_known64:
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_true_u32) [[likely]]
+			if (w4 == lit_true_u32)
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -4263,14 +4870,14 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		case 'f':
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e')) [[likely]]
+			if (w4 == lit_fals_u32 && cur[4] == static_cast<char_type>(u8'e'))
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -4279,14 +4886,14 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		case 'n':
 		{
 			::std::uint_least32_t w4{};
 			__builtin_memcpy(__builtin_addressof(w4), cur, 4u);
-			if (w4 == lit_null_u32) [[likely]]
+			if (w4 == lit_null_u32)
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::null);
 				++val;
@@ -4294,7 +4901,7 @@ arr_val_known64:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (ctx.last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		default:
@@ -4304,10 +4911,10 @@ arr_val_known64:
 	}
 
 arr_val_tail:
-	if (val >= val_end) [[unlikely]]
+	if (val >= val_end)
 	{
 		auto const gr{grow_flat_vals_slow(ctx, val, ctn)};
-		if (gr.val == nullptr) [[unlikely]]
+		if (gr.val == nullptr)
 		{
 			goto fail_oom;
 		}
@@ -4316,12 +4923,11 @@ arr_val_tail:
 		val_end = ctx.val_end;
 	}
 	{
-		auto const *const last_p{ctx.last};
 		auto const vch{static_cast<unsigned char>(*cur)};
 		if ((vch >= '0' && vch <= '9') || vch == '-')
 		{
 			auto const nc{parse_number_rfc8259_cold<Config, BorrowStrings>(ctx, cur, str_cursor, val)};
-			if (nc.cur == nullptr) [[unlikely]]
+			if (nc.cur == nullptr)
 			{
 				goto fail_from_ctx;
 			}
@@ -4337,7 +4943,7 @@ arr_val_tail:
 		if (vch == '"')
 		{
 			auto const vc{parse_string_rfc8259_cold<BorrowStrings, false>(ctx, cur + 1, cur + 1, str_cursor, val)};
-			if (vc.cur == nullptr) [[unlikely]]
+			if (vc.cur == nullptr)
 			{
 				goto fail_from_ctx;
 			}
@@ -4356,7 +4962,7 @@ arr_val_tail:
 		}
 		if (vch == 't')
 		{
-			if (last_p - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
+			if (last - cur >= 4 && cur[1] == 'r' && cur[2] == 'u' && cur[3] == 'e')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::true_v);
@@ -4365,12 +4971,12 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		if (vch == 'f')
 		{
-			if (last_p - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
+			if (last - cur >= 5 && cur[1] == 'a' && cur[2] == 'l' && cur[3] == 's' && cur[4] == 'e')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::boolean) |
 						   static_cast<::std::uint_least64_t>(subtype::false_v);
@@ -4379,12 +4985,12 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 5) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		if (vch == 'n')
 		{
-			if (last_p - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
+			if (last - cur >= 4 && cur[1] == 'u' && cur[2] == 'l' && cur[3] == 'l')
 			{
 				val->tag = static_cast<::std::uint_least64_t>(type::null);
 				++val;
@@ -4392,7 +4998,7 @@ arr_val_tail:
 				++ctn_len;
 				goto arr_after_val;
 			}
-			ctx.err = (last_p - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
+			ctx.err = (last - cur < 4) ? errc::unexpected_end : errc::invalid_literal;
 			goto fail_at_cur;
 		}
 		ctx.err = errc::unexpected_character;
@@ -4400,18 +5006,23 @@ arr_val_tail:
 	}
 
 arr_after_val:
-	if (cur < safe_end) [[likely]]
+	if (cur < safe_end)
 	{
-		if (*cur == static_cast<char_type>(u8',')) [[likely]]
+		if (*cur == static_cast<char_type>(u8','))
 		{
 			++cur;
-			if (*cur == static_cast<char_type>(u8' '))
-			{
-				++cur;
-			}
-			if (static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+			auto next_ch{static_cast<unsigned char>(*cur)};
+			if (next_ch > 0x20u)
 			{
 				goto arr_val_known64;
+			}
+			if (next_ch == 0x20u)
+			{
+				++cur;
+				if (static_cast<unsigned char>(*cur) > 0x20u)
+				{
+					goto arr_val_known64;
+				}
 			}
 			goto arr_next_val;
 		}
@@ -4419,7 +5030,7 @@ arr_after_val:
 		{
 			if constexpr (Mode == chunk_read_mode::array_slice)
 			{
-				if (depth == 1u) [[unlikely]]
+				if (depth == 1u)
 				{
 					ctx.err = errc::json_structure;
 					goto fail_at_cur;
@@ -4429,19 +5040,19 @@ arr_after_val:
 			goto arr_close;
 		}
 	}
-	cur = skip_ctn_ws(cur, ctx.last);
-	if (cur == ctx.last) [[unlikely]]
+	cur = skip_ctn_ws(cur, last);
+	if (cur == last)
 	{
 		if constexpr (Mode == chunk_read_mode::array_slice)
 		{
-			if (depth == 1u) [[likely]]
+			if (depth == 1u)
 			{
 				goto slice_done;
 			}
 		}
 		goto fail_eof;
 	}
-	if (*cur == static_cast<char_type>(u8',')) [[likely]]
+	if (*cur == static_cast<char_type>(u8','))
 	{
 		++cur;
 		goto arr_next_val;
@@ -4450,7 +5061,7 @@ arr_after_val:
 	{
 		if constexpr (Mode == chunk_read_mode::array_slice)
 		{
-			if (depth == 1u) [[unlikely]]
+			if (depth == 1u)
 			{
 				ctx.err = errc::json_structure;
 				goto fail_at_cur;
@@ -4469,7 +5080,7 @@ arr_close:
 			   static_cast<::std::uint_least64_t>(type::arr);
 	ctn->uni.ofs = static_cast<::std::size_t>(val - ctn);
 	--depth;
-	if (pdelta == 0u) [[unlikely]]
+	if (pdelta == 0u)
 	{
 		goto ndjson_record_done;
 	}
@@ -4490,7 +5101,7 @@ ndjson_record_done:
 		::std::size_t const rec_bytes{static_cast<::std::size_t>(cur - rec_char_start)};
 		if (cur != last)
 		{
-			if (*cur == static_cast<char_type>(u8'\n')) [[likely]]
+			if (*cur == static_cast<char_type>(u8'\n'))
 			{
 				++cur;
 			}
@@ -4509,7 +5120,7 @@ ndjson_record_done:
 				}
 				if (cur != last)
 				{
-					if (*cur != static_cast<char_type>(u8'\n')) [[unlikely]]
+					if (*cur != static_cast<char_type>(u8'\n'))
 					{
 						doc_out.clear();
 						return errc::unexpected_content;
@@ -4519,7 +5130,7 @@ ndjson_record_done:
 			}
 		}
 		ndjson_recs_out->push_back(
-			ndjson_chunk_rec_info{rec_val_off, rec_vals, rec_bytes, ctx.write_extra_acc, ctx.max_seen_depth});
+			ndjson_chunk_rec_info{rec_val_off, rec_vals, rec_bytes, ctx.write_extra_acc, max_seen_depth});
 		++item_count_out;
 		goto ndjson_next_record;
 	}
@@ -4541,10 +5152,10 @@ chunk_all_done:
 		::std::size_t const total_vals{static_cast<::std::size_t>(val - doc_out.vals_data_mut())};
 		if constexpr (!BorrowStrings)
 		{
-			if (str_cursor != nullptr && static_cast<::std::size_t>(ctx.str_alloc_end - str_cursor) >= 32u) [[likely]]
+			if (str_cursor != nullptr && static_cast<::std::size_t>(str_alloc_end - str_cursor) >= 32u)
 			{
 				__builtin_memset(str_cursor, 0, 32u);
-				doc_out.arena().trim_last_allocation(ctx.str_alloc_end, str_cursor + 32u);
+				doc_out.arena().trim_last_allocation(str_alloc_end, str_cursor + 32u);
 				doc_out.set_string_pad32_info(true);
 			}
 			else
@@ -4557,7 +5168,7 @@ chunk_all_done:
 			doc_out.set_string_pad32_info(doc_out.arena().ensure_simd_tail_pad32());
 		}
 		doc_out.add_write_extra(ctx.write_extra_acc);
-		doc_out.set_counts(total_vals, static_cast<::std::size_t>(cur - first), ctx.max_seen_depth, ctx.ctn_count);
+		doc_out.set_counts(total_vals, static_cast<::std::size_t>(cur - first), max_seen_depth, ctn_count);
 		return errc::ok;
 	}
 
@@ -4604,7 +5215,20 @@ template <bool ExtendedSyntax, bool BorrowStrings, bool Insitu, typename Config>
 		{
 			if (!has_read_flag(opts.effective_flags(), read_flag::lazy_subtree | read_flag::allow_unescaped_ctrl | read_flag::number_as_raw)) [[likely]]
 			{
-				return read_doc_rfc8259_flat<BorrowStrings, Insitu, Config>(
+				char_type const *p0{first};
+				while (p0 != last && static_cast<unsigned char>(*p0) <= 0x20u &&
+					   simd::is_json_ws_byte(static_cast<unsigned char>(*p0)))
+				{
+					++p0;
+				}
+				if ((last - p0) >= 3 &&
+					static_cast<unsigned char>(p0[1]) <= 0x20u &&
+					static_cast<unsigned char>(p0[2]) <= 0x20u)
+				{
+					return read_doc_rfc8259_flat<BorrowStrings, Insitu, Config, true>(
+						first, last, doc_out, opts, consumed_out, err_pos_out, padding_elems, sentinel_padded_elems);
+				}
+				return read_doc_rfc8259_flat<BorrowStrings, Insitu, Config, false>(
 					first, last, doc_out, opts, consumed_out, err_pos_out, padding_elems, sentinel_padded_elems);
 			}
 		}
@@ -6779,6 +7403,10 @@ public:
 			++p;
 			p = skip_ws(p);
 			char_type const *const val_start{p};
+			if (key_match && p != last_ && (*p == static_cast<char_type>(u8'{') || *p == static_cast<char_type>(u8'[')))
+			{
+				return {val_start, last_, flags_};
+			}
 			if (!skip_any_value(p))
 			{
 				return {};
@@ -6813,6 +7441,10 @@ public:
 				return {};
 			}
 			char_type const *const val_start{p};
+			if (idx == target_idx && (*p == static_cast<char_type>(u8'{') || *p == static_cast<char_type>(u8'[')))
+			{
+				return {val_start, last_, flags_};
+			}
 			if (!skip_any_value(p))
 			{
 				return {};

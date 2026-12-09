@@ -46,24 +46,19 @@ template <bool EscapeSlashes, bool EscapeUnicode, ::std::integral char_type>
 
 	bool const allow_inv_utf{has_write_flag(flg, write_flag::allow_invalid_unicode)};
 	bool const lower_hex{has_write_flag(flg, write_flag::lowercase_hex)};
+	bool has_non_ascii{false};
 	::std::size_t pos{};
 	while (pos < len)
 	{
 		::std::size_t const copied{
-			simd::copy_string_until_escape<EscapeSlashes, EscapeUnicode>(src + pos, len - pos, dst)};
+			(!EscapeUnicode && !allow_inv_utf && !is_noesc)
+				? simd::copy_string_until_escape_track_utf8<EscapeSlashes, EscapeUnicode>(
+					  src + pos, len - pos, dst, has_non_ascii)
+				: simd::copy_string_until_escape<EscapeSlashes, EscapeUnicode>(src + pos, len - pos, dst)};
 		dst += copied;
 		pos += copied;
 		if (pos == len) [[likely]]
 		{
-			if (!EscapeUnicode && !allow_inv_utf && !is_noesc)
-			{
-				// Validate any non-ASCII bytes that were copied directly
-				if (!simd::validate_utf8_exact(src, src + len)) [[unlikely]]
-				{
-					err_out = errc::invalid_string;
-					return dst;
-				}
-			}
 			break;
 		}
 
@@ -186,7 +181,7 @@ template <bool EscapeSlashes, bool EscapeUnicode, ::std::integral char_type>
 			dst = emit_u16_hex4(dst, lo, lower_hex);
 		}
 	}
-	if (!EscapeUnicode && !allow_inv_utf && !is_noesc)
+	if (!EscapeUnicode && !allow_inv_utf && !is_noesc && has_non_ascii)
 	{
 		if (!simd::validate_utf8_exact(src, src + len)) [[unlikely]]
 		{
@@ -210,7 +205,7 @@ template <::std::integral char_type>
 	}
 	if (esc_slash && !esc_uni)
 	{
-		return emit_json_string_unchecked<true, false>(dst, src, len, false, flg, err_out);
+		return emit_json_string_unchecked<true, false>(dst, src, len, is_noesc, flg, err_out);
 	}
 	if (!esc_slash && esc_uni)
 	{

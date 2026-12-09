@@ -3610,9 +3610,9 @@ inline void neon_timsort_merge_lo_u64(
 	simd_sort_impl::scalar_galloping_merge_lo(a + ia, na - ia, b + ib, nb - ib, dst);
 }
 
-#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SME)) && __has_include(<arm_sve.h>)
+#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2)) && __has_include(<arm_sve.h>)
 /**
- * @brief Hardware SVE / SVE2 / SME2 `svcompact_u64` two-sided zero-malloc vectorized partition!
+ * @brief Hardware SVE / SVE2 `svcompact_u64` two-sided zero-malloc vectorized partition!
  * @details Scales automatically across `128b..2048b` SVE vector lengths (`VL = svcntd()`).
  */
 [[nodiscard]] inline ::std::size_t sve_partition_lt_u64(
@@ -3896,7 +3896,7 @@ FAST_IO_SIMD_SORT_NOINLINE inline void isa_simd_timsort_u64_define(
 		});
 }
 
-#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SME)) && __has_include(<arm_sve.h>)
+#if (defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_SVE2)) && __has_include(<arm_sve.h>)
 [[nodiscard]] inline ::std::size_t isa_simd_scan_run_u64_define(
 	aarch64_sve_simd_tag, ::std::uint_least64_t const *first, ::std::size_t n, bool &descending) noexcept
 {

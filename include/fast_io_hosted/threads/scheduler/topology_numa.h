@@ -140,10 +140,10 @@ inline void probe_x86_isa_and_cpuid_fallback(cache_numa_topology_info &info, boo
 inline void probe_aarch64_cache_registers(cache_numa_topology_info &info) noexcept
 {
 	info.has_neon = true;
-	::std::uint_least64_t ctr{};
 	::std::uint_least64_t dczid{};
+#if !defined(__APPLE__)
+	::std::uint_least64_t ctr{};
 	__asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr));
-	__asm__ __volatile__("mrs %0, dczid_el0" : "=r"(dczid));
 	::std::size_t const dline{4u << static_cast<unsigned>((ctr >> 16u) & 0xFu)};
 	if (dline >= 64u && dline <= 256u)
 	{
@@ -153,6 +153,8 @@ inline void probe_aarch64_cache_registers(cache_numa_topology_info &info) noexce
 			info.destructive_interference_bytes = dline;
 		}
 	}
+#endif
+	__asm__ __volatile__("mrs %0, dczid_el0" : "=r"(dczid));
 	if ((dczid & 0x10u) == 0u)
 	{
 		::std::size_t const zva_bytes{4u << static_cast<unsigned>(dczid & 0xFu)};

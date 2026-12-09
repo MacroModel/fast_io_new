@@ -760,6 +760,38 @@ FAST_IO_GNU_ALWAYS_INLINE inline void store16(void *p, vec16 v) noexcept
 {
 	return vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0x20));
 }
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline vec16 cmplt_s8_0_16(vec16 v) noexcept
+{
+	return vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(0));
+}
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline vec16 vpadd16(vec16 a, vec16 b) noexcept
+{
+	return vpaddq_u8(a, b);
+}
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline unsigned movemask32(vec16 m0, vec16 m1) noexcept
+{
+	alignas(16) static constexpr ::std::uint8_t bm_arr[16]{
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u,
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u};
+	vec16 const bm{vld1q_u8(bm_arr)};
+	vec16 const p0{vpaddq_u8(vandq_u8(m0, bm), vandq_u8(m1, bm))};
+	vec16 const p1{vpaddq_u8(p0, p0)};
+	vec16 const p2{vpaddq_u8(p1, p1)};
+	return static_cast<unsigned>(vgetq_lane_u32(vreinterpretq_u32_u8(p2), 0));
+}
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least64_t
+movemask64(vec16 m0, vec16 m1, vec16 m2, vec16 m3) noexcept
+{
+	alignas(16) static constexpr ::std::uint8_t bm_arr[16]{
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u,
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u};
+	vec16 const bm{vld1q_u8(bm_arr)};
+	vec16 const p0{vpaddq_u8(vandq_u8(m0, bm), vandq_u8(m1, bm))};
+	vec16 const p1{vpaddq_u8(vandq_u8(m2, bm), vandq_u8(m3, bm))};
+	vec16 const q0{vpaddq_u8(p0, p1)};
+	vec16 const r0{vpaddq_u8(q0, q0)};
+	return static_cast<::std::uint_least64_t>(vgetq_lane_u64(vreinterpretq_u64_u8(r0), 0));
+}
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline unsigned long long nibble_mask64(vec16 m) noexcept
 {
 	return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
@@ -826,6 +858,58 @@ FAST_IO_GNU_ALWAYS_INLINE inline void store16(void *p, vec16 v) noexcept
 		0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
 		0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20};
 	return __builtin_bit_cast(vec16, __builtin_bit_cast(vec16s, v) < v20s);
+}
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline vec16 cmplt_s8_0_16(vec16 v) noexcept
+{
+	constexpr vec16s v0s{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	return __builtin_bit_cast(vec16, __builtin_bit_cast(vec16s, v) < v0s);
+}
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline vec16 vpadd16(vec16 a, vec16 b) noexcept
+{
+#if FAST_IO_HAS_BUILTIN(__builtin_aarch64_addpv16qi)
+	return __builtin_bit_cast(
+		vec16,
+		__builtin_aarch64_addpv16qi(__builtin_bit_cast(vec16s, a), __builtin_bit_cast(vec16s, b)));
+#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+	return __builtin_bit_cast(
+		vec16,
+		__builtin_neon_vpaddq_v(__builtin_bit_cast(vec16s, a), __builtin_bit_cast(vec16s, b), 48));
+#else
+	vec16 const ev{__builtin_shufflevector(
+		a, b, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)};
+	vec16 const od{__builtin_shufflevector(
+		a, b, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31)};
+	return ev | od;
+#endif
+}
+/// @brief Collapses two 16-byte `0x00`/`0xFF` masks (`32` bytes) into a 32-bit `1`-bit-per-byte mask via `addp.16b` (`1` `fmov` total!).
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline unsigned
+movemask32(vec16 m0, vec16 m1) noexcept
+{
+	constexpr vec16 bm{
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u,
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u};
+	vec16 const p0{vpadd16(m0 & bm, m1 & bm)};
+	vec16 const p1{vpadd16(p0, p0)};
+	vec16 const p2{vpadd16(p1, p1)};
+	unsigned r{};
+	__builtin_memcpy(__builtin_addressof(r), __builtin_addressof(p2), 4u);
+	return r;
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least64_t
+movemask64(vec16 m0, vec16 m1, vec16 m2, vec16 m3) noexcept
+{
+	constexpr vec16 bm{
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u,
+		0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u};
+	vec16 const p0{vpadd16(m0 & bm, m1 & bm)};
+	vec16 const p1{vpadd16(m2 & bm, m3 & bm)};
+	vec16 const q0{vpadd16(p0, p1)};
+	vec16 const r0{vpadd16(q0, q0)};
+	::std::uint_least64_t r{};
+	__builtin_memcpy(__builtin_addressof(r), __builtin_addressof(r0), 8u);
+	return r;
 }
 
 #if FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu) || FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)
@@ -1118,228 +1202,303 @@ prefix_xor64(::std::uint_least64_t q) noexcept
 	return c == 0x20u || c == 0x09u || c == 0x0Au || c == 0x0Du;
 }
 
+template <::std::integral char_type>
+	requires(sizeof(char_type) == 1u)
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline char_type const *
+skip_whitespace_simd_tail(char_type const *cur, char_type const *end) noexcept
+{
+#if defined(FAST_IO_YYJSON_HAS_X86_SIMD)
+#if defined(FAST_IO_YYJSON_HAS_X86_AVX512BW)
+	if (static_cast<::std::size_t>(end - cur) >= 64u)
+	{
+		auto const lut{x86_ops::ws_lut64()};
+		while (static_cast<::std::size_t>(end - cur) >= 64u)
+		{
+			auto const v{x86_ops::load64(cur)};
+			::std::uint_least64_t const non_ws{x86_ops::cmpneq64_mask(x86_ops::pshufb64(lut, v), v)};
+			if (non_ws != 0ULL)
+			{
+				return cur + x86_ops::ctz64(non_ws);
+			}
+			cur += 64u;
+		}
+	}
+#endif
+#if defined(FAST_IO_YYJSON_HAS_X86_AVX2)
+	if (static_cast<::std::size_t>(end - cur) >= 32u)
+	{
+		auto const lut{x86_ops::ws_lut32()};
+		while (static_cast<::std::size_t>(end - cur) >= 32u)
+		{
+			auto const v{x86_ops::load32(cur)};
+			unsigned const non_ws{~x86_ops::movemask32(x86_ops::cmpeq32(x86_ops::pshufb32(lut, v), v))};
+			if (non_ws != 0u)
+			{
+				return cur + x86_ops::ctz32(non_ws);
+			}
+			cur += 32u;
+		}
+	}
+#endif
+#if defined(FAST_IO_YYJSON_HAS_X86_SSE2)
+	if (static_cast<::std::size_t>(end - cur) >= 16u)
+	{
+#if defined(FAST_IO_YYJSON_HAS_X86_SSSE3)
+		auto const lut{x86_ops::ws_lut16()};
+		while (static_cast<::std::size_t>(end - cur) >= 16u)
+		{
+			auto const v{x86_ops::load16(cur)};
+			unsigned const non_ws{x86_ops::movemask16(x86_ops::cmpeq16(x86_ops::pshufb16(lut, v), v)) ^ 0xFFFFu};
+			if (non_ws != 0u)
+			{
+				return cur + x86_ops::ctz32(non_ws);
+			}
+			cur += 16u;
+		}
+#else
+		auto const v_sp{x86_ops::bcast16(0x20u)};
+		auto const v_ht{x86_ops::bcast16(0x09u)};
+		auto const v_lf{x86_ops::bcast16(0x0Au)};
+		auto const v_cr{x86_ops::bcast16(0x0Du)};
+		while (static_cast<::std::size_t>(end - cur) >= 16u)
+		{
+			auto const v{x86_ops::load16(cur)};
+			auto const ws{x86_ops::vor16(
+				x86_ops::vor16(x86_ops::cmpeq16(v, v_sp), x86_ops::cmpeq16(v, v_ht)),
+				x86_ops::vor16(x86_ops::cmpeq16(v, v_lf), x86_ops::cmpeq16(v, v_cr)))};
+			unsigned const non_ws{x86_ops::movemask16(ws) ^ 0xFFFFu};
+			if (non_ws != 0u)
+			{
+				return cur + x86_ops::ctz32(non_ws);
+			}
+			cur += 16u;
+		}
+#endif
+	}
+#endif
+#elif defined(FAST_IO_YYJSON_HAS_SVE2)
+	::std::size_t const vl{static_cast<::std::size_t>(sve_ops::cntb())};
+	auto const pg_full{sve_ops::ptrue()};
+	auto const pat{sve_ops::ld1rq(pg_full, sve_ops::ws_match_set16)};
+	while (static_cast<::std::size_t>(end - cur) >= vl)
+	{
+		auto const v{sve_ops::ld1(pg_full, reinterpret_cast<unsigned char const *>(cur))};
+		auto const non_ws{sve_ops::nmatch_u8(pg_full, v, pat)};
+		if (sve_ops::any(pg_full, non_ws))
+		{
+			return cur + sve_ops::first_true_index(pg_full, non_ws);
+		}
+		cur += vl;
+	}
+	if (cur != end)
+	{
+		::std::size_t const rem{static_cast<::std::size_t>(end - cur)};
+		auto const pg_tail{sve_ops::whilelt(0u, rem)};
+		auto const v{sve_ops::ld1(pg_tail, reinterpret_cast<unsigned char const *>(cur))};
+		auto const non_ws{sve_ops::nmatch_u8(pg_tail, v, pat)};
+		return sve_ops::any(pg_tail, non_ws) ? (cur + sve_ops::first_true_index(pg_tail, non_ws)) : end;
+	}
+	return cur;
+#elif defined(FAST_IO_YYJSON_HAS_SVE)
+	::std::size_t const vl{static_cast<::std::size_t>(sve_ops::cntb())};
+	auto const lut{sve_ops::ld1(sve_ops::whilelt(0u, 16u), sve_ops::ws_nibble_lut16)};
+	auto const pg_full{sve_ops::ptrue()};
+	while (static_cast<::std::size_t>(end - cur) >= vl)
+	{
+		auto const v{sve_ops::ld1(pg_full, reinterpret_cast<unsigned char const *>(cur))};
+		auto const ws{sve_ops::cmpeq_u8(pg_full, sve_ops::tbl_u8(lut, sve_ops::and_n_u8(pg_full, v, 0x0Fu)), v)};
+		auto const non_ws{sve_ops::not_z(pg_full, ws)};
+		if (sve_ops::any(pg_full, non_ws))
+		{
+			return cur + sve_ops::first_true_index(pg_full, non_ws);
+		}
+		cur += vl;
+	}
+	if (cur != end)
+	{
+		::std::size_t const rem{static_cast<::std::size_t>(end - cur)};
+		auto const pg_tail{sve_ops::whilelt(0u, rem)};
+		auto const v{sve_ops::ld1(pg_tail, reinterpret_cast<unsigned char const *>(cur))};
+		auto const ws{sve_ops::cmpeq_u8(pg_tail, sve_ops::tbl_u8(lut, sve_ops::and_n_u8(pg_tail, v, 0x0Fu)), v)};
+		auto const non_ws{sve_ops::not_z(pg_tail, ws)};
+		return sve_ops::any(pg_tail, non_ws) ? (cur + sve_ops::first_true_index(pg_tail, non_ws)) : end;
+	}
+	return cur;
+#elif defined(FAST_IO_YYJSON_HAS_NEON)
+	if (static_cast<::std::size_t>(end - cur) >= 16u)
+	{
+#if defined(FAST_IO_YYJSON_NEON_HAS_QTBL1)
+		auto const lut{neon_ops::ws_lut16()};
+		auto const m0f{neon_ops::bcast16(0x0Fu)};
+		while (static_cast<::std::size_t>(end - cur) >= 32u)
+		{
+			auto const v0{neon_ops::load16(cur)};
+			auto const v1{neon_ops::load16(cur + 16u)};
+			auto const nws0{neon_ops::vmvn16(neon_ops::cmpeq16(neon_ops::qtbl1_16(lut, neon_ops::vand16(v0, m0f)), v0))};
+			auto const nws1{neon_ops::vmvn16(neon_ops::cmpeq16(neon_ops::qtbl1_16(lut, neon_ops::vand16(v1, m0f)), v1))};
+			if (neon_ops::nibble_mask64(neon_ops::vor16(nws0, nws1)) != 0ULL) [[likely]]
+			{
+				unsigned long long const b0{neon_ops::nibble_mask64(nws0)};
+				if (b0 != 0ULL)
+				{
+					return cur + neon_ops::ctz_nibble(b0);
+				}
+				return cur + 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(nws1));
+			}
+			cur += 32u;
+		}
+		if (static_cast<::std::size_t>(end - cur) >= 16u)
+		{
+			auto const v{neon_ops::load16(cur)};
+			auto const ws{neon_ops::cmpeq16(neon_ops::qtbl1_16(lut, neon_ops::vand16(v, m0f)), v)};
+			unsigned long long const bits{neon_ops::nibble_mask64(neon_ops::vmvn16(ws))};
+			if (bits != 0ULL)
+			{
+				return cur + neon_ops::ctz_nibble(bits);
+			}
+			cur += 16u;
+		}
+#else
+		auto const v_sp{neon_ops::bcast16(0x20u)};
+		auto const v_ht{neon_ops::bcast16(0x09u)};
+		auto const v_lf{neon_ops::bcast16(0x0Au)};
+		auto const v_cr{neon_ops::bcast16(0x0Du)};
+		while (static_cast<::std::size_t>(end - cur) >= 16u)
+		{
+			auto const v{neon_ops::load16(cur)};
+			auto const ws{neon_ops::vor16(
+				neon_ops::vor16(neon_ops::cmpeq16(v, v_sp), neon_ops::cmpeq16(v, v_ht)),
+				neon_ops::vor16(neon_ops::cmpeq16(v, v_lf), neon_ops::cmpeq16(v, v_cr)))};
+			unsigned long long const bits{neon_ops::nibble_mask64(neon_ops::vmvn16(ws))};
+			if (bits != 0ULL)
+			{
+				return cur + neon_ops::ctz_nibble(bits);
+			}
+			cur += 16u;
+		}
+#endif
+	}
+#elif defined(FAST_IO_YYJSON_HAS_LSX)
+#if defined(FAST_IO_YYJSON_HAS_LASX)
+	if (static_cast<::std::size_t>(end - cur) >= 32u)
+	{
+		auto const lut{la_ops::ws_lut32()};
+		while (static_cast<::std::size_t>(end - cur) >= 32u)
+		{
+			auto const v{la_ops::load32(cur)};
+			unsigned const non_ws{~la_ops::movemask32(la_ops::cmpeq32(la_ops::shuf_nibble32(lut, v), v))};
+			if (non_ws != 0u)
+			{
+				return cur + static_cast<unsigned>(__builtin_ctz(non_ws));
+			}
+			cur += 32u;
+		}
+	}
+#endif
+	if (static_cast<::std::size_t>(end - cur) >= 16u)
+	{
+		auto const lut{la_ops::ws_lut16()};
+		while (static_cast<::std::size_t>(end - cur) >= 16u)
+		{
+			auto const v{la_ops::load16(cur)};
+			unsigned const non_ws{la_ops::movemask16(la_ops::cmpeq16(la_ops::shuf_nibble16(lut, v), v)) ^ 0xFFFFu};
+			if (non_ws != 0u)
+			{
+				return cur + static_cast<unsigned>(__builtin_ctz(non_ws));
+			}
+			cur += 16u;
+		}
+	}
+#else
+	constexpr auto sp_word{swar_ops::bcast(0x20u)};
+	while (static_cast<::std::size_t>(end - cur) >= swar_ops::word_bytes)
+	{
+		if (swar_ops::load_le(cur) != sp_word)
+		{
+			break;
+		}
+		cur += swar_ops::word_bytes;
+	}
+#endif
+	while (cur != end && is_json_ws_byte(static_cast<unsigned char>(*cur)))
+	{
+		++cur;
+	}
+	return cur;
+}
+
 /// @brief Skips RFC 8259 whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`).
-///        Fast-paths the minified case (`*cur > 0x20` or non-ws) with one scalar branch before engaging
-///        `vpshufb` / `svnmatch_u8` / `qtbl1` vector classification across AVX-512BW, AVX2, SSSE3/SSE2,
-///        AArch64 SVE2/SME2/SVE/NEON, and LoongArch64 LASX/LSX.
+///        Fast-paths minified tokens and 1..16-space pretty-JSON indentation in pure GPRs (zero NEON `fmov` latency,
+///        zero vector LUT stack spills in `read_doc_rfc8259_flat`) before delegating `> 16B` runs to SIMD!
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1u)
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type const *
 skip_whitespace(char_type const *cur, char_type const *end) noexcept
 {
-	if (cur == end) [[unlikely]]
+	if (cur == end)
 	{
 		return cur;
 	}
 	auto const c0{static_cast<unsigned char>(*cur)};
-	if (c0 > 0x20u || !is_json_ws_byte(c0)) [[likely]]
+	if (c0 > 0x20u || !is_json_ws_byte(c0))
 	{
 		return cur;
 	}
 	++cur;
-	if (cur == end || static_cast<unsigned char>(*cur) > 0x20u) [[likely]]
+	if (cur == end)
+	{
+		return cur;
+	}
+	auto const c1{static_cast<unsigned char>(*cur)};
+	if (c1 > 0x20u)
 	{
 		return cur;
 	}
 	FAST_IO_IF_NOT_CONSTEVAL
 	{
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD)
-#if defined(FAST_IO_YYJSON_HAS_X86_AVX512BW)
-		if (static_cast<::std::size_t>(end - cur) >= 64u)
+		if constexpr (sizeof(::std::size_t) >= 8u)
 		{
-			auto const lut{x86_ops::ws_lut64()};
-			while (static_cast<::std::size_t>(end - cur) >= 64u)
+			if (c1 == 0x0Au)
 			{
-				auto const v{x86_ops::load64(cur)};
-				::std::uint_least64_t const non_ws{x86_ops::cmpneq64_mask(x86_ops::pshufb64(lut, v), v)};
-				if (non_ws != 0ULL)
+				++cur;
+			}
+			// Zero-`fmov` 64-bit GPR space/newline loop (handles arbitrarily deep indentation & blank lines in pure GPRs!):
+			constexpr ::std::uint_least64_t sp8{0x2020202020202020ULL};
+			while (static_cast<::std::size_t>(end - cur) >= 8u)
+			{
+				::std::uint_least64_t const w{swar_ops::load_le(cur)};
+				::std::uint_least64_t const diff{w ^ sp8};
+				if (diff != 0ULL)
 				{
-					return cur + x86_ops::ctz64(non_ws);
+					unsigned const idx{swar_ops::first_byte(diff)};
+					auto const ch{static_cast<unsigned char>(cur[idx])};
+					if (ch > 0x20u || !is_json_ws_byte(ch))
+					{
+						return cur + idx;
+					}
+					cur += idx + 1u;
+					if (ch == 0x0Au)
+					{
+						continue;
+					}
+					break;
 				}
-				cur += 64u;
+				cur += 8u;
 			}
-		}
-#endif
-#if defined(FAST_IO_YYJSON_HAS_X86_AVX2)
-		if (static_cast<::std::size_t>(end - cur) >= 32u)
-		{
-			auto const lut{x86_ops::ws_lut32()};
-			while (static_cast<::std::size_t>(end - cur) >= 32u)
+			if (cur == end)
 			{
-				auto const v{x86_ops::load32(cur)};
-				unsigned const non_ws{~x86_ops::movemask32(x86_ops::cmpeq32(x86_ops::pshufb32(lut, v), v))};
-				if (non_ws != 0u)
-				{
-					return cur + x86_ops::ctz32(non_ws);
-				}
-				cur += 32u;
+				return cur;
 			}
-		}
-#endif
-#if defined(FAST_IO_YYJSON_HAS_X86_SSE2)
-		if (static_cast<::std::size_t>(end - cur) >= 16u)
-		{
-#if defined(FAST_IO_YYJSON_HAS_X86_SSSE3)
-			auto const lut{x86_ops::ws_lut16()};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
+			auto const cn{static_cast<unsigned char>(*cur)};
+			if (cn > 0x20u || !is_json_ws_byte(cn))
 			{
-				auto const v{x86_ops::load16(cur)};
-				unsigned const non_ws{x86_ops::movemask16(x86_ops::cmpeq16(x86_ops::pshufb16(lut, v), v)) ^ 0xFFFFu};
-				if (non_ws != 0u)
-				{
-					return cur + x86_ops::ctz32(non_ws);
-				}
-				cur += 16u;
-			}
-#else
-			auto const v_sp{x86_ops::bcast16(0x20u)};
-			auto const v_ht{x86_ops::bcast16(0x09u)};
-			auto const v_lf{x86_ops::bcast16(0x0Au)};
-			auto const v_cr{x86_ops::bcast16(0x0Du)};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
-			{
-				auto const v{x86_ops::load16(cur)};
-				auto const ws{x86_ops::vor16(
-					x86_ops::vor16(x86_ops::cmpeq16(v, v_sp), x86_ops::cmpeq16(v, v_ht)),
-					x86_ops::vor16(x86_ops::cmpeq16(v, v_lf), x86_ops::cmpeq16(v, v_cr)))};
-				unsigned const non_ws{x86_ops::movemask16(ws) ^ 0xFFFFu};
-				if (non_ws != 0u)
-				{
-					return cur + x86_ops::ctz32(non_ws);
-				}
-				cur += 16u;
-			}
-#endif
-		}
-#endif
-#elif defined(FAST_IO_YYJSON_HAS_SVE2)
-		::std::size_t const vl{static_cast<::std::size_t>(sve_ops::cntb())};
-		auto const pg_full{sve_ops::ptrue()};
-		auto const pat{sve_ops::ld1rq(pg_full, sve_ops::ws_match_set16)};
-		while (static_cast<::std::size_t>(end - cur) >= vl)
-		{
-			auto const v{sve_ops::ld1(pg_full, reinterpret_cast<unsigned char const *>(cur))};
-			auto const non_ws{sve_ops::nmatch_u8(pg_full, v, pat)};
-			if (sve_ops::any(pg_full, non_ws))
-			{
-				return cur + sve_ops::first_true_index(pg_full, non_ws);
-			}
-			cur += vl;
-		}
-		if (cur != end)
-		{
-			::std::size_t const rem{static_cast<::std::size_t>(end - cur)};
-			auto const pg_tail{sve_ops::whilelt(0u, rem)};
-			auto const v{sve_ops::ld1(pg_tail, reinterpret_cast<unsigned char const *>(cur))};
-			auto const non_ws{sve_ops::nmatch_u8(pg_tail, v, pat)};
-			return sve_ops::any(pg_tail, non_ws) ? (cur + sve_ops::first_true_index(pg_tail, non_ws)) : end;
-		}
-		return cur;
-#elif defined(FAST_IO_YYJSON_HAS_SVE)
-		::std::size_t const vl{static_cast<::std::size_t>(sve_ops::cntb())};
-		auto const lut{sve_ops::ld1(sve_ops::whilelt(0u, 16u), sve_ops::ws_nibble_lut16)};
-		auto const pg_full{sve_ops::ptrue()};
-		while (static_cast<::std::size_t>(end - cur) >= vl)
-		{
-			auto const v{sve_ops::ld1(pg_full, reinterpret_cast<unsigned char const *>(cur))};
-			auto const ws{sve_ops::cmpeq_u8(pg_full, sve_ops::tbl_u8(lut, sve_ops::and_n_u8(pg_full, v, 0x0Fu)), v)};
-			auto const non_ws{sve_ops::not_z(pg_full, ws)};
-			if (sve_ops::any(pg_full, non_ws))
-			{
-				return cur + sve_ops::first_true_index(pg_full, non_ws);
-			}
-			cur += vl;
-		}
-		if (cur != end)
-		{
-			::std::size_t const rem{static_cast<::std::size_t>(end - cur)};
-			auto const pg_tail{sve_ops::whilelt(0u, rem)};
-			auto const v{sve_ops::ld1(pg_tail, reinterpret_cast<unsigned char const *>(cur))};
-			auto const ws{sve_ops::cmpeq_u8(pg_tail, sve_ops::tbl_u8(lut, sve_ops::and_n_u8(pg_tail, v, 0x0Fu)), v)};
-			auto const non_ws{sve_ops::not_z(pg_tail, ws)};
-			return sve_ops::any(pg_tail, non_ws) ? (cur + sve_ops::first_true_index(pg_tail, non_ws)) : end;
-		}
-		return cur;
-#elif defined(FAST_IO_YYJSON_HAS_NEON)
-		if (static_cast<::std::size_t>(end - cur) >= 16u)
-		{
-#if defined(FAST_IO_YYJSON_NEON_HAS_QTBL1)
-			auto const lut{neon_ops::ws_lut16()};
-			auto const m0f{neon_ops::bcast16(0x0Fu)};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
-			{
-				auto const v{neon_ops::load16(cur)};
-				auto const ws{neon_ops::cmpeq16(neon_ops::qtbl1_16(lut, neon_ops::vand16(v, m0f)), v)};
-				unsigned long long const bits{neon_ops::nibble_mask64(neon_ops::vmvn16(ws))};
-				if (bits != 0ULL)
-				{
-					return cur + neon_ops::ctz_nibble(bits);
-				}
-				cur += 16u;
-			}
-#else
-			auto const v_sp{neon_ops::bcast16(0x20u)};
-			auto const v_ht{neon_ops::bcast16(0x09u)};
-			auto const v_lf{neon_ops::bcast16(0x0Au)};
-			auto const v_cr{neon_ops::bcast16(0x0Du)};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
-			{
-				auto const v{neon_ops::load16(cur)};
-				auto const ws{neon_ops::vor16(
-					neon_ops::vor16(neon_ops::cmpeq16(v, v_sp), neon_ops::cmpeq16(v, v_ht)),
-					neon_ops::vor16(neon_ops::cmpeq16(v, v_lf), neon_ops::cmpeq16(v, v_cr)))};
-				unsigned long long const bits{neon_ops::nibble_mask64(neon_ops::vmvn16(ws))};
-				if (bits != 0ULL)
-				{
-					return cur + neon_ops::ctz_nibble(bits);
-				}
-				cur += 16u;
-			}
-#endif
-		}
-#elif defined(FAST_IO_YYJSON_HAS_LSX)
-#if defined(FAST_IO_YYJSON_HAS_LASX)
-		if (static_cast<::std::size_t>(end - cur) >= 32u)
-		{
-			auto const lut{la_ops::ws_lut32()};
-			while (static_cast<::std::size_t>(end - cur) >= 32u)
-			{
-				auto const v{la_ops::load32(cur)};
-				unsigned const non_ws{~la_ops::movemask32(la_ops::cmpeq32(la_ops::shuf_nibble32(lut, v), v))};
-				if (non_ws != 0u)
-				{
-					return cur + static_cast<unsigned>(__builtin_ctz(non_ws));
-				}
-				cur += 32u;
+				return cur;
 			}
 		}
-#endif
-		if (static_cast<::std::size_t>(end - cur) >= 16u)
-		{
-			auto const lut{la_ops::ws_lut16()};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
-			{
-				auto const v{la_ops::load16(cur)};
-				unsigned const non_ws{la_ops::movemask16(la_ops::cmpeq16(la_ops::shuf_nibble16(lut, v), v)) ^ 0xFFFFu};
-				if (non_ws != 0u)
-				{
-					return cur + static_cast<unsigned>(__builtin_ctz(non_ws));
-				}
-				cur += 16u;
-			}
-		}
-#else
-		// Word-at-a-time SWAR space-run skipper (`0x2020...`) for pure `i686` / `RV64GC` pretty-printed JSON:
-		constexpr auto sp_word{swar_ops::bcast(0x20u)};
-		while (static_cast<::std::size_t>(end - cur) >= swar_ops::word_bytes)
-		{
-			if (swar_ops::load_le(cur) != sp_word)
-			{
-				break;
-			}
-			cur += swar_ops::word_bytes;
-		}
-#endif
+		return skip_whitespace_simd_tail(cur, end);
 	}
 	while (cur != end && is_json_ws_byte(static_cast<unsigned char>(*cur)))
 	{
@@ -1451,7 +1610,28 @@ scan_string_plain_ascii(char_type const *cur, char_type const *end) noexcept
 		{
 			auto const v_quo{neon_ops::bcast16(QuoteCh)};
 			auto const v_bs{neon_ops::bcast16(0x5Cu)};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
+			while (static_cast<::std::size_t>(end - cur) >= 32u)
+			{
+				auto const v0{neon_ops::load16(cur)};
+				auto const v1{neon_ops::load16(cur + 16u)};
+				auto const s0{neon_ops::vor16(
+					neon_ops::vor16(neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v0, v_bs)),
+					neon_ops::cmplt_s8_20_16(v0))};
+				auto const s1{neon_ops::vor16(
+					neon_ops::vor16(neon_ops::cmpeq16(v1, v_quo), neon_ops::cmpeq16(v1, v_bs)),
+					neon_ops::cmplt_s8_20_16(v1))};
+				if (neon_ops::nibble_mask64(neon_ops::vor16(s0, s1)) != 0ULL) [[likely]]
+				{
+					unsigned long long const b0{neon_ops::nibble_mask64(s0)};
+					if (b0 != 0ULL)
+					{
+						return cur + neon_ops::ctz_nibble(b0);
+					}
+					return cur + 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(s1));
+				}
+				cur += 32u;
+			}
+			if (static_cast<::std::size_t>(end - cur) >= 16u)
 			{
 				auto const v{neon_ops::load16(cur)};
 				auto const eq{neon_ops::vor16(neon_ops::cmpeq16(v, v_quo), neon_ops::cmpeq16(v, v_bs))};
@@ -1692,7 +1872,42 @@ copy_string_until_escape(char_type const *src, ::std::size_t len, char_type *dst
 			auto const v_quo{neon_ops::bcast16(0x22u)};
 			auto const v_bs{neon_ops::bcast16(0x5Cu)};
 			[[maybe_unused]] auto const v_20u{neon_ops::bcast16(0x20u)};
-			while (len - i >= 16u)
+			while (len - i >= 32u)
+			{
+				auto const v0{neon_ops::load16(src + i)};
+				auto const v1{neon_ops::load16(src + i + 16u)};
+				auto s0{neon_ops::vor16(neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v0, v_bs))};
+				auto s1{neon_ops::vor16(neon_ops::cmpeq16(v1, v_quo), neon_ops::cmpeq16(v1, v_bs))};
+				if constexpr (EscapeUnicode)
+				{
+					s0 = neon_ops::vor16(s0, neon_ops::cmplt_s8_20_16(v0));
+					s1 = neon_ops::vor16(s1, neon_ops::cmplt_s8_20_16(v1));
+				}
+				else
+				{
+					s0 = neon_ops::vor16(s0, neon_ops::cmplt_u8_16(v0, v_20u));
+					s1 = neon_ops::vor16(s1, neon_ops::cmplt_u8_16(v1, v_20u));
+				}
+				if constexpr (EscapeSlashes)
+				{
+					auto const v_sl{neon_ops::bcast16(0x2Fu)};
+					s0 = neon_ops::vor16(s0, neon_ops::cmpeq16(v0, v_sl));
+					s1 = neon_ops::vor16(s1, neon_ops::cmpeq16(v1, v_sl));
+				}
+				neon_ops::store16(dst + i, v0);
+				neon_ops::store16(dst + i + 16u, v1);
+				if (neon_ops::nibble_mask64(neon_ops::vor16(s0, s1)) != 0ULL)
+				{
+					unsigned long long const b0{neon_ops::nibble_mask64(s0)};
+					if (b0 != 0ULL)
+					{
+						return i + neon_ops::ctz_nibble(b0);
+					}
+					return i + 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(s1));
+				}
+				i += 32u;
+			}
+			if (len - i >= 16u)
 			{
 				auto const v{neon_ops::load16(src + i)};
 				auto stop{neon_ops::vor16(neon_ops::cmpeq16(v, v_quo), neon_ops::cmpeq16(v, v_bs))};
@@ -1820,8 +2035,386 @@ copy_string_until_escape(char_type const *src, ::std::size_t len, char_type *dst
 	return len;
 }
 
-/// @brief Validates a non-ASCII UTF-8 byte sequence `[first, last)` according to RFC 3629, using `unicode_simd.h`
-///        64-byte SIMD lookup tables for runs >= 36 bytes and exact scalar validation on tails.
+/// @brief Same as `copy_string_until_escape`, while simultaneously tracking in zero extra passes whether any
+///        copied byte in `[src, src + returned_len)` had bit 7 set (`>= 0x80`).
+template <bool EscapeSlashes, bool EscapeUnicode, ::std::integral char_type>
+	requires(sizeof(char_type) == 1u)
+[[nodiscard]] inline constexpr ::std::size_t
+copy_string_until_escape_track_utf8(
+	char_type const *src,
+	::std::size_t len,
+	char_type *dst,
+	bool &has_non_ascii_inout) noexcept
+{
+	if constexpr (EscapeUnicode)
+	{
+		return copy_string_until_escape<EscapeSlashes, true>(src, len, dst);
+	}
+	::std::size_t i{};
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+#if defined(FAST_IO_YYJSON_HAS_NEON)
+		if (len >= 16u)
+		{
+			auto const v_quo{neon_ops::bcast16(0x22u)};
+			auto const v_bs{neon_ops::bcast16(0x5Cu)};
+			auto const v_20u{neon_ops::bcast16(0x20u)};
+			auto v_hi_acc{neon_ops::bcast16(0x00u)};
+			while (len - i >= 32u)
+			{
+				auto const v0{neon_ops::load16(src + i)};
+				auto const v1{neon_ops::load16(src + i + 16u)};
+				auto s0{neon_ops::vor16(
+					neon_ops::vor16(neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v0, v_bs)),
+					neon_ops::cmplt_u8_16(v0, v_20u))};
+				auto s1{neon_ops::vor16(
+					neon_ops::vor16(neon_ops::cmpeq16(v1, v_quo), neon_ops::cmpeq16(v1, v_bs)),
+					neon_ops::cmplt_u8_16(v1, v_20u))};
+				if constexpr (EscapeSlashes)
+				{
+					auto const v_sl{neon_ops::bcast16(0x2Fu)};
+					s0 = neon_ops::vor16(s0, neon_ops::cmpeq16(v0, v_sl));
+					s1 = neon_ops::vor16(s1, neon_ops::cmpeq16(v1, v_sl));
+				}
+				neon_ops::store16(dst + i, v0);
+				neon_ops::store16(dst + i + 16u, v1);
+				if (neon_ops::nibble_mask64(neon_ops::vor16(s0, s1)) != 0ULL)
+				{
+					unsigned long long const b0{neon_ops::nibble_mask64(s0)};
+					unsigned hit;
+					if (b0 != 0ULL)
+					{
+						hit = neon_ops::ctz_nibble(b0);
+					}
+					else
+					{
+						v_hi_acc = neon_ops::vor16(v_hi_acc, v0);
+						hit = 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(s1));
+					}
+					if (!has_non_ascii_inout)
+					{
+						if (neon_ops::nibble_mask64(neon_ops::cmplt_s8_0_16(v_hi_acc)) != 0ULL)
+						{
+							has_non_ascii_inout = true;
+						}
+						else
+						{
+							unsigned const sub_b{(b0 != 0ULL) ? 0u : 16u};
+							for (unsigned k{sub_b}; k != hit; ++k)
+							{
+								if (static_cast<unsigned char>(src[i + k]) >= 0x80u)
+								{
+									has_non_ascii_inout = true;
+									break;
+								}
+							}
+						}
+					}
+					return i + hit;
+				}
+				v_hi_acc = neon_ops::vor16(v_hi_acc, neon_ops::vor16(v0, v1));
+				i += 32u;
+			}
+			if (len - i >= 16u)
+			{
+				auto const v{neon_ops::load16(src + i)};
+				auto stop{neon_ops::vor16(
+					neon_ops::vor16(neon_ops::cmpeq16(v, v_quo), neon_ops::cmpeq16(v, v_bs)),
+					neon_ops::cmplt_u8_16(v, v_20u))};
+				if constexpr (EscapeSlashes)
+				{
+					stop = neon_ops::vor16(stop, neon_ops::cmpeq16(v, neon_ops::bcast16(0x2Fu)));
+				}
+				neon_ops::store16(dst + i, v);
+				unsigned long long const bits{neon_ops::nibble_mask64(stop)};
+				if (bits != 0ULL)
+				{
+					unsigned const hit{neon_ops::ctz_nibble(bits)};
+					if (!has_non_ascii_inout)
+					{
+						if (neon_ops::nibble_mask64(neon_ops::cmplt_s8_0_16(v_hi_acc)) != 0ULL)
+						{
+							has_non_ascii_inout = true;
+						}
+						else
+						{
+							for (unsigned k{}; k != hit; ++k)
+							{
+								if (static_cast<unsigned char>(src[i + k]) >= 0x80u)
+								{
+									has_non_ascii_inout = true;
+									break;
+								}
+							}
+						}
+					}
+					return i + hit;
+				}
+				v_hi_acc = neon_ops::vor16(v_hi_acc, v);
+				i += 16u;
+			}
+			if (!has_non_ascii_inout && neon_ops::nibble_mask64(neon_ops::cmplt_s8_0_16(v_hi_acc)) != 0ULL)
+			{
+				has_non_ascii_inout = true;
+			}
+		}
+#else
+		::std::size_t const n{copy_string_until_escape<EscapeSlashes, false>(src, len, dst)};
+		if (!has_non_ascii_inout)
+		{
+			::std::size_t k{};
+			while (n - k >= swar_ops::word_bytes)
+			{
+				if ((swar_ops::load_le(src + k) & swar_ops::hi_bits) != 0u)
+				{
+					has_non_ascii_inout = true;
+					break;
+				}
+				k += swar_ops::word_bytes;
+			}
+			if (!has_non_ascii_inout)
+			{
+				for (; k != n; ++k)
+				{
+					if (static_cast<unsigned char>(src[k]) >= 0x80u)
+					{
+						has_non_ascii_inout = true;
+						break;
+					}
+				}
+			}
+		}
+		return n;
+#endif
+	}
+	for (; i != len; ++i)
+	{
+		auto const c{static_cast<unsigned char>(src[i])};
+		if (c < 0x20u || c == 0x22u || c == 0x5Cu || (EscapeSlashes && c == 0x2Fu))
+		{
+			return i;
+		}
+		if (c >= 0x80u)
+		{
+			has_non_ascii_inout = true;
+		}
+		dst[i] = src[i];
+	}
+	return len;
+}
+
+/// @brief Fast 4-byte GPR RFC-3629 multi-byte UTF-8 sequence consumer (`*p >= 0x80` on entry).
+///        Validates and optionally copies consecutive 2/3/4-byte UTF-8 codepoints until `*p < 0x80` or `p == end`.
+///        Returns `false` with `p` pointing at the first invalid/truncated byte on RFC 3629 violation.
+template <bool CopyToDst, ::std::integral char_type>
+	requires(sizeof(char_type) == 1u)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr bool
+consume_valid_utf8_fast(char_type const *&p, char_type const *const end, [[maybe_unused]] char_type *&d) noexcept
+{
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+		if (static_cast<::std::size_t>(end - p) >= 4u)
+		{
+			char_type const *const end4{end - 4};
+			char_type const *const end8_in{(static_cast<::std::size_t>(end - p) >= 8u) ? (end - 8) : nullptr};
+			while (p <= end4)
+			{
+				char_type const *const p_before{p};
+				if constexpr (sizeof(::std::size_t) >= 8u)
+				{
+					if (end8_in != nullptr)
+					{
+						while (p <= end8_in)
+						{
+							::std::uint_least64_t u64{};
+							__builtin_memcpy(__builtin_addressof(u64), p, 8u);
+							::std::uint_least64_t t0{};
+							::std::uint_least64_t t1{};
+							if ((u64 & 0x0000C0C0F0C0C0F0ULL) == 0x00008080E08080E0ULL &&
+								(t0 = (u64 & 0x0000200FULL)) != 0ULL && t0 != 0x0000200DULL &&
+								(t1 = ((u64 >> 24u) & 0x0000200FULL)) != 0ULL && t1 != 0x0000200DULL)
+							{
+								if constexpr (CopyToDst)
+								{
+									__builtin_memcpy(d, __builtin_addressof(u64), 4u);
+									__builtin_memcpy(d + 4, reinterpret_cast<char const *>(__builtin_addressof(u64)) + 4, 2u);
+									d += 6;
+								}
+								p += 6;
+								continue;
+							}
+							break;
+						}
+						if (p > end4)
+						{
+							break;
+						}
+					}
+				}
+				::std::uint_least32_t uni{};
+				__builtin_memcpy(__builtin_addressof(uni), p, 4u);
+				::std::uint_least32_t tmp{};
+				bool hit_tail{false};
+				while ((uni & 0x00C0C0F0u) == 0x008080E0u &&
+					   (tmp = (uni & 0x0000200Fu)) != 0u &&
+					   tmp != 0x0000200Du)
+				{
+					if constexpr (CopyToDst)
+					{
+						__builtin_memcpy(d, __builtin_addressof(uni), 2u);
+						d[2] = static_cast<char_type>(static_cast<unsigned char>(uni >> 16u));
+						d += 3;
+					}
+					p += 3;
+					if (p > end4)
+					{
+						hit_tail = true;
+						break;
+					}
+					__builtin_memcpy(__builtin_addressof(uni), p, 4u);
+				}
+				if (hit_tail)
+				{
+					break;
+				}
+				if ((uni & 0x00000080u) == 0u)
+				{
+					return true;
+				}
+				while ((uni & 0x0000C0E0u) == 0x000080C0u && (uni & 0x0000001Eu) != 0u)
+				{
+					if constexpr (CopyToDst)
+					{
+						__builtin_memcpy(d, __builtin_addressof(uni), 2u);
+						d += 2;
+					}
+					p += 2;
+					if (p > end4)
+					{
+						hit_tail = true;
+						break;
+					}
+					__builtin_memcpy(__builtin_addressof(uni), p, 4u);
+				}
+				if (hit_tail)
+				{
+					break;
+				}
+				if ((uni & 0x00000080u) == 0u)
+				{
+					return true;
+				}
+				while ((uni & 0xC0C0C0F8u) == 0x808080F0u &&
+					   (tmp = (uni & 0x00003007u)) != 0u &&
+					   ((tmp & 0x00000004u) == 0u || (tmp & 0x00003003u) == 0u))
+				{
+					if constexpr (CopyToDst)
+					{
+						__builtin_memcpy(d, __builtin_addressof(uni), 4u);
+						d += 4;
+					}
+					p += 4;
+					if (p > end4)
+					{
+						hit_tail = true;
+						break;
+					}
+					__builtin_memcpy(__builtin_addressof(uni), p, 4u);
+				}
+				if (hit_tail)
+				{
+					break;
+				}
+				if ((uni & 0x00000080u) == 0u)
+				{
+					return true;
+				}
+				if (p == p_before)
+				{
+					return false;
+				}
+			}
+		}
+#endif
+	}
+	while (p != end)
+	{
+		auto const b0{static_cast<unsigned char>(*p)};
+		if (b0 < 0x80u)
+		{
+			return true;
+		}
+		if (b0 >= 0xC2u && b0 <= 0xDFu)
+		{
+			if (end - p < 2 || (static_cast<unsigned char>(p[1]) & 0xC0u) != 0x80u) [[unlikely]]
+			{
+				return false;
+			}
+			if constexpr (CopyToDst)
+			{
+				d[0] = p[0];
+				d[1] = p[1];
+				d += 2;
+			}
+			p += 2;
+		}
+		else if (b0 >= 0xE0u && b0 <= 0xEFu)
+		{
+			if (end - p < 3) [[unlikely]]
+			{
+				return false;
+			}
+			auto const b1{static_cast<unsigned char>(p[1])};
+			auto const b2{static_cast<unsigned char>(p[2])};
+			if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u ||
+				(b0 == 0xE0u && b1 < 0xA0u) || (b0 == 0xEDu && b1 >= 0xA0u)) [[unlikely]]
+			{
+				return false;
+			}
+			if constexpr (CopyToDst)
+			{
+				d[0] = p[0];
+				d[1] = p[1];
+				d[2] = p[2];
+				d += 3;
+			}
+			p += 3;
+		}
+		else if (b0 >= 0xF0u && b0 <= 0xF4u)
+		{
+			if (end - p < 4) [[unlikely]]
+			{
+				return false;
+			}
+			auto const b1{static_cast<unsigned char>(p[1])};
+			auto const b2{static_cast<unsigned char>(p[2])};
+			auto const b3{static_cast<unsigned char>(p[3])};
+			if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u ||
+				(b0 == 0xF0u && b1 < 0x90u) || (b0 == 0xF4u && b1 >= 0x90u)) [[unlikely]]
+			{
+				return false;
+			}
+			if constexpr (CopyToDst)
+			{
+				d[0] = p[0];
+				d[1] = p[1];
+				d[2] = p[2];
+				d[3] = p[3];
+				d += 4;
+			}
+			p += 4;
+		}
+		else
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/// @brief Validates a non-ASCII UTF-8 byte sequence `[first, last)` according to RFC 3629, fast-skipping 64B/16B
+///        pure-ASCII prefixes before using `unicode_simd.h` 64-byte SIMD lookup tables or exact 4B sequence checks.
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1u)
 [[nodiscard]] inline constexpr bool validate_utf8_exact(char_type const *first, char_type const *last) noexcept
@@ -1829,6 +2422,30 @@ template <::std::integral char_type>
 	auto const *p{first};
 	FAST_IO_IF_NOT_CONSTEVAL
 	{
+#if defined(FAST_IO_YYJSON_HAS_NEON)
+		while (static_cast<::std::size_t>(last - p) >= 64u)
+		{
+			auto const v0{neon_ops::load16(p)};
+			auto const v1{neon_ops::load16(p + 16u)};
+			auto const v2{neon_ops::load16(p + 32u)};
+			auto const v3{neon_ops::load16(p + 48u)};
+			auto const vall{neon_ops::vor16(neon_ops::vor16(v0, v1), neon_ops::vor16(v2, v3))};
+			if (neon_ops::nibble_mask64(neon_ops::cmplt_s8_0_16(vall)) != 0ULL)
+			{
+				break;
+			}
+			p += 64u;
+		}
+		while (static_cast<::std::size_t>(last - p) >= 16u)
+		{
+			auto const v0{neon_ops::load16(p)};
+			if (neon_ops::nibble_mask64(neon_ops::cmplt_s8_0_16(v0)) != 0ULL)
+			{
+				break;
+			}
+			p += 16u;
+		}
+#endif
 #if defined(FAST_IO_YYJSON_HAS_UNICODE_SIMD)
 		if (static_cast<::std::size_t>(last - p) >= 36u)
 		{
@@ -1918,10 +2535,260 @@ enum class rfc8259_str_status : unsigned char
 	err_invalid = 4
 };
 
+#if defined(FAST_IO_YYJSON_HAS_NEON)
+template <::std::integral char_type>
+struct neon_str_fin_res
+{
+	char_type const *next_or_resume{};
+	::std::size_t len_or_fail{~::std::size_t{}};
+};
+
+template <bool CopyToDst, bool Insitu, ::std::integral char_type>
+	requires(sizeof(char_type) == 1u)
+#if __has_cpp_attribute(__gnu__::__noinline__)
+[[__gnu__::__noinline__]]
+#endif
+[[nodiscard]] inline neon_str_fin_res<char_type>
+try_finish_string_rfc8259_neon_utf8(
+	char_type const *const str_begin,
+	char_type const *p,
+	char_type const *const end,
+	[[maybe_unused]] char_type *const dst_base,
+	bool const check_utf8) noexcept
+{
+	[[maybe_unused]] char_type *d{
+		CopyToDst ? (dst_base + static_cast<::std::size_t>(p - str_begin)) : dst_base};
+
+	auto const v_quo{neon_ops::bcast16(0x22u)};
+	auto const v_bs{neon_ops::bcast16(0x5Cu)};
+	for (;;)
+	{
+		if (p != end && static_cast<unsigned char>(*p) >= 0x80u)
+		{
+			if (!check_utf8 || !consume_valid_utf8_fast<CopyToDst>(p, end, d))
+			{
+				return {p, ~::std::size_t{}};
+			}
+			if (p != end && static_cast<unsigned char>(*p) == 0x22u)
+			{
+				::std::size_t const len{static_cast<::std::size_t>(p - str_begin)};
+				if constexpr (Insitu)
+				{
+					*const_cast<char_type *>(p) = char_type{};
+				}
+				else if constexpr (CopyToDst)
+				{
+					*d = char_type{};
+				}
+				return {p + 1u, len};
+			}
+		}
+		// 2 × 8B branchless GPR SWAR before entering NEON (handles post-UTF-8 spaces/punctuation & medium strings
+		// with `0` variable-length branch mispredictions and `0` NEON `fmov` stalls!):
+		if constexpr (sizeof(::std::size_t) >= 8u)
+		{
+			constexpr ::std::uint_least64_t c_ones{0x0101010101010101ULL};
+			constexpr ::std::uint_least64_t c_hi{0x8080808080808080ULL};
+			constexpr ::std::uint_least64_t c_quo{0x2222222222222222ULL};
+			constexpr ::std::uint_least64_t c_bs{0x5C5C5C5C5C5C5C5CULL};
+			constexpr ::std::uint_least64_t c_20{0x2020202020202020ULL};
+			for (unsigned step{}; step != 2u && static_cast<::std::size_t>(end - p) >= 8u; ++step)
+			{
+				::std::uint_least64_t raw{};
+				__builtin_memcpy(__builtin_addressof(raw), p, 8u);
+				if constexpr (CopyToDst)
+				{
+					__builtin_memcpy(d, __builtin_addressof(raw), 8u);
+				}
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+				::std::uint_least64_t const w{__builtin_bswap64(raw)};
+#else
+				::std::uint_least64_t const w{raw};
+#endif
+				::std::uint_least64_t const xq{w ^ c_quo};
+				::std::uint_least64_t const qm{(xq - c_ones) & (~xq) & c_hi};
+				::std::uint_least64_t const xb{w ^ c_bs};
+				::std::uint_least64_t const bm{(((xb - c_ones) & (~xb)) | (w - c_20) | w) & c_hi};
+				if (qm != 0ULL && ((qm - 1ULL) & bm) == 0ULL)
+				{
+					unsigned const idx{static_cast<unsigned>(__builtin_ctzll(qm)) >> 3u};
+					::std::size_t const len{static_cast<::std::size_t>(p - str_begin) + idx};
+					if constexpr (Insitu)
+					{
+						*const_cast<char_type *>(p + idx) = char_type{};
+					}
+					else if constexpr (CopyToDst)
+					{
+						d[idx] = char_type{};
+					}
+					return {p + idx + 1u, len};
+				}
+				if (bm != 0ULL)
+				{
+					unsigned const idx{static_cast<unsigned>(__builtin_ctzll(bm)) >> 3u};
+					p += idx;
+					if constexpr (CopyToDst)
+					{
+						d += idx;
+					}
+					if (check_utf8 && static_cast<unsigned char>(*p) >= 0x80u)
+					{
+						goto continue_utf8_outer;
+					}
+					return {p, ~::std::size_t{}};
+				}
+				p += 8u;
+				if constexpr (CopyToDst)
+				{
+					d += 8u;
+				}
+			}
+		}
+		while (static_cast<::std::size_t>(end - p) >= 32u)
+		{
+			auto const va{neon_ops::load16(p)};
+			auto const vb{neon_ops::load16(p + 16u)};
+			if constexpr (CopyToDst)
+			{
+				neon_ops::store16(d, va);
+				neon_ops::store16(d + 16u, vb);
+			}
+			auto const sa{neon_ops::vor16(
+				neon_ops::vor16(neon_ops::cmpeq16(va, v_quo), neon_ops::cmpeq16(va, v_bs)),
+				neon_ops::cmplt_s8_20_16(va))};
+			auto const sb{neon_ops::vor16(
+				neon_ops::vor16(neon_ops::cmpeq16(vb, v_quo), neon_ops::cmpeq16(vb, v_bs)),
+				neon_ops::cmplt_s8_20_16(vb))};
+			if (neon_ops::nibble_mask64(neon_ops::vor16(sa, sb)) != 0ULL)
+			{
+				unsigned long long const ba{neon_ops::nibble_mask64(sa)};
+				unsigned idx{};
+				if (ba != 0ULL)
+				{
+					idx = neon_ops::ctz_nibble(ba);
+				}
+				else
+				{
+					idx = 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(sb));
+				}
+				auto const ch{static_cast<unsigned char>(p[idx])};
+				if (ch == 0x22u)
+				{
+					::std::size_t const len{static_cast<::std::size_t>(p - str_begin) + idx};
+					if constexpr (Insitu)
+					{
+						*const_cast<char_type *>(p + idx) = char_type{};
+					}
+					else if constexpr (CopyToDst)
+					{
+						d[idx] = char_type{};
+					}
+					return {p + idx + 1u, len};
+				}
+				p += idx;
+				if constexpr (CopyToDst)
+				{
+					d += idx;
+				}
+				if (check_utf8 && ch >= 0x80u)
+				{
+					goto continue_utf8_outer;
+				}
+				return {p, ~::std::size_t{}};
+			}
+			p += 32u;
+			if constexpr (CopyToDst)
+			{
+				d += 32u;
+			}
+		}
+		if (static_cast<::std::size_t>(end - p) >= 16u)
+		{
+			auto const vn{neon_ops::load16(p)};
+			if constexpr (CopyToDst)
+			{
+				neon_ops::store16(d, vn);
+			}
+			unsigned long long const bitsn{neon_ops::nibble_mask64(
+				neon_ops::vor16(neon_ops::vor16(neon_ops::cmpeq16(vn, v_quo), neon_ops::cmpeq16(vn, v_bs)), neon_ops::cmplt_s8_20_16(vn)))};
+			if (bitsn != 0ULL)
+			{
+				unsigned const idx{neon_ops::ctz_nibble(bitsn)};
+				auto const ch{static_cast<unsigned char>(p[idx])};
+				if (ch == 0x22u)
+				{
+					::std::size_t const len{static_cast<::std::size_t>(p - str_begin) + idx};
+					if constexpr (Insitu)
+					{
+						*const_cast<char_type *>(p + idx) = char_type{};
+					}
+					else if constexpr (CopyToDst)
+					{
+						d[idx] = char_type{};
+					}
+					return {p + idx + 1u, len};
+				}
+				p += idx;
+				if constexpr (CopyToDst)
+				{
+					d += idx;
+				}
+				if (check_utf8 && ch >= 0x80u)
+				{
+					goto continue_utf8_outer;
+				}
+				return {p, ~::std::size_t{}};
+			}
+			p += 16u;
+			if constexpr (CopyToDst)
+			{
+				d += 16u;
+			}
+		}
+		while (p != end)
+		{
+			auto const ch{static_cast<unsigned char>(*p)};
+			if (ch == 0x22u)
+			{
+				::std::size_t const len{static_cast<::std::size_t>(p - str_begin)};
+				if constexpr (Insitu)
+				{
+					*const_cast<char_type *>(p) = char_type{};
+				}
+				else if constexpr (CopyToDst)
+				{
+					*d = char_type{};
+				}
+				return {p + 1u, len};
+			}
+			if (ch == 0x5Cu || ch < 0x20u)
+			{
+				return {p, ~::std::size_t{}};
+			}
+			if (ch >= 0x80u)
+			{
+				if (check_utf8)
+				{
+					goto continue_utf8_outer;
+				}
+				return {p, ~::std::size_t{}};
+			}
+			if constexpr (CopyToDst)
+			{
+				*d++ = *p;
+			}
+			++p;
+		}
+		return {p, ~::std::size_t{}};
+	continue_utf8_outer:;
+	}
+}
+#endif
+
 /// @brief Tier-1 inline zero-bounds-branch `<= 64B` + inline `> 64B` pure-ASCII string fast path (`end - str_begin >= 64` guaranteed!).
 ///        Keeps bulky UTF-8 `Lookup4` vector tables and escape continuations 100% out of the hot parser loop while finishing
 ///        pure-ASCII strings of ANY length inline with 0 cold calls across AVX-512BW, AVX2, SSE2, SVE/SVE2/SME2, NEON, LASX, and LSX!
-template <bool CopyToDst, bool Insitu, ::std::integral char_type>
+template <bool CopyToDst, bool Insitu, bool AllowInlineUtf8 = false, ::std::integral char_type>
 	requires(sizeof(char_type) == 1u)
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool
 try_scan_string_rfc8259_short64(
@@ -1929,7 +2796,8 @@ try_scan_string_rfc8259_short64(
 	[[maybe_unused]] char_type const *const end,
 	[[maybe_unused]] char_type *const dst_base,
 	char_type const *&next_or_resume_out,
-	[[maybe_unused]] ::std::size_t &len_out) noexcept
+	[[maybe_unused]] ::std::size_t &len_out,
+	[[maybe_unused]] bool const check_utf8 = false) noexcept
 {
 #if defined(FAST_IO_YYJSON_HAS_X86_SIMD) && defined(FAST_IO_YYJSON_HAS_X86_AVX512BW)
 	auto const v_quo{x86_ops::bcast64(0x22u)};
@@ -2272,100 +3140,142 @@ try_scan_string_rfc8259_short64(
 	next_or_resume_out = p;
 	return false;
 #elif defined(FAST_IO_YYJSON_HAS_NEON)
-	auto const v_quo{neon_ops::bcast16(0x22u)};
-	auto const v_bs{neon_ops::bcast16(0x5Cu)};
-	auto const v0{neon_ops::load16(str_begin)};
 	if constexpr (CopyToDst)
 	{
-		neon_ops::store16(dst_base, v0);
+		neon_ops::store16(dst_base, neon_ops::load16(str_begin));
 	}
-	unsigned long long const bits0{neon_ops::nibble_mask64(
-		neon_ops::vor16(neon_ops::vor16(neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v0, v_bs)), neon_ops::cmplt_s8_20_16(v0)))};
-	if (bits0 != 0ULL) [[likely]]
-	{
-		unsigned const idx{neon_ops::ctz_nibble(bits0)};
-		if (static_cast<unsigned char>(str_begin[idx]) == 0x22u) [[likely]]
-		{
-			len_out = idx;
-			if constexpr (Insitu)
-			{
-				*const_cast<char_type *>(str_begin + idx) = char_type{};
-			}
-			else if constexpr (CopyToDst)
-			{
-				dst_base[idx] = char_type{};
-			}
-			next_or_resume_out = str_begin + idx + 1u;
-			return true;
-		}
-		next_or_resume_out = str_begin;
-		return false;
+	char_type const *p_hit{};
+	unsigned char ch_hit{};
+#define FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(idx)                                \
+	{                                                                          \
+		auto const ch{static_cast<unsigned char>(str_begin[(idx)])};           \
+		if (!swar_ops::ascii_plain_str_lut[ch])                                \
+		{                                                                      \
+			if (ch == 0x22u)                                                   \
+			{                                                                  \
+				len_out = (idx);                                               \
+				if constexpr (Insitu)                                          \
+				{                                                              \
+					*const_cast<char_type *>(str_begin + (idx)) = char_type{}; \
+				}                                                              \
+				else if constexpr (CopyToDst)                                  \
+				{                                                              \
+					dst_base[(idx)] = char_type{};                             \
+				}                                                              \
+				next_or_resume_out = str_begin + ((idx) + 1u);                 \
+				return true;                                                   \
+			}                                                                  \
+			p_hit = str_begin + (idx);                                         \
+			ch_hit = ch;                                                       \
+			goto neon_short_non_quote;                                         \
+		}                                                                      \
 	}
-	auto const v1{neon_ops::load16(str_begin + 16u)};
-	if constexpr (CopyToDst)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(0u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(1u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(2u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(3u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(4u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(5u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(6u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(7u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(8u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(9u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(10u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(11u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(12u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(13u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(14u)
+	FAST_IO_YYJSON_NEON_SHORT_LUT_STEP(15u)
+#undef FAST_IO_YYJSON_NEON_SHORT_LUT_STEP
+	if constexpr (sizeof(::std::size_t) >= 8u)
 	{
-		neon_ops::store16(dst_base + 16u, v1);
-	}
-	unsigned long long const bits1{neon_ops::nibble_mask64(
-		neon_ops::vor16(neon_ops::vor16(neon_ops::cmpeq16(v1, v_quo), neon_ops::cmpeq16(v1, v_bs)), neon_ops::cmplt_s8_20_16(v1)))};
-	if (bits1 != 0ULL) [[likely]]
-	{
-		unsigned const idx{16u + neon_ops::ctz_nibble(bits1)};
-		if (static_cast<unsigned char>(str_begin[idx]) == 0x22u) [[likely]]
+		// Tier-1b (`16..31B` timestamps, snowflake IDs & medium keys): 2 × 8B branchless GPR SWAR inline (`0` calls, `0` `fmov`s!):
+		constexpr ::std::uint_least64_t c_ones{0x0101010101010101ULL};
+		constexpr ::std::uint_least64_t c_hi{0x8080808080808080ULL};
+		constexpr ::std::uint_least64_t c_quo{0x2222222222222222ULL};
+		constexpr ::std::uint_least64_t c_bs{0x5C5C5C5C5C5C5C5CULL};
+		constexpr ::std::uint_least64_t c_20{0x2020202020202020ULL};
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+		for (unsigned blk{}; blk != 2u; ++blk)
 		{
-			len_out = idx;
-			if constexpr (Insitu)
+			::std::size_t const off{16u + (static_cast<::std::size_t>(blk) << 3u)};
+			::std::uint_least64_t raw{};
+			__builtin_memcpy(__builtin_addressof(raw), str_begin + off, 8u);
+			if constexpr (CopyToDst)
 			{
-				*const_cast<char_type *>(str_begin + idx) = char_type{};
+				__builtin_memcpy(dst_base + off, __builtin_addressof(raw), 8u);
 			}
-			else if constexpr (CopyToDst)
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+			::std::uint_least64_t const w{__builtin_bswap64(raw)};
+#else
+			::std::uint_least64_t const w{raw};
+#endif
+			::std::uint_least64_t const xq{w ^ c_quo};
+			::std::uint_least64_t const qm{(xq - c_ones) & (~xq) & c_hi};
+			::std::uint_least64_t const xb{w ^ c_bs};
+			::std::uint_least64_t const bm{(((xb - c_ones) & (~xb)) | (w - c_20) | w) & c_hi};
+			if (qm != 0ULL && ((qm - 1ULL) & bm) == 0ULL)
 			{
-				dst_base[idx] = char_type{};
-			}
-			next_or_resume_out = str_begin + idx + 1u;
-			return true;
-		}
-		next_or_resume_out = str_begin + 16u;
-		return false;
-	}
-	char_type const *p{str_begin + 32u};
-	[[maybe_unused]] char_type *d{CopyToDst ? (dst_base + 32u) : dst_base};
-	while (static_cast<::std::size_t>(end - p) >= 16u)
-	{
-		auto const vn{neon_ops::load16(p)};
-		if constexpr (CopyToDst)
-		{
-			neon_ops::store16(d, vn);
-		}
-		unsigned long long const bitsn{neon_ops::nibble_mask64(
-			neon_ops::vor16(neon_ops::vor16(neon_ops::cmpeq16(vn, v_quo), neon_ops::cmpeq16(vn, v_bs)), neon_ops::cmplt_s8_20_16(vn)))};
-		if (bitsn != 0ULL) [[likely]]
-		{
-			unsigned const idx{neon_ops::ctz_nibble(bitsn)};
-			if (static_cast<unsigned char>(p[idx]) == 0x22u) [[likely]]
-			{
-				len_out = static_cast<::std::size_t>(p - str_begin) + idx;
+				::std::size_t const idx{off + (static_cast<unsigned>(__builtin_ctzll(qm)) >> 3u)};
+				len_out = idx;
 				if constexpr (Insitu)
 				{
-					*const_cast<char_type *>(p + idx) = char_type{};
+					*const_cast<char_type *>(str_begin + idx) = char_type{};
 				}
 				else if constexpr (CopyToDst)
 				{
-					d[idx] = char_type{};
+					dst_base[idx] = char_type{};
 				}
-				next_or_resume_out = p + idx + 1u;
+				next_or_resume_out = str_begin + idx + 1u;
 				return true;
 			}
-			next_or_resume_out = p;
+			if (bm != 0ULL)
+			{
+				p_hit = str_begin + off + (static_cast<unsigned>(__builtin_ctzll(bm)) >> 3u);
+				ch_hit = static_cast<unsigned char>(*p_hit);
+				goto neon_short_non_quote;
+			}
+		}
+		auto const fin{try_finish_string_rfc8259_neon_utf8<CopyToDst, Insitu>(
+			str_begin, str_begin + 32u, end, dst_base, check_utf8)};
+		next_or_resume_out = fin.next_or_resume;
+		if (fin.len_or_fail != ~::std::size_t{})
+		{
+			len_out = fin.len_or_fail;
+			return true;
+		}
+		return false;
+	}
+	{
+		auto const fin{try_finish_string_rfc8259_neon_utf8<CopyToDst, Insitu>(
+			str_begin, str_begin + 16u, end, dst_base, check_utf8)};
+		next_or_resume_out = fin.next_or_resume;
+		if (fin.len_or_fail != ~::std::size_t{})
+		{
+			len_out = fin.len_or_fail;
+			return true;
+		}
+		return false;
+	}
+neon_short_non_quote:
+	if constexpr (AllowInlineUtf8)
+	{
+		if (check_utf8 && ch_hit >= 0x80u)
+		{
+			auto const fin{try_finish_string_rfc8259_neon_utf8<CopyToDst, Insitu>(
+				str_begin, p_hit, end, dst_base, true)};
+			next_or_resume_out = fin.next_or_resume;
+			if (fin.len_or_fail != ~::std::size_t{})
+			{
+				len_out = fin.len_or_fail;
+				return true;
+			}
 			return false;
 		}
-		p += 16u;
-		if constexpr (CopyToDst)
-		{
-			d += 16u;
-		}
 	}
-	next_or_resume_out = p;
+	next_or_resume_out = p_hit;
 	return false;
 #elif defined(FAST_IO_YYJSON_HAS_LASX)
 	auto const c_q{la_ops::bcast32(0x22u)};
@@ -3132,10 +4042,118 @@ scan_string_rfc8259_fast(
 		}
 	}
 #elif defined(FAST_IO_YYJSON_HAS_NEON)
-	if (static_cast<::std::size_t>(end - p) >= 16u)
+	bool seen_invalid_utf8{false};
+	for (;;)
 	{
+		if (p != end) [[likely]]
+		{
+			auto const lead{static_cast<unsigned char>(*p)};
+			if (lead == 0x5Cu)
+			{
+				stop_or_next_out = p;
+				return rfc8259_str_status::hit_escape;
+			}
+			if (lead == 0x22u)
+			{
+				len_out = static_cast<::std::size_t>(p - str_begin);
+				if constexpr (Insitu)
+				{
+					*const_cast<char_type *>(p) = char_type{};
+				}
+				else if constexpr (CopyToDst)
+				{
+					*d = char_type{};
+				}
+				stop_or_next_out = p + 1;
+				return seen_invalid_utf8 ? rfc8259_str_status::ok_raw_utf8 : rfc8259_str_status::ok_noesc;
+			}
+			if (lead < 0x20u) [[unlikely]]
+			{
+				stop_or_next_out = p;
+				return rfc8259_str_status::err_invalid;
+			}
+			if (lead >= 0x80u)
+			{
+				if (!consume_valid_utf8_fast<CopyToDst>(p, end, d)) [[unlikely]]
+				{
+					if (check_utf8)
+					{
+						stop_or_next_out = p;
+						return rfc8259_str_status::err_invalid;
+					}
+					seen_invalid_utf8 = true;
+					if constexpr (CopyToDst)
+					{
+						*d++ = *p;
+					}
+					++p;
+				}
+				continue;
+			}
+		}
+		if (static_cast<::std::size_t>(end - p) < 16u)
+		{
+			break;
+		}
 		auto const v_quo{neon_ops::bcast16(0x22u)};
 		auto const v_bs{neon_ops::bcast16(0x5Cu)};
+		while (static_cast<::std::size_t>(end - p) >= 32u)
+		{
+			auto const v0{neon_ops::load16(p)};
+			auto const v1{neon_ops::load16(p + 16u)};
+			if constexpr (CopyToDst)
+			{
+				neon_ops::store16(d, v0);
+				neon_ops::store16(d + 16u, v1);
+			}
+			auto const s0{neon_ops::vor16(
+				neon_ops::vor16(neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v0, v_bs)),
+				neon_ops::cmplt_s8_20_16(v0))};
+			auto const s1{neon_ops::vor16(
+				neon_ops::vor16(neon_ops::cmpeq16(v1, v_quo), neon_ops::cmpeq16(v1, v_bs)),
+				neon_ops::cmplt_s8_20_16(v1))};
+			if (neon_ops::nibble_mask64(neon_ops::vor16(s0, s1)) != 0ULL) [[likely]]
+			{
+				unsigned long long const b0{neon_ops::nibble_mask64(s0)};
+				unsigned const idx{(b0 != 0ULL) ? neon_ops::ctz_nibble(b0) : (16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(s1)))};
+				auto const ch{static_cast<unsigned char>(p[idx])};
+				if (ch == 0x22u) [[likely]]
+				{
+					len_out = static_cast<::std::size_t>(p - str_begin) + idx;
+					if constexpr (Insitu)
+					{
+						*const_cast<char_type *>(p + idx) = char_type{};
+					}
+					else if constexpr (CopyToDst)
+					{
+						d[idx] = char_type{};
+					}
+					stop_or_next_out = p + idx + 1;
+					return seen_invalid_utf8 ? rfc8259_str_status::ok_raw_utf8 : rfc8259_str_status::ok_noesc;
+				}
+				if (ch == 0x5Cu)
+				{
+					stop_or_next_out = p + idx;
+					return rfc8259_str_status::hit_escape;
+				}
+				if (ch < 0x20u) [[unlikely]]
+				{
+					stop_or_next_out = p + idx;
+					return rfc8259_str_status::err_invalid;
+				}
+				p += idx;
+				if constexpr (CopyToDst)
+				{
+					d += idx;
+				}
+				goto neon_continue_utf8;
+			}
+			p += 32u;
+			if constexpr (CopyToDst)
+			{
+				d += 32u;
+			}
+		}
 		while (static_cast<::std::size_t>(end - p) >= 16u)
 		{
 			auto const v{neon_ops::load16(p)};
@@ -3161,7 +4179,7 @@ scan_string_rfc8259_fast(
 						d[idx] = char_type{};
 					}
 					stop_or_next_out = p + idx + 1;
-					return rfc8259_str_status::ok_noesc;
+					return seen_invalid_utf8 ? rfc8259_str_status::ok_raw_utf8 : rfc8259_str_status::ok_noesc;
 				}
 				if (ch == 0x5Cu)
 				{
@@ -3173,14 +4191,12 @@ scan_string_rfc8259_fast(
 					stop_or_next_out = p + idx;
 					return rfc8259_str_status::err_invalid;
 				}
-				seen_non_ascii = true;
-				utf_tail_check = p + idx;
 				p += idx;
 				if constexpr (CopyToDst)
 				{
 					d += idx;
 				}
-				goto tail_utf8_or_scalar;
+				goto neon_continue_utf8;
 			}
 			p += 16u;
 			if constexpr (CopyToDst)
@@ -3188,6 +4204,12 @@ scan_string_rfc8259_fast(
 				d += 16u;
 			}
 		}
+		break;
+	neon_continue_utf8:;
+	}
+	if (seen_invalid_utf8)
+	{
+		seen_non_ascii = true;
 	}
 #elif defined(FAST_IO_YYJSON_HAS_LSX)
 #if defined(FAST_IO_YYJSON_HAS_LASX)
@@ -3478,7 +4500,7 @@ scan_string_rfc8259_fast(
 	}
 #endif
 
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_SVE) || defined(FAST_IO_YYJSON_HAS_NEON) || defined(FAST_IO_YYJSON_HAS_LSX)
+#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_SVE) || defined(FAST_IO_YYJSON_HAS_LSX)
 tail_utf8_or_scalar:
 #endif
 	while (p != end)
@@ -3695,7 +4717,37 @@ scan_to_structural_or_quote(char_type const *cur, char_type const *end) noexcept
 			auto const v_20{neon_ops::bcast16(0x20u)};
 			auto const v_7b{neon_ops::bcast16(0x7Bu)};
 			auto const v_7d{neon_ops::bcast16(0x7Du)};
-			while (static_cast<::std::size_t>(end - cur) >= 16u)
+			while (static_cast<::std::size_t>(end - cur) >= 32u)
+			{
+				auto const v0{neon_ops::load16(cur)};
+				auto const v1{neon_ops::load16(cur + 16u)};
+				auto const vf0{neon_ops::vor16(v0, v_20)};
+				auto const vf1{neon_ops::vor16(v1, v_20)};
+				auto h0{neon_ops::vor16(
+					neon_ops::cmpeq16(v0, v_quo),
+					neon_ops::vor16(neon_ops::cmpeq16(vf0, v_7b), neon_ops::cmpeq16(vf0, v_7d)))};
+				auto h1{neon_ops::vor16(
+					neon_ops::cmpeq16(v1, v_quo),
+					neon_ops::vor16(neon_ops::cmpeq16(vf1, v_7b), neon_ops::cmpeq16(vf1, v_7d)))};
+				if constexpr (AllowCommentsOrSingleQuote)
+				{
+					auto const v_08{neon_ops::bcast16(0x08u)};
+					auto const v_2f{neon_ops::bcast16(0x2Fu)};
+					h0 = neon_ops::vor16(h0, neon_ops::cmpeq16(neon_ops::vor16(v0, v_08), v_2f));
+					h1 = neon_ops::vor16(h1, neon_ops::cmpeq16(neon_ops::vor16(v1, v_08), v_2f));
+				}
+				if (neon_ops::nibble_mask64(neon_ops::vor16(h0, h1)) != 0ULL)
+				{
+					unsigned long long const b0{neon_ops::nibble_mask64(h0)};
+					if (b0 != 0ULL)
+					{
+						return cur + neon_ops::ctz_nibble(b0);
+					}
+					return cur + 16u + neon_ops::ctz_nibble(neon_ops::nibble_mask64(h1));
+				}
+				cur += 32u;
+			}
+			if (static_cast<::std::size_t>(end - cur) >= 16u)
 			{
 				auto const v{neon_ops::load16(cur)};
 				auto const vf{neon_ops::vor16(v, v_20)};
@@ -3788,8 +4840,62 @@ scan_to_structural_or_quote(char_type const *cur, char_type const *end) noexcept
 	return cur;
 }
 
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline unsigned ctz64_portable(::std::uint_least64_t m) noexcept
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_M_X64) || defined(_M_ARM64) || defined(_M_ARM64EC)
+	unsigned long idx{};
+	_BitScanForward64(&idx, static_cast<unsigned __int64>(m));
+	return static_cast<unsigned>(idx);
+#else
+	unsigned long idx{};
+	if (static_cast<unsigned>(m) != 0u)
+	{
+		_BitScanForward(&idx, static_cast<unsigned>(m));
+		return static_cast<unsigned>(idx);
+	}
+	_BitScanForward(&idx, static_cast<unsigned>(m >> 32u));
+	return 32u + static_cast<unsigned>(idx);
+#endif
+#else
+	return static_cast<unsigned>(__builtin_ctzll(m));
+#endif
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::int_least32_t popcnt64_portable(::std::uint_least64_t m) noexcept
+{
+	return static_cast<::std::int_least32_t>(::std::popcount(m));
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least64_t
+resolve_unescaped_quotes64(::std::uint_least64_t q_raw, ::std::uint_least64_t bs_mask, ::std::uint_least64_t &prev_escaped) noexcept
+{
+	if ((bs_mask | prev_escaped) == 0ULL)
+	{
+		return q_raw;
+	}
+	::std::uint_least64_t esc_mask{prev_escaped};
+	::std::uint_least64_t rem_bs{bs_mask & (~esc_mask)};
+	::std::uint_least64_t next_prev{};
+	while (rem_bs != 0ULL)
+	{
+		unsigned const b{ctz64_portable(rem_bs)};
+		if (b == 63u)
+		{
+			next_prev = 1ULL;
+			break;
+		}
+		::std::uint_least64_t const eb{::std::uint_least64_t{1u} << (b + 1u)};
+		esc_mask |= eb;
+		rem_bs &= (rem_bs - 1ULL);
+		rem_bs &= (~eb);
+	}
+	prev_escaped = next_prev;
+	return q_raw & (~esc_mask);
+}
+
 /// @brief Multi-ISA SWAR Prefix-XOR structural container skipper for RFC 8259 JSON (`{...}` / `[...]`).
-///        Skips 64B (AVX-512BW) / 32B (AVX2, LoongArch64 LASX) / 16B (SSE2, AArch64 NEON, LoongArch64 LSX) per iteration
+///        Skips 64B (AVX-512BW, AArch64 NEON) / 32B (AVX2, LoongArch64 LASX) / 16B (SSE2, LoongArch64 LSX) per iteration
 ///        using `(v | 0x20) == 0x7B / 0x7D` bracket folding across strings, UTF-8 emojis, keys, and numbers!
 template <::std::integral char_type>
 	requires(sizeof(char_type) == 1u)
@@ -4152,6 +5258,96 @@ skip_balanced_container_rfc8259_simd(
 			auto const v_20{neon_ops::bcast16(0x20u)};
 			auto const v_7b{neon_ops::bcast16(0x7Bu)};
 			auto const v_7d{neon_ops::bcast16(0x7Du)};
+			::std::uint_least64_t prev_esc{};
+			while (static_cast<::std::size_t>(end - cur) >= 64u)
+			{
+				auto const v0{neon_ops::load16(cur)};
+				auto const v1{neon_ops::load16(cur + 16u)};
+				auto const v2{neon_ops::load16(cur + 32u)};
+				auto const v3{neon_ops::load16(cur + 48u)};
+				auto const bs0{neon_ops::cmpeq16(v0, v_bs)};
+				auto const bs1{neon_ops::cmpeq16(v1, v_bs)};
+				auto const bs2{neon_ops::cmpeq16(v2, v_bs)};
+				auto const bs3{neon_ops::cmpeq16(v3, v_bs)};
+				auto const bs_or{neon_ops::vor16(neon_ops::vor16(bs0, bs1), neon_ops::vor16(bs2, bs3))};
+				auto const vf0{neon_ops::vor16(v0, v_20)};
+				auto const vf1{neon_ops::vor16(v1, v_20)};
+				auto const vf2{neon_ops::vor16(v2, v_20)};
+				auto const vf3{neon_ops::vor16(v3, v_20)};
+				::std::uint_least64_t const q_raw{neon_ops::movemask64(
+					neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v1, v_quo),
+					neon_ops::cmpeq16(v2, v_quo), neon_ops::cmpeq16(v3, v_quo))};
+				::std::uint_least64_t const brk_raw{neon_ops::movemask64(
+					neon_ops::vor16(neon_ops::cmpeq16(vf0, v_7b), neon_ops::cmpeq16(vf0, v_7d)),
+					neon_ops::vor16(neon_ops::cmpeq16(vf1, v_7b), neon_ops::cmpeq16(vf1, v_7d)),
+					neon_ops::vor16(neon_ops::cmpeq16(vf2, v_7b), neon_ops::cmpeq16(vf2, v_7d)),
+					neon_ops::vor16(neon_ops::cmpeq16(vf3, v_7b), neon_ops::cmpeq16(vf3, v_7d)))};
+				unsigned long long const bs_any{neon_ops::nibble_mask64(bs_or)};
+				::std::uint_least64_t const bs_mask{
+					bs_any != 0ULL ? neon_ops::movemask64(bs0, bs1, bs2, bs3) : 0ULL};
+				::std::uint_least64_t const q_unesc{resolve_unescaped_quotes64(q_raw, bs_mask, prev_esc)};
+				::std::uint_least64_t const pq{prefix_xor64(q_unesc)};
+				::std::uint_least64_t const str_mask{pq ^ (in_str ? 0xFFFFFFFFFFFFFFFFULL : 0ULL)};
+				::std::uint_least64_t const bad_bs{bs_mask & (~str_mask)};
+				::std::uint_least64_t brk{brk_raw & (~str_mask)};
+				while (brk != 0ULL)
+				{
+					unsigned const bit{static_cast<unsigned>(__builtin_ctzll(brk))};
+					brk &= (brk - 1ULL);
+					auto const c{static_cast<unsigned char>(cur[bit])};
+					if (c == '{' || c == '[')
+					{
+						if (depth >= max_depth || depth >= stack_cap)
+						{
+							cur += bit;
+							err_out = errc::depth_exceeded;
+							return false;
+						}
+						stack_expect[depth++] = (c == '{') ? static_cast<unsigned char>('}') : static_cast<unsigned char>(']');
+					}
+					else
+					{
+						if (stack_expect[depth - 1u] != c)
+						{
+							cur += bit;
+							err_out = errc::json_structure;
+							return false;
+						}
+						--depth;
+						if (depth == 0u)
+						{
+							::std::uint_least64_t const pre_bad{bad_bs & ((::std::uint_least64_t{1u} << bit) - 1ULL)};
+							if (pre_bad != 0ULL)
+							{
+								cur += static_cast<unsigned>(__builtin_ctzll(pre_bad));
+								err_out = errc::unexpected_character;
+								return false;
+							}
+							cur += bit + 1u;
+							in_str = false;
+							done_out = true;
+							return true;
+						}
+					}
+				}
+				if (bad_bs != 0ULL)
+				{
+					cur += static_cast<unsigned>(__builtin_ctzll(bad_bs));
+					err_out = errc::unexpected_character;
+					return false;
+				}
+				in_str = ((str_mask >> 63u) & 1ULL) != 0ULL;
+				cur += 64u;
+			}
+			if (prev_esc != 0ULL)
+			{
+				if (cur == end)
+				{
+					err_out = errc::unexpected_end;
+					return false;
+				}
+				++cur;
+			}
 			while (static_cast<::std::size_t>(end - cur) >= 16u)
 			{
 				auto const v{neon_ops::load16(cur)};
@@ -4432,61 +5628,7 @@ struct structural_window_summary
 	unsigned char flip_in_str{};
 };
 
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline unsigned ctz64_portable(::std::uint_least64_t m) noexcept
-{
-#if defined(_MSC_VER) && !defined(__clang__)
-#if defined(_M_X64) || defined(_M_ARM64) || defined(_M_ARM64EC)
-	unsigned long idx{};
-	_BitScanForward64(&idx, static_cast<unsigned __int64>(m));
-	return static_cast<unsigned>(idx);
-#else
-	unsigned long idx{};
-	if (static_cast<unsigned>(m) != 0u)
-	{
-		_BitScanForward(&idx, static_cast<unsigned>(m));
-		return static_cast<unsigned>(idx);
-	}
-	_BitScanForward(&idx, static_cast<unsigned>(m >> 32u));
-	return 32u + static_cast<unsigned>(idx);
-#endif
-#else
-	return static_cast<unsigned>(__builtin_ctzll(m));
-#endif
-}
-
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::int_least32_t popcnt64_portable(::std::uint_least64_t m) noexcept
-{
-	return static_cast<::std::int_least32_t>(::std::popcount(m));
-}
-
-[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline ::std::uint_least64_t
-resolve_unescaped_quotes64(::std::uint_least64_t q_raw, ::std::uint_least64_t bs_mask, ::std::uint_least64_t &prev_escaped) noexcept
-{
-	if ((bs_mask | prev_escaped) == 0ULL) [[likely]]
-	{
-		return q_raw;
-	}
-	::std::uint_least64_t esc_mask{prev_escaped};
-	::std::uint_least64_t rem_bs{bs_mask & (~esc_mask)};
-	::std::uint_least64_t next_prev{};
-	while (rem_bs != 0ULL)
-	{
-		unsigned const b{ctz64_portable(rem_bs)};
-		if (b == 63u)
-		{
-			next_prev = 1ULL;
-			break;
-		}
-		::std::uint_least64_t const eb{::std::uint_least64_t{1u} << (b + 1u)};
-		esc_mask |= eb;
-		rem_bs &= (rem_bs - 1ULL);
-		rem_bs &= (~eb);
-	}
-	prev_escaped = next_prev;
-	return q_raw & (~esc_mask);
-}
-
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX)
+#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX) || defined(FAST_IO_YYJSON_HAS_NEON)
 template <bool WantComma, ::std::integral char_type>
 	requires(sizeof(char_type) == 1u)
 FAST_IO_GNU_ALWAYS_INLINE inline void extract_structural_masks64(
@@ -4497,7 +5639,40 @@ FAST_IO_GNU_ALWAYS_INLINE inline void extract_structural_masks64(
 	::std::uint_least64_t &close_raw,
 	[[maybe_unused]] ::std::uint_least64_t &comma_raw) noexcept
 {
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) && defined(FAST_IO_YYJSON_HAS_X86_AVX512BW)
+#if defined(FAST_IO_YYJSON_HAS_NEON)
+	auto const v_quo{neon_ops::bcast16(0x22u)};
+	auto const v_bs{neon_ops::bcast16(0x5Cu)};
+	auto const v_20{neon_ops::bcast16(0x20u)};
+	auto const v_7b{neon_ops::bcast16(0x7Bu)};
+	auto const v_7d{neon_ops::bcast16(0x7Du)};
+	auto const v0{neon_ops::load16(p)};
+	auto const v1{neon_ops::load16(p + 16u)};
+	auto const v2{neon_ops::load16(p + 32u)};
+	auto const v3{neon_ops::load16(p + 48u)};
+	auto const vf0{neon_ops::vor16(v0, v_20)};
+	auto const vf1{neon_ops::vor16(v1, v_20)};
+	auto const vf2{neon_ops::vor16(v2, v_20)};
+	auto const vf3{neon_ops::vor16(v3, v_20)};
+	bs_mask = neon_ops::movemask64(
+		neon_ops::cmpeq16(v0, v_bs), neon_ops::cmpeq16(v1, v_bs),
+		neon_ops::cmpeq16(v2, v_bs), neon_ops::cmpeq16(v3, v_bs));
+	q_raw = neon_ops::movemask64(
+		neon_ops::cmpeq16(v0, v_quo), neon_ops::cmpeq16(v1, v_quo),
+		neon_ops::cmpeq16(v2, v_quo), neon_ops::cmpeq16(v3, v_quo));
+	open_raw = neon_ops::movemask64(
+		neon_ops::cmpeq16(vf0, v_7b), neon_ops::cmpeq16(vf1, v_7b),
+		neon_ops::cmpeq16(vf2, v_7b), neon_ops::cmpeq16(vf3, v_7b));
+	close_raw = neon_ops::movemask64(
+		neon_ops::cmpeq16(vf0, v_7d), neon_ops::cmpeq16(vf1, v_7d),
+		neon_ops::cmpeq16(vf2, v_7d), neon_ops::cmpeq16(vf3, v_7d));
+	if constexpr (WantComma)
+	{
+		auto const v_cm{neon_ops::bcast16(0x2Cu)};
+		comma_raw = neon_ops::movemask64(
+			neon_ops::cmpeq16(v0, v_cm), neon_ops::cmpeq16(v1, v_cm),
+			neon_ops::cmpeq16(v2, v_cm), neon_ops::cmpeq16(v3, v_cm));
+	}
+#elif defined(FAST_IO_YYJSON_HAS_X86_SIMD) && defined(FAST_IO_YYJSON_HAS_X86_AVX512BW)
 	auto const v{x86_ops::load64(p)};
 	bs_mask = x86_ops::cmpeq64_mask(v, x86_ops::bcast64(0x5Cu));
 	q_raw = x86_ops::cmpeq64_mask(v, x86_ops::bcast64(0x22u));
@@ -4628,7 +5803,7 @@ summarize_structural_window_simd(char_type const *cur, char_type const *const en
 	unsigned char flip{};
 	::std::uint_least64_t prev_esc{};
 
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX)
+#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX) || defined(FAST_IO_YYJSON_HAS_NEON)
 	while (static_cast<::std::size_t>(end - cur) >= 64u)
 	{
 		::std::uint_least64_t bs_mask{};
@@ -4658,92 +5833,6 @@ summarize_structural_window_simd(char_type const *cur, char_type const *const en
 		d0 += o0 - c0;
 		d1 += o1 - c1;
 		cur += 64u;
-	}
-#elif defined(FAST_IO_YYJSON_HAS_NEON)
-	if (static_cast<::std::size_t>(end - cur) >= 16u)
-	{
-		auto const v_quo{neon_ops::bcast16(0x22u)};
-		auto const v_bs{neon_ops::bcast16(0x5Cu)};
-		auto const v_20{neon_ops::bcast16(0x20u)};
-		auto const v_7b{neon_ops::bcast16(0x7Bu)};
-		auto const v_7d{neon_ops::bcast16(0x7Du)};
-		while (static_cast<::std::size_t>(end - cur) >= 16u)
-		{
-			auto const v{neon_ops::load16(cur)};
-			unsigned long long const bs64{neon_ops::nibble_mask64(neon_ops::cmpeq16(v, v_bs))};
-			if ((bs64 | prev_esc) != 0ULL) [[unlikely]]
-			{
-				for (unsigned i{}; i != 16u; ++i)
-				{
-					auto const c{static_cast<unsigned char>(cur[i])};
-					if (prev_esc != 0ULL)
-					{
-						prev_esc = 0ULL;
-						continue;
-					}
-					if (c == 0x5Cu)
-					{
-						prev_esc = 1ULL;
-						continue;
-					}
-					if (c == 0x22u)
-					{
-						flip ^= 1u;
-						continue;
-					}
-					unsigned const fold{c | 0x20u};
-					if (fold == 0x7Bu || fold == 0x7Du)
-					{
-						::std::int_least32_t const step{fold == 0x7Bu ? 1 : -1};
-						if (flip == 0u)
-						{
-							d0 += step;
-							if (d0 < min_d0)
-							{
-								min_d0 = d0;
-							}
-						}
-						else
-						{
-							d1 += step;
-							if (d1 < min_d1)
-							{
-								min_d1 = d1;
-							}
-						}
-					}
-				}
-				cur += 16u;
-				continue;
-			}
-			unsigned long long pq64{neon_ops::nibble_mask64(neon_ops::cmpeq16(v, v_quo))};
-			pq64 ^= (pq64 << 4u);
-			pq64 ^= (pq64 << 8u);
-			pq64 ^= (pq64 << 16u);
-			pq64 ^= (pq64 << 32u);
-			unsigned long long const str64{pq64 ^ (flip != 0u ? 0xFFFFFFFFFFFFFFFFULL : 0ULL)};
-			flip = static_cast<unsigned char>((str64 >> 63u) & 1ULL);
-			auto const vf{neon_ops::vor16(v, v_20)};
-			unsigned long long const open64{neon_ops::nibble_mask64(neon_ops::cmpeq16(vf, v_7b))};
-			unsigned long long const close64{neon_ops::nibble_mask64(neon_ops::cmpeq16(vf, v_7d))};
-			::std::int_least32_t const o0{popcnt64_portable(open64 & (~str64)) >> 2};
-			::std::int_least32_t const c0{popcnt64_portable(close64 & (~str64)) >> 2};
-			::std::int_least32_t const o1{popcnt64_portable(open64 & str64) >> 2};
-			::std::int_least32_t const c1{popcnt64_portable(close64 & str64) >> 2};
-			::std::int_least32_t const low0{d0 - c0};
-			::std::int_least32_t const low1{d1 - c1};
-			if (low0 < min_d0)
-			{
-				min_d0 = low0;
-			}
-			if (low1 < min_d1)
-			{
-				min_d1 = low1;
-			}
-			d0 += o0 - c0;
-			d1 += o1 - c1;
-			cur += 16u;
-		}
 	}
 #endif
 
@@ -4808,7 +5897,7 @@ snap_to_depth0_comma_simd(
 	}
 	::std::uint_least64_t prev_esc{};
 
-#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX)
+#if defined(FAST_IO_YYJSON_HAS_X86_SIMD) || defined(FAST_IO_YYJSON_HAS_LSX) || defined(FAST_IO_YYJSON_HAS_NEON)
 	while (static_cast<::std::size_t>(end - cur) >= 64u)
 	{
 		::std::uint_least64_t bs_mask{};
