@@ -129,6 +129,20 @@ public:
 		owned_fd = pf.release();
 	}
 
+	template <::fast_io::constructible_to_os_c_str T>
+	inline explicit allocation_region_file_writer(
+		native_at_entry ent, T const &filename, ::std::size_t reserve_bytes,
+		open_mode om = open_mode::out | open_mode::creat | open_mode::trunc,
+		perms pm = static_cast<perms>(436),
+		[[maybe_unused]] region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		posix_file pf(ent, filename, om, pm);
+		buf = alloc_bytes(reserve_bytes);
+		cur_size = reserve_bytes;
+		cap_size = reserve_bytes;
+		owned_fd = pf.release();
+	}
+
 	inline allocation_region_file_writer(allocation_region_file_writer const &)
 		FAST_IO_DELETED_REASON("allocation_region_file_writer uniquely owns file descriptor and buffer");
 	inline allocation_region_file_writer &operator=(allocation_region_file_writer const &)
@@ -497,7 +511,10 @@ inline posix_region_mapping_state posix_create_region_mapping(
 	anon_flags |= MAP_ANON;
 #endif
 	void *anon{sys_mmap(nullptr, reserve_bytes, PROT_READ | PROT_WRITE, anon_flags, -1, 0)};
-	posix_apply_region_madvise(anon, reserve_bytes, opts);
+	if (reserve_bytes >= (64u * 1024u * 1024u))
+	{
+		posix_apply_region_madvise(anon, reserve_bytes, opts);
+	}
 	bool is_dev_null{};
 	if (is_chr)
 	{
@@ -882,19 +899,56 @@ public:
 
 	inline void close_for_process_exit() FAST_IO_HERBCEPTIONS_THROWS
 	{
-		if (state.kind != details::posix_region_backing_kind::shared_mmap)
-		{
-			finish_internal(true);
-			return;
-		}
 		auto cur{state};
 		state = {};
+		if (cur.kind == details::posix_region_backing_kind::anonymous_writeback &&
+			cur.fd != -1 && cur.logical_size != 0u)
+		{
+			struct ::stat st{};
+			bool const is_reg_out{
+				::fast_io::noexcept_call(::fstat, cur.fd, __builtin_addressof(st)) == 0 && S_ISREG(st.st_mode)};
+#if !defined(__MSDOS__)
+			if (is_reg_out)
+			{
+				auto const *p{cur.addr};
+				::std::size_t off{};
+				::std::size_t rem{cur.logical_size};
+				while (rem != 0u)
+				{
+					auto const r{::fast_io::noexcept_call(::pwrite, cur.fd, p, rem, static_cast<off_t>(off))};
+					if (r <= 0) [[unlikely]]
+					{
+						if (errno == EINTR)
+						{
+							continue;
+						}
+						int const err{errno != 0 ? errno : EIO};
+						details::sys_close(cur.fd);
+						raise_posix_error(err);
+					}
+					p += r;
+					off += static_cast<::std::size_t>(r);
+					rem -= static_cast<::std::size_t>(r);
+				}
+				if (static_cast<::std::uintmax_t>(st.st_size) > static_cast<::std::uintmax_t>(cur.logical_size))
+				{
+					details::posix_truncate_impl(cur.fd, cur.logical_size);
+				}
+			}
+			else
+#endif
+			{
+				posix_io_observer piob{cur.fd};
+				::fast_io::operations::decay::write_all_bytes_decay(piob, cur.addr, cur.addr + cur.logical_size);
+			}
+		}
+		else if (cur.kind == details::posix_region_backing_kind::shared_mmap &&
+				 cur.fd != -1 && cur.logical_size < cur.mapped_size)
+		{
+			details::posix_truncate_impl(cur.fd, cur.logical_size);
+		}
 		if (cur.fd != -1)
 		{
-			if (cur.logical_size < cur.mapped_size)
-			{
-				details::posix_truncate_impl(cur.fd, cur.logical_size);
-			}
 			details::sys_close_throw_error(cur.fd);
 		}
 	}
@@ -1106,6 +1160,14 @@ public:
 		init_from_handle(ent.handle, false, reserve_bytes, opts.async_unmap_on_close);
 	}
 
+	inline explicit nt_family_region_file_writer(
+		::fast_io::basic_nt_family_file<family, char> &&nf, ::std::size_t reserve_bytes,
+		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		void *raw{nf.release()};
+		init_from_handle(raw, true, reserve_bytes, opts.async_unmap_on_close);
+	}
+
 	template <::fast_io::constructible_to_os_c_str T>
 	inline explicit nt_family_region_file_writer(
 		T const &filename, ::std::size_t reserve_bytes,
@@ -1114,6 +1176,18 @@ public:
 		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		::fast_io::basic_nt_family_file<family, char> nf(filename, om | open_mode::in | open_mode::out, pm);
+		void *raw{nf.release()};
+		init_from_handle(raw, true, reserve_bytes, opts.async_unmap_on_close);
+	}
+
+	template <::fast_io::constructible_to_os_c_str T>
+	inline explicit nt_family_region_file_writer(
+		::fast_io::nt_at_entry ent, T const &filename, ::std::size_t reserve_bytes,
+		open_mode om = open_mode::out | open_mode::in | open_mode::creat | open_mode::trunc,
+		perms pm = static_cast<perms>(436),
+		region_writer_options const &opts = {}) FAST_IO_HERBCEPTIONS_THROWS
+	{
+		::fast_io::basic_nt_family_file<family, char> nf(ent, filename, om | open_mode::in | open_mode::out, pm);
 		void *raw{nf.release()};
 		init_from_handle(raw, true, reserve_bytes, opts.async_unmap_on_close);
 	}

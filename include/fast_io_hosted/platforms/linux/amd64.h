@@ -136,6 +136,10 @@ template <::std::integral I>
 [[noreturn]]
 inline void fast_exit(I ret) noexcept
 {
+#if defined(__NR_exit_group)
+	system_call_no_return<__NR_exit_group>(ret);
+#else
 	system_call_no_return<__NR_exit>(ret);
+#endif
 }
 } // namespace fast_io

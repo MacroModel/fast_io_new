@@ -14632,7 +14632,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline constexpr char_type *print_rsvflt_fields_define
 		constexpr ::std::size_t mbits{trait::mbits};
 		constexpr ::std::size_t ebits{trait::ebits};
 		constexpr mantissa_type exponent_mask{(static_cast<mantissa_type>(1) << ebits) - 1};
-		constexpr ::std::uint_least32_t exponent_mask_u32{static_cast<::std::uint_least32_t>(exponent_mask)};
+		[[maybe_unused]] constexpr ::std::uint_least32_t exponent_mask_u32{static_cast<::std::uint_least32_t>(exponent_mask)};
 #if !defined(_MSC_VER) || defined(__clang__)
 		if constexpr (!exact_bounds &&
 					  rounding == ::fast_io::manipulators::floating_rounding::nearest_to_even &&
@@ -16596,7 +16596,7 @@ inline constexpr char_type *print_rsvflt_precision_fallback_impl(
 		constexpr ::std::size_t mbits{trait::mbits};
 		constexpr ::std::size_t ebits{trait::ebits};
 		constexpr mantissa_type exponent_mask{(static_cast<mantissa_type>(1) << ebits) - 1};
-		constexpr ::std::uint_least32_t exponent_mask_u32{static_cast<::std::uint_least32_t>(exponent_mask)};
+		[[maybe_unused]] constexpr ::std::uint_least32_t exponent_mask_u32{static_cast<::std::uint_least32_t>(exponent_mask)};
 		auto [mantissa, exponent, sign] = get_punned_result(f);
 		if (exponent == exponent_mask_u32)
 		{
