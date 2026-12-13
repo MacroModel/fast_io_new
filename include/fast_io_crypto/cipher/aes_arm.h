@@ -8,7 +8,7 @@ namespace fast_io::details::aes
 using arm_aes_block [[gnu::vector_size(16)]] = ::std::uint64_t;
 
 /** @brief Loads a full block without imposing alignment on the schedule or caller storage. */
-inline arm_aes_block load_arm_aes_block(void const *p) noexcept
+[[gnu::always_inline]] inline arm_aes_block load_arm_aes_block(void const *p) noexcept
 {
 	arm_aes_block value;
 	__builtin_memcpy(&value, p, sizeof(value));
@@ -16,7 +16,7 @@ inline arm_aes_block load_arm_aes_block(void const *p) noexcept
 }
 
 /** @brief Applies InvMixColumns to a state or intermediate round key. */
-inline arm_aes_block arm_aes_inverse_mix(arm_aes_block value) noexcept
+[[gnu::always_inline]] inline arm_aes_block arm_aes_inverse_mix(arm_aes_block value) noexcept
 {
 	arm_aes_block out;
 	__asm__("aesimc %0.16b, %1.16b" : "=w"(out) : "w"(value));
@@ -25,30 +25,39 @@ inline arm_aes_block arm_aes_inverse_mix(arm_aes_block value) noexcept
 
 /**
  * @brief Applies the keyed substitute and row shift, optionally followed by a column mix.
- * @details AESE and AESD XOR the key before nonlinear substitution. This differs
- * from AESENC and AESDEC, so the full block schedule calls these rounds in its
- * own order. Operands and results stay in vector registers.
+ * @details Fuses `aese+aesmc` and `aesd+aesimc` in single inline-asm blocks to guarantee
+ * instruction-pair adjacency for Apple Silicon / Armv9 crypto macro-fusion.
  */
 template <bool Inverse, bool Mix>
-inline arm_aes_block arm_aes_round(arm_aes_block value, arm_aes_block key) noexcept
+[[gnu::always_inline]] inline arm_aes_block arm_aes_round(arm_aes_block value, arm_aes_block key) noexcept
 {
 	if constexpr (Inverse)
 	{
-		__asm__("aesd %0.16b, %1.16b" : "+w"(value) : "w"(key));
-		if constexpr (Mix) { value = arm_aes_inverse_mix(value); }
+		if constexpr (Mix)
+		{
+			__asm__("aesd %0.16b, %1.16b\n\taesimc %0.16b, %0.16b" : "+w"(value) : "w"(key));
+		}
+		else
+		{
+			__asm__("aesd %0.16b, %1.16b" : "+w"(value) : "w"(key));
+		}
 	}
 	else
 	{
-		__asm__("aese %0.16b, %1.16b" : "+w"(value) : "w"(key));
-		if constexpr (Mix) { __asm__("aesmc %0.16b, %0.16b" : "+w"(value)); }
+		if constexpr (Mix)
+		{
+			__asm__("aese %0.16b, %1.16b\n\taesmc %0.16b, %0.16b" : "+w"(value) : "w"(key));
+		}
+		else
+		{
+			__asm__("aese %0.16b, %1.16b" : "+w"(value) : "w"(key));
+		}
 	}
 	return value;
 }
 
 /**
  * @brief Calculates SubWord with hardware substitution and no secret-indexed table.
- * @details Four identical columns are invariant under ShiftRows. AESE with a
- * zero round key substitutes the four bytes of the input independently.
  */
 inline ::std::uint_least32_t arm_aes_sub_word(::std::uint_least32_t word) noexcept
 {
@@ -57,56 +66,73 @@ inline ::std::uint_least32_t arm_aes_sub_word(::std::uint_least32_t word) noexce
 		arm_aes_round<false, false>(arm_aes_block{both, both}, arm_aes_block{})[0]);
 }
 
-/**
- * @brief Transforms independent AES states under the canonical FIPS 197 schedule.
- * @details Encryption mixes each state after its pre-substitution key XOR.
- * For decryption, InvMixColumns is linear, so each intermediate key can be
- * transformed independently and supplied to the following AESD. The outside
- * keys are used unchanged. Key indices depend on the public round number.
- */
-template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
-inline void arm_aes_permute(::std::uint_least8_t const *keys, arm_aes_block (&states)[Lanes]) noexcept
+/** @brief Preloads all `Rounds + 1` round keys into vector registers (pre-applying `aesimc` once on decrypt). */
+template <::std::size_t Rounds, bool Inverse>
+[[gnu::always_inline]] inline void arm_aes_load_schedule(
+	::std::uint_least8_t const *keys, arm_aes_block (&rk)[Rounds + 1u]) noexcept
 {
 	if constexpr (Inverse)
 	{
-		auto const initial{load_arm_aes_block(keys + 16u * Rounds)};
-		for (auto &state : states) { state = arm_aes_round<true, true>(state, initial); }
-		for (::std::size_t r{Rounds - 1u}; r > 1u; --r)
+		rk[0] = load_arm_aes_block(keys + 16u * Rounds);
+		for (::std::size_t r{1u}; r != Rounds; ++r)
 		{
-			auto const key{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u * r))};
-			for (auto &state : states) { state = arm_aes_round<true, true>(state, key); }
+			rk[r] = arm_aes_inverse_mix(load_arm_aes_block(keys + 16u * (Rounds - r)));
 		}
-		auto const penultimate{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u))};
-		auto const final{load_arm_aes_block(keys)};
-		for (auto &state : states) { state = arm_aes_round<true, false>(state, penultimate) ^ final; }
+		rk[Rounds] = load_arm_aes_block(keys);
 	}
 	else
 	{
-		for (::std::size_t r{}; r != Rounds - 1u; ++r)
+		for (::std::size_t r{}; r != Rounds + 1u; ++r)
 		{
-			auto const key{load_arm_aes_block(keys + 16u * r)};
-			for (auto &state : states) { state = arm_aes_round<false, true>(state, key); }
+			rk[r] = load_arm_aes_block(keys + 16u * r);
 		}
-		auto const penultimate{load_arm_aes_block(keys + 16u * (Rounds - 1u))};
-		auto const final{load_arm_aes_block(keys + 16u * Rounds)};
-		for (auto &state : states) { state = arm_aes_round<false, false>(state, penultimate) ^ final; }
 	}
 }
 
-/** @brief Transforms one complete group, including exact in-place source and destination. */
+/** @brief Scrubs register-resident round keys after bulk encryption/decryption. */
+template <::std::size_t Count>
+[[gnu::always_inline]] inline void arm_aes_scrub_schedule(arm_aes_block (&rk)[Count]) noexcept
+{
+	for (::std::size_t i{}; i != Count; ++i)
+	{
+		rk[i] = arm_aes_block{};
+		__asm__ __volatile__("" : "+w"(rk[i]));
+	}
+}
+
+/** @brief Permutes `Lanes` independent AES states using preloaded register-resident round keys. */
 template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
-inline void arm_aes_group(::std::uint_least8_t const *keys, ::std::byte const *from, ::std::byte *to) noexcept
+[[gnu::always_inline]] inline void arm_aes_permute_preloaded(
+	arm_aes_block const (&rk)[Rounds + 1u], arm_aes_block (&states)[Lanes]) noexcept
+{
+	[&]<::std::size_t... R>(::std::index_sequence<R...>) noexcept {
+		(([&]() noexcept {
+			for (::std::size_t i{}; i != Lanes; ++i)
+			{
+				states[i] = arm_aes_round<Inverse, true>(states[i], rk[R]);
+			}
+		}()), ...);
+	}(::std::make_index_sequence<Rounds - 1u>{});
+	for (::std::size_t i{}; i != Lanes; ++i)
+	{
+		states[i] = arm_aes_round<Inverse, false>(states[i], rk[Rounds - 1u]) ^ rk[Rounds];
+	}
+}
+
+/** @brief Transforms one complete group using preloaded round keys, supporting exact in-place operation. */
+template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
+[[gnu::always_inline]] inline void arm_aes_group_preloaded(
+	arm_aes_block const (&rk)[Rounds + 1u], ::std::byte const *from, ::std::byte *to) noexcept
 {
 	arm_aes_block states[Lanes];
 	for (::std::size_t i{}; i != Lanes; ++i) { states[i] = load_arm_aes_block(from + 16u * i); }
-	arm_aes_permute<Rounds, Inverse>(keys, states);
+	arm_aes_permute_preloaded<Rounds, Inverse>(rk, states);
 	for (::std::size_t i{}; i != Lanes; ++i) { __builtin_memcpy(to + 16u * i, &states[i], 16u); }
 }
 
 #if defined(FAST_IO_CRYPTO_ARM_SVE) && defined(__ARM_FEATURE_SVE2_AES)
 /**
  * @brief Scalable Armv9 SVE2-AES 4-vector pipelined ECB block transform.
- * @details Uses `ld1rqb` to broadcast each 128-bit round key across all quadword lanes of a scalable Z register.
  */
 template <::std::size_t Rounds, bool Inverse>
 [[gnu::noinline]] inline ::std::size_t arm_sve2_aes_blocks(::std::uint_least8_t const *keys,
@@ -140,8 +166,9 @@ template <::std::size_t Rounds, bool Inverse>
 				: "+&w"(s0), "+&w"(s1), "+&w"(s2), "+&w"(s3) : "w"(rk));
 			for (::std::size_t r{Rounds - 1u}; r > 1u; --r)
 			{
-				auto const mixed_k{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u * r))};
+				auto mixed_k{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u * r))};
 				__asm__("ld1rqb {%0.b}, %1/z, [%2]" : "=w"(rk) : "Upl"(p_all), "r"(&mixed_k), "m"(mixed_k));
+				::fast_io::secure_clear(&mixed_k, sizeof(mixed_k));
 				__asm__(
 					"aesd %0.b, %0.b, %4.b\n\taesimc %0.b, %0.b\n\t"
 					"aesd %1.b, %1.b, %4.b\n\taesimc %1.b, %1.b\n\t"
@@ -149,9 +176,10 @@ template <::std::size_t Rounds, bool Inverse>
 					"aesd %3.b, %3.b, %4.b\n\taesimc %3.b, %3.b"
 					: "+&w"(s0), "+&w"(s1), "+&w"(s2), "+&w"(s3) : "w"(rk));
 			}
-			auto const penult_k{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u))};
+			auto penult_k{arm_aes_inverse_mix(load_arm_aes_block(keys + 16u))};
 			__SVUint8_t fk;
 			__asm__("ld1rqb {%0.b}, %1/z, [%2]" : "=w"(rk) : "Upl"(p_all), "r"(&penult_k), "m"(penult_k));
+			::fast_io::secure_clear(&penult_k, sizeof(penult_k));
 			__asm__("ld1rqb {%0.b}, %1/z, [%2]" : "=w"(fk) : "Upl"(p_all), "r"(keys), "m"(*keys));
 			__asm__(
 				"aesd %0.b, %0.b, %4.b\n\teor %0.d, %0.d, %5.d\n\t"
@@ -273,62 +301,28 @@ template <::std::size_t Rounds>
 }
 #endif
 
-#ifdef FAST_IO_CRYPTO_ARM_SME
-/**
- * @brief Streaming SME / SME2 4-vector contiguous XOR kernel (`ld1b`/`st1b` multi-vector tuple on SME2).
- */
-[[gnu::noinline]] inline void arm_sme_xor_chunk(::std::byte const *stream, ::std::byte const *in,
-	::std::byte *out, ::std::size_t chunk_bytes) noexcept __arm_streaming
+/** @brief Byte-reverses the upper 64-bit lane (`[1]`) of a 128-bit counter vector in NEON without touching lane `[0]`. */
+[[gnu::always_inline]] inline arm_aes_block arm_aes_bswap_low64(arm_aes_block v) noexcept
 {
-#ifdef __ARM_FEATURE_SME2
-	__asm__ volatile(
-		"ptrue pn8.b\n\t"
-		"ld1b {z24.b-z27.b}, pn8/z, [%0]\n\t"
-		"ld1b {z28.b-z31.b}, pn8/z, [%1]\n\t"
-		"eor z24.d, z24.d, z28.d\n\t"
-		"eor z25.d, z25.d, z29.d\n\t"
-		"eor z26.d, z26.d, z30.d\n\t"
-		"eor z27.d, z27.d, z31.d\n\t"
-		"st1b {z24.b-z27.b}, pn8, [%2]"
-		:
-		: "r"(stream), "r"(in), "r"(out)
-		: "p8", "z24", "z25", "z26", "z27", "z28", "z29", "z30", "z31", "memory");
-	(void)chunk_bytes;
+#if defined(__aarch64__) && !defined(__AARCH64EB__)
+	using u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	auto const b{__builtin_bit_cast(u8x16, v)};
+	auto const r{__builtin_shufflevector(b, b, 0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)};
+	return __builtin_bit_cast(arm_aes_block, r);
 #else
-	__SVBool_t p_all;
-	__asm__("ptrue %0.b" : "=Upl"(p_all));
-	__SVUint8_t k0, k1, k2, k3, m0, m1, m2, m3;
-	__asm__ volatile(
-		"ld1b {%0.b}, %8/z, [%9, #0, mul vl]\n\t"
-		"ld1b {%1.b}, %8/z, [%9, #1, mul vl]\n\t"
-		"ld1b {%2.b}, %8/z, [%9, #2, mul vl]\n\t"
-		"ld1b {%3.b}, %8/z, [%9, #3, mul vl]\n\t"
-		"ld1b {%4.b}, %8/z, [%10, #0, mul vl]\n\t"
-		"ld1b {%5.b}, %8/z, [%10, #1, mul vl]\n\t"
-		"ld1b {%6.b}, %8/z, [%10, #2, mul vl]\n\t"
-		"ld1b {%7.b}, %8/z, [%10, #3, mul vl]\n\t"
-		"eor %0.d, %0.d, %4.d\n\t"
-		"eor %1.d, %1.d, %5.d\n\t"
-		"eor %2.d, %2.d, %6.d\n\t"
-		"eor %3.d, %3.d, %7.d\n\t"
-		"st1b {%0.b}, %8, [%11, #0, mul vl]\n\t"
-		"st1b {%1.b}, %8, [%11, #1, mul vl]\n\t"
-		"st1b {%2.b}, %8, [%11, #2, mul vl]\n\t"
-		"st1b {%3.b}, %8, [%11, #3, mul vl]"
-		: "=&w"(k0), "=&w"(k1), "=&w"(k2), "=&w"(k3),
-		  "=&w"(m0), "=&w"(m1), "=&w"(m2), "=&w"(m3)
-		: "Upl"(p_all), "r"(stream), "r"(in), "r"(out)
-		: "memory");
-	(void)chunk_bytes;
+	return arm_aes_block{v[0], ::fast_io::big_endian(v[1])};
 #endif
 }
-#endif
 
-/** @brief Interleaves eight AES chains for full groups, with 4-block and 1-block tails (and SVE2-AES dispatch when wide). */
+/** @brief Interleaves eight AES chains with preloaded register-resident round keys (and SVE2-AES dispatch when wide). */
 template <::std::size_t Rounds, bool Inverse>
 inline void arm_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *from,
 	::std::size_t blocks, ::std::byte *to) noexcept
 {
+	if (blocks == 0u)
+	{
+		return;
+	}
 #if defined(FAST_IO_CRYPTO_ARM_SVE) && defined(__ARM_FEATURE_SVE2_AES)
 	if (blocks >= 16u)
 	{
@@ -342,25 +336,25 @@ inline void arm_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *
 		}
 	}
 #endif
+	arm_aes_block rk[Rounds + 1u];
+	arm_aes_load_schedule<Rounds, Inverse>(keys, rk);
 	for (; blocks >= 8u; blocks -= 8u, from += 128u, to += 128u)
 	{
-		arm_aes_group<Rounds, Inverse, 8u>(keys, from, to);
+		arm_aes_group_preloaded<Rounds, Inverse, 8u>(rk, from, to);
 	}
 	for (; blocks >= 4u; blocks -= 4u, from += 64u, to += 64u)
 	{
-		arm_aes_group<Rounds, Inverse, 4u>(keys, from, to);
+		arm_aes_group_preloaded<Rounds, Inverse, 4u>(rk, from, to);
 	}
-	for (; blocks != 0; --blocks, from += 16u, to += 16u)
+	for (; blocks != 0u; --blocks, from += 16u, to += 16u)
 	{
-		arm_aes_group<Rounds, Inverse, 1u>(keys, from, to);
+		arm_aes_group_preloaded<Rounds, Inverse, 1u>(rk, from, to);
 	}
+	arm_aes_scrub_schedule(rk);
 }
 
 /**
- * @brief Applies full CTR groups directly to caller storage (SVE2-AES scalable, SME/SME2 streaming XOR, and 8-block NEON AESE/AESMC).
- * @details The counter is the public network-order 128-bit initial value.
- * A group that would carry into the upper word is left for the portable
- * increment path. For accepted groups only the low 64 bits advance.
+ * @brief Applies full CTR groups directly to caller storage using 8-block pipelined NEON AESE/AESMC with preloaded round keys.
  */
 template <::std::size_t Rounds>
 inline ::std::size_t arm_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::byte *counter,
@@ -386,60 +380,59 @@ inline ::std::size_t arm_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::b
 	}
 #endif
 
-#if defined(FAST_IO_CRYPTO_ARM_SME) && !defined(__ARM_FEATURE_SVE2_AES)
-	if (blocks >= 32u)
-	{
-		auto const svl_lanes{::fast_io::details::arm_crypto_streaming_lanes()};
-		auto const chunk_bytes{svl_lanes * 16u}; // 4 * (svl_lanes * 4) bytes, max 1024 B
-		if (svl_lanes >= 4u && ::fast_io::details::arm_crypto_lanes_allowed(svl_lanes) && chunk_bytes <= 1024u)
-		{
-			alignas(64) ::std::byte keystream[1024];
-			auto const chunk_blocks{chunk_bytes / 16u};
-			for (; blocks >= chunk_blocks; blocks -= chunk_blocks, source += chunk_bytes, destination += chunk_bytes)
-			{
-				for (::std::size_t b{}; b != chunk_blocks; b += 8u, low += 8u)
-				{
-					arm_aes_block states[8]{
-						{high, ::fast_io::big_endian(low + 0u)}, {high, ::fast_io::big_endian(low + 1u)},
-						{high, ::fast_io::big_endian(low + 2u)}, {high, ::fast_io::big_endian(low + 3u)},
-						{high, ::fast_io::big_endian(low + 4u)}, {high, ::fast_io::big_endian(low + 5u)},
-						{high, ::fast_io::big_endian(low + 6u)}, {high, ::fast_io::big_endian(low + 7u)}};
-					arm_aes_permute<Rounds, false>(keys, states);
-					for (unsigned i{}; i != 8u; ++i) { __builtin_memcpy(keystream + (b + i) * 16u, &states[i], 16u); }
-				}
-				arm_sme_xor_chunk(keystream, source, destination, chunk_bytes);
-			}
-			::fast_io::secure_clear_array(keystream);
-		}
-	}
-#endif
+	arm_aes_block rk[Rounds + 1u];
+	arm_aes_load_schedule<Rounds, false>(keys, rk);
 
+	arm_aes_block ctr_base{high, low};
+	constexpr arm_aes_block step8{0u, 8u};
 	for (; blocks >= 8u; blocks -= 8u, low += 8u, source += 128u, destination += 128u)
 	{
 		arm_aes_block states[8]{
-			{high, ::fast_io::big_endian(low + 0u)}, {high, ::fast_io::big_endian(low + 1u)},
-			{high, ::fast_io::big_endian(low + 2u)}, {high, ::fast_io::big_endian(low + 3u)},
-			{high, ::fast_io::big_endian(low + 4u)}, {high, ::fast_io::big_endian(low + 5u)},
-			{high, ::fast_io::big_endian(low + 6u)}, {high, ::fast_io::big_endian(low + 7u)}};
-		arm_aes_permute<Rounds, false>(keys, states);
-		for (unsigned i{}; i != 8u; ++i)
-		{
-			auto const value{states[i] ^ load_arm_aes_block(source + 16u * i)};
-			__builtin_memcpy(destination + 16u * i, &value, 16u);
-		}
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 0u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 1u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 2u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 3u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 4u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 5u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 6u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 7u})};
+		ctr_base += step8;
+		arm_aes_permute_preloaded<Rounds, false>(rk, states);
+		arm_aes_block const in0{load_arm_aes_block(source + 0u)};
+		arm_aes_block const in1{load_arm_aes_block(source + 16u)};
+		arm_aes_block const in2{load_arm_aes_block(source + 32u)};
+		arm_aes_block const in3{load_arm_aes_block(source + 48u)};
+		arm_aes_block const in4{load_arm_aes_block(source + 64u)};
+		arm_aes_block const in5{load_arm_aes_block(source + 80u)};
+		arm_aes_block const in6{load_arm_aes_block(source + 96u)};
+		arm_aes_block const in7{load_arm_aes_block(source + 112u)};
+		states[0] ^= in0; states[1] ^= in1; states[2] ^= in2; states[3] ^= in3;
+		states[4] ^= in4; states[5] ^= in5; states[6] ^= in6; states[7] ^= in7;
+		__builtin_memcpy(destination + 0u, &states[0], 16u);
+		__builtin_memcpy(destination + 16u, &states[1], 16u);
+		__builtin_memcpy(destination + 32u, &states[2], 16u);
+		__builtin_memcpy(destination + 48u, &states[3], 16u);
+		__builtin_memcpy(destination + 64u, &states[4], 16u);
+		__builtin_memcpy(destination + 80u, &states[5], 16u);
+		__builtin_memcpy(destination + 96u, &states[6], 16u);
+		__builtin_memcpy(destination + 112u, &states[7], 16u);
 	}
 	for (; blocks >= 4u; blocks -= 4u, low += 4u, source += 64u, destination += 64u)
 	{
 		arm_aes_block states[4]{
-			{high, ::fast_io::big_endian(low)}, {high, ::fast_io::big_endian(low + 1u)},
-			{high, ::fast_io::big_endian(low + 2u)}, {high, ::fast_io::big_endian(low + 3u)}};
-		arm_aes_permute<Rounds, false>(keys, states);
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 0u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 1u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 2u}),
+			arm_aes_bswap_low64(ctr_base + arm_aes_block{0u, 3u})};
+		ctr_base += arm_aes_block{0u, 4u};
+		arm_aes_permute_preloaded<Rounds, false>(rk, states);
 		for (unsigned i{}; i != 4u; ++i)
 		{
 			auto const value{states[i] ^ load_arm_aes_block(source + 16u * i)};
 			__builtin_memcpy(destination + 16u * i, &value, 16u);
 		}
 	}
+	arm_aes_scrub_schedule(rk);
 	auto const wired{::fast_io::big_endian(low)};
 	__builtin_memcpy(counter + 8u, &wired, 8u);
 	return bytes;

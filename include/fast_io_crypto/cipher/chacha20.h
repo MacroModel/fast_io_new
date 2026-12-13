@@ -23,20 +23,31 @@ inline constexpr chacha_word chacha_constant[]{0x61707865u, 0x3320646eu, 0x79622
 template <unsigned Count, typename Word>
 inline constexpr Word chacha_rotate(Word value) noexcept
 {
-#if defined(__aarch64__) && !defined(__AARCH64EB__) && defined(__ARM_NEON) && \
-	(!defined(__ARM_FEATURE_SVE2) || !defined(FAST_IO_CRYPTO_ARM_SVE)) && defined(FAST_IO_DETAIL_CHACHA_VECTOR)
-	if constexpr (sizeof(Word) == 16u && Count == 16u)
+#if defined(__aarch64__) && !defined(__AARCH64EB__) && defined(__ARM_NEON) && defined(FAST_IO_DETAIL_CHACHA_VECTOR)
+	if (!__builtin_is_constant_evaluated())
 	{
-		Word out;
-		__asm__("rev32 %0.8h, %1.8h" : "=w"(out) : "w"(value));
-		return out;
-	}
-	if constexpr (sizeof(Word) == 16u && (Count == 7u || Count == 12u))
-	{
-		Word out;
-		__asm__("shl %0.4s, %1.4s, #%c2\n\tsri %0.4s, %1.4s, #%c3"
-			: "=&w"(out) : "w"(value), "i"(Count), "i"(32u - Count));
-		return out;
+		if constexpr (sizeof(Word) == 16u && Count == 16u)
+		{
+			Word out;
+			__asm__("rev32 %0.8h, %1.8h" : "=w"(out) : "w"(value));
+			return out;
+		}
+		if constexpr (sizeof(Word) == 16u && (Count == 7u || Count == 12u))
+		{
+			Word out;
+			__asm__("shl %0.4s, %1.4s, #%c2\n\tsri %0.4s, %1.4s, #%c3"
+				: "=&w"(out) : "w"(value), "i"(Count), "i"(32u - Count));
+			return out;
+		}
+		if constexpr (sizeof(Word) == 32u && (Count == 16u || Count == 12u || Count == 7u))
+		{
+			using half [[gnu::vector_size(16)]] = chacha_word;
+			half lo{__builtin_shufflevector(value, value, 0, 1, 2, 3)};
+			half hi{__builtin_shufflevector(value, value, 4, 5, 6, 7)};
+			lo = chacha_rotate<Count>(lo);
+			hi = chacha_rotate<Count>(hi);
+			return __builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7);
+		}
 	}
 #endif
 #if defined(FAST_IO_DETAIL_CHACHA_VECTOR) && \
@@ -206,7 +217,8 @@ inline V chacha_load_rows(chacha_state const &state, unsigned row) noexcept
 	}
 }
 
-#if defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)
+#if (defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)) || \
+	(defined(__aarch64__) && defined(__ARM_NEON) && defined(FAST_IO_DETAIL_CHACHA_VECTOR))
 /**
  * @brief Derives the Poly1305 key and first encryption block in one two-block permutation.
  * @details The lower lanes compute the counter-zero block and return its
@@ -280,15 +292,24 @@ inline void chacha_xor_parallel(chacha_state const *__restrict state, ::std::byt
 		return V{static_cast<chacha_word>(I)...};
 	}(::std::make_index_sequence<Lanes>{})};
 	auto counter{(*state)[12]};
+	V s0{V{} + (*state)[0]}, s1{V{} + (*state)[1]}, s2{V{} + (*state)[2]}, s3{V{} + (*state)[3]};
+	V s4{V{} + (*state)[4]}, s5{V{} + (*state)[5]}, s6{V{} + (*state)[6]}, s7{V{} + (*state)[7]};
+	V s8{V{} + (*state)[8]}, s9{V{} + (*state)[9]}, s10{V{} + (*state)[10]}, s11{V{} + (*state)[11]};
+	V s13{V{} + (*state)[13]}, s14{V{} + (*state)[14]}, s15{V{} + (*state)[15]};
 	for (; size != 0; size -= batch, input += batch, out += batch, counter += static_cast<chacha_word>(Lanes))
 	{
-		for (unsigned i{}; i != 12u; ++i) { x[i] = V{} + (*state)[i]; }
-		x[12] = (V{} + counter) + indices;
-		for (unsigned i{13}; i != 16u; ++i) { x[i] = V{} + (*state)[i]; }
+		auto const c12{(V{} + counter) + indices};
+		x[0] = s0; x[1] = s1; x[2] = s2; x[3] = s3;
+		x[4] = s4; x[5] = s5; x[6] = s6; x[7] = s7;
+		x[8] = s8; x[9] = s9; x[10] = s10; x[11] = s11;
+		x[12] = c12;
+		x[13] = s13; x[14] = s14; x[15] = s15;
 		chacha_permute(x);
-		for (unsigned i{}; i != 12u; ++i) { x[i] += V{} + (*state)[i]; }
-		x[12] += (V{} + counter) + indices;
-		for (unsigned i{13}; i != 16u; ++i) { x[i] += V{} + (*state)[i]; }
+		x[0] += s0; x[1] += s1; x[2] += s2; x[3] += s3;
+		x[4] += s4; x[5] += s5; x[6] += s6; x[7] += s7;
+		x[8] += s8; x[9] += s9; x[10] += s10; x[11] += s11;
+		x[12] += c12;
+		x[13] += s13; x[14] += s14; x[15] += s15;
 		for (unsigned group{}; group != 16u; group += Lanes)
 		{
 			crypto_transpose_words<Lanes>(x + group);
@@ -328,7 +349,7 @@ inline void chacha_xor_tail(chacha_state &state, ::std::byte const *source,
 	::std::byte *out, ::std::size_t size) noexcept
 {
 #ifdef FAST_IO_DETAIL_CHACHA_VECTOR
-#if defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)
+#if (defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)) || (defined(__aarch64__) && defined(__ARM_NEON))
 	using medium [[gnu::vector_size(32)]] = chacha_word;
 	for (; size >= 128u; size -= 128u, source += 128u, out += 128u)
 	{

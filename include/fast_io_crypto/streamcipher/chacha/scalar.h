@@ -8,24 +8,30 @@ namespace fast_io
 namespace details::chacha
 {
 
+inline constexpr ::std::uint_least32_t chacha_rotl32(::std::uint_least32_t v, unsigned k) noexcept
+{
+	v &= 0xFFFFFFFFu;
+	return ((v << k) | (v >> (32u - k))) & 0xFFFFFFFFu;
+}
+
 inline constexpr void chachaqr(::std::uint_least32_t &__restrict a, ::std::uint_least32_t &__restrict b,
 							   ::std::uint_least32_t &__restrict c, ::std::uint_least32_t &__restrict d) noexcept
 {
-	a += b;
+	a = (a + b) & 0xFFFFFFFFu;
 	d ^= a;
-	d = ::std::rotl(d, 16);
+	d = chacha_rotl32(d, 16u);
 
-	c += d;
+	c = (c + d) & 0xFFFFFFFFu;
 	b ^= c;
-	b = ::std::rotl(b, 12);
+	b = chacha_rotl32(b, 12u);
 
-	a += b;
+	a = (a + b) & 0xFFFFFFFFu;
 	d ^= a;
-	d = ::std::rotl(d, 8);
+	d = chacha_rotl32(d, 8u);
 
-	c += d;
+	c = (c + d) & 0xFFFFFFFFu;
 	b ^= c;
-	b = ::std::rotl(b, 7);
+	b = chacha_rotl32(b, 7u);
 }
 
 #if __has_cpp_attribute(__gnu__::__flatten__)
@@ -39,16 +45,9 @@ inline
 {
 	constexpr ::std::size_t n{16};
 	::std::uint_least32_t x[n];
-	if (__builtin_is_constant_evaluated())
+	for (::std::size_t i{}; i != n; ++i)
 	{
-		for (::std::size_t i{}; i != n; ++i)
-		{
-			x[i] = indata[i];
-		}
-	}
-	else
-	{
-		__builtin_memcpy(x, indata, sizeof(x));
+		x[i] = indata[i] & 0xFFFFFFFFu;
 	}
 	constexpr ::std::uint_least8_t rounds{20};
 	constexpr ::std::uint_least8_t roundsdiv2{rounds / 2};
@@ -68,24 +67,15 @@ inline
 
 	for (::std::size_t i{}; i != n; ++i)
 	{
-		::std::uint_least32_t res{x[i] + indata[i]};
-		if constexpr (::std::endian::little != ::std::endian::native)
-		{
-			res = ::fast_io::byte_swap(res);
-		}
-		if (__builtin_is_constant_evaluated())
-		{
-			auto v{::std::bit_cast<::fast_io::freestanding::array<::std::byte, sizeof(::std::uint_least32_t)>>(res)};
-			for (::std::size_t j{}; j != sizeof(::std::uint_least32_t); ++j)
-			{
-				outdata[i * sizeof(::std::uint_least32_t) + j] = v[j];
-			}
-		}
-		else
-		{
-			__builtin_memcpy(outdata + i * sizeof(::std::uint_least32_t), __builtin_addressof(res),
-							 sizeof(::std::uint_least32_t));
-		}
+		::std::uint32_t const res{static_cast<::std::uint32_t>((x[i] + indata[i]) & 0xFFFFFFFFu)};
+		outdata[i * 4u + 0u] = static_cast<::std::byte>(res & 0xFFu);
+		outdata[i * 4u + 1u] = static_cast<::std::byte>((res >> 8u) & 0xFFu);
+		outdata[i * 4u + 2u] = static_cast<::std::byte>((res >> 16u) & 0xFFu);
+		outdata[i * 4u + 3u] = static_cast<::std::byte>((res >> 24u) & 0xFFu);
+	}
+	if (!__builtin_is_constant_evaluated())
+	{
+		::fast_io::secure_clear_array(x);
 	}
 }
 

@@ -2,6 +2,7 @@
 /** @file Ed25519 signatures (RFC 8032) and X25519 key agreement (RFC 7748). */
 #include "../../../fast_io_hosted.h"
 #include "../error.h"
+#include "../entropy.h"
 #include "../hash/key_material.h"
 #include "curve25519.h"
 #include "../../../fast_io_dsal/impl/misc/push_macros.h"
@@ -14,11 +15,10 @@ using x25519_public_key = ::std::array<::std::byte,32>;
 
 namespace details
 {
-inline private_bytes<32> random_private_key()
+inline private_bytes<32> random_private_key() FAST_IO_HERBCEPTIONS_THROWS
 {
 	private_bytes<32> result;
-	::fast_io::native_white_hole random;
-	::fast_io::operations::read_all_bytes(random,result.value.data(),result.value.data()+32);
+	public_key_random(result.value.data(), 32u);
 	return result;
 }
 

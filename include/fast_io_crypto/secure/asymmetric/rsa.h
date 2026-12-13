@@ -62,16 +62,17 @@ inline void rsa_pss_hash(::std::byte *out, bytes_view message, bytes_view salt) 
 	rsa_hash(out, bytes_view{prefix}, digest.value, salt);
 }
 
-/** @brief Reduces a fixed-capacity integer by a small setup-time divisor. */
-template <::std::size_t N>
-inline ::std::uint32_t rsa_small_remainder(fixed_nat<N> const &value, ::std::uint32_t divisor) noexcept
+/** @brief Reduces a fixed-capacity integer by a compile-time small divisor via reciprocal multiplication (no hardware udiv). */
+template <::std::uint32_t Divisor, ::std::size_t N>
+	requires(Divisor > 1u)
+FAST_IO_GNU_ALWAYS_INLINE inline constexpr ::std::uint32_t rsa_small_remainder(fixed_nat<N> const &value) noexcept
 {
 	::std::uint64_t remainder{};
 	for (::std::size_t i{value.capacity}; i != 0;)
 	{
 		i -= 16u;
 		auto const digit{(value.limb[i / crypto_limb_bits] >> (i % crypto_limb_bits)) & 0xffffu};
-		remainder = ((remainder << 16u) | digit) % divisor;
+		remainder = ((remainder << 16u) | digit) % static_cast<::std::uint64_t>(Divisor);
 	}
 	return static_cast<::std::uint32_t>(remainder);
 }
@@ -79,14 +80,14 @@ inline ::std::uint32_t rsa_small_remainder(fixed_nat<N> const &value, ::std::uin
 /**
  * @brief Derives the CRT exponent d modulo a prime minus one.
  * @details For e = 65,537, solve k(p - 1) = -1 modulo e, then divide
- * 1 + k(p - 1) by e exactly. This avoids a wide, variable-length inverse.
- * It runs during trusted key setup.
+ * 1 + k(p - 1) by e exactly. Compile-time divisor e = 65537 compiles to
+ * constant-time reciprocal multiply+shift without variable-time hardware division.
  */
 template <::std::size_t N>
 inline fixed_nat<N> rsa_factor_exponent(fixed_nat<N> const &minus_one) noexcept
 {
 	constexpr auto e{rsa_public_exponent};
-	::std::uint64_t const remainder{rsa_small_remainder(minus_one, e)};
+	::std::uint64_t const remainder{rsa_small_remainder<e>(minus_one)};
 	::std::uint64_t inverse{remainder};
 	for (unsigned i{1}; i < 16; ++i)
 	{
@@ -161,17 +162,20 @@ inline bool rsa_probable_prime(fixed_nat<N> const &prime) FAST_IO_HERBCEPTIONS_T
 	}
 	auto minus_one{rsa_minus_one(prime)};
 	::fast_io::secure_clear_guard erase_minus_one{&minus_one, 1};
-	if (rsa_small_remainder(minus_one, rsa_public_exponent) == 0)
+	if (rsa_small_remainder<rsa_public_exponent>(minus_one) == 0)
 	{
 		return false;
 	}
-	// Sieve candidates before allocating any Montgomery temporaries.
+	// Sieve candidates with compile-time divisors (no variable-latency udiv on secret prime candidates).
 	constexpr ::std::uint32_t small_primes[]{3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59,
 		61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157,
 		163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251, 257};
-	for (auto divisor : small_primes)
+	bool const divisible{[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
+		return ((rsa_small_remainder<small_primes[I]>(prime) == 0u) || ...);
+	}(::std::make_index_sequence<sizeof(small_primes) / sizeof(small_primes[0])>{})};
+	if (divisible)
 	{
-		if (rsa_small_remainder(prime, divisor) == 0) { return false; }
+		return false;
 	}
 
 	auto odd{minus_one};
@@ -190,7 +194,14 @@ inline bool rsa_probable_prime(fixed_nat<N> const &prime) FAST_IO_HERBCEPTIONS_T
 	::fast_io::secure_clear_guard erase_mod{&mod, 1};
 	auto negative_one{mod.encode(minus_one)};
 	::fast_io::secure_clear_guard erase_negative_one{&negative_one, 1};
+	private_bytes<32> mr_seed;
+	public_key_random(mr_seed.value.data(), mr_seed.value.size());
+	::fast_io::shake256_context mr_xof;
+	::fast_io::secure_clear_guard erase_mr_xof{&mr_xof, 1};
+	mr_xof.update(mr_seed.value.data(), mr_seed.value.data() + mr_seed.value.size());
 	private_bytes<N * crypto_limb_bytes> random;
+	nat_to_be(prime, random.value.data(), random.value.size());
+	mr_xof.update(random.value.data(), random.value.data() + random.value.size());
 	fixed_nat<N> two, base;
 	two.limb[0] = 2;
 	::fast_io::secure_clear_guard erase_base{&base, 1};
@@ -198,7 +209,7 @@ inline bool rsa_probable_prime(fixed_nat<N> const &prime) FAST_IO_HERBCEPTIONS_T
 	{
 		do
 		{
-			public_key_random(random.value.data(), random.value.size());
+			mr_xof.squeeze(random.value.data(), random.value.data() + random.value.size());
 			base = nat_from_be<N>(random.value.data(), random.value.size());
 		}
 		while (nat_less(base, two) || !nat_less(base, minus_one));
@@ -207,7 +218,7 @@ inline bool rsa_probable_prime(fixed_nat<N> const &prime) FAST_IO_HERBCEPTIONS_T
 		if (nat_equal(power, mod.one) || nat_equal(power, negative_one)) { continue; }
 		for (unsigned k{1}; k < powers; ++k)
 		{
-			power = mod.mul(power, power);
+			power = mod.sqr(power);
 			if (nat_equal(power, negative_one)) { break; }
 		}
 		if (!nat_equal(power, negative_one)) { return false; }

@@ -394,6 +394,30 @@ inline constexpr parse_result<char_type const *> scn_cnt_define_leb128_impl(char
 											(static_cast<U>(b3) << 21u));
 										return {begin + 4, parse_code::ok};
 									}
+									if constexpr (digits >= 32)
+									{
+										if (rem >= 5u) [[likely]]
+										{
+											unsigned_char_type const b4{static_cast<unsigned_char_type>(begin[4])};
+											if ((b4 & 0x80u) == 0u) [[likely]]
+											{
+												if constexpr (digits == 32)
+												{
+													if (b4 >= 0x10u) [[unlikely]]
+													{
+														return {begin + 5, parse_code::overflow};
+													}
+												}
+												t = static_cast<I>(
+													static_cast<U>(b0 & 0x7Fu) |
+													(static_cast<U>(b1 & 0x7Fu) << 7u) |
+													(static_cast<U>(b2 & 0x7Fu) << 14u) |
+													(static_cast<U>(b3 & 0x7Fu) << 21u) |
+													(static_cast<U>(b4) << 28u));
+												return {begin + 5, parse_code::ok};
+											}
+										}
+									}
 								}
 							}
 						}

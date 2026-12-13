@@ -323,11 +323,12 @@ class aes128gcm_key
 			auto low{field_xor(lo, to_high(middle))};
 			auto high{field_xor(hi, to_low(middle))};
 			constexpr word coefficients[2]{0x87, 0};
-			auto polynomial{::std::bit_cast<field>(coefficients)};
-			auto a{carryless_product<0>(high, polynomial)};
-			auto b{carryless_product<1>(high, polynomial)};
-			return field_xor(field_xor(low, a),
-				field_xor(to_high(b), carryless_product<1>(b, polynomial)));
+			auto const polynomial{::std::bit_cast<field>(coefficients)};
+			// 2-PMULL reduction via GF(2)[x] distributivity: (H0 ^ B1) * 0x87 = H0*0x87 ^ B1*0x87
+			auto const b{carryless_product<1>(high, polynomial)};
+			auto const h0_folded{field_xor(high, swap_halves(b))};
+			auto const a{carryless_product<0>(h0_folded, polynomial)};
+			return field_xor3(low, to_high(b), a);
 		}
 	};
 
@@ -678,14 +679,49 @@ public:
 #endif
 	}
 
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE static constexpr bool gcm_sizes_valid(::std::size_t payload_size, ::std::size_t aad_size) noexcept
+	{
+		if constexpr (sizeof(::std::size_t) > 4u)
+		{
+			constexpr ::std::size_t max_payload{static_cast<::std::size_t>((1ULL << 36u) - 32u)};
+			if (payload_size > max_payload)
+			{
+				return false;
+			}
+		}
+		constexpr ::std::uint_least64_t max_aad{(::std::numeric_limits<::std::uint_least64_t>::max)() / 8u};
+		return static_cast<::std::uint_least64_t>(aad_size) <= max_aad;
+	}
+
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE static bool gcm_ranges_overlap(
+		void const *a, ::std::size_t a_len, void const *b, ::std::size_t b_len) noexcept
+	{
+		if (a_len == 0u || b_len == 0u || a == nullptr || b == nullptr)
+		{
+			return false;
+		}
+		auto const *pa{static_cast<unsigned char const *>(a)};
+		auto const *pb{static_cast<unsigned char const *>(b)};
+		::std::less<unsigned char const *> less;
+		return less(pa, pb + b_len) && less(pb, pa + a_len);
+	}
+
 	/** @brief Applies CTR to at most 2^32 - 2 payload blocks. Counter 1 masks the tag and payload starts at 2. */
 	FAST_IO_GNU_HOT void crypt(unsigned char const (&nonce)[12], unsigned char const *src, ::std::size_t size, unsigned char *out) const noexcept
 	{
+		if (!gcm_sizes_valid(size, 0u) || (src != out && gcm_ranges_overlap(src, size, out, size))) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
+		if (!size) return;
 		::std::byte counter[16]{};
 		::std::memcpy(counter,nonce,12);
 		counter[15] = ::std::byte{2};
-		if (!size) return;
-		auto n{cipher.transform_ctr_bulk(counter,reinterpret_cast<::std::byte const *>(src),reinterpret_cast<::std::byte *>(out),size)};
+		::std::size_t n{};
+		// Only delegate to 64-bit counter bulk when nonce[8..11] != 0xFFFFFFFF; for valid GCM size <= 2^36 - 32,
+		// starting at counter[12..15] == 2 never carries out of the low 32 bits, so 64-bit increment matches inc32!
+		n = cipher.transform_ctr_bulk(counter,reinterpret_cast<::std::byte const *>(src),reinterpret_cast<::std::byte *>(out),size);
+		::fast_io::secure_clear_array(counter);
 		src += n;
 		out += n;
 		size -= n;
@@ -1484,26 +1520,46 @@ private:
 		__builtin_memcpy(&w1, nonce + 4, 4);
 		__builtin_memcpy(&w2, nonce + 8, 4);
 		::std::uint_least32_t ctr{2u};
-		auto const rk9{load128_raw(cipher.round_keys + 144u)};
-		auto const rk10{load128_raw(cipher.round_keys + 160u)};
+		field const rk0{load128_raw(cipher.round_keys + 0u)};
+		field const rk1{load128_raw(cipher.round_keys + 16u)};
+		field const rk2{load128_raw(cipher.round_keys + 32u)};
+		field const rk3{load128_raw(cipher.round_keys + 48u)};
+		field const rk4{load128_raw(cipher.round_keys + 64u)};
+		field const rk5{load128_raw(cipher.round_keys + 80u)};
+		field const rk6{load128_raw(cipher.round_keys + 96u)};
+		field const rk7{load128_raw(cipher.round_keys + 112u)};
+		field const rk8{load128_raw(cipher.round_keys + 128u)};
+		field const rk9{load128_raw(cipher.round_keys + 144u)};
+		field const rk10{load128_raw(cipher.round_keys + 160u)};
+		field const hp7{powers[7]}, hp6{powers[6]}, hp5{powers[5]}, hp4{powers[4]};
+		field const hp3{powers[3]}, hp2{powers[2]}, hp1{powers[1]}, hp0{powers[0]};
 
 		auto make_ctr128 = [&](::std::uint_least32_t c) noexcept -> field {
 			u32x4 v{w0, w1, w2, ::fast_io::big_endian(c)};
 			return __builtin_bit_cast(field, v);
 		};
 
+		auto step_key = [&](field k, field &a0, field &a1, field &a2, field &a3,
+							field &a4, field &a5, field &a6, field &a7) noexcept {
+			a0 = arm_aese_mc(a0, k); a1 = arm_aese_mc(a1, k);
+			a2 = arm_aese_mc(a2, k); a3 = arm_aese_mc(a3, k);
+			a4 = arm_aese_mc(a4, k); a5 = arm_aese_mc(a5, k);
+			a6 = arm_aese_mc(a6, k); a7 = arm_aese_mc(a7, k);
+		};
+
 		field s0{make_ctr128(ctr + 0u)}, s1{make_ctr128(ctr + 1u)}, s2{make_ctr128(ctr + 2u)}, s3{make_ctr128(ctr + 3u)};
 		field s4{make_ctr128(ctr + 4u)}, s5{make_ctr128(ctr + 5u)}, s6{make_ctr128(ctr + 6u)}, s7{make_ctr128(ctr + 7u)};
 		ctr += 8u;
 
-		for (unsigned r{}; r != 9u; ++r)
-		{
-			auto const rkr{load128_raw(cipher.round_keys + 16u * r)};
-			s0 = arm_aese_mc(s0, rkr); s1 = arm_aese_mc(s1, rkr);
-			s2 = arm_aese_mc(s2, rkr); s3 = arm_aese_mc(s3, rkr);
-			s4 = arm_aese_mc(s4, rkr); s5 = arm_aese_mc(s5, rkr);
-			s6 = arm_aese_mc(s6, rkr); s7 = arm_aese_mc(s7, rkr);
-		}
+		step_key(rk0, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk1, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk2, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk3, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk4, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk5, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk6, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk7, s0, s1, s2, s3, s4, s5, s6, s7);
+		step_key(rk8, s0, s1, s2, s3, s4, s5, s6, s7);
 		field c0{arm_aese_last(s0, rk9, rk10) ^ load128_raw(src)};
 		field c1{arm_aese_last(s1, rk9, rk10) ^ load128_raw(src + 16u)};
 		field c2{arm_aese_last(s2, rk9, rk10) ^ load128_raw(src + 32u)};
@@ -1524,24 +1580,16 @@ private:
 			s4 = make_ctr128(ctr + 4u); s5 = make_ctr128(ctr + 5u); s6 = make_ctr128(ctr + 6u); s7 = make_ctr128(ctr + 7u);
 			ctr += 8u;
 
-			auto step_round = [&](unsigned r) noexcept {
-				auto const rkr{load128_raw(cipher.round_keys + 16u * r)};
-				s0 = arm_aese_mc(s0, rkr); s1 = arm_aese_mc(s1, rkr);
-				s2 = arm_aese_mc(s2, rkr); s3 = arm_aese_mc(s3, rkr);
-				s4 = arm_aese_mc(s4, rkr); s5 = arm_aese_mc(s5, rkr);
-				s6 = arm_aese_mc(s6, rkr); s7 = arm_aese_mc(s7, rkr);
-			};
-
 			product acc;
-			step_round(0u); acc.add(reflect(c0) ^ state, powers[7]);
-			step_round(1u); acc.add(reflect(c1), powers[6]);
-			step_round(2u); acc.add(reflect(c2), powers[5]);
-			step_round(3u); acc.add(reflect(c3), powers[4]);
-			step_round(4u); acc.add(reflect(c4), powers[3]);
-			step_round(5u); acc.add(reflect(c5), powers[2]);
-			step_round(6u); acc.add(reflect(c6), powers[1]);
-			step_round(7u); acc.add(reflect(c7), powers[0]);
-			step_round(8u); state = acc.reduce();
+			step_key(rk0, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c0) ^ state, hp7);
+			step_key(rk1, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c1), hp6);
+			step_key(rk2, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c2), hp5);
+			step_key(rk3, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c3), hp4);
+			step_key(rk4, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c4), hp3);
+			step_key(rk5, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c5), hp2);
+			step_key(rk6, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c6), hp1);
+			step_key(rk7, s0, s1, s2, s3, s4, s5, s6, s7); acc.add(reflect(c7), hp0);
+			step_key(rk8, s0, s1, s2, s3, s4, s5, s6, s7); state = acc.reduce();
 
 			c0 = arm_aese_last(s0, rk9, rk10) ^ load128_raw(src);
 			c1 = arm_aese_last(s1, rk9, rk10) ^ load128_raw(src + 16u);
@@ -1559,14 +1607,14 @@ private:
 		}
 
 		product acc;
-		acc.add(reflect(c0) ^ state, powers[7]);
-		acc.add(reflect(c1), powers[6]);
-		acc.add(reflect(c2), powers[5]);
-		acc.add(reflect(c3), powers[4]);
-		acc.add(reflect(c4), powers[3]);
-		acc.add(reflect(c5), powers[2]);
-		acc.add(reflect(c6), powers[1]);
-		acc.add(reflect(c7), powers[0]);
+		acc.add(reflect(c0) ^ state, hp7);
+		acc.add(reflect(c1), hp6);
+		acc.add(reflect(c2), hp5);
+		acc.add(reflect(c3), hp4);
+		acc.add(reflect(c4), hp3);
+		acc.add(reflect(c5), hp2);
+		acc.add(reflect(c6), hp1);
+		acc.add(reflect(c7), hp0);
 		state = acc.reduce();
 
 		encrypt_tail_and_finalize(state, nonce, ctr, src, size, dst, output_tag, aad.size(), total_size);
@@ -1577,6 +1625,10 @@ public:
 	FAST_IO_GNU_HOT void tag(unsigned char const (&nonce)[12], unsigned char const *p, ::std::size_t size, unsigned char *out,
 		bytes_view aad = {}) const noexcept
 	{
+		if (!gcm_sizes_valid(size, aad.size())) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		auto state{hash_padded(field{},reinterpret_cast<unsigned char const *>(aad.data()),aad.size())};
 		state = hash_padded(state,p,size);
 		finalize_tag(state, nonce, aad.size(), size, out);
@@ -1591,6 +1643,15 @@ public:
 	FAST_IO_GNU_HOT void seal(unsigned char const (&nonce)[12], unsigned char const *input, ::std::size_t size,
 	          unsigned char *output, unsigned char *output_tag, bytes_view aad = {}) const noexcept
 	{
+		if (!gcm_sizes_valid(size, aad.size()) ||
+			(input != output && gcm_ranges_overlap(input, size, output, size)) ||
+			gcm_ranges_overlap(output, size, output_tag, 16u) ||
+			gcm_ranges_overlap(input, size, output_tag, 16u) ||
+			gcm_ranges_overlap(aad.data(), aad.size(), output, size) ||
+			gcm_ranges_overlap(aad.data(), aad.size(), output_tag, 16u)) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 #ifdef FAST_IO_GCM_VAES512_STITCHED
 		if (size >= 256u)
 		{
@@ -1610,7 +1671,7 @@ public:
 			return;
 		}
 #elif defined(FAST_IO_GCM_ARM_STITCHED)
-#if defined(FAST_IO_GHASH_ARM_SVE2) || defined(FAST_IO_CRYPTO_ARM_SME)
+#if defined(FAST_IO_GHASH_ARM_SVE2)
 		if (size >= 128u && size < 256u)
 #else
 		if (size >= 128u)
@@ -1628,6 +1689,13 @@ public:
 	[[nodiscard]] FAST_IO_GNU_HOT bool try_open(unsigned char const (&nonce)[12], unsigned char const *input, ::std::size_t size,
 	                            unsigned char const *input_tag, unsigned char *output, bytes_view aad = {}) const noexcept
 	{
+		if (!gcm_sizes_valid(size, aad.size()) ||
+			(input != output && gcm_ranges_overlap(input, size, output, size)) ||
+			gcm_ranges_overlap(input_tag, 16u, output, size) ||
+			gcm_ranges_overlap(aad.data(), aad.size(), output, size)) [[unlikely]]
+		{
+			return false;
+		}
 		unsigned char expected[16];
 		tag(nonce, input, size, expected, aad);
 		bool const matches{equal_tag(expected, input_tag)};

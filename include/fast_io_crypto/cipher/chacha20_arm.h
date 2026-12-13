@@ -12,14 +12,39 @@ template <bool Fused>
 [[gnu::always_inline]] inline void chacha_arm_quarter(arm_crypto_words &a, arm_crypto_words &b,
 	arm_crypto_words &c, arm_crypto_words &d, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
 {
-	a = arm_crypto_add(a, b);
+	arm_crypto_add_assign(a, b);
 	d = arm_crypto_xor_ror<16u, Fused>(d, a, all);
-	c = arm_crypto_add(c, d);
+	arm_crypto_add_assign(c, d);
 	b = arm_crypto_xor_ror<20u, Fused>(b, c, all);
-	a = arm_crypto_add(a, b);
+	arm_crypto_add_assign(a, b);
 	d = arm_crypto_xor_ror<24u, Fused>(d, a, all);
-	c = arm_crypto_add(c, d);
+	arm_crypto_add_assign(c, d);
 	b = arm_crypto_xor_ror<25u, Fused>(b, c, all);
+}
+
+/** @brief Interleaves two independent quarter-rounds to fill all vector pipes in SME2 / SVE2. */
+template <bool Fused>
+[[gnu::always_inline]] inline void chacha_arm_quarter_dual(
+	arm_crypto_words &a0, arm_crypto_words &b0, arm_crypto_words &c0, arm_crypto_words &d0,
+	arm_crypto_words &a1, arm_crypto_words &b1, arm_crypto_words &c1, arm_crypto_words &d1,
+	arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	arm_crypto_add_assign(a0, b0);
+	arm_crypto_add_assign(a1, b1);
+	d0 = arm_crypto_xor_ror<16u, Fused>(d0, a0, all);
+	d1 = arm_crypto_xor_ror<16u, Fused>(d1, a1, all);
+	arm_crypto_add_assign(c0, d0);
+	arm_crypto_add_assign(c1, d1);
+	b0 = arm_crypto_xor_ror<20u, Fused>(b0, c0, all);
+	b1 = arm_crypto_xor_ror<20u, Fused>(b1, c1, all);
+	arm_crypto_add_assign(a0, b0);
+	arm_crypto_add_assign(a1, b1);
+	d0 = arm_crypto_xor_ror<24u, Fused>(d0, a0, all);
+	d1 = arm_crypto_xor_ror<24u, Fused>(d1, a1, all);
+	arm_crypto_add_assign(c0, d0);
+	arm_crypto_add_assign(c1, d1);
+	b0 = arm_crypto_xor_ror<25u, Fused>(b0, c0, all);
+	b1 = arm_crypto_xor_ror<25u, Fused>(b1, c1, all);
 }
 
 /**
@@ -117,6 +142,91 @@ template <bool Fused, bool Packed>
 	auto const batch{lanes * 64u};
 	auto const group_bytes{lanes * 16u};
 	auto counter{state[12]};
+	if constexpr (Fused)
+	{
+		auto const dual_batch{2u * batch};
+		while (size >= dual_batch)
+		{
+			auto x0{arm_crypto_broadcast_load(state + 0, all)}, y0{x0};
+			auto x1{arm_crypto_broadcast_load(state + 1, all)}, y1{x1};
+			auto x2{arm_crypto_broadcast_load(state + 2, all)}, y2{x2};
+			auto x3{arm_crypto_broadcast_load(state + 3, all)}, y3{x3};
+			auto x4{arm_crypto_broadcast_load(state + 4, all)}, y4{x4};
+			auto x5{arm_crypto_broadcast_load(state + 5, all)}, y5{x5};
+			auto x6{arm_crypto_broadcast_load(state + 6, all)}, y6{x6};
+			auto x7{arm_crypto_broadcast_load(state + 7, all)}, y7{x7};
+			auto x8{arm_crypto_broadcast_load(state + 8, all)}, y8{x8};
+			auto x9{arm_crypto_broadcast_load(state + 9, all)}, y9{x9};
+			auto x10{arm_crypto_broadcast_load(state + 10, all)}, y10{x10};
+			auto x11{arm_crypto_broadcast_load(state + 11, all)}, y11{x11};
+			auto x12{arm_crypto_index<1>(counter)};
+			auto const counter_hi{static_cast<::std::uint32_t>(counter + static_cast<::std::uint32_t>(lanes))};
+			auto y12{arm_crypto_index<1>(counter_hi)};
+			auto x13{arm_crypto_broadcast_load(state + 13, all)}, y13{x13};
+			auto x14{arm_crypto_broadcast_load(state + 14, all)}, y14{x14};
+			auto x15{arm_crypto_broadcast_load(state + 15, all)}, y15{x15};
+
+			for (unsigned round{}; round != 10u; ++round)
+			{
+				chacha_arm_quarter_dual<true>(x0, x4, x8, x12, y0, y4, y8, y12, all);
+				chacha_arm_quarter_dual<true>(x1, x5, x9, x13, y1, y5, y9, y13, all);
+				chacha_arm_quarter_dual<true>(x2, x6, x10, x14, y2, y6, y10, y14, all);
+				chacha_arm_quarter_dual<true>(x3, x7, x11, x15, y3, y7, y11, y15, all);
+				chacha_arm_quarter_dual<true>(x0, x5, x10, x15, y0, y5, y10, y15, all);
+				chacha_arm_quarter_dual<true>(x1, x6, x11, x12, y1, y6, y11, y12, all);
+				chacha_arm_quarter_dual<true>(x2, x7, x8, x13, y2, y7, y8, y13, all);
+				chacha_arm_quarter_dual<true>(x3, x4, x9, x14, y3, y4, y9, y14, all);
+			}
+
+			{
+				auto const s0{arm_crypto_broadcast_load(state + 0, all)}; x0 = arm_crypto_add(x0, s0); y0 = arm_crypto_add(y0, s0);
+				auto const s1{arm_crypto_broadcast_load(state + 1, all)}; x1 = arm_crypto_add(x1, s1); y1 = arm_crypto_add(y1, s1);
+				auto const s2{arm_crypto_broadcast_load(state + 2, all)}; x2 = arm_crypto_add(x2, s2); y2 = arm_crypto_add(y2, s2);
+				auto const s3{arm_crypto_broadcast_load(state + 3, all)}; x3 = arm_crypto_add(x3, s3); y3 = arm_crypto_add(y3, s3);
+				auto const s4{arm_crypto_broadcast_load(state + 4, all)}; x4 = arm_crypto_add(x4, s4); y4 = arm_crypto_add(y4, s4);
+				auto const s5{arm_crypto_broadcast_load(state + 5, all)}; x5 = arm_crypto_add(x5, s5); y5 = arm_crypto_add(y5, s5);
+				auto const s6{arm_crypto_broadcast_load(state + 6, all)}; x6 = arm_crypto_add(x6, s6); y6 = arm_crypto_add(y6, s6);
+				auto const s7{arm_crypto_broadcast_load(state + 7, all)}; x7 = arm_crypto_add(x7, s7); y7 = arm_crypto_add(y7, s7);
+				auto const s8{arm_crypto_broadcast_load(state + 8, all)}; x8 = arm_crypto_add(x8, s8); y8 = arm_crypto_add(y8, s8);
+				auto const s9{arm_crypto_broadcast_load(state + 9, all)}; x9 = arm_crypto_add(x9, s9); y9 = arm_crypto_add(y9, s9);
+				auto const s10{arm_crypto_broadcast_load(state + 10, all)}; x10 = arm_crypto_add(x10, s10); y10 = arm_crypto_add(y10, s10);
+				auto const s11{arm_crypto_broadcast_load(state + 11, all)}; x11 = arm_crypto_add(x11, s11); y11 = arm_crypto_add(y11, s11);
+				x12 = arm_crypto_add(x12, arm_crypto_index<1>(counter));
+				y12 = arm_crypto_add(y12, arm_crypto_index<1>(counter_hi));
+				auto const s13{arm_crypto_broadcast_load(state + 13, all)}; x13 = arm_crypto_add(x13, s13); y13 = arm_crypto_add(y13, s13);
+				auto const s14{arm_crypto_broadcast_load(state + 14, all)}; x14 = arm_crypto_add(x14, s14); y14 = arm_crypto_add(y14, s14);
+				auto const s15{arm_crypto_broadcast_load(state + 15, all)}; x15 = arm_crypto_add(x15, s15); y15 = arm_crypto_add(y15, s15);
+			}
+			chacha_arm_store<0, Packed>(in, out, all,
+				x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+			chacha_arm_store<1, Packed>(in + group_bytes, out + group_bytes, all,
+				x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+			chacha_arm_store<2, Packed>(in + 2u * group_bytes, out + 2u * group_bytes, all,
+				x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+			chacha_arm_store<3, Packed>(in + 3u * group_bytes, out + 3u * group_bytes, all,
+				x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+
+			auto const *const in2{in + batch};
+			auto *const out2{out + batch};
+			chacha_arm_store<0, Packed>(in2, out2, all,
+				y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
+			chacha_arm_store<1, Packed>(in2 + group_bytes, out2 + group_bytes, all,
+				y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
+			chacha_arm_store<2, Packed>(in2 + 2u * group_bytes, out2 + 2u * group_bytes, all,
+				y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
+			chacha_arm_store<3, Packed>(in2 + 3u * group_bytes, out2 + 3u * group_bytes, all,
+				y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15);
+
+			in += dual_batch;
+			out += dual_batch;
+			counter += static_cast<::std::uint32_t>(2u * lanes);
+			size -= dual_batch;
+		}
+		if (size == 0u)
+		{
+			return;
+		}
+	}
 	do
 	{
 		auto x0{arm_crypto_broadcast_load(state + 0, all)};
@@ -240,9 +350,9 @@ inline ::std::size_t chacha_arm_xor_complete(::std::uint32_t const *state, ::std
 	auto const streaming_lanes{arm_crypto_streaming_lanes()};
 	auto const streaming_batch{streaming_lanes * 64u};
 	auto const baseline_lanes{lanes < 4u ? 4u : lanes};
-	bool const wide_enough{streaming_lanes > baseline_lanes && size >= 2u * streaming_batch};
+	bool const wide_enough{streaming_lanes > baseline_lanes && size >= streaming_batch};
 #if defined(__ARM_FEATURE_SME2) && !defined(FAST_IO_CRYPTO_ARM_SVE)
-	bool const packed_long{size >= 4u * streaming_batch};
+	bool const packed_long{size >= streaming_batch};
 #else
 	constexpr bool packed_long{};
 #endif

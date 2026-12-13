@@ -362,6 +362,10 @@ inline
 #endif
 inline void *my_memset(void *dest, int ch, ::std::size_t count) noexcept
 {
+	if (count == 0u)
+	{
+		return dest;
+	}
 	return
 #if FAST_IO_HAS_BUILTIN(__builtin_memset)
 		__builtin_memset

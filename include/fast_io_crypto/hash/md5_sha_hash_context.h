@@ -36,6 +36,7 @@ struct md5_sha_common_impl
 	counter_type counter;
 	::std::size_t buffer_offset;
 	::std::byte buffer[block_size];
+	bool finalized{};
 	inline constexpr void update_impl(::std::byte const *first, ::std::size_t blocks_bytes) noexcept
 	{
 		this->hasher.update_blocks(first, first + blocks_bytes);
@@ -111,6 +112,10 @@ struct md5_sha_common_impl
 	}
 	inline constexpr void update(::std::byte const *block_first, ::std::byte const *block_last) noexcept
 	{
+		if (this->finalized) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		::std::size_t const diff{static_cast<::std::size_t>(block_last - block_first)};
 		::std::size_t const buffer_remain_space{static_cast<::std::size_t>(block_size - buffer_offset)};
 		if (diff < buffer_remain_space) [[likely]]
@@ -135,6 +140,11 @@ struct md5_sha_common_impl
 		void
 		do_final() noexcept
 	{
+		if (this->finalized)
+		{
+			return;
+		}
+		this->finalized = true;
 		constexpr ::std::size_t counter_type_size{sizeof(counter)};
 		constexpr ::std::size_t sz{block_size - counter_type_size};
 		::std::size_t const buffer_offs{this->buffer_offset};
@@ -184,6 +194,7 @@ public:
 		hasher.hasher = initializer::initialize_value;
 		hasher.counter = {};
 		hasher.buffer_offset = 0;
+		hasher.finalized = false;
 	}
 	inline constexpr void do_final() noexcept
 	{
@@ -275,7 +286,7 @@ inline constexpr void hash_digest_to_byte_ptr_common(digest_value_type const *di
 	static_assert(sz != 0);
 #if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && (!defined(_MSC_VER) || defined(__clang__)) && \
 	(defined(__SSE4_2__) || defined(__wasm_simd128__))
-	if constexpr (sz % 16u == 0)
+	if constexpr ((sz * sizeof(digest_value_type)) % 16u == 0)
 	{
 		hash_digest_to_byte_ptr_simd16_impl<end>(digest, sz, ptr);
 	}

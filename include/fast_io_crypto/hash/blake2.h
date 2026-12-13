@@ -41,6 +41,26 @@ inline constexpr void blake2_rounds(Word (&v)[16], Word const (&words)[16], ::st
 }
 
 #ifdef FAST_IO_BLAKE_VECTOR
+#if defined(__SSSE3__) || defined(__ARM_NEON)
+template <::std::size_t Round, typename V>
+[[gnu::always_inline]] inline void blake2s_packed_round(V &a, V &b, V &c, V &d, V const (&packs)[4]) noexcept
+{
+	constexpr auto const &s{blake2_schedule[Round % 10u]};
+	blake_vector_mix<32, 16, 12, 8, 7>(a, b, c, d,
+		blake3_gather_row<s[0], s[2], s[4], s[6]>(packs),
+		blake3_gather_row<s[1], s[3], s[5], s[7]>(packs));
+	a = blake3_shift_row<3>(a);
+	c = blake3_shift_row<1>(c);
+	d = blake3_shift_row<2>(d);
+	blake_vector_mix<32, 16, 12, 8, 7>(a, b, c, d,
+		blake3_gather_row<s[14], s[8], s[10], s[12]>(packs),
+		blake3_gather_row<s[15], s[9], s[11], s[13]>(packs));
+	a = blake3_shift_row<1>(a);
+	c = blake3_shift_row<3>(c);
+	d = blake3_shift_row<2>(d);
+}
+#endif
+
 /** @brief Uses the fixed schedule with four parallel lanes and register-only lane permutations. */
 template <typename Word, typename V, ::std::size_t... R>
 inline void blake2_vector_rounds(V &a, V &b, V &c, V &d, Word const (&words)[16],
@@ -73,6 +93,38 @@ inline void blake2_compress_vector(Word *h, ::std::byte const *block, Word low, 
 	V a{h[0], h[1], h[2], h[3]}, b{h[4], h[5], h[6], h[7]};
 	V c{iv[0], iv[1], iv[2], iv[3]};
 	V d{iv[4] ^ low, iv[5] ^ high, iv[6] ^ (Word{} - static_cast<Word>(final)), iv[7] ^ (Word{} - static_cast<Word>(last_node))};
+#if (defined(__SSSE3__) || defined(__ARM_NEON))
+	if constexpr (sizeof(Word) == 4u && sizeof(V) == 16u && ::std::endian::native == ::std::endian::little)
+	{
+		V packs[4];
+		for (unsigned i{}; i != 4u; ++i)
+		{
+			::fast_io::details::my_memcpy(::std::addressof(packs[i]), block + 16u * i, 16u);
+		}
+		[&]<::std::size_t... R>(::std::index_sequence<R...>) noexcept {
+			(blake2s_packed_round<R>(a, b, c, d, packs), ...);
+		}(::std::make_index_sequence<10>{});
+		auto const out_a{a ^ c};
+		auto const out_b{b ^ d};
+		for (unsigned i{}; i != 4u; ++i)
+		{
+			h[i] ^= out_a[i];
+			h[i + 4u] ^= out_b[i];
+		}
+		if constexpr (Keyed)
+		{
+			a = V{}; b = V{}; c = V{}; d = V{};
+			for (unsigned i{}; i != 4u; ++i) { packs[i] = V{}; }
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__) || defined(__SSE2__)
+			__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d),
+									  "+w"(packs[0]), "+w"(packs[1]), "+w"(packs[2]), "+w"(packs[3]));
+#endif
+#endif
+		}
+		return;
+	}
+#endif
 	Word words[16];
 	for (::std::size_t i{}; i != 16; ++i) { words[i] = crypto_load_le<Word>(block + sizeof(Word) * i); }
 	blake2_vector_rounds(a, b, c, d, words, ::std::make_index_sequence<sizeof(Word) == 8 ? 12 : 10>{});
@@ -84,10 +136,15 @@ inline void blake2_compress_vector(Word *h, ::std::byte const *block, Word low, 
 	if constexpr (Keyed)
 	{
 		::fast_io::secure_clear_array(words);
-		::fast_io::secure_clear(&a, sizeof(V));
-		::fast_io::secure_clear(&b, sizeof(V));
-		::fast_io::secure_clear(&c, sizeof(V));
-		::fast_io::secure_clear(&d, sizeof(V));
+		a = V{};
+		b = V{};
+		c = V{};
+		d = V{};
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__) || defined(__SSE2__)
+		__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d));
+#endif
+#endif
 	}
 }
 /**
@@ -95,28 +152,30 @@ inline void blake2_compress_vector(Word *h, ::std::byte const *block, Word low, 
  * @details Two half-rows can issue their additions independently. A diagonal
  * rotation exchanges the halves of c and uses two-lane extracts for b and d.
  */
+template <unsigned I, unsigned J, typename V>
+[[gnu::always_inline]] inline V blake2b_gather_pair(V const (&mp)[8]) noexcept
+{
+	return __builtin_shufflevector(mp[I / 2u], mp[J / 2u], I % 2u, 2u + (J % 2u));
+}
+
 template <::std::size_t Round, typename V>
-inline void blake2b_pair_round(V (&v)[8], ::std::uint64_t const (&m)[16]) noexcept
+[[gnu::always_inline]] inline void blake2b_pair_round(V (&v)[8], V const (&mp)[8]) noexcept
 {
 	constexpr auto const &s{blake2_schedule[Round % 10]};
-	for (unsigned i{}; i != 2; ++i)
-	{
-		auto const j{4u * i};
-		blake_vector_mix<64, 32, 24, 16, 63>(v[i], v[i + 2], v[i + 4], v[i + 6],
-			V{m[s[j]], m[s[j + 2]]}, V{m[s[j + 1]], m[s[j + 3]]});
-	}
+	blake_vector_mix<64, 32, 24, 16, 63>(v[0], v[2], v[4], v[6],
+		blake2b_gather_pair<s[0], s[2]>(mp), blake2b_gather_pair<s[1], s[3]>(mp));
+	blake_vector_mix<64, 32, 24, 16, 63>(v[1], v[3], v[5], v[7],
+		blake2b_gather_pair<s[4], s[6]>(mp), blake2b_gather_pair<s[5], s[7]>(mp));
 	auto const b0{v[2]}, d0{v[6]};
 	v[2] = __builtin_shufflevector(b0, v[3], 1, 2);
 	v[3] = __builtin_shufflevector(v[3], b0, 1, 2);
 	::std::swap(v[4], v[5]);
 	v[6] = __builtin_shufflevector(v[7], d0, 1, 2);
 	v[7] = __builtin_shufflevector(d0, v[7], 1, 2);
-	for (unsigned i{}; i != 2; ++i)
-	{
-		auto const j{8u + 4u * i};
-		blake_vector_mix<64, 32, 24, 16, 63>(v[i], v[i + 2], v[i + 4], v[i + 6],
-			V{m[s[j]], m[s[j + 2]]}, V{m[s[j + 1]], m[s[j + 3]]});
-	}
+	blake_vector_mix<64, 32, 24, 16, 63>(v[0], v[2], v[4], v[6],
+		blake2b_gather_pair<s[8], s[10]>(mp), blake2b_gather_pair<s[9], s[11]>(mp));
+	blake_vector_mix<64, 32, 24, 16, 63>(v[1], v[3], v[5], v[7],
+		blake2b_gather_pair<s[12], s[14]>(mp), blake2b_gather_pair<s[13], s[15]>(mp));
 	auto const b1{v[2]}, d1{v[6]};
 	v[2] = __builtin_shufflevector(v[3], b1, 1, 2);
 	v[3] = __builtin_shufflevector(b1, v[3], 1, 2);
@@ -133,17 +192,49 @@ inline void blake2b_compress_pairs(::std::uint64_t *h, ::std::byte const *block,
 	using word = ::std::uint64_t;
 	using V [[gnu::vector_size(16)]] = word;
 	auto const &iv{blake_iv64};
-	V v[8]{V{h[0], h[1]}, V{h[2], h[3]}, V{h[4], h[5]}, V{h[6], h[7]},
+	V h0{h[0], h[1]}, h1{h[2], h[3]}, h2{h[4], h[5]}, h3{h[6], h[7]};
+	V v[8]{h0, h1, h2, h3,
 		V{iv[0], iv[1]}, V{iv[2], iv[3]}, V{iv[4] ^ low, iv[5] ^ high},
 		V{iv[6] ^ (word{} - static_cast<word>(final)), iv[7] ^ (word{} - static_cast<word>(last))}};
-	word m[16];
-	for (unsigned i{}; i != 16; ++i) { m[i] = crypto_load_le<word>(block + 8u * i); }
-	(blake2b_pair_round<R>(v, m), ...);
-	for (unsigned i{}; i != 8; ++i) { h[i] ^= v[i / 2u][i % 2u] ^ v[i / 2u + 4u][i % 2u]; }
+	V mp[8];
+	if constexpr (::std::endian::native == ::std::endian::little)
+	{
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			::fast_io::details::my_memcpy(::std::addressof(mp[i]), block + 16u * i, 16u);
+		}
+	}
+	else
+	{
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			mp[i] = V{crypto_load_le<word>(block + 16u * i), crypto_load_le<word>(block + 16u * i + 8u)};
+		}
+	}
+	(blake2b_pair_round<R>(v, mp), ...);
+	h0 ^= v[0] ^ v[4];
+	h1 ^= v[1] ^ v[5];
+	h2 ^= v[2] ^ v[6];
+	h3 ^= v[3] ^ v[7];
+	h[0] = h0[0]; h[1] = h0[1];
+	h[2] = h1[0]; h[3] = h1[1];
+	h[4] = h2[0]; h[5] = h2[1];
+	h[6] = h3[0]; h[7] = h3[1];
 	if constexpr (Keyed)
 	{
-		::fast_io::secure_clear_array(m);
-		::fast_io::secure_clear(v, sizeof(v));
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			mp[i] = V{};
+			v[i] = V{};
+		}
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__) || defined(__SSE2__)
+		__asm__ __volatile__("" : "+w"(v[0]), "+w"(v[1]), "+w"(v[2]), "+w"(v[3]),
+								  "+w"(v[4]), "+w"(v[5]), "+w"(v[6]), "+w"(v[7]));
+		__asm__ __volatile__("" : "+w"(mp[0]), "+w"(mp[1]), "+w"(mp[2]), "+w"(mp[3]),
+								  "+w"(mp[4]), "+w"(mp[5]), "+w"(mp[6]), "+w"(mp[7]));
+#endif
+#endif
 	}
 }
 #endif
@@ -412,7 +503,7 @@ class basic_blake2_parallel_context
 		finalized = false;
 	}
 
-#ifdef FAST_IO_DETAIL_CRYPTO_VECTOR256
+#ifdef FAST_IO_BLAKE_WIDE256
 	using lanes = ::std::conditional_t<sizeof(Word) == 8, blake_u64x4, blake_u32x8>;
 	static inline constexpr ::std::size_t stripe_size{leaves_count * block_size};
 
@@ -533,7 +624,7 @@ public:
 		auto size{static_cast<::std::size_t>(last - first)};
 		while (size != 0)
 		{
-#ifdef FAST_IO_DETAIL_CRYPTO_VECTOR256
+#ifdef FAST_IO_BLAKE_WIDE256
 			if (!::std::is_constant_evaluated() && lane == 0 && offset == 0 && size >= 2u * stripe_size)
 			{
 				absorb_stripes(first, size);

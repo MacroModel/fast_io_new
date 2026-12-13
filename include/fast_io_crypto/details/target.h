@@ -31,9 +31,9 @@
 #if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && defined(__has_builtin)
 #if __has_builtin(__builtin_shufflevector)
 #if defined(__SSE2__) || defined(__ARM_NEON) || defined(__wasm_simd128__) || defined(__ALTIVEC__) || \
-	defined(__mips_msa) || \
-	(defined(__ARM_FEATURE_MVE) && (__ARM_FEATURE_MVE & 1)) || \
-	defined(__loongarch_sx) || (defined(__s390x__) && defined(__VEC__)) || \
+	defined(__mips_msa) ||                                                                           \
+	(defined(__ARM_FEATURE_MVE) && (__ARM_FEATURE_MVE & 1)) ||                                       \
+	defined(__loongarch_sx) || (defined(__s390x__) && defined(__VEC__)) ||                           \
 	(defined(__riscv_vector) && __riscv_v_min_vlen >= 128)
 #define FAST_IO_DETAIL_CRYPTO_VECTOR128
 #endif
@@ -60,7 +60,7 @@
 #endif
 #endif
 
-#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__SHA__) && \
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__SHA__) &&        \
 	(((defined(__x86_64__) || defined(__i386__)) && defined(__SSE2__)) || \
 	 ((defined(_M_X64) || defined(_M_IX86)) && defined(__SSSE3__) && !defined(_M_ARM64EC)))
 #define FAST_IO_DETAIL_CRYPTO_X86_SHA
@@ -68,13 +68,13 @@
 
 #if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__aarch64__) && !defined(__AARCH64EB__) && \
 	(defined(__GNUC__) || defined(__clang__))
-#if defined(__ARM_FEATURE_SHA2)
+#if defined(__ARM_FEATURE_SHA2) || defined(__APPLE__)
 #define FAST_IO_DETAIL_CRYPTO_ARM_SHA2
 #endif
-#if defined(__ARM_FEATURE_SHA512)
+#if defined(__ARM_FEATURE_SHA512) || defined(__APPLE__)
 #define FAST_IO_DETAIL_CRYPTO_ARM_SHA512
 #endif
-#if defined(__ARM_FEATURE_SHA3)
+#if defined(__ARM_FEATURE_SHA3) || defined(__APPLE__)
 #define FAST_IO_DETAIL_CRYPTO_ARM_SHA3
 #endif
 #endif

@@ -160,7 +160,9 @@ public:
 		::std::span<::std::byte> out) noexcept requires (!Sender)
 	{
 		if (ciphertext.size() < 16) return errc::invalid_message;
-		if (ciphertext.size()-16 != out.size() || (out.data()!=ciphertext.data() && details::hpke_overlap(out,ciphertext)))
+		if (ciphertext.size()-16 != out.size() ||
+			(out.data()!=ciphertext.data() && details::hpke_overlap(out,ciphertext)) ||
+			details::hpke_overlap(out,aad))
 			return errc::configuration;
 		unsigned char iv[12];
 		if (!begin_message(out.size(),aad,iv)) return errc::usage_limit;

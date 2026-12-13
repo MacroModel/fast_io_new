@@ -192,12 +192,11 @@ inline bool tls_contains(tls_cursor list,unsigned value,unsigned width) FAST_IO_
 	return digest;
 }
 /** @brief Computes the RFC 8446 Finished verify_data for the supplied traffic or binder secret and transcript digest. */
-[[nodiscard]] FAST_IO_GNU_HOT inline tls_digest_type tls_finished(bytes_view secret,bytes_view transcript) noexcept
+[[nodiscard]] FAST_IO_GNU_HOT inline private_bytes<32> tls_finished(bytes_view secret,bytes_view transcript) noexcept
 {
-	private_bytes<32> key;
+	private_bytes<32> key, result;
 	tls_expand_unchecked(secret,label_bytes(u8"finished"),{},key.value);
-	tls_digest_type result;
-	sha256_hmac(key.value,result.data(),transcript);
+	sha256_hmac(key.value,result.value.data(),transcript);
 	return result;
 }
 
@@ -220,20 +219,20 @@ struct tls_psk_handshake
 	~tls_psk_handshake() noexcept { ::fast_io::secure_clear(&transcript,sizeof(transcript)); }
 
 	/** @brief Authenticates the truncated ClientHello with the external-PSK binder label. */
-	[[nodiscard]] FAST_IO_GNU_HOT tls_digest_type binder(bytes_view truncated_hello) const noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT private_bytes<32> binder(bytes_view truncated_hello) const noexcept
 	{
 		private_bytes<32> key;
 		tls_expand_unchecked(early.value,label_bytes(u8"ext binder"),empty_hash,key.value);
 		return tls_finished(key.value,tls_hash(truncated_hello));
 	}
 	/** @brief Emits the required legacy version followed by 32 fresh bytes from the operating system RNG. */
-	static void random_hello(tls_buffer &out)
+	static void random_hello(tls_buffer &out) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		tls_uint(out,0x0303,2);
 		::std::byte random[32];
-		::fast_io::native_white_hole rng;
-		::fast_io::operations::read_all_bytes(rng,random,random+32);
+		public_key_random(random, 32u);
 		tls_append(out,random);
+		::fast_io::secure_clear_array(random);
 	}
 	/** @brief Builds a TLS 1.3 ClientHello offering X25519, AES-128-GCM, a single external PSK and its transcript binder. */
 	tls_buffer client_hello(bytes_view identity)
@@ -335,7 +334,18 @@ struct tls_psk_handshake
 		tls_wire_check(message.size() >= 4u);
 		tls_cursor c{message.subspan(4)};
 		tls_wire_check(c.integer(2)==0x0303);
-		c.take(32);
+		auto const srv_rand{c.take(32)};
+		// RFC 8446 §4.1.3: Reject magic HelloRetryRequest ServerHello.random in 1-flight PSK profile
+		static constexpr ::std::byte hrr_magic[32]{
+			::std::byte{0xCF}, ::std::byte{0x21}, ::std::byte{0xAD}, ::std::byte{0x74},
+			::std::byte{0xE5}, ::std::byte{0x9A}, ::std::byte{0x61}, ::std::byte{0x11},
+			::std::byte{0xBE}, ::std::byte{0x1D}, ::std::byte{0x8C}, ::std::byte{0x02},
+			::std::byte{0x1E}, ::std::byte{0x65}, ::std::byte{0xB8}, ::std::byte{0x91},
+			::std::byte{0xC2}, ::std::byte{0xA2}, ::std::byte{0x11}, ::std::byte{0x16},
+			::std::byte{0x7A}, ::std::byte{0xBB}, ::std::byte{0x8C}, ::std::byte{0x5E},
+			::std::byte{0x07}, ::std::byte{0x9E}, ::std::byte{0x09}, ::std::byte{0xE2},
+			::std::byte{0xC8}, ::std::byte{0xA8}, ::std::byte{0x33}, ::std::byte{0x9C}};
+		tls_wire_check(!same_bytes(srv_rand, hrr_magic));
 		tls_wire_check(c.vector(1).bytes.empty() && c.integer(2)==0x1301 && c.integer(1)==0);
 		bool version{},share{},psk{};
 		tls_extensions(c,[&](unsigned type,tls_cursor &e,bool) FAST_IO_HERBCEPTIONS_THROWS {

@@ -143,9 +143,26 @@ inline void parallel_write_all_bytes_define(
 	{
 		t.ptr->flush_pending_before_more_input();
 	}
-	// If misaligned by <= 16 KiB from an earlier arbitrary-length write, feed up to the next 16-chunk boundary first!
+	// If misaligned by <= 16 KiB from an earlier arbitrary-length write, feed exact bytes to the next 16-chunk boundary first!
 	if (!t.ptr->can_parallel_absorb_16chunk_subtrees() && rem > 32768u)
 	{
+		if constexpr (requires { t.ptr->bytes_to_next_16chunk_boundary(); })
+		{
+			::std::size_t const align_need{t.ptr->bytes_to_next_16chunk_boundary()};
+			if (align_need != 0u && align_need < rem)
+			{
+				t.ptr->update(first, first + align_need);
+				first += align_need;
+				rem -= align_need;
+				if constexpr (requires { t.ptr->flush_pending_before_more_input(); })
+				{
+					if (rem != 0u)
+					{
+						t.ptr->flush_pending_before_more_input();
+					}
+				}
+			}
+		}
 		while (!t.ptr->can_parallel_absorb_16chunk_subtrees() && rem > 16384u)
 		{
 			t.ptr->update(first, first + 1024u);
@@ -160,6 +177,7 @@ inline void parallel_write_all_bytes_define(
 			}
 		}
 	}
+	static constexpr bool secret_ctx{!::std::is_trivially_destructible_v<::std::remove_cvref_t<T>>};
 	static constexpr ::std::size_t large_subtree_bytes{262144u}; // 256 KiB (256 chunks, Level = 8)
 	static constexpr ::std::size_t subtree_bytes{16384u};        // 16 KiB (16 chunks, Level = 4)
 	static constexpr ::std::size_t max_window_subtrees{1024u};   // 256 MiB single-barrier window in 32 KiB stack!
@@ -222,6 +240,10 @@ inline void parallel_write_all_bytes_define(
 		::std::size_t const consumed{batch * subtree_bytes};
 		first += consumed;
 		rem -= consumed;
+	}
+	if constexpr (secret_ctx)
+	{
+		::fast_io::secure_clear(cvs, sizeof(cvs));
 	}
 	if (rem != 0u)
 	{
@@ -302,9 +324,27 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 			return 0u;
 		}
 
+		static constexpr bool secret_ctx{!::std::is_trivially_destructible_v<::std::remove_cvref_t<T>>};
+		static constexpr bool wipe_tile{secret_ctx || requires { transcode_sensitive_define(::fast_io::io_type<engine_t>); }};
+		struct optional_tile_clear_guard
+		{
+			::std::byte *ptr{};
+			~optional_tile_clear_guard() noexcept
+			{
+				if constexpr (wipe_tile)
+				{
+					if (ptr != nullptr)
+					{
+						::fast_io::secure_clear(ptr, tile16k_b);
+					}
+				}
+			}
+		};
 		static constexpr ::std::size_t max_win{1024u};
 		using cv_type = decltype(out.ptr->compute_16chunk_subtree_cv(static_cast<::std::byte const *>(nullptr), ::std::uint64_t{0u}));
 		cv_type cvs[max_win];
+		optional_tile_clear_guard cvs_guard{};
+		(void)cvs_guard;
 		::std::size_t consumed_u{};
 		::std::size_t rem_u{fusible_units};
 		constexpr bool blk_noexcept{noexcept(transcode_at_block_define(
@@ -324,6 +364,7 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 1u},
 				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					alignas(64)::std::byte l1_tile[tile16k_b];
+					optional_tile_clear_guard tile_guard{l1_tile};
 					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};
 					auto *const te{tb + (tile16k_b / sizeof(to_t))};
 					for (::std::size_t k{b}; k != e; ++k)
@@ -370,6 +411,10 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 				opts.schedule);
 			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
 			{
+				if constexpr (secret_ctx)
+				{
+					::fast_io::secure_clear(cvs, sizeof(cvs));
+				}
 				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
 			}
 			if constexpr (requires { transcode_advance_blocks_define(eng, ::std::uint_least64_t{0u}); })
@@ -398,6 +443,7 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 				sched, ::fast_io::parallel::blocked_range<::std::size_t>{0u, batch, 2u},
 				[&](::std::size_t b, ::std::size_t e, ::std::size_t) noexcept {
 					alignas(64)::std::byte l1_tile[tile16k_b];
+					optional_tile_clear_guard tile_guard{l1_tile};
 					auto *const tb{reinterpret_cast<to_t *>(l1_tile)};
 					auto *const te{tb + (tile16k_b / sizeof(to_t))};
 					for (::std::size_t k{b}; k != e; ++k)
@@ -438,6 +484,10 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 				opts.schedule);
 			if (failed.load(::std::memory_order_relaxed)) [[unlikely]]
 			{
+				if constexpr (secret_ctx)
+				{
+					::fast_io::secure_clear(cvs, sizeof(cvs));
+				}
 				::fast_io::throw_parse_code(::fast_io::parse_code::invalid);
 			}
 			if constexpr (requires { transcode_advance_blocks_define(eng, ::std::uint_least64_t{0u}); })
@@ -450,6 +500,10 @@ inline ::std::size_t parallel_absorb_region_transcode_define(
 			}
 			consumed_u += batch * in_units_per_16k;
 			rem_u -= batch * in_units_per_16k;
+		}
+		if constexpr (secret_ctx)
+		{
+			::fast_io::secure_clear(cvs, sizeof(cvs));
 		}
 		return consumed_u;
 	}
@@ -757,20 +811,30 @@ template <::fast_io::manipulators::digest_format d, typename T, ::std::integral 
 		  typename Allocator = ::fast_io::native_thread_local_allocator>
 inline constexpr char_type *prv_srv_hash_df_common_impl(char_type *iter, T const &t) noexcept
 {
+	constexpr bool secret_ctx{!::std::is_trivially_destructible_v<::std::remove_cvref_t<T>>};
 	if constexpr (::fast_io::manipulators::compile_time_size_crypto_hash_context<T>)
 	{
 		constexpr ::std::size_t digest_size{::std::remove_cvref_t<T>::digest_size};
 		::std::byte buffer[digest_size];
+		char_type *res{};
 		if constexpr (context_digest_to_byte_ptr_runtime_impl<T>)
 		{
 			::std::size_t diff{static_cast<::std::size_t>(t.digest_to_byte_ptr(buffer) - buffer)};
-			return copy_to_hash_df_commom_impl<d>(iter, buffer, diff);
+			res = copy_to_hash_df_commom_impl<d>(iter, buffer, diff);
 		}
 		else
 		{
 			t.digest_to_byte_ptr(buffer);
-			return copy_to_hash_df_commom_impl<d>(iter, buffer, digest_size);
+			res = copy_to_hash_df_commom_impl<d>(iter, buffer, digest_size);
 		}
+		if constexpr (secret_ctx)
+		{
+			if (!__builtin_is_constant_evaluated())
+			{
+				::fast_io::secure_clear_array(buffer);
+			}
+		}
+		return res;
 	}
 	else
 	{
@@ -784,16 +848,25 @@ inline constexpr char_type *prv_srv_hash_df_common_impl(char_type *iter, T const
 		{
 			::fast_io::details::local_operator_new_array_ptr<::std::byte, Allocator> bufferf(digest_size);
 			::std::byte *buffer{bufferf.ptr};
+			char_type *res{};
 			if constexpr (context_digest_to_byte_ptr_runtime_impl<T>)
 			{
 				::std::size_t diff{static_cast<::std::size_t>(t.digest_to_byte_ptr(buffer) - buffer)};
-				return copy_to_hash_df_commom_impl<d>(iter, buffer, diff);
+				res = copy_to_hash_df_commom_impl<d>(iter, buffer, diff);
 			}
 			else
 			{
 				t.digest_to_byte_ptr(buffer);
-				return copy_to_hash_df_commom_impl<d>(iter, buffer, digest_size);
+				res = copy_to_hash_df_commom_impl<d>(iter, buffer, digest_size);
 			}
+			if constexpr (secret_ctx)
+			{
+				if (!__builtin_is_constant_evaluated())
+				{
+					::fast_io::secure_clear(buffer, digest_size);
+				}
+			}
+			return res;
 		}
 	}
 }
@@ -875,8 +948,7 @@ inline constexpr char_type *prv_srv_hash_compress_df_impl(char_type *iter, ::std
 			{
 				::std::byte buffer[digest_size];
 				auto ret{cal_hash_internal_impl<T>(base, len, buffer)};
-				return ::fast_io::details::copy_to_hash_df_commom_impl<d ==
-																	   ::fast_io::manipulators::digest_format::upper>(iter, buffer, static_cast<::std::size_t>(ret - buffer));
+				return ::fast_io::details::copy_to_hash_df_commom_impl<d>(iter, buffer, static_cast<::std::size_t>(ret - buffer));
 			}
 			else
 			{
@@ -909,8 +981,7 @@ inline constexpr char_type *prv_srv_hash_compress_df_impl(char_type *iter, ::std
 			{
 				::std::byte buffer[digest_size];
 				cal_hash_internal<T>(base, len, buffer);
-				return ::fast_io::details::copy_to_hash_df_commom_impl<d ==
-																	   ::fast_io::manipulators::digest_format::upper>(iter, buffer, digest_size);
+				return ::fast_io::details::copy_to_hash_df_commom_impl<d>(iter, buffer, digest_size);
 			}
 			else
 			{

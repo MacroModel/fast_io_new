@@ -283,6 +283,11 @@ struct p256_montgomery_field : montgomery_modulus<4>
 		{
 			return montgomery_reduce_x86_4(r0, r1, r2, r3, t4, this->modulus);
 		}
+#elif defined(FAST_IO_MONTGOMERY_ARM64)
+		if (!::std::is_constant_evaluated())
+		{
+			return montgomery_reduce_arm64_4(r0, r1, r2, r3, t4, this->modulus);
+		}
 #endif
 		value candidate{{r0, r1, r2, r3}}, reduced;
 		auto const borrow{nat_sub(candidate, this->modulus, reduced)};

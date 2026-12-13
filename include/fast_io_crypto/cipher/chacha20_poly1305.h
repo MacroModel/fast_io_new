@@ -3,7 +3,8 @@
 #include "chacha20.h"
 #include "poly1305.h"
 
-#if defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)
+#if (defined(__AVX2__) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)) || \
+	(defined(__aarch64__) && defined(__ARM_NEON) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR128))
 #define FAST_IO_DETAIL_CHACHA_SHORT_AEAD
 #endif
 

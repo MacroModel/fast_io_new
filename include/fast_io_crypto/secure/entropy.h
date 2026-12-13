@@ -2,6 +2,9 @@
 
 #include "../../fast_io_hosted.h"
 #include "error.h"
+#if defined(__APPLE__)
+#include <sys/random.h>
+#endif
 
 #include "../../fast_io_dsal/impl/misc/push_macros.h"
 
@@ -36,14 +39,25 @@ FAST_IO_GNU_ALWAYS_INLINE inline void public_key_check(bool condition, errc code
 
 /**
  * @brief Reads a complete range from the platform's cryptographic random device.
- * @details Linux getrandom waits for the kernel generator to initialize. Older
- * Linux kernels use the blocking random device. Interruptions are retried and
- * an unavailable or failing generator is a provider error.
+ * @details Linux getrandom and Darwin getentropy avoid file-descriptor open/close syscalls.
+ * Interruptions are retried and an unavailable or failing generator is a provider error.
  */
 inline void public_key_random(::std::byte *out, ::std::size_t count) FAST_IO_HERBCEPTIONS_THROWS
 {
-#if defined(__linux__)
-#if defined(__NR_getrandom)
+	if (count == 0u)
+	{
+		return;
+	}
+#if defined(__APPLE__)
+	while (count != 0u)
+	{
+		::std::size_t const step{count < 256u ? count : 256u};
+		public_key_check(::getentropy(out, step) == 0, errc::provider);
+		out += step;
+		count -= step;
+	}
+	return;
+#elif defined(__linux__) && defined(__NR_getrandom)
 	while (count != 0)
 	{
 		auto const read{::fast_io::system_call<__NR_getrandom, ::std::ptrdiff_t>(out, count, 0u)};
@@ -55,11 +69,42 @@ inline void public_key_random(::std::byte *out, ::std::size_t count) FAST_IO_HER
 	}
 	if (count == 0) { return; }
 #endif
+#if defined(__HERBCEPTIONS__)
+	try
+	{
+#if defined(__linux__)
+		::fast_io::posix_file source{u8"/dev/random", ::fast_io::open_mode::in};
+#else
+		::fast_io::native_white_hole source;
+#endif
+		::fast_io::operations::read_all_bytes(source, out, out + count);
+	}
+	catch throws (::std::error)
+	{
+		public_key_failure(errc::provider);
+	}
+#elif defined(FAST_IO_CPP_EXCEPTIONS)
+	try
+	{
+#if defined(__linux__)
+		::fast_io::posix_file source{u8"/dev/random", ::fast_io::open_mode::in};
+#else
+		::fast_io::native_white_hole source;
+#endif
+		::fast_io::operations::read_all_bytes(source, out, out + count);
+	}
+	catch (...)
+	{
+		public_key_failure(errc::provider);
+	}
+#else
+#if defined(__linux__)
 	::fast_io::posix_file source{u8"/dev/random", ::fast_io::open_mode::in};
 #else
 	::fast_io::native_white_hole source;
 #endif
 	::fast_io::operations::read_all_bytes(source, out, out + count);
+#endif
 }
 
 } // namespace fast_io::secure::details

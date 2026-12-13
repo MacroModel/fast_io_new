@@ -1,9 +1,10 @@
 ﻿#pragma once
 
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 #include "../../details/target.h"
 #include "scalar.h"
 #if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && \
-	(defined(__GNUC__) || defined(__clang__)) && (defined(__SSE__) || defined(__wasm_simd128__))
+	(defined(__GNUC__) || defined(__clang__)) && (defined(__SSE__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
 #if FAST_IO_HAS_BUILTIN(__builtin_shufflevector)
 #include "simd16.h"
 #else
@@ -12,6 +13,8 @@
 #else
 #include "runtime.h"
 #endif
+#include "../../details/target_undef.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"
 
 namespace fast_io
 {

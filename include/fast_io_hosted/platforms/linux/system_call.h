@@ -15,10 +15,33 @@
 #else
 #include "generic.h"
 #endif
+#elif defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__)
+#elif __has_include(<unistd.h>)
+#include <unistd.h>
+#else
+#include <cstdlib>
 #endif
 
 namespace fast_io
 {
+
+#if !defined(__linux__)
+template <::std::integral I>
+[[noreturn]]
+inline void fast_exit(I ret) noexcept
+{
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__)
+	::fast_io::win32::ExitProcess(static_cast<::std::uint_least32_t>(ret));
+#elif __has_include(<unistd.h>)
+	::_exit(static_cast<int>(ret));
+#else
+	::std::_Exit(static_cast<int>(ret));
+#endif
+#if FAST_IO_HAS_BUILTIN(__builtin_unreachable)
+	__builtin_unreachable();
+#endif
+}
+#endif
 
 #if defined(__linux__)
 

@@ -103,6 +103,13 @@ template <unsigned Step>
 	return out;
 }
 
+/** @brief Adds modulo 2^32 in place independently in each active register lane. */
+[[gnu::always_inline]] inline void arm_crypto_add_assign(arm_crypto_words &a, arm_crypto_words b) noexcept
+	FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	__asm__("add %0.s, %0.s, %1.s" : "+w"(a) : "w"(b));
+}
+
 /** @brief Combines XOR and right rotation when XAR is available in the active mode. */
 template <unsigned Right, bool Fused>
 [[gnu::always_inline]] inline arm_crypto_words arm_crypto_xor_ror(arm_crypto_words a,

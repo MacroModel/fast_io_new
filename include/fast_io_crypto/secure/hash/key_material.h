@@ -106,6 +106,14 @@ struct private_bytes
 		return *this;
 	}
 	FAST_IO_GNU_ALWAYS_INLINE void clear() noexcept { ::fast_io::secure_clear(value.data(),N); }
+	[[nodiscard]] constexpr operator bytes_view() const noexcept { return value; }
+	[[nodiscard]] constexpr auto begin() noexcept { return value.begin(); }
+	[[nodiscard]] constexpr auto end() noexcept { return value.end(); }
+	[[nodiscard]] constexpr auto begin() const noexcept { return value.begin(); }
+	[[nodiscard]] constexpr auto end() const noexcept { return value.end(); }
+	[[nodiscard]] constexpr auto data() noexcept { return value.data(); }
+	[[nodiscard]] constexpr auto data() const noexcept { return value.data(); }
+	[[nodiscard]] static constexpr ::std::size_t size() noexcept { return N; }
 	~private_bytes() noexcept { clear(); }
 };
 
@@ -128,6 +136,7 @@ template <::std::size_t N>
 template <typename Hash, ::std::size_t Block, typename... Parts>
 FAST_IO_GNU_HOT inline void fixed_hash_hmac(bytes_view key, ::std::byte *result, Parts const &...parts) noexcept
 {
+	static_assert(Hash::digest_size <= Block);
 	Hash hash;
 	::fast_io::secure_clear_guard erase_hash{&hash,1};
 	private_bytes<Block + Hash::digest_size> message;

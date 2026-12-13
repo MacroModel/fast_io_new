@@ -207,3 +207,247 @@ template <unsigned Round, bool Fused, typename... Words>
 } // namespace fast_io::details
 
 #endif
+
+#if defined(FAST_IO_CRYPTO_ARM_SME) && defined(__ARM_FEATURE_SME2) && !defined(__AARCH64EB__)
+
+namespace fast_io::details
+{
+
+/** @brief Applies BLAKE3's G function across 16 512-bit SME2 streaming lanes using fused `xar.s`. */
+[[gnu::always_inline]] inline void blake3_sme2_mix(
+	arm_crypto_words &a, arm_crypto_words &b, arm_crypto_words &c, arm_crypto_words &d,
+	arm_crypto_words x, arm_crypto_words y, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	arm_crypto_add_assign(a, b);
+	arm_crypto_add_assign(a, x);
+	d = arm_crypto_xor_ror<16u, true>(d, a, all);
+	arm_crypto_add_assign(c, d);
+	b = arm_crypto_xor_ror<12u, true>(b, c, all);
+	arm_crypto_add_assign(a, b);
+	arm_crypto_add_assign(a, y);
+	d = arm_crypto_xor_ror<8u, true>(d, a, all);
+	arm_crypto_add_assign(c, d);
+	b = arm_crypto_xor_ror<7u, true>(b, c, all);
+}
+
+template <unsigned Index, typename... Words>
+[[gnu::always_inline]] inline arm_crypto_words const &blake3_sme2_word(
+	arm_crypto_words const &first, Words const &...rest) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	if constexpr (Index == 0u)
+	{
+		return first;
+	}
+	else
+	{
+		return blake3_sme2_word<Index - 1u>(rest...);
+	}
+}
+
+template <unsigned Round, typename... Words>
+[[gnu::always_inline]] inline void blake3_sme2_round(
+	arm_crypto_words &v0, arm_crypto_words &v1, arm_crypto_words &v2, arm_crypto_words &v3,
+	arm_crypto_words &v4, arm_crypto_words &v5, arm_crypto_words &v6, arm_crypto_words &v7,
+	arm_crypto_words &v8, arm_crypto_words &v9, arm_crypto_words &v10, arm_crypto_words &v11,
+	arm_crypto_words &v12, arm_crypto_words &v13, arm_crypto_words &v14, arm_crypto_words &v15,
+	arm_crypto_mask all, Words const &...m) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	constexpr auto const &s{blake3_schedule[Round]};
+	blake3_sme2_mix(v0, v4, v8, v12, blake3_sme2_word<s[0]>(m...), blake3_sme2_word<s[1]>(m...), all);
+	blake3_sme2_mix(v1, v5, v9, v13, blake3_sme2_word<s[2]>(m...), blake3_sme2_word<s[3]>(m...), all);
+	blake3_sme2_mix(v2, v6, v10, v14, blake3_sme2_word<s[4]>(m...), blake3_sme2_word<s[5]>(m...), all);
+	blake3_sme2_mix(v3, v7, v11, v15, blake3_sme2_word<s[6]>(m...), blake3_sme2_word<s[7]>(m...), all);
+	blake3_sme2_mix(v0, v5, v10, v15, blake3_sme2_word<s[8]>(m...), blake3_sme2_word<s[9]>(m...), all);
+	blake3_sme2_mix(v1, v6, v11, v12, blake3_sme2_word<s[10]>(m...), blake3_sme2_word<s[11]>(m...), all);
+	blake3_sme2_mix(v2, v7, v8, v13, blake3_sme2_word<s[12]>(m...), blake3_sme2_word<s[13]>(m...), all);
+	blake3_sme2_mix(v3, v4, v9, v14, blake3_sme2_word<s[14]>(m...), blake3_sme2_word<s[15]>(m...), all);
+}
+
+/** @brief Streaming-legal 16x16 `uint32_t` butterfly stage (`(x[k], x[k+8]) -> (zip1, zip2)`) for 512-bit SVL. */
+[[gnu::always_inline]] inline void blake3_sme2_butterfly16(
+	arm_crypto_words &r0, arm_crypto_words &r1, arm_crypto_words &r2, arm_crypto_words &r3,
+	arm_crypto_words &r4, arm_crypto_words &r5, arm_crypto_words &r6, arm_crypto_words &r7,
+	arm_crypto_words &r8, arm_crypto_words &r9, arm_crypto_words &r10, arm_crypto_words &r11,
+	arm_crypto_words &r12, arm_crypto_words &r13, arm_crypto_words &r14, arm_crypto_words &r15) noexcept
+	FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	auto const t0{arm_crypto_zip<false, false>(r0, r8)}, t1{arm_crypto_zip<true, false>(r0, r8)};
+	auto const t2{arm_crypto_zip<false, false>(r1, r9)}, t3{arm_crypto_zip<true, false>(r1, r9)};
+	auto const t4{arm_crypto_zip<false, false>(r2, r10)}, t5{arm_crypto_zip<true, false>(r2, r10)};
+	auto const t6{arm_crypto_zip<false, false>(r3, r11)}, t7{arm_crypto_zip<true, false>(r3, r11)};
+	auto const t8{arm_crypto_zip<false, false>(r4, r12)}, t9{arm_crypto_zip<true, false>(r4, r12)};
+	auto const t10{arm_crypto_zip<false, false>(r5, r13)}, t11{arm_crypto_zip<true, false>(r5, r13)};
+	auto const t12{arm_crypto_zip<false, false>(r6, r14)}, t13{arm_crypto_zip<true, false>(r6, r14)};
+	auto const t14{arm_crypto_zip<false, false>(r7, r15)}, t15{arm_crypto_zip<true, false>(r7, r15)};
+	r0 = t0; r1 = t1; r2 = t2; r3 = t3; r4 = t4; r5 = t5; r6 = t6; r7 = t7;
+	r8 = t8; r9 = t9; r10 = t10; r11 = t11; r12 = t12; r13 = t13; r14 = t14; r15 = t15;
+}
+
+/** @brief Streaming-legal 8x16 -> 16x8 `uint32_t` butterfly stage (`(x[k], x[k+4]) -> (zip1, zip2)`) for 512-bit SVL. */
+[[gnu::always_inline]] inline void blake3_sme2_butterfly8(
+	arm_crypto_words &c0, arm_crypto_words &c1, arm_crypto_words &c2, arm_crypto_words &c3,
+	arm_crypto_words &c4, arm_crypto_words &c5, arm_crypto_words &c6, arm_crypto_words &c7) noexcept
+	FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	auto const t0{arm_crypto_zip<false, false>(c0, c4)}, t1{arm_crypto_zip<true, false>(c0, c4)};
+	auto const t2{arm_crypto_zip<false, false>(c1, c5)}, t3{arm_crypto_zip<true, false>(c1, c5)};
+	auto const t4{arm_crypto_zip<false, false>(c2, c6)}, t5{arm_crypto_zip<true, false>(c2, c6)};
+	auto const t6{arm_crypto_zip<false, false>(c3, c7)}, t7{arm_crypto_zip<true, false>(c3, c7)};
+	c0 = t0; c1 = t1; c2 = t2; c3 = t3; c4 = t4; c5 = t5; c6 = t6; c7 = t7;
+}
+
+[[gnu::always_inline]] inline arm_crypto_words blake3_sme2_ld1w(
+	void const *ptr, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	arm_crypto_words out;
+	__asm__ volatile("ld1w {%0.s}, %1/z, [%2]" : "=w"(out) : "Upl"(all), "r"(ptr) : "memory");
+	return out;
+}
+
+[[gnu::always_inline]] inline void blake3_sme2_st1w(
+	void *ptr, arm_crypto_words val, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+{
+	__asm__ volatile("st1w {%0.s}, %1, [%2]" : : "w"(val), "Upl"(all), "r"(ptr) : "memory");
+}
+
+/**
+ * @brief Hashes 16 consecutive 1024-byte BLAKE3 chunks (`16 KiB`) in 512-bit SME2 streaming mode (`SVL == 512`).
+ * @details Uses only streaming-legal contiguous `ld1w`/`st1w`, 4-stage `zip1`/`zip2` register transposes, and fused `xar.s`.
+ */
+template <bool Secret>
+[[gnu::noinline]] inline void blake3_hash_16chunks_sme2_kernel(
+	::std::byte const *input, blake3_cv const &key, ::std::uint64_t counter,
+	::std::uint32_t flags, blake3_cv *out,
+	::std::uint32_t const *ctr_lo_ptr, ::std::uint32_t const *ctr_hi_ptr,
+	::std::byte *cv_save) noexcept __arm_streaming
+{
+	auto const all{arm_crypto_all()};
+	for (unsigned i{}; i != 8u; ++i)
+	{
+		blake3_sme2_st1w(cv_save + i * 64u, arm_crypto_broadcast_load(key.lane + i, all), all);
+	}
+
+	for (unsigned block{}; block != 16u; ++block)
+	{
+		auto const *const bptr{input + block * 64u};
+		auto m0{blake3_sme2_ld1w(bptr + 0u * 1024u, all)};
+		auto m1{blake3_sme2_ld1w(bptr + 1u * 1024u, all)};
+		auto m2{blake3_sme2_ld1w(bptr + 2u * 1024u, all)};
+		auto m3{blake3_sme2_ld1w(bptr + 3u * 1024u, all)};
+		auto m4{blake3_sme2_ld1w(bptr + 4u * 1024u, all)};
+		auto m5{blake3_sme2_ld1w(bptr + 5u * 1024u, all)};
+		auto m6{blake3_sme2_ld1w(bptr + 6u * 1024u, all)};
+		auto m7{blake3_sme2_ld1w(bptr + 7u * 1024u, all)};
+		auto m8{blake3_sme2_ld1w(bptr + 8u * 1024u, all)};
+		auto m9{blake3_sme2_ld1w(bptr + 9u * 1024u, all)};
+		auto m10{blake3_sme2_ld1w(bptr + 10u * 1024u, all)};
+		auto m11{blake3_sme2_ld1w(bptr + 11u * 1024u, all)};
+		auto m12{blake3_sme2_ld1w(bptr + 12u * 1024u, all)};
+		auto m13{blake3_sme2_ld1w(bptr + 13u * 1024u, all)};
+		auto m14{blake3_sme2_ld1w(bptr + 14u * 1024u, all)};
+		auto m15{blake3_sme2_ld1w(bptr + 15u * 1024u, all)};
+
+		blake3_sme2_butterfly16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_butterfly16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_butterfly16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_butterfly16(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+
+		auto v0{blake3_sme2_ld1w(cv_save + 0u * 64u, all)};
+		auto v1{blake3_sme2_ld1w(cv_save + 1u * 64u, all)};
+		auto v2{blake3_sme2_ld1w(cv_save + 2u * 64u, all)};
+		auto v3{blake3_sme2_ld1w(cv_save + 3u * 64u, all)};
+		auto v4{blake3_sme2_ld1w(cv_save + 4u * 64u, all)};
+		auto v5{blake3_sme2_ld1w(cv_save + 5u * 64u, all)};
+		auto v6{blake3_sme2_ld1w(cv_save + 6u * 64u, all)};
+		auto v7{blake3_sme2_ld1w(cv_save + 7u * 64u, all)};
+		auto v8{arm_crypto_broadcast(blake_iv32[0])};
+		auto v9{arm_crypto_broadcast(blake_iv32[1])};
+		auto v10{arm_crypto_broadcast(blake_iv32[2])};
+		auto v11{arm_crypto_broadcast(blake_iv32[3])};
+		auto v12{blake3_sme2_ld1w(ctr_lo_ptr, all)};
+		auto v13{blake3_sme2_ld1w(ctr_hi_ptr, all)};
+		auto v14{arm_crypto_broadcast(64u)};
+		auto v15{arm_crypto_broadcast(flags | (block == 0u ? blake3_chunk_start : 0u) |
+									  (block == 15u ? blake3_chunk_end : 0u))};
+
+		blake3_sme2_round<0>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<1>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<2>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<3>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<4>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<5>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+		blake3_sme2_round<6>(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, all,
+			m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+
+		auto c0{arm_crypto_xor(v0, v8)}, c1{arm_crypto_xor(v1, v9)};
+		auto c2{arm_crypto_xor(v2, v10)}, c3{arm_crypto_xor(v3, v11)};
+		auto c4{arm_crypto_xor(v4, v12)}, c5{arm_crypto_xor(v5, v13)};
+		auto c6{arm_crypto_xor(v6, v14)}, c7{arm_crypto_xor(v7, v15)};
+
+		if (block != 15u)
+		{
+			blake3_sme2_st1w(cv_save + 0u * 64u, c0, all);
+			blake3_sme2_st1w(cv_save + 1u * 64u, c1, all);
+			blake3_sme2_st1w(cv_save + 2u * 64u, c2, all);
+			blake3_sme2_st1w(cv_save + 3u * 64u, c3, all);
+			blake3_sme2_st1w(cv_save + 4u * 64u, c4, all);
+			blake3_sme2_st1w(cv_save + 5u * 64u, c5, all);
+			blake3_sme2_st1w(cv_save + 6u * 64u, c6, all);
+			blake3_sme2_st1w(cv_save + 7u * 64u, c7, all);
+		}
+		else
+		{
+			blake3_sme2_butterfly8(c0, c1, c2, c3, c4, c5, c6, c7);
+			blake3_sme2_butterfly8(c0, c1, c2, c3, c4, c5, c6, c7);
+			blake3_sme2_butterfly8(c0, c1, c2, c3, c4, c5, c6, c7);
+			auto *const out_bytes{reinterpret_cast<::std::byte *>(out)};
+			blake3_sme2_st1w(out_bytes + 0u * 64u, c0, all);
+			blake3_sme2_st1w(out_bytes + 1u * 64u, c1, all);
+			blake3_sme2_st1w(out_bytes + 2u * 64u, c2, all);
+			blake3_sme2_st1w(out_bytes + 3u * 64u, c3, all);
+			blake3_sme2_st1w(out_bytes + 4u * 64u, c4, all);
+			blake3_sme2_st1w(out_bytes + 5u * 64u, c5, all);
+			blake3_sme2_st1w(out_bytes + 6u * 64u, c6, all);
+			blake3_sme2_st1w(out_bytes + 7u * 64u, c7, all);
+		}
+	}
+	(void)counter;
+}
+
+template <bool Secret>
+[[gnu::noinline]] inline bool blake3_try_hash_16chunks_sme2(
+	::std::byte const *input, blake3_cv const &key, ::std::uint64_t counter,
+	::std::uint32_t flags, blake3_cv *out) noexcept
+{
+	if (arm_crypto_streaming_lanes() != 16u || !arm_crypto_lanes_allowed(16u))
+	{
+		return false;
+	}
+	alignas(64) ::std::uint32_t ctr_lo[16];
+	alignas(64) ::std::uint32_t ctr_hi[16];
+	alignas(64) ::std::byte cv_save[512];
+	for (unsigned i{}; i != 16u; ++i)
+	{
+		::std::uint64_t const c{counter + i};
+		ctr_lo[i] = static_cast<::std::uint32_t>(c);
+		ctr_hi[i] = static_cast<::std::uint32_t>(c >> 32u);
+	}
+	blake3_hash_16chunks_sme2_kernel<Secret>(input, key, counter, flags, out, ctr_lo, ctr_hi, cv_save);
+	if constexpr (Secret)
+	{
+		::fast_io::secure_clear_array(cv_save);
+		::fast_io::secure_clear_array(ctr_lo);
+		::fast_io::secure_clear_array(ctr_hi);
+	}
+	return true;
+}
+
+#define FAST_IO_BLAKE3_HAS_SME2_16 1
+} // namespace fast_io::details
+#endif

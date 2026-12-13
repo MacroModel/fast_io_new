@@ -185,7 +185,7 @@ public:
 			*dest++ = *src++ ^ tail[offset++];
 			--size;
 		}
-		if (size >= 256)
+		if (size >= 64)
 		{
 			auto copied{cipher.transform_ctr_bulk(counter, src, dest, size)};
 			src += copied;
@@ -235,6 +235,10 @@ public:
 		{
 			return;
 		}
+		if (n_blocks > (::std::numeric_limits<::std::size_t>::max)() / 16u) [[unlikely]]
+		{
+			::fast_io::throw_parse_code(::fast_io::parse_code::overflow);
+		}
 		check_capacity(static_cast<::std::size_t>(n_blocks * 16u));
 		::std::uint_least64_t carry{n_blocks};
 		for (unsigned i{16u}; i != 0u && carry != 0u; --i)
@@ -279,7 +283,7 @@ public:
 				}
 			}
 		};
-		if (src != nullptr && size >= 256u)
+		if (src != nullptr && size >= 64u)
 		{
 			::std::size_t const copied{cipher.transform_ctr_bulk(ctr, src, dest, size)};
 			src += copied;
@@ -313,6 +317,7 @@ public:
 					dest[i] = stream[i];
 				}
 			}
+			::fast_io::secure_clear_array(stream);
 			dest += 64u;
 			size -= 64u;
 		}
@@ -337,9 +342,11 @@ public:
 					dest[i] = blk[i];
 				}
 			}
+			::fast_io::secure_clear_array(blk);
 			dest += n;
 			size -= n;
 		}
+		::fast_io::secure_clear_array(ctr);
 		return dest;
 	}
 };
@@ -486,8 +493,17 @@ inline constexpr void region_sequence_read_at_define(
 		return;
 	}
 	::std::size_t rem{static_cast<::std::size_t>(last - first)};
-	::std::uint_least64_t blk_idx{(s.base_offset + byte_offset) >> 4u};
-	::std::size_t const blk_rem{static_cast<::std::size_t>((s.base_offset + byte_offset) & 15u)};
+	if (byte_offset > (::std::numeric_limits<::std::uint_least64_t>::max)() - s.base_offset) [[unlikely]]
+	{
+		::fast_io::fast_terminate();
+	}
+	::std::uint_least64_t const start_pos{s.base_offset + byte_offset};
+	if (rem - 1u > (::std::numeric_limits<::std::uint_least64_t>::max)() - start_pos) [[unlikely]]
+	{
+		::fast_io::fast_terminate();
+	}
+	::std::uint_least64_t blk_idx{start_pos >> 4u};
+	::std::size_t const blk_rem{static_cast<::std::size_t>(start_pos & 15u)};
 	auto gen_block = [&](::std::uint_least64_t idx, ::std::byte(&out16)[16]) noexcept {
 		for (::std::size_t i{}; i != 16u; ++i)
 		{
@@ -500,6 +516,10 @@ inline constexpr void region_sequence_read_at_define(
 			out16[i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
 			c = (c >> 8u) + (sum >> 8u);
 		}
+		if (c != 0u) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		s.cipher_ptr->encrypt(out16, 1u, out16);
 	};
 	if (blk_rem != 0u)
@@ -511,6 +531,7 @@ inline constexpr void region_sequence_read_at_define(
 		{
 			first[i] = head_blk[blk_rem + i];
 		}
+		::fast_io::secure_clear_array(head_blk);
 		first += take;
 		rem -= take;
 	}
@@ -530,8 +551,13 @@ inline constexpr void region_sequence_read_at_define(
 				stream64[16u * b + i - 1u] = static_cast<::std::byte>(sum & 0xFFu);
 				c = (c >> 8u) + (sum >> 8u);
 			}
+			if (c != 0u) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
 		}
 		s.cipher_ptr->encrypt(stream64, 4u, first);
+		::fast_io::secure_clear_array(stream64);
 		blk_idx += 4u;
 		first += 64u;
 		rem -= 64u;
@@ -545,6 +571,7 @@ inline constexpr void region_sequence_read_at_define(
 		{
 			first[i] = tail_blk[i];
 		}
+		::fast_io::secure_clear_array(tail_blk);
 		first += take;
 		rem -= take;
 	}

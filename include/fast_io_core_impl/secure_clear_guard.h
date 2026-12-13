@@ -43,6 +43,10 @@ inline
 	void
 	none_secure_clear(::std::byte *data, ::std::size_t size) noexcept
 {
+	if (size == 0u)
+	{
+		return;
+	}
 	if (__builtin_is_constant_evaluated())
 	{
 		for (::std::size_t i{}; i != size; ++i)
@@ -62,6 +66,10 @@ inline
 
 inline void secure_clear(void *data, ::std::size_t size) noexcept
 {
+	if (size == 0u)
+	{
+		return;
+	}
 #if defined(_MSC_VER) && !defined(__clang__)
 	/*
 	Referenced from Microsoft's winnt.h.
@@ -70,6 +78,7 @@ inline void secure_clear(void *data, ::std::size_t size) noexcept
 
 #if defined(_M_AMD64) && !defined(__arm64ec__) && !defined(_M_ARM64EC)
 	__stosb(__builtin_bit_cast(unsigned char *, data), 0, size);
+	_ReadWriteBarrier();
 #else
 	char volatile *vptr = (char volatile *)data;
 	while (size)
@@ -99,6 +108,10 @@ namespace freestanding
 
 inline constexpr ::std::byte *bytes_secure_clear_n(::std::byte *data, ::std::size_t size) noexcept
 {
+	if (size == 0u)
+	{
+		return data;
+	}
 	if (__builtin_is_constant_evaluated())
 	{
 		for (::std::size_t i{}; i != size; ++i)
@@ -116,6 +129,7 @@ inline constexpr ::std::byte *bytes_secure_clear_n(::std::byte *data, ::std::siz
 
 #if defined(_M_AMD64) && !defined(__arm64ec__) && !defined(_M_ARM64EC)
 		__stosb(__builtin_bit_cast(unsigned char *, data), 0, size);
+		_ReadWriteBarrier();
 #else
 		char volatile *vptr = (char volatile *)data;
 		while (size)

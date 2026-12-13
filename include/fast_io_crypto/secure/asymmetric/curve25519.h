@@ -1604,7 +1604,18 @@ FAST_IO_GNU_HOT inline int ge_frombytes_neg_vartime(ge *h, const u8 s[32]) noexc
 		return -1;             // Not on the curve, abort
 	}
 	fe_mul(h->X, h->T, h->X);  // x = sqrt((y^2 - 1) / (d*y^2 + 1))
-	if (fe_isodd(h->X) == (s[31] >> 7)) {
+	u8 x_bytes[32];
+	fe_tobytes(x_bytes, h->X);
+	u8 x_nonzero{};
+	for (unsigned k{}; k != 32u; ++k)
+	{
+		x_nonzero |= x_bytes[k];
+	}
+	if (x_nonzero == 0u && (s[31] >> 7) != 0u)
+	{
+		return -1; // RFC 8032 §5.1.3: x == 0 with sign bit 1 (-0) is invalid
+	}
+	if ((x_bytes[0] & 1u) == (s[31] >> 7)) {
 		fe_neg(h->X, h->X);
 	}
 	fe_mul(h->T, h->X, h->Y);
@@ -2046,8 +2057,8 @@ FAST_IO_GNU_HOT FAST_IO_GNU_FLATTEN inline void lookup_add(ge *p, ge_precomp *tm
 	                (scalar_bit(scalar, i + 32) << 1) +
 	                (scalar_bit(scalar, i + 64) << 2) +
 	                (scalar_bit(scalar, i + 96) << 3));
-	u8 high  = teeth >> 3;
-	u8 index = (teeth ^ (high - 1)) & 7;
+	u8 high  = curve25519_opaque(static_cast<u8>(teeth >> 3));
+	u8 index = curve25519_opaque(static_cast<u8>((teeth ^ (high - 1)) & 7));
 	FAST_IO_CURVE25519_FOR (j, 0, 8) {
 		i32 select = 1 & (((j ^ index) - 1) >> 8);
 		fe_ccopy(tmp_c->Yp, comb[j].Yp, select);

@@ -63,8 +63,10 @@ using crypto_uint = fixed_nat<(Bits + crypto_limb_bits - 1u) / crypto_limb_bits>
 template <::std::size_t N>
 [[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline constexpr fixed_nat<N> nat_from_be(::std::byte const *in, ::std::size_t bytes) noexcept
 {
+	constexpr ::std::size_t max_bytes{N * crypto_limb_bytes};
+	::std::size_t const count{bytes < max_bytes ? bytes : max_bytes};
 	fixed_nat<N> value;
-	for (::std::size_t i{}; i != bytes; ++i)
+	for (::std::size_t i{}; i != count; ++i)
 	{
 		value.limb[i / crypto_limb_bytes] |=
 			::std::to_integer<crypto_limb>(in[bytes - 1u - i]) << (8u * (i % crypto_limb_bytes));
@@ -76,7 +78,14 @@ template <::std::size_t N>
 template <::std::size_t N>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void nat_to_be(fixed_nat<N> const &value, ::std::byte *out, ::std::size_t bytes) noexcept
 {
-	for (::std::size_t i{}; i != bytes; ++i)
+	constexpr ::std::size_t max_bytes{N * crypto_limb_bytes};
+	::std::size_t const count{bytes < max_bytes ? bytes : max_bytes};
+	::std::size_t const lead_zeros{bytes - count};
+	for (::std::size_t i{}; i != lead_zeros; ++i)
+	{
+		out[i] = ::std::byte{};
+	}
+	for (::std::size_t i{}; i != count; ++i)
 	{
 		out[bytes - 1u - i] = static_cast<::std::byte>(
 			(value.limb[i / crypto_limb_bytes] >> (8u * (i % crypto_limb_bytes))) & 255u);
@@ -131,6 +140,27 @@ template <::std::size_t N>
 FAST_IO_GNU_ALWAYS_INLINE inline constexpr void nat_select(fixed_nat<N> &dst, fixed_nat<N> const &src, crypto_limb mask) noexcept
 {
 	mask = opaque_crypto_mask(mask);
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+	if (!::std::is_constant_evaluated() && N >= 4u)
+	{
+		using v2u64 [[gnu::vector_size(16)]] = crypto_limb;
+		v2u64 const vmask{mask, mask};
+		::std::size_t i{};
+		for (; i + 2u <= N; i += 2u)
+		{
+			v2u64 vd, vs;
+			__builtin_memcpy(&vd, dst.limb + i, 16u);
+			__builtin_memcpy(&vs, src.limb + i, 16u);
+			vd ^= (vd ^ vs) & vmask;
+			__builtin_memcpy(dst.limb + i, &vd, 16u);
+		}
+		for (; i != N; ++i)
+		{
+			dst.limb[i] ^= (dst.limb[i] ^ src.limb[i]) & mask;
+		}
+		return;
+	}
+#endif
 	for (::std::size_t i{}; i != N; ++i)
 	{
 		dst.limb[i] ^= (dst.limb[i] ^ src.limb[i]) & mask;
@@ -467,12 +497,12 @@ class montgomery_modulus
 			if constexpr (N == 4u)
 			{
 				(void)prod;
-				return montgomery_mul_arm64_4(a, a, modulus, negative_inverse);
+				return montgomery_sqr_arm64_4(a, modulus, negative_inverse);
 			}
 			else if constexpr (N == 6u)
 			{
 				(void)prod;
-				return montgomery_mul_arm64_6(a, a, modulus, negative_inverse);
+				return montgomery_sqr_arm64_6(a, modulus, negative_inverse);
 			}
 			else if constexpr (N >= 8u)
 			{
@@ -482,22 +512,21 @@ class montgomery_modulus
 						prod.limb + 2u * I + 1u, a.limb + I + 1u, a.limb[I])), ...);
 				}(::std::make_index_sequence<N - 1u>{});
 
+				// Fused single-pass shift-left-1 + diagonal square accumulation
 				crypto_limb top_bit{};
-				for (::std::size_t i{1}; i != 2u * N - 1u; ++i)
-				{
-					auto const cur{prod.limb[i]};
-					prod.limb[i] = (cur << 1u) | top_bit;
-					top_bit = cur >> (crypto_limb_bits - 1u);
-				}
-				prod.limb[2u * N - 1u] = top_bit;
-
 				crypto_wide_limb diag_carry{};
 				for (::std::size_t i{}; i != N; ++i)
 				{
+					auto const raw0{prod.limb[2u * i]};
+					auto const raw1{prod.limb[2u * i + 1u]};
+					auto const sh0{(raw0 << 1u) | top_bit};
+					auto const sh1{(raw1 << 1u) | (raw0 >> (crypto_limb_bits - 1u))};
+					top_bit = raw1 >> (crypto_limb_bits - 1u);
+
 					auto const sq{static_cast<crypto_wide_limb>(a.limb[i]) * a.limb[i]};
-					diag_carry += static_cast<crypto_limb>(sq) + static_cast<crypto_wide_limb>(prod.limb[2u * i]);
+					diag_carry += static_cast<crypto_limb>(sq) + static_cast<crypto_wide_limb>(sh0);
 					prod.limb[2u * i] = static_cast<crypto_limb>(diag_carry);
-					diag_carry = (diag_carry >> crypto_limb_bits) + (sq >> crypto_limb_bits) + prod.limb[2u * i + 1u];
+					diag_carry = (diag_carry >> crypto_limb_bits) + (sq >> crypto_limb_bits) + sh1;
 					prod.limb[2u * i + 1u] = static_cast<crypto_limb>(diag_carry);
 					diag_carry >>= crypto_limb_bits;
 				}
@@ -628,16 +657,33 @@ public:
 	/** @brief Constructs the Montgomery constants with a fixed number of modular doublings. */
 	explicit constexpr montgomery_modulus(value const &n) noexcept : modulus(n)
 	{
+		if ((modulus.limb[0] & 1u) == 0u) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		crypto_limb inverse{1};
 		for (unsigned bits{1}; bits < crypto_limb_bits; bits *= 2u)
 		{
 			inverse *= 2u - modulus.limb[0] * inverse;
 		}
 		negative_inverse = crypto_limb{} - inverse;
-		one.limb[0] = 1;
-		for (::std::size_t i{}; i != value::capacity; ++i) { one = add(one, one); }
+		if ((modulus.limb[N - 1u] >> (crypto_limb_bits - 1u)) != 0u)
+		{
+			// Full-width modulus (2^(Bits-1) < n < R): R mod n == R - n in one subtraction!
+			value zero_val{};
+			(void)nat_sub(zero_val, modulus, one);
+		}
+		else
+		{
+			one.limb[0] = 1;
+			for (::std::size_t i{}; i != value::capacity; ++i) { one = add(one, one); }
+		}
 		rr = one;
-		for (::std::size_t i{}; i != value::capacity; ++i) { rr = add(rr, rr); }
+		// Compute R^2 mod n = (2^N * R)^(2^log2(limb_bits)) * R^-(2^log2(limb_bits) - 1) in N adds + 5..6 squarings!
+		for (::std::size_t i{}; i != N; ++i) { rr = add(rr, rr); }
+		constexpr unsigned limb_log2{crypto_limb_bits == 64u ? 6u : 5u};
+		static_assert((1u << limb_log2) == crypto_limb_bits);
+		for (unsigned s{}; s != limb_log2; ++s) { rr = sqr(rr); }
 	}
 
 	/** @brief Adds two reduced residues in either their normal or Montgomery representation. */
@@ -685,9 +731,9 @@ public:
 		}
 		wide_scratch scratch;
 		auto const out{mul_with_scratch(a, b, scratch)};
-		if constexpr (N >= 8u)
+		if (!::std::is_constant_evaluated())
 		{
-			if (!::std::is_constant_evaluated()) { ::fast_io::secure_clear(&scratch, sizeof(scratch)); }
+			::fast_io::secure_clear(&scratch, sizeof(scratch));
 		}
 		return out;
 	}
@@ -701,8 +747,8 @@ public:
 			if constexpr (N == 4u) { return montgomery_sqr_x86_4(a, modulus, negative_inverse); }
 			if constexpr (N == 6u) { return montgomery_mul_x86_6(a, a, modulus, negative_inverse); }
 #elif defined(FAST_IO_MONTGOMERY_ARM64)
-			if constexpr (N == 4u) { return montgomery_mul_arm64_4(a, a, modulus, negative_inverse); }
-			if constexpr (N == 6u) { return montgomery_mul_arm64_6(a, a, modulus, negative_inverse); }
+			if constexpr (N == 4u) { return montgomery_sqr_arm64_4(a, modulus, negative_inverse); }
+			if constexpr (N == 6u) { return montgomery_sqr_arm64_6(a, modulus, negative_inverse); }
 #elif defined(FAST_IO_MONTGOMERY_RISCV64)
 			if constexpr (N == 4u) { return montgomery_mul_rv64_4(a, a, modulus, negative_inverse); }
 			if constexpr (N == 6u) { return montgomery_mul_rv64_6(a, a, modulus, negative_inverse); }
@@ -710,9 +756,9 @@ public:
 		}
 		wide_scratch scratch;
 		auto const out{sqr_with_scratch(a, scratch)};
-		if constexpr (N >= 8u)
+		if (!::std::is_constant_evaluated())
 		{
-			if (!::std::is_constant_evaluated()) { ::fast_io::secure_clear(&scratch, sizeof(scratch)); }
+			::fast_io::secure_clear(&scratch, sizeof(scratch));
 		}
 		return out;
 	}

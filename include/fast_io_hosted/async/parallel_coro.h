@@ -1699,9 +1699,16 @@ offload_coro_mnp_transmit_indexed(
 	Exec exec, ::fast_io::parallel::io_options const &opts,
 	RawIn &&raw_in, Tup &tup, ::std::index_sequence<I...>) FAST_IO_ASYNC_THROWS
 {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-braces"
+#endif
 	auto cap_tail_tup{::fast_io::containers::tuple{
 		capture_coro_transmit_tail_elem<(I == OutEpIdx)>(
 			::fast_io::details::segmented_io::forward_tuple_elem<I>(tup))...}};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 	return run_offloaded_parallel<::fast_io::transmit_result>(
 		exec,
 		[exec, opts,

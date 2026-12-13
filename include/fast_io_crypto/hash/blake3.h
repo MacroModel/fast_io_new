@@ -55,7 +55,8 @@ inline constexpr void blake3_rounds(::std::uint32_t (&v)[16], ::std::uint32_t co
 }
 
 #ifdef FAST_IO_BLAKE_VECTOR
-#if defined(__SSSE3__)
+#if defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__) || defined(__loongarch_sx)
+#define FAST_IO_DETAIL_BLAKE3_PACKED_ROWS
 #include "blake3_x86_rows.h"
 #endif
 
@@ -73,8 +74,7 @@ inline void blake3_compress_rows(blake3_cv const &cv, ::std::uint32_t const (&m)
 	V a{cv.lane[0], cv.lane[1], cv.lane[2], cv.lane[3]}, b{cv.lane[4], cv.lane[5], cv.lane[6], cv.lane[7]};
 	V c{blake_iv32[0], blake_iv32[1], blake_iv32[2], blake_iv32[3]};
 	V d{static_cast<::std::uint32_t>(counter), static_cast<::std::uint32_t>(counter >> 32u), used, flags};
-#if defined(__SSSE3__)
-	if constexpr (!Secret)
+#if defined(FAST_IO_DETAIL_BLAKE3_PACKED_ROWS)
 	{
 		V packs[4];
 		for (unsigned i{}; i != 4u; ++i)
@@ -82,12 +82,24 @@ inline void blake3_compress_rows(blake3_cv const &cv, ::std::uint32_t const (&m)
 			::fast_io::details::my_memcpy(::std::addressof(packs[i]), m + 4u * i, sizeof(V));
 		}
 		(blake3_packed_round<R>(a, b, c, d, packs), ...);
-	}
-	else
+		if constexpr (Secret)
+		{
+			for (unsigned i{}; i != 4u; ++i)
+			{
+				packs[i] = V{};
+			}
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__) || defined(__SSE2__)
+			__asm__ __volatile__("" : "+w"(packs[0]), "+w"(packs[1]), "+w"(packs[2]), "+w"(packs[3]));
 #endif
+#endif
+		}
+	}
+#else
 	{
 		(blake_vector_row_round<32, 16, 12, 8, 7>(a, b, c, d, m, blake3_schedule[R]), ...);
 	}
+#endif
 	if constexpr (Extended)
 	{
 		for (unsigned i{}; i != 4; ++i)
@@ -103,10 +115,15 @@ inline void blake3_compress_rows(blake3_cv const &cv, ::std::uint32_t const (&m)
 	}
 	if constexpr (Secret)
 	{
-		::fast_io::secure_clear(&a, sizeof(a));
-		::fast_io::secure_clear(&b, sizeof(b));
-		::fast_io::secure_clear(&c, sizeof(c));
-		::fast_io::secure_clear(&d, sizeof(d));
+		a = {};
+		b = {};
+		c = {};
+		d = {};
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__) || defined(__SSE2__)
+		__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d));
+#endif
+#endif
 	}
 }
 #endif
@@ -598,8 +615,27 @@ public:
 						}
 					}
 				}
+#elif defined(FAST_IO_BLAKE3_HAS_SME2_16)
+#if defined(__aarch64__) && defined(__ARM_NEON)
+				if constexpr (secret)
 #endif
-				blake3_cv values[blake3_full_width];
+				{
+					if (size >= 16u * blake3_chunk_bytes)
+					{
+						blake3_cv sme_values[16];
+						if (blake3_try_hash_16chunks_sme2<secret>(first, key, completed, mode_flags, sme_values))
+						{
+							accept_chunks(sme_values, 16u, first, size);
+							if constexpr (secret)
+							{
+								::fast_io::secure_clear(sme_values, sizeof(sme_values));
+							}
+							continue;
+						}
+					}
+				}
+#endif
+				blake3_cv values[(blake3_full_width < 8u) ? 8u : blake3_full_width];
 				auto const available{size / blake3_chunk_bytes};
 				auto count{available < degree ? available : degree};
 #ifdef FAST_IO_DETAIL_CRYPTO_VECTOR512
@@ -607,6 +643,14 @@ public:
 				{
 					count = blake3_full_width;
 					blake3_hash_chunks<secret, blake3_full_width>(first, key, completed, mode_flags, values, count);
+				}
+				else
+#endif
+#if defined(__aarch64__) && defined(__ARM_NEON)
+					if (!secret && available >= 8u)
+				{
+					count = 8u;
+					blake3_hash_eight_chunks_neon(first, key, completed, mode_flags, values);
 				}
 				else
 #endif
@@ -739,7 +783,7 @@ public:
 		{
 			::fast_io::fast_terminate();
 		}
-#if defined(FAST_IO_BLAKE_VECTOR) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR256)
+#if defined(FAST_IO_BLAKE_VECTOR) && defined(FAST_IO_BLAKE_WIDE256)
 		if constexpr (::std::endian::native == ::std::endian::little)
 		{
 			if (!::std::is_constant_evaluated() && size >= 512u)
@@ -861,6 +905,17 @@ public:
 		return completed;
 	}
 
+	/** @brief Exact number of bytes required to reach the next 16-chunk (`16 KiB`) Merkle boundary (`0` if already aligned or finalized). */
+	[[nodiscard]] inline constexpr ::std::size_t bytes_to_next_16chunk_boundary() const noexcept
+	{
+		if (finalized)
+		{
+			return 0u;
+		}
+		::std::size_t const mod16k{static_cast<::std::size_t>(input_size & 16383u)};
+		return mod16k == 0u ? 0u : (16384u - mod16k);
+	}
+
 	/** @brief Reduces 16 sibling chaining values into 1 parent chaining value using AVX2 dual-parent SIMD when available. */
 	[[nodiscard]] inline blake3_cv reduce_16_cvs_to_1(blake3_cv *cvs) const noexcept
 	{
@@ -884,16 +939,37 @@ public:
 			return blake3_parent_node(key, l3[0], l3[1], mode_flags)
 				.template chaining_value<false>();
 		}
+#elif defined(FAST_IO_BLAKE_VECTOR)
+		if constexpr (!secret)
+		{
+			blake3_cv l1[8], l2[4];
+			blake3_hash_four_parents(cvs, key, mode_flags, l1);
+			blake3_hash_four_parents(cvs + 8u, key, mode_flags, l1 + 4u);
+			blake3_hash_four_parents(l1, key, mode_flags, l2);
+			auto const p0{blake3_parent_node(key, l2[0], l2[1], mode_flags).template chaining_value<false>()};
+			auto const p1{blake3_parent_node(key, l2[2], l2[3], mode_flags).template chaining_value<false>()};
+			return blake3_parent_node(key, p0, p1, mode_flags)
+				.template chaining_value<false>();
+		}
 #endif
 		for (::std::size_t width{8u}; width != 0u; width >>= 1u)
 		{
 			for (::std::size_t i{}; i != width; ++i)
 			{
-				cvs[i] = blake3_parent_node(key, cvs[2u * i], cvs[2u * i + 1u], mode_flags)
-							 .template chaining_value<secret>();
+				auto parent{blake3_parent_node(key, cvs[2u * i], cvs[2u * i + 1u], mode_flags)};
+				cvs[i] = parent.template chaining_value<secret>();
+				if constexpr (secret)
+				{
+					::fast_io::secure_clear(&parent, sizeof(parent));
+				}
 			}
 		}
-		return cvs[0];
+		auto const out_cv{cvs[0]};
+		if constexpr (secret)
+		{
+			::fast_io::secure_clear(cvs, sizeof(blake3_cv) * 16u);
+		}
+		return out_cv;
 	}
 
 	/** @brief Stateless SIMD Merkle evaluation of 16 contiguous 1024-byte chunks (`16 KiB`) starting at `base_chunk`. */
@@ -909,6 +985,20 @@ public:
 		}
 #endif
 		blake3_cv cvs[16];
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(FAST_IO_BLAKE_VECTOR)
+		if constexpr (!secret)
+		{
+			blake3_hash_eight_chunks_neon(ptr, key, base_chunk, mode_flags, cvs);
+			blake3_hash_eight_chunks_neon(ptr + 8u * blake3_chunk_bytes, key, base_chunk + 8u, mode_flags, cvs + 8u);
+			return reduce_16_cvs_to_1(cvs);
+		}
+#endif
+#ifdef FAST_IO_BLAKE3_HAS_SME2_16
+		if (blake3_try_hash_16chunks_sme2<secret>(ptr, key, base_chunk, mode_flags, cvs))
+		{
+			return reduce_16_cvs_to_1(cvs);
+		}
+#endif
 #ifdef FAST_IO_BLAKE_VECTOR
 #ifdef FAST_IO_DETAIL_CRYPTO_VECTOR512
 		blake3_hash_chunks<secret, 16u>(ptr, key, base_chunk, mode_flags, cvs, 16u);
@@ -937,6 +1027,11 @@ public:
 			blake3_load_block(m, cptr + 15u * blake3_block_bytes);
 			blake3_compress<false, secret>(
 				cv_cur, m, base_chunk + c, 64u, mode_flags | blake3_chunk_end, cvs[c].lane);
+			if constexpr (secret)
+			{
+				::fast_io::secure_clear(&cv_cur, sizeof(cv_cur));
+				::fast_io::secure_clear_array(m);
+			}
 		}
 #endif
 		return reduce_16_cvs_to_1(cvs);
@@ -977,15 +1072,28 @@ public:
 	inline constexpr void absorb_precomputed_subtree_cv(blake3_cv subtree_cv) noexcept
 	{
 		constexpr ::std::uint64_t chunks_in_sub{::std::uint64_t{1u} << Level};
+		constexpr ::std::uint64_t bytes_in_sub{chunks_in_sub * blake3_chunk_bytes};
+		if (finalized || bytes_in_sub > (::std::numeric_limits<::std::uint64_t>::max)() - input_size) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		::std::uint64_t const total_after{completed + chunks_in_sub};
 		for (::std::uint64_t m{total_after >> Level}; (m & 1u) == 0u; m >>= 1u)
 		{
-			subtree_cv = blake3_parent_node(key, stack[--depth], subtree_cv, mode_flags)
-							 .template chaining_value<secret>();
+			auto parent{blake3_parent_node(key, stack[--depth], subtree_cv, mode_flags)};
+			subtree_cv = parent.template chaining_value<secret>();
+			if constexpr (secret)
+			{
+				::fast_io::secure_clear(&parent, sizeof(parent));
+			}
 		}
 		stack[depth++] = subtree_cv;
+		if constexpr (secret)
+		{
+			::fast_io::secure_clear(&subtree_cv, sizeof(subtree_cv));
+		}
 		completed = total_after;
-		input_size += chunks_in_sub * blake3_chunk_bytes;
+		input_size += bytes_in_sub;
 	}
 
 	/** @brief Folds a precomputed non-terminal 16-chunk subtree CV into `stack[]` preserving the exact bit-count invariant. */
@@ -1024,7 +1132,8 @@ struct basic_blake3_xof_source
 	subregion(Pos pos, ::std::size_t len) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		::std::size_t const off{::fast_io::details::resolve_region_offset(total_bytes, pos)};
-		if (!::fast_io::details::region_range_valid(total_bytes, off, len)) [[unlikely]]
+		if (!::fast_io::details::region_range_valid(total_bytes, off, len) ||
+			static_cast<::std::uint_least64_t>(off) > (::std::numeric_limits<::std::uint_least64_t>::max)() - base_offset) [[unlikely]]
 		{
 			::fast_io::details::raise_region_overflow();
 		}
@@ -1084,6 +1193,10 @@ inline constexpr void region_sequence_read_at_define(
 {
 	if (first != last && s.ctx_ptr != nullptr)
 	{
+		if (byte_offset > (::std::numeric_limits<::std::uint_least64_t>::max)() - s.base_offset) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		s.ctx_ptr->read_at(s.base_offset + byte_offset, first, last);
 	}
 }
@@ -1107,7 +1220,8 @@ region_subregion_define(basic_blake3_xof_source<Mode> const &s, ::fast_io::intfp
 						::std::size_t len) FAST_IO_DETAIL_BLAKE3_HERB_THROWS
 {
 	::std::size_t const offset{::fast_io::details::resolve_region_raw_offset(s.total_bytes, off, sdir)};
-	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len)) [[unlikely]]
+	if (!::fast_io::details::region_range_valid(s.total_bytes, offset, len) ||
+		static_cast<::std::uint_least64_t>(offset) > (::std::numeric_limits<::std::uint_least64_t>::max)() - s.base_offset) [[unlikely]]
 	{
 		::fast_io::details::raise_region_overflow();
 	}
@@ -1126,6 +1240,10 @@ region_read_some_bytes_define(basic_blake3_xof_source<Mode> const &s, ::fast_io:
 	::std::size_t const n{req < avail ? req : avail};
 	if (n != 0u && s.ctx_ptr != nullptr)
 	{
+		if (static_cast<::std::uint_least64_t>(offset) > (::std::numeric_limits<::std::uint_least64_t>::max)() - s.base_offset) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
 		s.ctx_ptr->read_at(s.base_offset + static_cast<::std::uint_least64_t>(offset), first, first + n);
 	}
 	return first + (s.ctx_ptr != nullptr ? n : 0u);
@@ -1173,6 +1291,10 @@ pread_some_bytes_underflow_define(basic_blake3_xof_source<Mode> const &s, ::std:
 	::std::size_t const n{req < avail ? req : avail};
 	if (n != 0u)
 	{
+		if (uoff > (::std::numeric_limits<::std::uint_least64_t>::max)() - s.base_offset) [[unlikely]]
+		{
+			::fast_io::details::raise_region_overflow();
+		}
 		s.ctx_ptr->read_at(s.base_offset + uoff, first, first + n);
 	}
 	return first + n;
@@ -1185,6 +1307,12 @@ template <::fast_io::details::blake3_mode Mode>
 blake3_xof(::fast_io::details::basic_blake3_context<Mode> const &finalized_ctx,
 		   ::std::size_t total_bytes, ::std::uint_least64_t start_offset = 0u) noexcept
 {
+	if (total_bytes != 0u &&
+		static_cast<::std::uint_least64_t>(total_bytes - 1u) >
+			(::std::numeric_limits<::std::uint_least64_t>::max)() - start_offset) [[unlikely]]
+	{
+		::fast_io::fast_terminate();
+	}
 	return {__builtin_addressof(finalized_ctx), total_bytes, start_offset};
 }
 } // namespace manipulators
@@ -1196,6 +1324,10 @@ blake3_xof(::fast_io::details::basic_blake3_context<Mode> const &finalized_ctx,
 #undef FAST_IO_DETAIL_BLAKE3_AVX2_PAIR
 
 #undef FAST_IO_DETAIL_BLAKE3_AVX2_EIGHT
+
+#ifdef FAST_IO_BLAKE3_HAS_SME2_16
+#undef FAST_IO_BLAKE3_HAS_SME2_16
+#endif
 
 #include "../../fast_io_dsal/impl/misc/pop_macros.h"
 #include "../../fast_io_dsal/impl/misc/pop_warnings.h"

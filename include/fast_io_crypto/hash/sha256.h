@@ -190,7 +190,7 @@ inline
 #elif defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA2)
 #include "sha256_arm.h"
 #elif FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && (!defined(_MSC_VER) || defined(__clang__)) && \
-	(defined(__SSE2__) || defined(__wasm_simd128__))
+	(defined(__SSE2__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
 #include "sha256_simd16.h"
 #elif defined(FAST_IO_DETAIL_CRYPTO_X86_SHA) && defined(_MSC_VER) && !defined(__clang__)
 #include "sha256_x86_sha_extensions_msvc.h"

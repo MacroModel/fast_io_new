@@ -57,8 +57,12 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_carry_radix56(
 	w7 &= x448_mask;
 	w0 += fold2;
 	w1 += w0 >> 56u; w0 &= x448_mask;
-	w4 += fold2;
+	w2 += w1 >> 56u; w1 &= x448_mask;
+	w3 += w2 >> 56u; w2 &= x448_mask;
+	w4 += (w3 >> 56u) + fold2; w3 &= x448_mask;
 	w5 += w4 >> 56u; w4 &= x448_mask;
+	w6 += w5 >> 56u; w5 &= x448_mask;
+	w7 += w6 >> 56u; w6 &= x448_mask;
 
 	return {{w0, w1, w2, w3, w4, w5, w6, w7}};
 }
@@ -190,43 +194,44 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_karatsuba_radix56(
 	auto const sb0{Square ? sa0 : (b0 + b4)}, sb1{Square ? sa1 : (b1 + b5)};
 	auto const sb2{Square ? sa2 : (b2 + b6)}, sb3{Square ? sa3 : (b3 + b7)};
 
-	auto const l0{x448_half_diagonal_reg<0, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h0{x448_half_diagonal_reg<0, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c0{x448_half_diagonal_reg<0, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l0};
-
-	auto const l1{x448_half_diagonal_reg<1, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h1{x448_half_diagonal_reg<1, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c1{x448_half_diagonal_reg<1, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l1};
-
-	auto const l2{x448_half_diagonal_reg<2, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h2{x448_half_diagonal_reg<2, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c2{x448_half_diagonal_reg<2, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l2};
-
-	auto const l3{x448_half_diagonal_reg<3, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h3{x448_half_diagonal_reg<3, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c3{x448_half_diagonal_reg<3, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l3};
-
-	auto const l4{x448_half_diagonal_reg<4, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h4{x448_half_diagonal_reg<4, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c4{x448_half_diagonal_reg<4, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l4};
-
-	auto const l5{x448_half_diagonal_reg<5, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h5{x448_half_diagonal_reg<5, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c5{x448_half_diagonal_reg<5, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l5};
-
-	auto const l6{x448_half_diagonal_reg<6, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-	auto const h6{x448_half_diagonal_reg<6, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-	auto const c6{x448_half_diagonal_reg<6, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l6};
-
-	return x448_carry_radix56(
-		l0 + h0 + c4,
-		l1 + h1 + c5,
-		l2 + h2 + c6,
-		l3 + h3,
-		l4 + h4 + c0 + c4,
-		l5 + h5 + c1 + c5,
-		l6 + h6 + c2 + c6,
-		c3);
+	x448_wide d0, d1, d2, d3, d4, d5, d6, d7;
+	{
+		auto const l0{x448_half_diagonal_reg<0, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h0{x448_half_diagonal_reg<0, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c0{x448_half_diagonal_reg<0, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l0};
+		auto const l4{x448_half_diagonal_reg<4, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h4{x448_half_diagonal_reg<4, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c4{x448_half_diagonal_reg<4, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l4};
+		d0 = l0 + h0 + c4;
+		d4 = l4 + h4 + c0 + c4;
+	}
+	{
+		auto const l1{x448_half_diagonal_reg<1, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h1{x448_half_diagonal_reg<1, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c1{x448_half_diagonal_reg<1, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l1};
+		auto const l5{x448_half_diagonal_reg<5, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h5{x448_half_diagonal_reg<5, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c5{x448_half_diagonal_reg<5, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l5};
+		d1 = l1 + h1 + c5;
+		d5 = l5 + h5 + c1 + c5;
+	}
+	{
+		auto const l2{x448_half_diagonal_reg<2, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h2{x448_half_diagonal_reg<2, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c2{x448_half_diagonal_reg<2, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l2};
+		auto const l6{x448_half_diagonal_reg<6, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h6{x448_half_diagonal_reg<6, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c6{x448_half_diagonal_reg<6, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l6};
+		d2 = l2 + h2 + c6;
+		d6 = l6 + h6 + c2 + c6;
+	}
+	{
+		auto const l3{x448_half_diagonal_reg<3, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+		auto const h3{x448_half_diagonal_reg<3, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		d3 = l3 + h3;
+		d7 = x448_half_diagonal_reg<3, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l3;
+	}
+	return x448_carry_radix56(d0, d1, d2, d3, d4, d5, d6, d7);
 }
 
 /**
@@ -336,21 +341,44 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_decode(::std::byte const *in) n
 	return value;
 }
 
-/** @brief Writes a canonical little-endian u-coordinate using one masked field subtraction. */
+/** @brief Writes a canonical little-endian u-coordinate using full radix carry-normalization and one masked field subtraction. */
 FAST_IO_GNU_ALWAYS_INLINE inline void x448_encode(x448_field const &value, ::std::byte *out) noexcept
 {
+	x448_field norm{value};
+	for (unsigned pass{}; pass != 2u; ++pass)
+	{
+		x448_word c{};
+		for (unsigned i{}; i != x448_limbs; ++i)
+		{
+			norm.words[i] += c;
+			c = norm.words[i] >> x448_width;
+			norm.words[i] &= x448_mask;
+		}
+		norm.words[0] += c;
+		norm.words[x448_half] += c;
+	}
+	{
+		x448_word c{};
+		for (unsigned i{}; i != x448_limbs; ++i)
+		{
+			norm.words[i] += c;
+			c = norm.words[i] >> x448_width;
+			norm.words[i] &= x448_mask;
+		}
+	}
+
 	x448_field reduced;
 	x448_word borrow{};
 	for (unsigned i{}; i != x448_limbs; ++i)
 	{
-		auto const delta{value.words[i] - (x448_mask - (i == x448_half)) - borrow};
+		auto const delta{norm.words[i] - (x448_mask - (i == x448_half)) - borrow};
 		borrow = delta >> (crypto_limb_bits - 1u);
 		reduced.words[i] = delta & x448_mask;
 	}
 	auto const mask{opaque_crypto_mask(x448_word{} - (borrow ^ 1u))};
 	for (unsigned i{}; i != x448_limbs; ++i)
 	{
-		reduced.words[i] = (reduced.words[i] & mask) | (value.words[i] & ~mask);
+		reduced.words[i] = (reduced.words[i] & mask) | (norm.words[i] & ~mask);
 	}
 	for (unsigned i{}; i != 56u; ++i)
 	{
@@ -359,6 +387,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void x448_encode(x448_field const &value, ::std
 		if (shift + 8u > x448_width) { byte |= reduced.words[word + 1u] << (x448_width - shift); }
 		out[i] = static_cast<::std::byte>(byte & 255u);
 	}
+	::fast_io::secure_clear(&norm, sizeof(norm));
 	::fast_io::secure_clear(&reduced, sizeof(reduced));
 }
 

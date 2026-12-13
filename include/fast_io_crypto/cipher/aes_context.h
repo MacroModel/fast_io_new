@@ -33,8 +33,8 @@ independent runtime blocks with the same stored encryption key schedule.
 #endif
 #endif
 
-#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__aarch64__) && !defined(__AARCH64EB__) && defined(__ARM_FEATURE_AES) && \
-	(defined(__GNUC__) || defined(__clang__))
+#if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(__aarch64__) && !defined(__AARCH64EB__) && \
+	(defined(__ARM_FEATURE_AES) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__))
 #define FAST_IO_AES_CONTEXT_ARM_ROUNDS
 #include "aes_arm.h"
 #endif
@@ -51,7 +51,10 @@ independent runtime blocks with the same stored encryption key schedule.
 namespace fast_io
 {
 
-namespace secure::details { class aes128gcm_key; }
+namespace secure::details
+{
+class aes128gcm_key;
+}
 
 namespace transcoders
 {
@@ -85,7 +88,7 @@ private:
 
 	/** @brief Offers a complete register-resident CTR run when the selected backend can supply one. */
 	inline constexpr ::std::size_t transform_ctr_bulk(::std::byte *counter, ::std::byte const *source,
-		::std::byte *destination, ::std::size_t size) const noexcept
+													  ::std::byte *destination, ::std::size_t size) const noexcept
 	{
 #ifdef FAST_IO_AES_CONTEXT_X86_ROUNDS
 		if (!::std::is_constant_evaluated())
@@ -166,7 +169,10 @@ public:
 		return *this;
 	}
 
-	constexpr ~aes_ctx() { ::fast_io::secure_clear_array(round_keys); }
+	constexpr ~aes_ctx()
+	{
+		::fast_io::secure_clear_array(round_keys);
+	}
 
 	/** @brief Encrypts complete 16-byte blocks, allowing identical source and destination addresses. */
 	inline constexpr void encrypt(::std::byte const *from, ::std::size_t nblocks,

@@ -4,7 +4,7 @@ namespace fast_io::details
 {
 
 using poly_word = ::std::uint64_t;
-#ifdef __AVX2__
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__))
 using poly_lanes [[gnu::vector_size(32)]] = poly_word;
 #else
 using poly_lanes [[gnu::vector_size(16)]] = poly_word;
@@ -30,6 +30,16 @@ inline poly_lanes poly26_mul(poly_lanes a, poly_lanes b) noexcept
 	using native_words [[gnu::vector_size(32)]] = int;
 	return ::std::bit_cast<poly_lanes>(__builtin_ia32_pmuludq256(
 		::std::bit_cast<native_words>(a), ::std::bit_cast<native_words>(b)));
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+	using u32x4 [[gnu::vector_size(16)]] = ::std::uint32_t;
+	using u64x2 [[gnu::vector_size(16)]] = ::std::uint64_t;
+	auto const x{__builtin_convertvector(a, u32x4)};
+	auto const y{__builtin_convertvector(b, u32x4)};
+	u64x2 lo, hi;
+	__asm__("umull %0.2d, %2.2s, %3.2s\n\tumull2 %1.2d, %2.4s, %3.4s"
+			: "=&w"(lo), "=w"(hi)
+			: "w"(x), "w"(y));
+	return __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
 #else
 	using narrow [[gnu::vector_size(8)]] = ::std::uint32_t;
 	auto const x{__builtin_convertvector(a, narrow)};
@@ -50,26 +60,61 @@ inline Word poly26_dot(Word a, Word ar, Word b, Word br, Word c, Word cr,
 		poly26_mul(d, dr) + poly26_mul(e, er);
 }
 
-#ifndef __AVX2__
-/**
- * @brief Splits the Neon coefficient into independent widening multiply chains.
- * @details Each multiplicand is less than 2^32 by construction. Two
- * independent UMULL/UMLAL pairs keep the carried loop from serializing four
- * UMLAL instructions on one accumulator. The fifth product is independent.
- */
-inline poly_lanes poly26_dot(poly_lanes a, poly_lanes ar, poly_lanes b, poly_lanes br,
-	poly_lanes c, poly_lanes cr, poly_lanes d, poly_lanes dr, poly_lanes e, poly_lanes er) noexcept
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+using poly_arm_u32x4 [[gnu::vector_size(16)]] = ::std::uint32_t;
+using poly_arm_u64x2 [[gnu::vector_size(16)]] = ::std::uint64_t;
+
+/** @brief 4-lane AArch64 NEON 5-term widening dot product across 4 independent UMULL/UMLAL accumulators. */
+[[gnu::always_inline]] inline poly_lanes poly26_arm_dot4(
+	poly_arm_u32x4 x0, poly_arm_u32x4 y0,
+	poly_arm_u32x4 x1, poly_arm_u32x4 y1,
+	poly_arm_u32x4 x2, poly_arm_u32x4 y2,
+	poly_arm_u32x4 x3, poly_arm_u32x4 y3,
+	poly_arm_u32x4 x4, poly_arm_u32x4 y4) noexcept
 {
-	using narrow [[gnu::vector_size(8)]] = ::std::uint32_t;
-	auto const two = [](poly_lanes x, poly_lanes xr, poly_lanes y, poly_lanes yr) noexcept
-	{
-		poly_lanes prod;
-		__asm__("umull %0.2d, %1.2s, %2.2s\n\tumlal %0.2d, %3.2s, %4.2s"
-			: "=&w"(prod) : "w"(__builtin_convertvector(x, narrow)), "w"(__builtin_convertvector(xr, narrow)),
-			  "w"(__builtin_convertvector(y, narrow)), "w"(__builtin_convertvector(yr, narrow)));
-		return prod;
-	};
-	return two(a, ar, b, br) + two(c, cr, d, dr) + poly26_mul(e, er);
+	poly_arm_u64x2 lo0, hi0, lo1, hi1;
+	__asm__(
+		"umull  %0.2d, %4.2s, %5.2s\n\t"
+		"umull2 %1.2d, %4.4s, %5.4s\n\t"
+		"umull  %2.2d, %6.2s, %7.2s\n\t"
+		"umull2 %3.2d, %6.4s, %7.4s\n\t"
+		"umlal  %0.2d, %8.2s, %9.2s\n\t"
+		"umlal2 %1.2d, %8.4s, %9.4s\n\t"
+		"umlal  %2.2d, %10.2s, %11.2s\n\t"
+		"umlal2 %3.2d, %10.4s, %11.4s\n\t"
+		"umlal  %0.2d, %12.2s, %13.2s\n\t"
+		"umlal2 %1.2d, %12.4s, %13.4s"
+		: "=&w"(lo0), "=&w"(hi0), "=&w"(lo1), "=&w"(hi1)
+		: "w"(x0), "w"(y0), "w"(x1), "w"(y1),
+		  "w"(x2), "w"(y2), "w"(x3), "w"(y3),
+		  "w"(x4), "w"(y4));
+	auto const lo{lo0 + lo1};
+	auto const hi{hi0 + hi1};
+	return __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+}
+
+[[gnu::always_inline]] inline poly26<poly_lanes> poly26_arm_product4(
+	poly26<poly_lanes> const &a,
+	poly26<poly_arm_u32x4> const &b,
+	poly26<poly_arm_u32x4> const &folded) noexcept
+{
+	auto const a0{__builtin_convertvector(a[0], poly_arm_u32x4)};
+	auto const a1{__builtin_convertvector(a[1], poly_arm_u32x4)};
+	auto const a2{__builtin_convertvector(a[2], poly_arm_u32x4)};
+	auto const a3{__builtin_convertvector(a[3], poly_arm_u32x4)};
+	auto const a4{__builtin_convertvector(a[4], poly_arm_u32x4)};
+	poly_lanes d0{poly26_arm_dot4(a0, b[0], a1, folded[4], a2, folded[3], a3, folded[2], a4, folded[1])};
+	poly_lanes d1{poly26_arm_dot4(a0, b[1], a1, b[0], a2, folded[4], a3, folded[3], a4, folded[2])};
+	poly_lanes d2{poly26_arm_dot4(a0, b[2], a1, b[1], a2, b[0], a3, folded[4], a4, folded[3])};
+	poly_lanes d3{poly26_arm_dot4(a0, b[3], a1, b[2], a2, b[1], a3, b[0], a4, folded[4])};
+	poly_lanes d4{poly26_arm_dot4(a0, b[4], a1, b[3], a2, b[2], a3, b[1], a4, b[0])};
+	d1 += d0 >> 26u;
+	d2 += d1 >> 26u;
+	d3 += d2 >> 26u;
+	d4 += d3 >> 26u;
+	d0 = (d0 & poly_mask26) + (d4 >> 26u) * poly_word{5};
+	d1 = (d1 & poly_mask26) + (d0 >> 26u);
+	return {{d0 & poly_mask26, d1, d2 & poly_mask26, d3 & poly_mask26, d4 & poly_mask26}};
 }
 #endif
 
@@ -78,8 +123,24 @@ template <typename Word>
 inline poly26<Word> poly26_product(poly26<Word> const &a, poly26<Word> const &b,
 	poly26<Word> const &folded) noexcept
 {
-	// Even a limb with a carried addition is below 3*2^26;
-	// five folded 32-by-32 products fit in one 64-bit accumulator.
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+	if constexpr (::std::same_as<Word, poly_lanes>)
+	{
+		poly26<poly_arm_u32x4> const b32{{
+			__builtin_convertvector(b[0], poly_arm_u32x4),
+			__builtin_convertvector(b[1], poly_arm_u32x4),
+			__builtin_convertvector(b[2], poly_arm_u32x4),
+			__builtin_convertvector(b[3], poly_arm_u32x4),
+			__builtin_convertvector(b[4], poly_arm_u32x4)}};
+		poly26<poly_arm_u32x4> const f32{{
+			__builtin_convertvector(folded[0], poly_arm_u32x4),
+			__builtin_convertvector(folded[1], poly_arm_u32x4),
+			__builtin_convertvector(folded[2], poly_arm_u32x4),
+			__builtin_convertvector(folded[3], poly_arm_u32x4),
+			__builtin_convertvector(folded[4], poly_arm_u32x4)}};
+		return poly26_arm_product4(a, b32, f32);
+	}
+#endif
 	Word d0{poly26_dot(a[0], b[0], a[1], folded[4], a[2], folded[3], a[3], folded[2], a[4], folded[1])};
 	Word d1{poly26_dot(a[0], b[1], a[1], b[0], a[2], folded[4], a[3], folded[3], a[4], folded[2])};
 	Word d2{poly26_dot(a[0], b[2], a[1], b[1], a[2], b[0], a[3], folded[4], a[4], folded[3])};
@@ -100,7 +161,7 @@ inline poly26<poly_lanes> poly26_load_group(::std::byte const *data) noexcept
 	poly_lanes a, b;
 	::fast_io::freestanding::my_memcpy(&a, data, sizeof(a));
 	::fast_io::freestanding::my_memcpy(&b, data + sizeof(a), sizeof(b));
-#ifdef __AVX2__
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__))
 	auto const low{__builtin_shufflevector(a, b, 0, 2, 4, 6)};
 	auto const high{__builtin_shufflevector(a, b, 1, 3, 5, 7)};
 #else
@@ -114,12 +175,6 @@ inline poly26<poly_lanes> poly26_load_group(::std::byte const *data) noexcept
 
 /**
  * @brief Absorbs complete groups of P blocks using P independent lanes.
- * @details In group j each lane represents the input block at that position,
- * plus its prior lane multiplied by r^P. The initial authenticator h is
- * added to the first lane. Multiplication by [r^P,...,r] and addition
- * of the lanes reproduces the serial Horner polynomial exactly modulo
- * 2^130-5. Length alone controls entry and iteration. All products, folds
- * and the final carry passes use unsigned arithmetic and public addresses.
  */
 #if __has_cpp_attribute(gnu::noinline)
 [[gnu::noinline]]
@@ -131,6 +186,9 @@ inline void poly1305_absorb_vector(poly26<poly_word> const &r, poly26<poly_word>
 	{
 		poly26<poly_word> powers[poly_lane_count], r5;
 		poly26<poly_lanes> stride, stride5, factor, factor5, acc;
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+		poly26<poly_arm_u32x4> stride32, stride5_32, factor32, factor5_32;
+#endif
 	} state;
 	::fast_io::secure_clear_guard erase{&state, 1u};
 	state.powers[0] = r;
@@ -149,16 +207,30 @@ inline void poly1305_absorb_vector(poly26<poly_word> const &r, poly26<poly_word>
 			return poly_lanes{state.powers[poly_lane_count - 1u - I][i]...};
 		}(::std::make_index_sequence<poly_lane_count>{});
 		state.factor5[i] = state.factor[i] * poly_word{5};
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+		state.stride32[i] = __builtin_convertvector(state.stride[i], poly_arm_u32x4);
+		state.stride5_32[i] = __builtin_convertvector(state.stride5[i], poly_arm_u32x4);
+		state.factor32[i] = __builtin_convertvector(state.factor[i], poly_arm_u32x4);
+		state.factor5_32[i] = __builtin_convertvector(state.factor5[i], poly_arm_u32x4);
+#endif
 		state.acc[i][0] += h[i];
 	}
 	constexpr auto batch{16u * poly_lane_count};
 	for (first += batch; first != last; first += batch)
 	{
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+		state.acc = poly26_arm_product4(state.acc, state.stride32, state.stride5_32);
+#else
 		state.acc = poly26_product(state.acc, state.stride, state.stride5);
+#endif
 		auto const group{poly26_load_group(first)};
 		for (unsigned i{}; i != 5u; ++i) { state.acc[i] += group[i]; }
 	}
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+	state.acc = poly26_arm_product4(state.acc, state.factor32, state.factor5_32);
+#else
 	state.acc = poly26_product(state.acc, state.factor, state.factor5);
+#endif
 	for (unsigned i{}; i != 5u; ++i)
 	{
 		auto const v{state.acc[i]};

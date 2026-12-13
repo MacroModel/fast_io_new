@@ -89,6 +89,9 @@ class poly1305_state
 		h[0] += 5u * static_cast<word>(d[limbs - 1u] >> high_width);
 		h[1] += h[0] >> width;
 		h[0] &= low_mask;
+		::fast_io::secure_clear_array(words);
+		::fast_io::secure_clear_array(folded);
+		::fast_io::secure_clear(d, sizeof(d));
 	}
 
 	/** @brief Normalizes all limbs before canonical selection or a change of radix. */
@@ -144,7 +147,7 @@ public:
 		auto first{input.data()};
 		auto size{input.size()};
 #ifdef FAST_IO_DETAIL_POLY1305_VECTOR
-		if (size >= 512u)
+		if (size >= 2u * poly_lane_count * 16u)
 		{
 			auto const batched{size & ~(poly_lane_count * 16u - 1u)};
 			absorb_vector(first, first + batched);
@@ -202,18 +205,55 @@ public:
 	}
 };
 
-/** @brief Compares every tag byte before disclosing equality. */
+/** @brief Compares every tag byte before disclosing equality (immune to branch-splitting optimization). */
 inline bool poly1305_tag_equal(::std::byte const *a, ::std::byte const *b) noexcept
 {
 	using word = ::std::uint64_t;
-	return ((crypto_load_le<word>(a) ^ crypto_load_le<word>(b)) |
-		(crypto_load_le<word>(a + 8u) ^ crypto_load_le<word>(b + 8u))) == 0;
+	word diff{(crypto_load_le<word>(a) ^ crypto_load_le<word>(b)) |
+			  (crypto_load_le<word>(a + 8u) ^ crypto_load_le<word>(b + 8u))};
+#if defined(__GNUC__) || defined(__clang__)
+	__asm__ __volatile__("" : "+r"(diff));
+#else
+	word volatile opaque{diff};
+	diff = opaque;
+#endif
+	return diff == 0u;
 }
 
 } // namespace fast_io::details
 
 namespace fast_io
 {
+
+/**
+ * @brief Constant-time byte span equality check protected against compiler branch-splitting optimizations.
+ */
+[[nodiscard]] inline constexpr bool crypto_bytes_equal(
+	::std::span<::std::byte const> a, ::std::span<::std::byte const> b) noexcept
+{
+	if (a.size() != b.size())
+	{
+		return false;
+	}
+	unsigned diff{};
+	for (::std::size_t i{}; i != a.size(); ++i)
+	{
+		diff |= ::std::to_integer<unsigned>(a[i] ^ b[i]);
+	}
+#if defined(__GNUC__) || defined(__clang__)
+	if (!__builtin_is_constant_evaluated())
+	{
+		__asm__ __volatile__("" : "+r"(diff));
+	}
+#else
+	if (!__builtin_is_constant_evaluated())
+	{
+		unsigned volatile opaque{diff};
+		diff = opaque;
+	}
+#endif
+	return diff == 0u;
+}
 
 /**
  * @brief Computes the 16-byte RFC 8439 Poly1305 tag.

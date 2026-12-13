@@ -783,41 +783,74 @@ aarch64_crc32_u8(::std::uint_least32_t crc, unsigned char val) noexcept
 	}
 }
 
+template <crc32_option opt, ::std::size_t ZeroBytes>
+[[nodiscard]] __attribute__((__target__("+crc"))) inline ::std::uint_least32_t
+aarch64_crc32_shift_zeros(::std::uint_least32_t crc) noexcept
+{
+#if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
+	constexpr ::std::uint64_t k{crc32_reflected_power<opt>(static_cast<unsigned>(8u * ZeroBytes - 33u))};
+	using u64x2 [[gnu::vector_size(16)]] = ::std::uint64_t;
+	u64x2 va{static_cast<::std::uint64_t>(crc), 0u};
+	u64x2 vb{k, 0u};
+	u64x2 prod;
+	__asm__("pmull %0.1q, %1.1d, %2.1d" : "=w"(prod) : "w"(va), "w"(vb));
+	return aarch64_crc32_u64<opt>(0u, prod[0]);
+#else
+	return crc32_shift_zeros<opt, ZeroBytes>(crc);
+#endif
+}
+
 template <crc32_option opt>
 [[nodiscard]] __attribute__((__target__("+crc"))) inline ::std::uint_least32_t
 crc32_arm64_hw(::std::uint_least32_t c32, ::std::byte const *p, ::std::size_t len) noexcept
 {
-	while (len >= 768u)
+	while (len >= 1024u)
 	{
-		::std::uint_least32_t c0{c32}, c1{0u}, c2{0u};
+		::std::uint_least32_t c0{c32}, c1{0u}, c2{0u}, c3{0u};
+		auto const *const p0{p};
+		auto const *const p1{p + 256u};
+		auto const *const p2{p + 512u};
+		auto const *const p3{p + 768u};
 		for (unsigned i{}; i != 32u; ++i)
 		{
-			auto const w0{::fast_io::details::load_le<::std::uint_least64_t>(p + i * 8u)};
-			auto const w1{::fast_io::details::load_le<::std::uint_least64_t>(p + 256u + i * 8u)};
-			auto const w2{::fast_io::details::load_le<::std::uint_least64_t>(p + 512u + i * 8u)};
+			auto const w0{::fast_io::details::load_le<::std::uint_least64_t>(p0 + i * 8u)};
+			auto const w1{::fast_io::details::load_le<::std::uint_least64_t>(p1 + i * 8u)};
+			auto const w2{::fast_io::details::load_le<::std::uint_least64_t>(p2 + i * 8u)};
+			auto const w3{::fast_io::details::load_le<::std::uint_least64_t>(p3 + i * 8u)};
 			c0 = aarch64_crc32_u64<opt>(c0, w0);
 			c1 = aarch64_crc32_u64<opt>(c1, w1);
 			c2 = aarch64_crc32_u64<opt>(c2, w2);
+			c3 = aarch64_crc32_u64<opt>(c3, w3);
 		}
-		c32 = crc32_shift_zeros<opt, 256u>(crc32_shift_zeros<opt, 256u>(c0) ^ c1) ^ c2;
-		p += 768u;
-		len -= 768u;
+		c32 = aarch64_crc32_shift_zeros<opt, 768u>(c0) ^
+			  aarch64_crc32_shift_zeros<opt, 512u>(c1) ^
+			  aarch64_crc32_shift_zeros<opt, 256u>(c2) ^ c3;
+		p += 1024u;
+		len -= 1024u;
 	}
-	while (len >= 192u)
+	while (len >= 256u)
 	{
-		::std::uint_least32_t c0{c32}, c1{0u}, c2{0u};
+		::std::uint_least32_t c0{c32}, c1{0u}, c2{0u}, c3{0u};
+		auto const *const p0{p};
+		auto const *const p1{p + 64u};
+		auto const *const p2{p + 128u};
+		auto const *const p3{p + 192u};
 		for (unsigned i{}; i != 8u; ++i)
 		{
-			auto const w0{::fast_io::details::load_le<::std::uint_least64_t>(p + i * 8u)};
-			auto const w1{::fast_io::details::load_le<::std::uint_least64_t>(p + 64u + i * 8u)};
-			auto const w2{::fast_io::details::load_le<::std::uint_least64_t>(p + 128u + i * 8u)};
+			auto const w0{::fast_io::details::load_le<::std::uint_least64_t>(p0 + i * 8u)};
+			auto const w1{::fast_io::details::load_le<::std::uint_least64_t>(p1 + i * 8u)};
+			auto const w2{::fast_io::details::load_le<::std::uint_least64_t>(p2 + i * 8u)};
+			auto const w3{::fast_io::details::load_le<::std::uint_least64_t>(p3 + i * 8u)};
 			c0 = aarch64_crc32_u64<opt>(c0, w0);
 			c1 = aarch64_crc32_u64<opt>(c1, w1);
 			c2 = aarch64_crc32_u64<opt>(c2, w2);
+			c3 = aarch64_crc32_u64<opt>(c3, w3);
 		}
-		c32 = crc32_shift_zeros<opt, 64u>(crc32_shift_zeros<opt, 64u>(c0) ^ c1) ^ c2;
-		p += 192u;
-		len -= 192u;
+		c32 = aarch64_crc32_shift_zeros<opt, 192u>(c0) ^
+			  aarch64_crc32_shift_zeros<opt, 128u>(c1) ^
+			  aarch64_crc32_shift_zeros<opt, 64u>(c2) ^ c3;
+		p += 256u;
+		len -= 256u;
 	}
 	while (len >= 8u)
 	{
