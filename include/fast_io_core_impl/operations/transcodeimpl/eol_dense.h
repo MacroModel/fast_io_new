@@ -729,7 +729,49 @@ inline void eol_map_unpaired_groups(Char const *&source, Char const *last,
 #endif
 
 #if ((defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__) && !defined(_M_ARM64EC) && \
-	 defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                          \
+	 defined(__SSE2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) ||                       \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) &&                         \
+	 defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                      \
+	 FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                                                \
+	 (FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu) || FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)))
+namespace fast_io::details
+{
+using eol_shuffle_vector [[gnu::vector_size(16)]] = char;
+
+FAST_IO_GNU_ALWAYS_INLINE inline unsigned eol_pmovmskb128(eol_shuffle_vector v) noexcept
+{
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__)) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
+	return static_cast<unsigned>(__builtin_ia32_pmovmskb128(v));
+#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
+	using arm_u16x8 [[gnu::vector_size(16)]] = unsigned short;
+	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
+	auto const w{__builtin_bit_cast(arm_i8x16, msb & weights)};
+	auto const p0{__builtin_neon_vpaddq_v(w, w, 48)};
+	auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
+	auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
+	return static_cast<unsigned>(__builtin_bit_cast(arm_u16x8, p2)[0]);
+#else
+	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
+	using arm_u64x2 [[gnu::vector_size(16)]] = unsigned long long;
+	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
+	auto const s16{__builtin_aarch64_uaddlpv16qi_uu(msb & weights)};
+	auto const s32{__builtin_aarch64_uaddlpv8hi_uu(s16)};
+	auto const s64{__builtin_bit_cast(arm_u64x2, __builtin_aarch64_uaddlpv4si_uu(s32))};
+	return static_cast<unsigned>(s64[0] | (s64[1] << 8u));
+#endif
+}
+} // namespace fast_io::details
+#endif
+
+#if ((defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__) && !defined(_M_ARM64EC) && \
+	 defined(__SSE2__) && defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&     \
 	 FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) &&                                               \
 	 FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) ||                                            \
 	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) &&                         \
@@ -759,7 +801,6 @@ inline void eol_map_unpaired_groups(Char const *&source, Char const *last,
 
 namespace fast_io::details
 {
-using eol_shuffle_vector [[gnu::vector_size(16)]] = char;
 using eol_shuffle_words [[gnu::vector_size(16)]] = ::std::uint64_t;
 
 FAST_IO_GNU_ALWAYS_INLINE inline eol_shuffle_vector eol_pshufb128(eol_shuffle_vector data, eol_shuffle_vector control) noexcept
@@ -778,36 +819,6 @@ FAST_IO_GNU_ALWAYS_INLINE inline eol_shuffle_vector eol_pshufb128(eol_shuffle_ve
 	return __builtin_bit_cast(eol_shuffle_vector,
 							  __builtin_neon_vqtbl1q_v(__builtin_bit_cast(arm_i8x16, data), __builtin_bit_cast(arm_i8x16, idx), 48));
 #endif
-#endif
-}
-
-FAST_IO_GNU_ALWAYS_INLINE inline unsigned eol_pmovmskb128(eol_shuffle_vector v) noexcept
-{
-#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__)) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
-	return static_cast<unsigned>(__builtin_ia32_pmovmskb128(v));
-#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
-	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
-	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
-	using arm_u16x8 [[gnu::vector_size(16)]] = unsigned short;
-	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
-								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
-	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
-	auto const w{__builtin_bit_cast(arm_i8x16, msb & weights)};
-	auto const p0{__builtin_neon_vpaddq_v(w, w, 48)};
-	auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
-	auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
-	return static_cast<unsigned>(__builtin_bit_cast(arm_u16x8, p2)[0]);
-#else
-	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
-	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
-	using arm_u64x2 [[gnu::vector_size(16)]] = unsigned long long;
-	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
-								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
-	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
-	auto const s16{__builtin_aarch64_uaddlpv16qi_uu(msb & weights)};
-	auto const s32{__builtin_aarch64_uaddlpv8hi_uu(s16)};
-	auto const s64{__builtin_bit_cast(arm_u64x2, __builtin_aarch64_uaddlpv4si_uu(s32))};
-	return static_cast<unsigned>(s64[0] | (s64[1] << 8u));
 #endif
 }
 
