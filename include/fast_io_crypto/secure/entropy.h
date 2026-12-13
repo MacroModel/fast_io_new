@@ -1,15 +1,20 @@
 #pragma once
 
-#include "../fast_io_hosted.h"
+#include "../../fast_io_hosted.h"
 #include "error.h"
 
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details
 {
 
 /** @brief Propagates key setup and provider failures through the active exception ABI. */
-[[noreturn]] inline void public_key_failure(errc code) FAST_IO_HERBCEPTIONS_THROWS
+[[noreturn]] FAST_IO_GNU_COLD_NOINLINE inline void public_key_failure(errc code)
+#if defined(__HERBCEPTIONS__)
+	FAST_IO_HERBCEPTIONS_THROWS
+#elif !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws code;
@@ -19,7 +24,12 @@ namespace fast_io::secure::details
 }
 
 /** @brief Enforces a public-key operation's precondition before performing the operation. */
-inline void public_key_check(bool condition, errc code) FAST_IO_HERBCEPTIONS_THROWS
+FAST_IO_GNU_ALWAYS_INLINE inline void public_key_check(bool condition, errc code)
+#if defined(__HERBCEPTIONS__)
+	FAST_IO_HERBCEPTIONS_THROWS
+#elif !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
 	if (!condition) [[unlikely]] { public_key_failure(code); }
 }
@@ -54,4 +64,4 @@ inline void public_key_random(::std::byte *out, ::std::size_t count) FAST_IO_HER
 
 } // namespace fast_io::secure::details
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../fast_io_dsal/impl/misc/pop_macros.h"

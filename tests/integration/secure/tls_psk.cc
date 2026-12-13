@@ -1,8 +1,8 @@
 /** @file @brief Interoperates the external-PSK TLS provider with independent OpenSSL clients and servers. */
 #include <fast_io.h>
 #include <fast_io_device.h>
-#include <fast_io_secure/tls.h>
-#include <fast_io_secure/tls_psk.h>
+#include <fast_io_crypto/secure/tls.h>
+#include <fast_io_crypto/secure/tls_psk.h>
 #include <openssl/ssl.h>
 #include <algorithm>
 #include <chrono>

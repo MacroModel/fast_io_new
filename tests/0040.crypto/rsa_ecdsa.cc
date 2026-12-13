@@ -1,6 +1,6 @@
 /** @file @brief RFC 6979 ECDSA signatures and RSA-OAEP/PSS interoperability checks. */
-#include <fast_io_secure/ecdsa.h>
-#include <fast_io_secure/rsa.h>
+#include <fast_io_crypto/secure/ecdsa.h>
+#include <fast_io_crypto/secure/rsa.h>
 
 #if defined(__HERBCEPTIONS__)
 #define FAST_IO_CRYPTO_TEST_THROWS throws

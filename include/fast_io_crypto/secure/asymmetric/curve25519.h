@@ -55,7 +55,8 @@
 // Ed25519 / X25519 field and group operations from Monocypher 4.0.3.
 // https://monocypher.org/download/monocypher-4.0.3.tar.gz
 // Adapted for C++ inline linkage, fast_io erasure and strict public-key checking.
-#include "../fast_io_core.h"
+#include "../../../fast_io_core.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details::curve25519
 {
@@ -76,7 +77,43 @@ typedef uint32_t u32;
 typedef int32_t  i32;
 typedef int64_t  i64;
 typedef uint64_t u64;
-inline u32 load24_le(const u8 s[3])
+
+template <typename T>
+	requires (::std::is_integral_v<T>)
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE_ARTIFICIAL inline constexpr T curve25519_opaque(T value) noexcept
+{
+	if (!::std::is_constant_evaluated())
+	{
+#if defined(__GNUC__) || defined(__clang__)
+		if constexpr (sizeof(T) <= sizeof(::std::size_t))
+		{
+			__asm__ __volatile__("" : "+r"(value));
+		}
+		else if constexpr (sizeof(T) == 2u * sizeof(::std::size_t))
+		{
+			struct words_pair
+			{
+				::std::size_t low;
+				::std::size_t high;
+			};
+			auto parts{__builtin_bit_cast(words_pair, value)};
+			__asm__ __volatile__("" : "+r"(parts.low), "+r"(parts.high));
+			value = __builtin_bit_cast(T, parts);
+		}
+		else
+		{
+			T volatile stored{value};
+			value = stored;
+		}
+#else
+		T volatile stored{value};
+		value = stored;
+#endif
+	}
+	return value;
+}
+
+FAST_IO_GNU_ALWAYS_INLINE inline u32 load24_le(const u8 s[3]) noexcept
 {
 	return
 		((u32)s[0] <<  0) |
@@ -84,7 +121,7 @@ inline u32 load24_le(const u8 s[3])
 		((u32)s[2] << 16);
 }
 
-inline u32 load32_le(const u8 s[4])
+FAST_IO_GNU_ALWAYS_INLINE inline u32 load32_le(const u8 s[4]) noexcept
 {
 	return
 		((u32)s[0] <<  0) |
@@ -93,12 +130,12 @@ inline u32 load32_le(const u8 s[4])
 		((u32)s[3] << 24);
 }
 
-inline u64 load64_le(const u8 s[8])
+FAST_IO_GNU_ALWAYS_INLINE inline u64 load64_le(const u8 s[8]) noexcept
 {
 	return load32_le(s) | ((u64)load32_le(s+4) << 32);
 }
 
-inline void store32_le(u8 out[4], u32 in)
+FAST_IO_GNU_ALWAYS_INLINE inline void store32_le(u8 out[4], u32 in) noexcept
 {
 	out[0] = (u8)(in      );
 	out[1] = (u8)(in >>  8);
@@ -106,30 +143,31 @@ inline void store32_le(u8 out[4], u32 in)
 	out[3] = (u8)(in >> 24);
 }
 
-inline void load32_le_buf (u32 *dst, const u8 *src, size_t size) {
+FAST_IO_GNU_ALWAYS_INLINE inline void load32_le_buf (u32 *dst, const u8 *src, size_t size) noexcept {
 	FAST_IO_CURVE25519_FOR(i, 0, size) { dst[i] = load32_le(src + i*4); }
 }
-inline void store32_le_buf(u8 *dst, const u32 *src, size_t size) {
+FAST_IO_GNU_ALWAYS_INLINE inline void store32_le_buf(u8 *dst, const u32 *src, size_t size) noexcept {
 	FAST_IO_CURVE25519_FOR(i, 0, size) { store32_le(dst + i*4, src[i]); }
 }
-inline int neq0(u64 diff)
+FAST_IO_GNU_ALWAYS_INLINE inline int neq0(u64 diff) noexcept
 {
 	// constant time comparison to zero
 	// return diff != 0 ? -1 : 0
+	diff = curve25519_opaque(diff);
 	u64 half = (diff >> 32) | ((u32)diff);  // half < 2^32
 	u64 eq0  = 1 & ((half - 1) >> 32);      // half == 0 ? 1 : 0
-	return (int)eq0 - 1;                    // half == 0 ? 0 : -1
+	return (int)curve25519_opaque(eq0) - 1; // half == 0 ? 0 : -1
 }
 
-inline u64 x16(const u8 a[16], const u8 b[16])
+FAST_IO_GNU_ALWAYS_INLINE inline u64 x16(const u8 a[16], const u8 b[16]) noexcept
 {
 	return (load64_le(a + 0) ^ load64_le(b + 0))
 		|  (load64_le(a + 8) ^ load64_le(b + 8));
 }
-inline u64 x32(const u8 a[32],const u8 b[32]){return x16(a,b)| x16(a+16, b+16);}
-inline int crypto_verify32(const u8 a[32], const u8 b[32]){ return neq0(x32(a, b)); }
+FAST_IO_GNU_ALWAYS_INLINE inline u64 x32(const u8 a[32],const u8 b[32]) noexcept {return x16(a,b)| x16(a+16, b+16);}
+FAST_IO_GNU_ALWAYS_INLINE inline int crypto_verify32(const u8 a[32], const u8 b[32]) noexcept { return neq0(x32(a, b)); }
 
-inline void crypto_wipe(void *p, size_t n) noexcept { ::fast_io::secure_clear(p, n); }
+FAST_IO_GNU_ALWAYS_INLINE inline void crypto_wipe(void *p, size_t n) noexcept { ::fast_io::secure_clear(p, n); }
 ////////////////////////////////////
 /// Arithmetic modulo 2^255 - 19 ///
 ////////////////////////////////////
@@ -162,13 +200,13 @@ inline constexpr fe D2      = {
 	15978800, -12551817, -6495438, 29715968, 9444199,
 };
 
-inline void fe_0(fe h) {           FAST_IO_CURVE25519_ZERO(h  , 10); }
-inline void fe_1(fe h) { h[0] = 1; FAST_IO_CURVE25519_ZERO(h+1,  9); }
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_0(fe h) noexcept {           FAST_IO_CURVE25519_ZERO(h  , 10); }
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_1(fe h) noexcept { h[0] = 1; FAST_IO_CURVE25519_ZERO(h+1,  9); }
 
-inline void fe_copy(fe h,const fe f           ){FAST_IO_CURVE25519_FOR(i,0,10) h[i] =  f[i];      }
-inline void fe_neg (fe h,const fe f           ){FAST_IO_CURVE25519_FOR(i,0,10) h[i] = -f[i];      }
-inline void fe_add (fe h,const fe f,const fe g){FAST_IO_CURVE25519_FOR(i,0,10) h[i] = f[i] + g[i];}
-inline void fe_sub (fe h,const fe f,const fe g){FAST_IO_CURVE25519_FOR(i,0,10) h[i] = f[i] - g[i];}
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_copy(fe h,const fe f           ) noexcept {FAST_IO_CURVE25519_FOR(i,0,10) h[i] =  f[i];      }
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_neg (fe h,const fe f           ) noexcept {FAST_IO_CURVE25519_FOR(i,0,10) h[i] = -f[i];      }
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_add (fe h,const fe f,const fe g) noexcept {FAST_IO_CURVE25519_FOR(i,0,10) h[i] = f[i] + g[i];}
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_sub (fe h,const fe f,const fe g) noexcept {FAST_IO_CURVE25519_FOR(i,0,10) h[i] = f[i] - g[i];}
 
 // Some compilers, when inlining fe_cswap() or fe_ccopy(), may introduce
 // a timing leak.  It happens when it notices `b` has only 2 possible
@@ -177,7 +215,7 @@ inline void fe_sub (fe h,const fe f,const fe g){FAST_IO_CURVE25519_FOR(i,0,10) h
 // which intruduces a secret dependent index.
 //
 // We apply two mitigations here:
-// - Add `volatile` in the mask declaration.
+// - Pass the mask through a register-resident opaque barrier (with volatile fallback).
 // - Unroll the copy loop (costs couple hundred bytes of binary code).
 //
 // As of June 2026, those mitigation work when applied separately or
@@ -189,9 +227,9 @@ inline void fe_sub (fe h,const fe f,const fe g){FAST_IO_CURVE25519_FOR(i,0,10) h
 // Note (Loup): as of June 2026, the problem has yet to surface in
 // fe_cswap(), but since this is almost the same code as fe_ccopy() I
 // believe it is more prudent to apply the precaution there too.
-inline void fe_cswap(fe f, fe g, int b)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_cswap(fe f, fe g, int b) noexcept
 {
-	volatile i32 mask = -b; // -1 = 0xffffffff
+	i32 const mask = curve25519_opaque(static_cast<i32>(-b)); // -1 = 0xffffffff
 	i32 x0 = (f[0] ^ g[0]) & mask;    f[0] = f[0] ^ x0;    g[0] = g[0] ^ x0;
 	i32 x1 = (f[1] ^ g[1]) & mask;    f[1] = f[1] ^ x1;    g[1] = g[1] ^ x1;
 	i32 x2 = (f[2] ^ g[2]) & mask;    f[2] = f[2] ^ x2;    g[2] = g[2] ^ x2;
@@ -204,9 +242,9 @@ inline void fe_cswap(fe f, fe g, int b)
 	i32 x9 = (f[9] ^ g[9]) & mask;    f[9] = f[9] ^ x9;    g[9] = g[9] ^ x9;
 }
 
-inline void fe_ccopy(fe f, const fe g, int b)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_ccopy(fe f, const fe g, int b) noexcept
 {
-	volatile i32 mask = -b; // -1 = 0xffffffff
+	i32 const mask = curve25519_opaque(static_cast<i32>(-b)); // -1 = 0xffffffff
 	i32 x0 = (f[0] ^ g[0]) & mask;    f[0] = f[0] ^ x0;
 	i32 x1 = (f[1] ^ g[1]) & mask;    f[1] = f[1] ^ x1;
 	i32 x2 = (f[2] ^ g[2]) & mask;    f[2] = f[2] ^ x2;
@@ -351,7 +389,7 @@ inline void fe_ccopy(fe f, const fe g, int b)
 // which uses that bit to denote the sign of x.
 // Elligator however uses positive representatives,
 // which means ignoring 2 bits instead.
-inline void fe_frombytes_mask(fe h, const u8 s[32], unsigned nb_mask)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_frombytes_mask(fe h, const u8 s[32], unsigned nb_mask) noexcept
 {
 	u32 mask = 0xffffff >> nb_mask;
 	i64 t0 =  load32_le(s);                    // t0 < 2^32
@@ -367,7 +405,7 @@ inline void fe_frombytes_mask(fe h, const u8 s[32], unsigned nb_mask)
 	FAST_IO_CURVE25519_FE_CARRY;                                  // Carry precondition OK
 }
 
-inline void fe_frombytes(fe h, const u8 s[32])
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_frombytes(fe h, const u8 s[32]) noexcept
 {
 	fe_frombytes_mask(h, s, 1);
 }
@@ -384,7 +422,7 @@ inline void fe_frombytes(fe h, const u8 s[32])
 //   limbs down to their tight positive range.
 // - If h is negative, we also need to add 2^255-19 to it.
 //   Or just remove 19 and chop off any excess bit.
-inline void fe_tobytes(u8 s[32], const fe h)
+FAST_IO_GNU_HOT inline void fe_tobytes(u8 s[32], const fe h) noexcept
 {
 	i32 t[10];
 	FAST_IO_CURVE25519_COPY(t, h, 10);
@@ -402,7 +440,7 @@ inline void fe_tobytes(u8 s[32], const fe h)
 	// q =  0 iff h >= 0
 	// q = -1 iff h <  0
 	// Adding q * 19 to h reduces h to its proper range.
-	q *= 19;  // Shift carry back to the beginning
+	q = curve25519_opaque(q) * 19;  // Shift carry back to the beginning
 	FAST_IO_CURVE25519_FOR (i, 0, 5) {
 		t[i*2  ] += q;  q = t[i*2  ] >> 26;  t[i*2  ] -= q * ((i32)1 << 26);
 		t[i*2+1] += q;  q = t[i*2+1] >> 25;  t[i*2+1] -= q * ((i32)1 << 25);
@@ -428,7 +466,7 @@ inline void fe_tobytes(u8 s[32], const fe h)
 //
 //   |g0|, |g2|, |g4|, |g6|, |g8|  <  1.65 * 2^26
 //   |g1|, |g3|, |g5|, |g7|, |g9|  <  1.65 * 2^25
-inline void fe_mul_small(fe h, const fe f, i32 g)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_mul_small(fe h, const fe f, i32 g) noexcept
 {
 	i64 t0 = f[0] * (i64) g;  i64 t1 = f[1] * (i64) g;
 	i64 t2 = f[2] * (i64) g;  i64 t3 = f[3] * (i64) g;
@@ -450,82 +488,31 @@ inline void fe_mul_small(fe h, const fe f, i32 g)
 //   |g1|, |g3|, |g5|, |g7|, |g9|  <  1.65 * 2^25
 
 #if defined(__SIZEOF_INT128__) && defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8 && !defined(__OPTIMIZE_SIZE__)
-// Both curve formulas multiply modulo (2^51)^5 - 19. Their representations
-// differ in how they carry, which is selected at compile time.
-template <typename Wide, auto Reduce, typename Limb, typename Output>
-inline void fe51_product(Output *h, Limb const *f, Limb const *g)
-{
-	Limb f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
-	Limb g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3], g4 = g[4];
-	Limb G1 = g1 * 19, G2 = g2 * 19, G3 = g3 * 19, G4 = g4 * 19;
-	Wide t0 = f0 * Wide(g0) + f1 * Wide(G4) + f2 * Wide(G3) + f3 * Wide(G2) + f4 * Wide(G1);
-	Wide t1 = f0 * Wide(g1) + f1 * Wide(g0) + f2 * Wide(G4) + f3 * Wide(G3) + f4 * Wide(G2);
-	Wide t2 = f0 * Wide(g2) + f1 * Wide(g1) + f2 * Wide(g0) + f3 * Wide(G4) + f4 * Wide(G3);
-	Wide t3 = f0 * Wide(g3) + f1 * Wide(g2) + f2 * Wide(g1) + f3 * Wide(g0) + f4 * Wide(G4);
-	Wide t4 = f0 * Wide(g4) + f1 * Wide(g3) + f2 * Wide(g2) + f3 * Wide(g1) + f4 * Wide(g0);
-	Reduce(h, t0, t1, t2, t3, t4);
-}
 
-template <typename Wide, auto Reduce, typename Limb, typename Output>
-inline void fe51_square(Output *h, Limb const *f)
-{
-	Limb f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
-	Wide t0 = f0 * Wide(f0) + f1 * Wide(f4 * 38) + f2 * Wide(f3 * 38);
-	Wide t1 = f0 * Wide(f1 * 2) + f2 * Wide(f4 * 38) + f3 * Wide(f3 * 19);
-	Wide t2 = f0 * Wide(f2 * 2) + f1 * Wide(f1) + f3 * Wide(f4 * 38);
-	Wide t3 = f0 * Wide(f3 * 2) + f1 * Wide(f2 * 2) + f4 * Wide(f4 * 19);
-	Wide t4 = f0 * Wide(f4 * 2) + f1 * Wide(f3 * 2) + f2 * Wide(f2);
-	Reduce(h, t0, t1, t2, t3, t4);
-}
-
-// Pairing adjacent signed 26/25-bit limbs produces radix-2^51 coefficients.
-// Each paired input has magnitude below 2^52 under the ref10 precondition.
-// The largest convolution has coefficient sum 77, hence fits below 2^111.
-// Splitting each accumulator at bit 51 before carrying leaves signed 64-bit
-// values of magnitude below 2^60. The top coefficient has sum 5, so its
-// factor-19 wrap adds at most 95 * 2^53 in magnitude to limb 0.
-// The balanced carries leave each limb in [-2^50, 2^50), with a possible
-// additional unit in limb 1. The final split gives |h_even| <= 2^25 and
-// |h_odd| <= 2^24. Group operations use the same fixed table scans, masked
-// selection and secret erasure with either multiplication schedule.
 using fe_wide = __int128_t;
-inline void fe_paired_reduce(fe h, fe_wide t0, fe_wide t1, fe_wide t2, fe_wide t3, fe_wide t4)
+using fe51_wide = __uint128_t;
+
+// Sequential accumulator evaluation keeps live 128-bit state to a single pair of 64-bit registers,
+// eliminating register-file spills across x86_64, AArch64, and RV64.
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_paired_finish(fe h, i64 r0, i64 r1, i64 r2, i64 r3, i64 r4) noexcept
 {
-	constexpr fe_wide mask = (fe_wide{1} << 51) - 1;
-	i64 r0 = i64(t0 & mask) + i64(t4 >> 51) * 19;
-	i64 r1 = i64(t1 & mask) + i64(t0 >> 51);
-	i64 r2 = i64(t2 & mask) + i64(t1 >> 51);
-	i64 r3 = i64(t3 & mask) + i64(t2 >> 51);
-	i64 r4 = i64(t4 & mask) + i64(t3 >> 51);
 	constexpr i64 radix = i64{1} << 51, half = i64{1} << 50;
 	i64 c;
-	c = (r0 + half) >> 51;
-	r0 -= c * radix;
-	r1 += c;
-	c = (r1 + half) >> 51;
-	r1 -= c * radix;
-	r2 += c;
-	c = (r2 + half) >> 51;
-	r2 -= c * radix;
-	r3 += c;
-	c = (r3 + half) >> 51;
-	r3 -= c * radix;
-	r4 += c;
-	c = (r4 + half) >> 51;
-	r4 -= c * radix;
-	r0 += c * 19;
-	c = (r0 + half) >> 51;
-	r0 -= c * radix;
-	r1 += c;
-	i64 t[5]{r0, r1, r2, r3, r4};
-	for (unsigned i{}; i != 5; ++i)
-	{
-		i64 high = (t[i] + (i64{1} << 25)) >> 26;
-		h[2 * i] = i32(t[i] - high * (i64{1} << 26));
-		h[2 * i + 1] = i32(high);
-	}
+	c = (r0 + half) >> 51; r0 -= c * radix; r1 += c;
+	c = (r1 + half) >> 51; r1 -= c * radix; r2 += c;
+	c = (r2 + half) >> 51; r2 -= c * radix; r3 += c;
+	c = (r3 + half) >> 51; r3 -= c * radix; r4 += c;
+	c = (r4 + half) >> 51; r4 -= c * radix; r0 += c * 19;
+	c = (r0 + half) >> 51; r0 -= c * radix; r1 += c;
+
+	i64 high0 = (r0 + (i64{1} << 25)) >> 26; h[0] = i32(r0 - high0 * (i64{1} << 26)); h[1] = i32(high0);
+	i64 high1 = (r1 + (i64{1} << 25)) >> 26; h[2] = i32(r1 - high1 * (i64{1} << 26)); h[3] = i32(high1);
+	i64 high2 = (r2 + (i64{1} << 25)) >> 26; h[4] = i32(r2 - high2 * (i64{1} << 26)); h[5] = i32(high2);
+	i64 high3 = (r3 + (i64{1} << 25)) >> 26; h[6] = i32(r3 - high3 * (i64{1} << 26)); h[7] = i32(high3);
+	i64 high4 = (r4 + (i64{1} << 25)) >> 26; h[8] = i32(r4 - high4 * (i64{1} << 26)); h[9] = i32(high4);
 }
-inline void fe_pair_limbs(i64 (&out)[5], fe const f)
+
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_pair_limbs(i64 (&out)[5], fe const f) noexcept
 {
 	for (unsigned i{}; i != 5; ++i)
 	{
@@ -533,29 +520,51 @@ inline void fe_pair_limbs(i64 (&out)[5], fe const f)
 	}
 }
 
-inline void fe_mul(fe h, fe const f, fe const g)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_mul(fe h, fe const f, fe const g) noexcept
 {
+	constexpr fe_wide mask = (fe_wide{1} << 51) - 1;
 	i64 left[5], right[5];
 	fe_pair_limbs(left, f);
 	fe_pair_limbs(right, g);
-	fe51_product<fe_wide, fe_paired_reduce>(h, left, right);
+	i64 const f0 = left[0], f1 = left[1], f2 = left[2], f3 = left[3], f4 = left[4];
+	i64 const g0 = right[0], g1 = right[1], g2 = right[2], g3 = right[3], g4 = right[4];
+	i64 const G1 = g1 * 19, G2 = g2 * 19, G3 = g3 * 19, G4 = g4 * 19;
+
+	fe_wide t0 = f0 * fe_wide(g0) + f1 * fe_wide(G4) + f2 * fe_wide(G3) + f3 * fe_wide(G2) + f4 * fe_wide(G1);
+	i64 r0 = i64(t0 & mask); i64 c = i64(t0 >> 51);
+	fe_wide t1 = f0 * fe_wide(g1) + f1 * fe_wide(g0) + f2 * fe_wide(G4) + f3 * fe_wide(G3) + f4 * fe_wide(G2);
+	i64 r1 = i64(t1 & mask) + c; c = i64(t1 >> 51);
+	fe_wide t2 = f0 * fe_wide(g2) + f1 * fe_wide(g1) + f2 * fe_wide(g0) + f3 * fe_wide(G4) + f4 * fe_wide(G3);
+	i64 r2 = i64(t2 & mask) + c; c = i64(t2 >> 51);
+	fe_wide t3 = f0 * fe_wide(g3) + f1 * fe_wide(g2) + f2 * fe_wide(g1) + f3 * fe_wide(g0) + f4 * fe_wide(G4);
+	i64 r3 = i64(t3 & mask) + c; c = i64(t3 >> 51);
+	fe_wide t4 = f0 * fe_wide(g4) + f1 * fe_wide(g3) + f2 * fe_wide(g2) + f3 * fe_wide(g1) + f4 * fe_wide(g0);
+	i64 r4 = i64(t4 & mask) + c; r0 += i64(t4 >> 51) * 19;
+	fe_paired_finish(h, r0, r1, r2, r3, r4);
 }
 
-// Precondition
-// -------------
-//   |f0|, |f2|, |f4|, |f6|, |f8|  <  1.65 * 2^26
-//   |f1|, |f3|, |f5|, |f7|, |f9|  <  1.65 * 2^25
-//
-// Note: we could use fe_mul() for this, but this is significantly faster
-inline void fe_sq(fe h, fe const f)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_sq(fe h, fe const f) noexcept
 {
+	constexpr fe_wide mask = (fe_wide{1} << 51) - 1;
 	i64 paired[5];
 	fe_pair_limbs(paired, f);
-	fe51_square<fe_wide, fe_paired_reduce>(h, paired);
+	i64 const f0 = paired[0], f1 = paired[1], f2 = paired[2], f3 = paired[3], f4 = paired[4];
+
+	fe_wide t0 = f0 * fe_wide(f0) + f1 * fe_wide(f4 * 38) + f2 * fe_wide(f3 * 38);
+	i64 r0 = i64(t0 & mask); i64 c = i64(t0 >> 51);
+	fe_wide t1 = f0 * fe_wide(f1 * 2) + f2 * fe_wide(f4 * 38) + f3 * fe_wide(f3 * 19);
+	i64 r1 = i64(t1 & mask) + c; c = i64(t1 >> 51);
+	fe_wide t2 = f0 * fe_wide(f2 * 2) + f1 * fe_wide(f1) + f3 * fe_wide(f4 * 38);
+	i64 r2 = i64(t2 & mask) + c; c = i64(t2 >> 51);
+	fe_wide t3 = f0 * fe_wide(f3 * 2) + f1 * fe_wide(f2 * 2) + f4 * fe_wide(f4 * 19);
+	i64 r3 = i64(t3 & mask) + c; c = i64(t3 >> 51);
+	fe_wide t4 = f0 * fe_wide(f4 * 2) + f1 * fe_wide(f3 * 2) + f2 * fe_wide(f2);
+	i64 r4 = i64(t4 & mask) + c; r0 += i64(t4 >> 51) * 19;
+	fe_paired_finish(h, r0, r1, r2, r3, r4);
 }
 
 #else
-inline void fe_mul(fe h, const fe f, const fe g)
+FAST_IO_GNU_HOT inline void fe_mul(fe h, const fe f, const fe g) noexcept
 {
 	// Everything is unrolled and put in temporary variables.
 	// We could roll the loop, but that would make curve25519 twice as slow.
@@ -611,7 +620,7 @@ inline void fe_mul(fe h, const fe f, const fe g)
 //   |f1|, |f3|, |f5|, |f7|, |f9|  <  1.65 * 2^25
 //
 // Note: we could use fe_mul() for this, but this is significantly faster
-inline void fe_sq(fe h, const fe f)
+FAST_IO_GNU_HOT inline void fe_sq(fe h, const fe f) noexcept
 {
 	i32 f0 = f[0]; i32 f1 = f[1]; i32 f2 = f[2]; i32 f3 = f[3]; i32 f4 = f[4];
 	i32 f5 = f[5]; i32 f6 = f[6]; i32 f7 = f[7]; i32 f8 = f[8]; i32 f9 = f[9];
@@ -660,7 +669,7 @@ inline void fe_sq(fe h, const fe f)
 #endif
 
 //  Parity check.  Returns 0 if even, 1 if odd
-inline int fe_isodd(const fe f)
+FAST_IO_GNU_ALWAYS_INLINE inline int fe_isodd(const fe f) noexcept
 {
 	u8 s[32];
 	fe_tobytes(s, f);
@@ -670,7 +679,7 @@ inline int fe_isodd(const fe f)
 }
 
 // Returns 1 if equal, 0 if not equal
-inline int fe_isequal(const fe f, const fe g)
+FAST_IO_GNU_ALWAYS_INLINE inline int fe_isequal(const fe f, const fe g) noexcept
 {
 	u8 fs[32];
 	u8 gs[32];
@@ -739,7 +748,7 @@ inline int fe_isequal(const fe f, const fe g)
 //      x^((p-5)/8) * sqrt(-1) = sqrt( sqrt(-1)/x) * sqrt(-1)^2
 //      x^((p-5)/8) * sqrt(-1) = sqrt( sqrt(-1)/x) * -1
 //      x^((p-5)/8) * sqrt(-1) = -sqrt(sqrt(-1)/x) or sqrt(sqrt(-1)/x)
-inline int invsqrt(fe isr, const fe x)
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline int invsqrt(fe isr, const fe x) noexcept
 {
 	fe t0, t1, t2;
 
@@ -750,14 +759,14 @@ inline int invsqrt(fe isr, const fe x)
 	fe_sq(t1,t0);                     fe_sq(t1, t1);    fe_mul(t1, x, t1);
 	fe_mul(t0, t0, t1);
 	fe_sq(t0, t0);                                      fe_mul(t0, t1, t0);
-	fe_sq(t1, t0);  FAST_IO_CURVE25519_FOR (i, 1,   5) { fe_sq(t1, t1); }  fe_mul(t0, t1, t0);
+	fe_sq(t1, t0); fe_sq(t1, t1); fe_sq(t1, t1); fe_sq(t1, t1); fe_sq(t1, t1); fe_mul(t0, t1, t0);
 	fe_sq(t1, t0);  FAST_IO_CURVE25519_FOR (i, 1,  10) { fe_sq(t1, t1); }  fe_mul(t1, t1, t0);
 	fe_sq(t2, t1);  FAST_IO_CURVE25519_FOR (i, 1,  20) { fe_sq(t2, t2); }  fe_mul(t1, t2, t1);
 	fe_sq(t1, t1);  FAST_IO_CURVE25519_FOR (i, 1,  10) { fe_sq(t1, t1); }  fe_mul(t0, t1, t0);
 	fe_sq(t1, t0);  FAST_IO_CURVE25519_FOR (i, 1,  50) { fe_sq(t1, t1); }  fe_mul(t1, t1, t0);
 	fe_sq(t2, t1);  FAST_IO_CURVE25519_FOR (i, 1, 100) { fe_sq(t2, t2); }  fe_mul(t1, t2, t1);
 	fe_sq(t1, t1);  FAST_IO_CURVE25519_FOR (i, 1,  50) { fe_sq(t1, t1); }  fe_mul(t0, t1, t0);
-	fe_sq(t0, t0);  FAST_IO_CURVE25519_FOR (i, 1,   2) { fe_sq(t0, t0); }  fe_mul(t0, t0, x);
+	fe_sq(t0, t0); fe_sq(t0, t0); fe_mul(t0, t0, x);
 
 	// quartic = x^((p-1)/4)
 	i32 *quartic = t1;
@@ -790,7 +799,7 @@ inline int invsqrt(fe isr, const fe x)
 //
 // A fully optimised exponentiation by p-1 would save 6 field
 // multiplications, but it would require more code.
-inline void fe_invert(fe out, const fe x)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe_invert(fe out, const fe x) noexcept
 {
 	fe tmp;
 	fe_sq(tmp, x);
@@ -801,7 +810,7 @@ inline void fe_invert(fe out, const fe x)
 }
 
 // trim a scalar for scalar multiplication
-inline void crypto_eddsa_trim_scalar(u8 out[32], const u8 in[32])
+FAST_IO_GNU_ALWAYS_INLINE inline void crypto_eddsa_trim_scalar(u8 out[32], const u8 in[32]) noexcept
 {
 	FAST_IO_CURVE25519_COPY(out, in, 32);
 	out[ 0] &= 248;
@@ -810,7 +819,7 @@ inline void crypto_eddsa_trim_scalar(u8 out[32], const u8 in[32])
 }
 
 // get bit from scalar at position i
-inline int scalar_bit(const u8 s[32], int i)
+FAST_IO_GNU_ALWAYS_INLINE inline int scalar_bit(const u8 s[32], int i) noexcept
 {
 	if (i < 0) { return 0; } // handle -1 for sliding windows
 	return (s[i>>3] >> (i&7)) & 1;
@@ -827,10 +836,10 @@ inline int scalar_bit(const u8 s[32], int i)
 // below 80*B^2 before carrying and 81*B^2 afterwards. The factor-19 wrap
 // therefore adds less than 1540 to limb 1, closing the bound.
 // All ladder branches and addresses depend on public loop indices. As in the
-// ref10 fallback, the swap mask is volatile and each limb swap is explicit.
+// ref10 fallback, the swap mask is opaque and each limb swap is explicit.
 // The inversion chain computes z^(2^255-21), including zero when z is zero.
 using fe51_wide = __uint128_t;
-inline void fe51_reduce(u64 h[5], fe51_wide t0, fe51_wide t1, fe51_wide t2, fe51_wide t3, fe51_wide t4)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_reduce(u64 h[5], fe51_wide t0, fe51_wide t1, fe51_wide t2, fe51_wide t3, fe51_wide t4) noexcept
 {
 	constexpr u64 mask = (u64{1} << 51) - 1;
 	t1 += u64(t0 >> 51);
@@ -852,23 +861,23 @@ inline void fe51_reduce(u64 h[5], fe51_wide t0, fe51_wide t1, fe51_wide t2, fe51
 	h[4] = r4;
 }
 using fe51 = u64[5];
-inline void fe51_add(fe51 h, fe51 const f, fe51 const g)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_add(fe51 h, fe51 const f, fe51 const g) noexcept
 {
 	for (unsigned i{}; i != 5; ++i)
 	{
 		h[i] = f[i] + g[i];
 	}
 }
-inline void fe51_sub(fe51 h, fe51 const f, fe51 const g)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_sub(fe51 h, fe51 const f, fe51 const g) noexcept
 {
 	for (unsigned i{}; i != 5; ++i)
 	{
 		h[i] = f[i] + (i == 0 ? (u64{1} << 52) - 38 : (u64{1} << 52) - 2) - g[i];
 	}
 }
-inline void fe51_cswap(fe51 f, fe51 g, int b)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_cswap(fe51 f, fe51 g, int b) noexcept
 {
-	u64 volatile mask = u64{} - u64(b);
+	u64 const mask = curve25519_opaque(u64{} - u64(b));
 	u64 x0 = (f[0] ^ g[0]) & mask;
 	f[0] ^= x0;
 	g[0] ^= x0;
@@ -885,21 +894,212 @@ inline void fe51_cswap(fe51 f, fe51 g, int b)
 	f[4] ^= x4;
 	g[4] ^= x4;
 }
-inline void fe51_mul(fe51 h, fe51 const f, fe51 const g)
+FAST_IO_GNU_ALWAYS_INLINE inline u64 fe51_dot5(
+	u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2, u64 a3, u64 b3, u64 a4, u64 b4,
+	u64 &limb_out) noexcept
 {
-	fe51_product<fe51_wide, fe51_reduce>(h, f, g);
+	constexpr u64 mask = (u64{1} << 51) - 1;
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+#if defined(__BMI2__)
+	u64 alo, ahi, lo, hi, rdx_s;
+	__asm__(
+		"{movq %[a0], %%rdx|mov rdx, %[a0]}\n\t"
+		"{mulxq %[b0], %[alo], %[ahi]|mulx %[ahi], %[alo], %[b0]}\n\t"
+		"{movq %[a1], %%rdx|mov rdx, %[a1]}\n\t"
+		"{mulxq %[b1], %[lo], %[hi]|mulx %[hi], %[lo], %[b1]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[a2], %%rdx|mov rdx, %[a2]}\n\t"
+		"{mulxq %[b2], %[lo], %[hi]|mulx %[hi], %[lo], %[b2]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[a3], %%rdx|mov rdx, %[a3]}\n\t"
+		"{mulxq %[b3], %[lo], %[hi]|mulx %[hi], %[lo], %[b3]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[a4], %%rdx|mov rdx, %[a4]}\n\t"
+		"{mulxq %[b4], %[lo], %[hi]|mulx %[hi], %[lo], %[b4]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[alo], %[lo]|mov %[lo], %[alo]}\n\t"
+		"{shrdq $51, %[ahi], %[alo]|shrd %[alo], %[ahi], 51}"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), [hi] "=&r"(hi), "=&d"(rdx_s)
+		: [a0] "rm"(a0), [b0] "rm"(b0), [a1] "rm"(a1), [b1] "rm"(b1),
+		  [a2] "rm"(a2), [b2] "rm"(b2), [a3] "rm"(a3), [b3] "rm"(b3),
+		  [a4] "rm"(a4), [b4] "rm"(b4)
+		: "cc");
+	limb_out = lo & mask;
+	return alo;
+#else
+	u64 alo, ahi, lo, rax_s, rdx_s;
+	__asm__(
+		"{movq %[a0], %%rax|mov rax, %[a0]}\n\t"
+		"{mulq %[b0]|mul %[b0]}\n\t"
+		"{movq %%rax, %[alo]|mov %[alo], rax}\n\t"
+		"{movq %%rdx, %[ahi]|mov %[ahi], rdx}\n\t"
+		"{movq %[a1], %%rax|mov rax, %[a1]}\n\t"
+		"{mulq %[b1]|mul %[b1]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[a2], %%rax|mov rax, %[a2]}\n\t"
+		"{mulq %[b2]|mul %[b2]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[a3], %%rax|mov rax, %[a3]}\n\t"
+		"{mulq %[b3]|mul %[b3]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[a4], %%rax|mov rax, %[a4]}\n\t"
+		"{mulq %[b4]|mul %[b4]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[alo], %[lo]|mov %[lo], %[alo]}\n\t"
+		"{shrdq $51, %[ahi], %[alo]|shrd %[alo], %[ahi], 51}"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), "=&a"(rax_s), "=&d"(rdx_s)
+		: [a0] "rm"(a0), [b0] "rm"(b0), [a1] "rm"(a1), [b1] "rm"(b1),
+		  [a2] "rm"(a2), [b2] "rm"(b2), [a3] "rm"(a3), [b3] "rm"(b3),
+		  [a4] "rm"(a4), [b4] "rm"(b4)
+		: "cc");
+	limb_out = lo & mask;
+	return alo;
+#endif
+#elif defined(__aarch64__) && !defined(__AARCH64EB__) && (defined(__GNUC__) || defined(__clang__))
+	u64 alo, ahi, lo, hi, out_carry;
+	__asm__(
+		"mul %[alo], %[a0], %[b0]\n\tumulh %[ahi], %[a0], %[b0]\n\t"
+		"mul %[lo], %[a1], %[b1]\n\tumulh %[hi], %[a1], %[b1]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"mul %[lo], %[a2], %[b2]\n\tumulh %[hi], %[a2], %[b2]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"mul %[lo], %[a3], %[b3]\n\tumulh %[hi], %[a3], %[b3]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"mul %[lo], %[a4], %[b4]\n\tumulh %[hi], %[a4], %[b4]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"extr %[out], %[ahi], %[alo], #51"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), [hi] "=&r"(hi), [out] "=r"(out_carry)
+		: [a0] "r"(a0), [b0] "r"(b0), [a1] "r"(a1), [b1] "r"(b1),
+		  [a2] "r"(a2), [b2] "r"(b2), [a3] "r"(a3), [b3] "r"(b3),
+		  [a4] "r"(a4), [b4] "r"(b4)
+		: "cc");
+	limb_out = alo & mask;
+	return out_carry;
+#else
+	fe51_wide const t{
+		fe51_wide(a0) * b0 + fe51_wide(a1) * b1 +
+		fe51_wide(a2) * b2 + fe51_wide(a3) * b3 + fe51_wide(a4) * b4};
+	limb_out = u64(t) & mask;
+	return u64(t >> 51);
+#endif
 }
 
-inline void fe51_sq(fe51 h, fe51 const f)
+FAST_IO_GNU_ALWAYS_INLINE inline u64 fe51_dot3(
+	u64 a0, u64 b0, u64 a1, u64 b1, u64 a2, u64 b2,
+	u64 &limb_out) noexcept
 {
-	fe51_square<fe51_wide, fe51_reduce>(h, f);
+	constexpr u64 mask = (u64{1} << 51) - 1;
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__BMI2__)
+	u64 alo, ahi, lo, hi, rdx_s;
+	__asm__(
+		"{movq %[a0], %%rdx|mov rdx, %[a0]}\n\t"
+		"{mulxq %[b0], %[alo], %[ahi]|mulx %[ahi], %[alo], %[b0]}\n\t"
+		"{movq %[a1], %%rdx|mov rdx, %[a1]}\n\t"
+		"{mulxq %[b1], %[lo], %[hi]|mulx %[hi], %[lo], %[b1]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[a2], %%rdx|mov rdx, %[a2]}\n\t"
+		"{mulxq %[b2], %[lo], %[hi]|mulx %[hi], %[lo], %[b2]}\n\t"
+		"{addq %[lo], %[alo]|add %[alo], %[lo]}\n\t"
+		"{adcq %[hi], %[ahi]|adc %[ahi], %[hi]}\n\t"
+		"{movq %[alo], %[lo]|mov %[lo], %[alo]}\n\t"
+		"{shrdq $51, %[ahi], %[alo]|shrd %[alo], %[ahi], 51}"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), [hi] "=&r"(hi), "=&d"(rdx_s)
+		: [a0] "rm"(a0), [b0] "rm"(b0), [a1] "rm"(a1), [b1] "rm"(b1), [a2] "rm"(a2), [b2] "rm"(b2)
+		: "cc");
+	limb_out = lo & mask;
+	return alo;
+#else
+	u64 alo, ahi, lo, rax_s, rdx_s;
+	__asm__(
+		"{movq %[a0], %%rax|mov rax, %[a0]}\n\t"
+		"{mulq %[b0]|mul %[b0]}\n\t"
+		"{movq %%rax, %[alo]|mov %[alo], rax}\n\t"
+		"{movq %%rdx, %[ahi]|mov %[ahi], rdx}\n\t"
+		"{movq %[a1], %%rax|mov rax, %[a1]}\n\t"
+		"{mulq %[b1]|mul %[b1]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[a2], %%rax|mov rax, %[a2]}\n\t"
+		"{mulq %[b2]|mul %[b2]}\n\t"
+		"{addq %%rax, %[alo]|add %[alo], rax}\n\t"
+		"{adcq %%rdx, %[ahi]|adc %[ahi], rdx}\n\t"
+		"{movq %[alo], %[lo]|mov %[lo], %[alo]}\n\t"
+		"{shrdq $51, %[ahi], %[alo]|shrd %[alo], %[ahi], 51}"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), "=&a"(rax_s), "=&d"(rdx_s)
+		: [a0] "rm"(a0), [b0] "rm"(b0), [a1] "rm"(a1), [b1] "rm"(b1), [a2] "rm"(a2), [b2] "rm"(b2)
+		: "cc");
+	limb_out = lo & mask;
+	return alo;
+#endif
+#elif defined(__aarch64__) && !defined(__AARCH64EB__) && (defined(__GNUC__) || defined(__clang__))
+	u64 alo, ahi, lo, hi, out_carry;
+	__asm__(
+		"mul %[alo], %[a0], %[b0]\n\tumulh %[ahi], %[a0], %[b0]\n\t"
+		"mul %[lo], %[a1], %[b1]\n\tumulh %[hi], %[a1], %[b1]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"mul %[lo], %[a2], %[b2]\n\tumulh %[hi], %[a2], %[b2]\n\tadds %[alo], %[alo], %[lo]\n\tadc %[ahi], %[ahi], %[hi]\n\t"
+		"extr %[out], %[ahi], %[alo], #51"
+		: [alo] "=&r"(alo), [ahi] "=&r"(ahi), [lo] "=&r"(lo), [hi] "=&r"(hi), [out] "=r"(out_carry)
+		: [a0] "r"(a0), [b0] "r"(b0), [a1] "r"(a1), [b1] "r"(b1), [a2] "r"(a2), [b2] "r"(b2)
+		: "cc");
+	limb_out = alo & mask;
+	return out_carry;
+#else
+	fe51_wide const t{fe51_wide(a0) * b0 + fe51_wide(a1) * b1 + fe51_wide(a2) * b2};
+	limb_out = u64(t) & mask;
+	return u64(t >> 51);
+#endif
 }
 
-inline void fe51_mul_small(fe51 h, fe51 const f, u64 g)
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_mul(fe51 h, fe51 const f, fe51 const g) noexcept
+{
+	constexpr u64 mask = (u64{1} << 51) - 1;
+	u64 const f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
+	u64 const g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3], g4 = g[4];
+	u64 const G1 = g1 * 19, G2 = g2 * 19, G3 = g3 * 19, G4 = g4 * 19;
+	u64 r0, r1, r2, r3, r4;
+	u64 const c0 = fe51_dot5(f0, g0, f1, G4, f2, G3, f3, G2, f4, G1, r0);
+	u64 c1 = fe51_dot5(f0, g1, f1, g0, f2, G4, f3, G3, f4, G2, r1);
+	u64 c2 = fe51_dot5(f0, g2, f1, g1, f2, g0, f3, G4, f4, G3, r2);
+	u64 c3 = fe51_dot5(f0, g3, f1, g2, f2, g1, f3, g0, f4, G4, r3);
+	u64 c4 = fe51_dot5(f0, g4, f1, g3, f2, g2, f3, g1, f4, g0, r4);
+	r1 += c0; c1 += r1 >> 51; r1 &= mask;
+	r2 += c1; c2 += r2 >> 51; r2 &= mask;
+	r3 += c2; c3 += r3 >> 51; r3 &= mask;
+	r4 += c3; c4 += r4 >> 51; r4 &= mask;
+	r0 += c4 * 19u; r1 += r0 >> 51; r0 &= mask;
+	h[0] = r0; h[1] = r1; h[2] = r2; h[3] = r3; h[4] = r4;
+}
+
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_sq(fe51 h, fe51 const f) noexcept
+{
+	constexpr u64 mask = (u64{1} << 51) - 1;
+	u64 const f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4];
+	u64 const d0 = f0 * 2u, d1 = f1 * 2u, f3_19 = f3 * 19u, f4_19 = f4 * 19u, f4_38 = f4 * 38u;
+	u64 r0, r1, r2, r3, r4;
+	u64 const c0 = fe51_dot3(f0, f0, f1, f4_38, f2, f3 * 38u, r0);
+	u64 c1 = fe51_dot3(d0, f1, f2, f4_38, f3, f3_19, r1);
+	u64 c2 = fe51_dot3(d0, f2, f1, f1, f3, f4_38, r2);
+	u64 c3 = fe51_dot3(d0, f3, d1, f2, f4, f4_19, r3);
+	u64 c4 = fe51_dot3(d0, f4, d1, f3, f2, f2, r4);
+	r1 += c0; c1 += r1 >> 51; r1 &= mask;
+	r2 += c1; c2 += r2 >> 51; r2 &= mask;
+	r3 += c2; c3 += r3 >> 51; r3 &= mask;
+	r4 += c3; c4 += r4 >> 51; r4 &= mask;
+	r0 += c4 * 19u; r1 += r0 >> 51; r0 &= mask;
+	h[0] = r0; h[1] = r1; h[2] = r2; h[3] = r3; h[4] = r4;
+}
+
+FAST_IO_GNU_ALWAYS_INLINE inline void fe51_mul_small(fe51 h, fe51 const f, u64 g) noexcept
 {
 	fe51_reduce(h, fe51_wide(f[0]) * g, fe51_wide(f[1]) * g, fe51_wide(f[2]) * g, fe51_wide(f[3]) * g, fe51_wide(f[4]) * g);
 }
-inline void fe51_invert(fe51 out, fe51 const z)
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline void fe51_invert(fe51 out, fe51 const z) noexcept
 {
 	fe51 t0, t1, t2, t3;
 	fe51_sq(t0, z);
@@ -910,10 +1110,10 @@ inline void fe51_invert(fe51 out, fe51 const z)
 	fe51_sq(t2, t0);
 	fe51_mul(t1, t1, t2);
 	fe51_sq(t2, t1);
-	for (unsigned i = 1; i != 5; ++i)
-	{
-		fe51_sq(t2, t2);
-	}
+	fe51_sq(t2, t2);
+	fe51_sq(t2, t2);
+	fe51_sq(t2, t2);
+	fe51_sq(t2, t2);
 	fe51_mul(t1, t2, t1);
 	fe51_sq(t2, t1);
 	for (unsigned i = 1; i != 10; ++i)
@@ -952,17 +1152,17 @@ inline void fe51_invert(fe51 out, fe51 const z)
 	}
 	fe51_mul(t1, t2, t1);
 	fe51_sq(t1, t1);
-	for (unsigned i = 1; i != 5; ++i)
-	{
-		fe51_sq(t1, t1);
-	}
+	fe51_sq(t1, t1);
+	fe51_sq(t1, t1);
+	fe51_sq(t1, t1);
+	fe51_sq(t1, t1);
 	fe51_mul(out, t1, t0);
 	FAST_IO_CURVE25519_WIPE_BUFFER(t0);
 	FAST_IO_CURVE25519_WIPE_BUFFER(t1);
 	FAST_IO_CURVE25519_WIPE_BUFFER(t2);
 	FAST_IO_CURVE25519_WIPE_BUFFER(t3);
 }
-inline void scalarmult(u8 q[32], u8 const scalar[32], u8 const p[32], int nb_bits)
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline void scalarmult(u8 q[32], u8 const scalar[32], u8 const p[32], int nb_bits) noexcept
 {
 	constexpr u64 mask = (u64{1} << 51) - 1;
 	fe51 x1{u64(load64_le(p) & mask), u64((load64_le(p + 6) >> 3) & mask), u64((load64_le(p + 12) >> 6) & mask), u64((load64_le(p + 19) >> 1) & mask), u64((load64_le(p + 24) >> 12) & mask)};
@@ -974,7 +1174,7 @@ inline void scalarmult(u8 q[32], u8 const scalar[32], u8 const p[32], int nb_bit
 	int swap{};
 	for (int pos = nb_bits - 1; pos >= 0; --pos)
 	{
-		int b = scalar_bit(scalar, pos);
+		int b = static_cast<int>((scalar[static_cast<unsigned>(pos) >> 3u] >> (static_cast<unsigned>(pos) & 7u)) & 1u);
 		swap ^= b;
 		fe51_cswap(x2, x3, swap);
 		fe51_cswap(z2, z3, swap);
@@ -1014,7 +1214,7 @@ inline void scalarmult(u8 q[32], u8 const scalar[32], u8 const p[32], int nb_bit
 	{
 		carry = (canonical[i] + carry) >> 51;
 	}
-	canonical[0] += 19 * carry;
+	canonical[0] += 19 * curve25519_opaque(carry);
 	for (unsigned i{}; i != 4; ++i)
 	{
 		carry = canonical[i] >> 51;
@@ -1039,8 +1239,8 @@ inline void scalarmult(u8 q[32], u8 const scalar[32], u8 const p[32], int nb_bit
 	FAST_IO_CURVE25519_WIPE_BUFFER(t1);
 }
 #else
-inline void scalarmult(u8 q[32], const u8 scalar[32], const u8 p[32],
-                       int nb_bits)
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline void scalarmult(u8 q[32], const u8 scalar[32], const u8 p[32],
+                       int nb_bits) noexcept
 {
 	// computes the scalar product
 	fe x1;
@@ -1100,9 +1300,9 @@ inline void scalarmult(u8 q[32], const u8 scalar[32], const u8 p[32],
 
 #endif
 
-inline void crypto_x25519(u8       raw_shared_secret[32],
+FAST_IO_GNU_HOT inline void crypto_x25519(u8       raw_shared_secret[32],
                    const u8 your_secret_key  [32],
-                   const u8 their_public_key [32])
+                   const u8 their_public_key [32]) noexcept
 {
 	// restrict the possible scalar values
 	u8 e[32];
@@ -1120,7 +1320,7 @@ inline constexpr u32 L[8] = {
 };
 
 //  p = a*b + p
-inline void multiply(u32 p[16], const u32 a[8], const u32 b[8])
+FAST_IO_GNU_ALWAYS_INLINE inline void multiply(u32 p[16], const u32 a[8], const u32 b[8]) noexcept
 {
 	FAST_IO_CURVE25519_FOR (i, 0, 8) {
 		u64 carry = 0;
@@ -1133,7 +1333,7 @@ inline void multiply(u32 p[16], const u32 a[8], const u32 b[8])
 	}
 }
 
-inline int is_above_l(const u32 x[8])
+FAST_IO_GNU_ALWAYS_INLINE inline int is_above_l(const u32 x[8]) noexcept
 {
 	// We work with L directly, in a 2's complement encoding
 	// (-L == ~L + 1)
@@ -1149,10 +1349,10 @@ inline int is_above_l(const u32 x[8])
 // if x < l     , then r = x
 // if l <= x 2*l, then r = x-l
 // otherwise the result will be wrong
-inline void remove_l(u32 r[8], const u32 x[8])
+FAST_IO_GNU_ALWAYS_INLINE inline void remove_l(u32 r[8], const u32 x[8]) noexcept
 {
-	u64 carry = (u64)is_above_l(x);
-	u32 mask  = ~(u32)carry + 1; // carry == 0 or 1
+	u64 carry = (u64)curve25519_opaque(is_above_l(x));
+	u32 mask  = curve25519_opaque(~(u32)carry + 1u); // carry == 0 or 1
 	FAST_IO_CURVE25519_FOR (i, 0, 8) {
 		carry += (u64)x[i] + (~L[i] & mask);
 		r[i]   = (u32)carry;
@@ -1161,7 +1361,7 @@ inline void remove_l(u32 r[8], const u32 x[8])
 }
 
 // Full reduction modulo L (Barrett reduction)
-inline void mod_l(u8 reduced[32], const u32 x[16])
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline void mod_l(u8 reduced[32], const u32 x[16]) noexcept
 {
 	static const u32 r[9] = {
 		0x0a2c131b,0xed9ce5a3,0x086329a7,0x2106215d,
@@ -1205,18 +1405,117 @@ inline void mod_l(u8 reduced[32], const u32 x[16])
 	FAST_IO_CURVE25519_WIPE_BUFFER(xr);
 }
 
-inline void crypto_eddsa_reduce(u8 reduced[32], const u8 expanded[64])
+#if defined(__SIZEOF_INT128__) && defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8
+inline constexpr u64 L64[4] = {
+	0x5812631a5cf5d3edULL, 0x14def9dea2f79cd6ULL, 0x0000000000000000ULL, 0x1000000000000000ULL,
+};
+
+FAST_IO_GNU_ALWAYS_INLINE inline void store64_le(u8 out[8], u64 in) noexcept
 {
+	store32_le(out, u32(in));
+	store32_le(out + 4, u32(in >> 32));
+}
+
+FAST_IO_GNU_ALWAYS_INLINE inline void mod_l_64(u8 reduced[32], u64 const x[8]) noexcept
+{
+	static constexpr u64 r64[5] = {
+		0xed9ce5a30a2c131bULL, 0x2106215d086329a7ULL,
+		0xffffffffffffffebULL, 0xffffffffffffffffULL, 0x000000000000000fULL,
+	};
+	u64 xr[13]{};
+	for (unsigned i{}; i != 5u; ++i)
+	{
+		__uint128_t carry{};
+		for (unsigned j{}; j != 8u; ++j)
+		{
+			carry += __uint128_t(xr[i + j]) + __uint128_t(r64[i]) * x[j];
+			xr[i + j] = u64(carry);
+			carry >>= 64;
+		}
+		xr[i + 8u] = u64(carry);
+	}
+	u64 ql[4]{};
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		__uint128_t carry{};
+		for (unsigned j{}; j != 4u - i; ++j)
+		{
+			carry += __uint128_t(ql[i + j]) + __uint128_t(xr[i + 8u]) * L64[j];
+			ql[i + j] = u64(carry);
+			carry >>= 64;
+		}
+	}
+	__uint128_t borrow{1};
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		borrow += __uint128_t(x[i]) + ~ql[i];
+		ql[i] = u64(borrow);
+		borrow >>= 64;
+	}
+	// Constant-time conditional subtraction of L (since ql < 2*L).
+	__uint128_t above{1};
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		above += __uint128_t(ql[i]) + ~L64[i];
+		above >>= 64;
+	}
+	u64 const take{curve25519_opaque(u64{} - curve25519_opaque(u64(above)))};
+	__uint128_t sub_c{take & 1ULL};
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		sub_c += __uint128_t(ql[i]) + (~L64[i] & take);
+		ql[i] = u64(sub_c);
+		sub_c >>= 64;
+	}
+	for (unsigned i{}; i != 4u; ++i) { store64_le(reduced + 8u * i, ql[i]); }
+	FAST_IO_CURVE25519_WIPE_BUFFER(xr);
+	FAST_IO_CURVE25519_WIPE_BUFFER(ql);
+}
+#endif
+
+FAST_IO_GNU_HOT inline void crypto_eddsa_reduce(u8 reduced[32], const u8 expanded[64]) noexcept
+{
+#if defined(__SIZEOF_INT128__) && defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8
+	u64 x[8];
+	for (unsigned i{}; i != 8u; ++i) { x[i] = load64_le(expanded + 8u * i); }
+	mod_l_64(reduced, x);
+	FAST_IO_CURVE25519_WIPE_BUFFER(x);
+#else
 	u32 x[16];
 	load32_le_buf(x, expanded, 16);
 	mod_l(reduced, x);
 	FAST_IO_CURVE25519_WIPE_BUFFER(x);
+#endif
 }
 
 // r = (a * b) + c
-inline void crypto_eddsa_mul_add(u8 r[32],
-                          const u8 a[32], const u8 b[32], const u8 c[32])
+FAST_IO_GNU_HOT inline void crypto_eddsa_mul_add(u8 r[32],
+                          const u8 a[32], const u8 b[32], const u8 c[32]) noexcept
 {
+#if defined(__SIZEOF_INT128__) && defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 8
+	u64 A[4], B[4], p[8]{};
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		A[i] = load64_le(a + 8u * i);
+		B[i] = load64_le(b + 8u * i);
+		p[i] = load64_le(c + 8u * i);
+	}
+	for (unsigned i{}; i != 4u; ++i)
+	{
+		__uint128_t carry{};
+		for (unsigned j{}; j != 4u; ++j)
+		{
+			carry += __uint128_t(p[i + j]) + __uint128_t(A[i]) * B[j];
+			p[i + j] = u64(carry);
+			carry >>= 64;
+		}
+		p[i + 4u] = u64(carry);
+	}
+	mod_l_64(r, p);
+	FAST_IO_CURVE25519_WIPE_BUFFER(p);
+	FAST_IO_CURVE25519_WIPE_BUFFER(A);
+	FAST_IO_CURVE25519_WIPE_BUFFER(B);
+#else
 	u32 A[8];  load32_le_buf(A, a, 8);
 	u32 B[8];  load32_le_buf(B, b, 8);
 	u32 p[16]; load32_le_buf(p, c, 8);  FAST_IO_CURVE25519_ZERO(p + 8, 8);
@@ -1225,6 +1524,7 @@ inline void crypto_eddsa_mul_add(u8 r[32],
 	FAST_IO_CURVE25519_WIPE_BUFFER(p);
 	FAST_IO_CURVE25519_WIPE_BUFFER(A);
 	FAST_IO_CURVE25519_WIPE_BUFFER(B);
+#endif
 }
 
 ///////////////
@@ -1240,7 +1540,7 @@ struct ge { fe X, Y, Z, T; };
 struct ge_cached { fe Yp, Ym, Z, T2; };
 struct ge_precomp { fe Yp, Ym, T2; };
 
-inline void ge_zero(ge *p)
+FAST_IO_GNU_ALWAYS_INLINE inline void ge_zero(ge *p) noexcept
 {
 	fe_0(p->X);
 	fe_1(p->Y);
@@ -1248,7 +1548,7 @@ inline void ge_zero(ge *p)
 	fe_0(p->T);
 }
 
-inline void ge_tobytes(u8 s[32], const ge *h)
+FAST_IO_GNU_HOT inline void ge_tobytes(u8 s[32], const ge *h) noexcept
 {
 	fe recip, x, y;
 	fe_invert(recip, h->Z);
@@ -1290,7 +1590,7 @@ inline void ge_tobytes(u8 s[32], const ge *h)
 //   isr = invsqrt(num * den)  // abort if not square
 //   x   = num * isr
 // Finally, negate x if its sign is not as specified.
-inline int ge_frombytes_neg_vartime(ge *h, const u8 s[32])
+FAST_IO_GNU_HOT inline int ge_frombytes_neg_vartime(ge *h, const u8 s[32]) noexcept
 {
 	fe_frombytes(h->Y, s);
 	fe_1(h->Z);
@@ -1311,7 +1611,7 @@ inline int ge_frombytes_neg_vartime(ge *h, const u8 s[32])
 	return 0;
 }
 
-inline void ge_cache(ge_cached *c, const ge *p)
+FAST_IO_GNU_ALWAYS_INLINE inline void ge_cache(ge_cached *c, const ge *p) noexcept
 {
 	fe_add (c->Yp, p->Y, p->X);
 	fe_sub (c->Ym, p->Y, p->X);
@@ -1321,7 +1621,8 @@ inline void ge_cache(ge_cached *c, const ge *p)
 
 // Internal buffers are not wiped! Inputs must not be secret!
 // => Use only to *check* signatures.
-inline void ge_add(ge *s, const ge *p, const ge_cached *q)
+template <bool NeedT = true>
+FAST_IO_GNU_HOT inline void ge_add(ge *s, const ge *p, const ge_cached *q) noexcept
 {
 	fe a, b;
 	fe_add(a   , p->Y, p->X );
@@ -1337,7 +1638,7 @@ inline void ge_add(ge *s, const ge *p, const ge_cached *q)
 	fe_add(a   , s->Z, s->T );
 	fe_sub(b   , s->Z, s->T );
 
-	fe_mul(s->T, s->X, s->Y);
+	if constexpr (NeedT) { fe_mul(s->T, s->X, s->Y); }
 	fe_mul(s->X, s->X, b   );
 	fe_mul(s->Y, s->Y, a   );
 	fe_mul(s->Z, a   , b   );
@@ -1345,17 +1646,19 @@ inline void ge_add(ge *s, const ge *p, const ge_cached *q)
 
 // Internal buffers are not wiped! Inputs must not be secret!
 // => Use only to *check* signatures.
-inline void ge_sub(ge *s, const ge *p, const ge_cached *q)
+template <bool NeedT = true>
+FAST_IO_GNU_ALWAYS_INLINE inline void ge_sub(ge *s, const ge *p, const ge_cached *q) noexcept
 {
 	ge_cached neg;
 	fe_copy(neg.Ym, q->Yp);
 	fe_copy(neg.Yp, q->Ym);
 	fe_copy(neg.Z , q->Z );
 	fe_neg (neg.T2, q->T2);
-	ge_add(s, p, &neg);
+	ge_add<NeedT>(s, p, &neg);
 }
 
-inline void ge_madd(ge *s, const ge *p, const ge_precomp *q, fe a, fe b)
+template <bool NeedT = true>
+FAST_IO_GNU_HOT inline void ge_madd(ge *s, const ge *p, const ge_precomp *q, fe a, fe b) noexcept
 {
 	fe_add(a   , p->Y, p->X );
 	fe_sub(b   , p->Y, p->X );
@@ -1369,7 +1672,7 @@ inline void ge_madd(ge *s, const ge *p, const ge_precomp *q, fe a, fe b)
 	fe_add(a   , s->Z, s->T );
 	fe_sub(b   , s->Z, s->T );
 
-	fe_mul(s->T, s->X, s->Y);
+	if constexpr (NeedT) { fe_mul(s->T, s->X, s->Y); }
 	fe_mul(s->X, s->X, b   );
 	fe_mul(s->Y, s->Y, a   );
 	fe_mul(s->Z, a   , b   );
@@ -1377,16 +1680,18 @@ inline void ge_madd(ge *s, const ge *p, const ge_precomp *q, fe a, fe b)
 
 // Internal buffers are not wiped! Inputs must not be secret!
 // => Use only to *check* signatures.
-inline void ge_msub(ge *s, const ge *p, const ge_precomp *q, fe a, fe b)
+template <bool NeedT = true>
+FAST_IO_GNU_ALWAYS_INLINE inline void ge_msub(ge *s, const ge *p, const ge_precomp *q, fe a, fe b) noexcept
 {
 	ge_precomp neg;
 	fe_copy(neg.Ym, q->Yp);
 	fe_copy(neg.Yp, q->Ym);
 	fe_neg (neg.T2, q->T2);
-	ge_madd(s, p, &neg, a, b);
+	ge_madd<NeedT>(s, p, &neg, a, b);
 }
 
-inline void ge_double(ge *s, const ge *p, ge *q)
+template <bool NeedT = true>
+FAST_IO_GNU_HOT inline void ge_double(ge *s, const ge *p, ge *q) noexcept
 {
 	fe_sq (q->X, p->X);
 	fe_sq (q->Y, p->Y);
@@ -1402,7 +1707,7 @@ inline void ge_double(ge *s, const ge *p, ge *q)
 	fe_mul(s->X, q->X , q->Z);
 	fe_mul(s->Y, q->T , q->Y);
 	fe_mul(s->Z, q->Y , q->Z);
-	fe_mul(s->T, q->X , q->T);
+	if constexpr (NeedT) { fe_mul(s->T, q->X , q->T); }
 }
 
 // 5-bit signed window in cached format (Niels coordinates, Z=1)
@@ -1465,7 +1770,7 @@ struct slide_ctx {
 	u8  next_check; // point at which we must check for a new window
 };
 
-inline void slide_init(slide_ctx *ctx, const u8 scalar[32])
+FAST_IO_GNU_ALWAYS_INLINE inline void slide_init(slide_ctx *ctx, const u8 scalar[32]) noexcept
 {
 	// scalar is guaranteed to be below L, either because we checked (s),
 	// or because we reduced it modulo L (h_ram). L is under 2^253, so
@@ -1486,7 +1791,7 @@ inline void slide_init(slide_ctx *ctx, const u8 scalar[32])
 	ctx->next_digit = -1;
 }
 
-inline int slide_step(slide_ctx *ctx, int width, int i, const u8 scalar[32])
+FAST_IO_GNU_ALWAYS_INLINE inline int slide_step(slide_ctx *ctx, int width, int i, const u8 scalar[32]) noexcept
 {
 	if (i == ctx->next_check) {
 		if (scalar_bit(scalar, i) == scalar_bit(scalar, i - 1)) {
@@ -1512,21 +1817,21 @@ inline int slide_step(slide_ctx *ctx, int width, int i, const u8 scalar[32])
 	return i == ctx->next_index ? ctx->next_digit: 0;
 }
 
-#define FAST_IO_CURVE25519_P_W_WIDTH 3 // Affects the size of the stack
+#define FAST_IO_CURVE25519_P_W_WIDTH 5 // 8-entry dynamic NAF window for public verification
 #define FAST_IO_CURVE25519_B_W_WIDTH 5 // Affects the size of the binary
 #define FAST_IO_CURVE25519_P_W_SIZE  (1<<(FAST_IO_CURVE25519_P_W_WIDTH-2))
 
 // fast_io validates canonical encodings of both public points at the API boundary.
-inline bool small_order(const ge &point)
+FAST_IO_GNU_ALWAYS_INLINE inline bool small_order(const ge &point) noexcept
 {
 	ge multiple = point, scratch;
-	for (unsigned i{}; i != 3; ++i) ge_double(&multiple, &multiple, &scratch);
+	for (unsigned i{}; i != 3; ++i) ge_double<false>(&multiple, &multiple, &scratch);
 	constexpr fe zero{};
 	return fe_isequal(multiple.X, zero) && fe_isequal(multiple.Y, multiple.Z);
 }
 
-inline int crypto_eddsa_check_equation(const u8 signature[64], const u8 public_key[32],
-                                const u8 h[32])
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline int crypto_eddsa_check_equation(const u8 signature[64], const u8 public_key[32],
+                                const u8 h[32]) noexcept
 {
 	ge minus_A; // -public_key
 	ge minus_R; // -first_half_of_signature
@@ -1557,24 +1862,62 @@ inline int crypto_eddsa_check_equation(const u8 signature[64], const u8 public_k
 		}
 	}
 
-	// sum = [s]B - [h]A
-	// Merged double and add ladder, fused with sliding
+	// Precompute both public sliding-window NAF digit streams so the hot point loop
+	// avoids slide_step branch mispredictions and skips dead extended-T multiplications.
 	slide_ctx h_slide;  slide_init(&h_slide, h);
 	slide_ctx s_slide;  slide_init(&s_slide, s);
-	int i = FAST_IO_CURVE25519_MAX(h_slide.next_check, s_slide.next_check);
+	int const top = FAST_IO_CURVE25519_MAX(h_slide.next_check, s_slide.next_check);
+	i8 h_naf[254]{}, s_naf[254]{};
+	for (int k = top; k >= 0; --k)
+	{
+		h_naf[k] = static_cast<i8>(slide_step(&h_slide, FAST_IO_CURVE25519_P_W_WIDTH, k, h));
+		s_naf[k] = static_cast<i8>(slide_step(&s_slide, FAST_IO_CURVE25519_B_W_WIDTH, k, s));
+	}
+
+	// sum = [s]B - [h]A
 	ge *sum = &minus_A; // reuse minus_A for the sum
 	ge_zero(sum);
-	while (i >= 0) {
+	for (int i = top; i >= 0; --i)
+	{
 		ge tmp;
-		ge_double(sum, sum, &tmp);
-		int h_digit = slide_step(&h_slide, FAST_IO_CURVE25519_P_W_WIDTH, i, h);
-		int s_digit = slide_step(&s_slide, FAST_IO_CURVE25519_B_W_WIDTH, i, s);
-		if (h_digit > 0) { ge_add(sum, sum, &lutA[ h_digit / 2]); }
-		if (h_digit < 0) { ge_sub(sum, sum, &lutA[-h_digit / 2]); }
-		fe t1, t2;
-		if (s_digit > 0) { ge_madd(sum, sum, b_window +  s_digit/2, t1, t2); }
-		if (s_digit < 0) { ge_msub(sum, sum, b_window + -s_digit/2, t1, t2); }
-		i--;
+		int const h_digit = h_naf[i];
+		int const s_digit = s_naf[i];
+		bool const post_loop = (i == 0);
+		if (h_digit != 0 || s_digit != 0 || post_loop)
+		{
+			ge_double<true>(sum, sum, &tmp);
+		}
+		else
+		{
+			ge_double<false>(sum, sum, &tmp);
+		}
+		if (h_digit != 0)
+		{
+			if (s_digit != 0 || post_loop)
+			{
+				if (h_digit > 0) { ge_add<true>(sum, sum, &lutA[ h_digit / 2]); }
+				else             { ge_sub<true>(sum, sum, &lutA[-h_digit / 2]); }
+			}
+			else
+			{
+				if (h_digit > 0) { ge_add<false>(sum, sum, &lutA[ h_digit / 2]); }
+				else             { ge_sub<false>(sum, sum, &lutA[-h_digit / 2]); }
+			}
+		}
+		if (s_digit != 0)
+		{
+			fe t1, t2;
+			if (post_loop)
+			{
+				if (s_digit > 0) { ge_madd<true>(sum, sum, b_window +  s_digit / 2, t1, t2); }
+				else             { ge_msub<true>(sum, sum, b_window + -s_digit / 2, t1, t2); }
+			}
+			else
+			{
+				if (s_digit > 0) { ge_madd<false>(sum, sum, b_window +  s_digit / 2, t1, t2); }
+				else             { ge_msub<false>(sum, sum, b_window + -s_digit / 2, t1, t2); }
+			}
+		}
 	}
 
 	// Compare [8](sum-R) and the zero point
@@ -1584,10 +1927,10 @@ inline int crypto_eddsa_check_equation(const u8 signature[64], const u8 public_k
 	u8 check[32];
 	static const u8 zero_point[32] = {1}; // Point of order 1
 	ge_cache(&cached, &minus_R);
-	ge_add(sum, sum, &cached);
-	ge_double(sum, sum, &minus_R); // reuse minus_R as temporary
-	ge_double(sum, sum, &minus_R); // reuse minus_R as temporary
-	ge_double(sum, sum, &minus_R); // reuse minus_R as temporary
+	ge_add<false>(sum, sum, &cached);
+	ge_double<false>(sum, sum, &minus_R); // reuse minus_R as temporary
+	ge_double<false>(sum, sum, &minus_R); // reuse minus_R as temporary
+	ge_double<false>(sum, sum, &minus_R); // reuse minus_R as temporary
 	ge_tobytes(check, sum);
 	return crypto_verify32(check, zero_point);
 }
@@ -1695,8 +2038,9 @@ inline constexpr ge_precomp b_comb_high[8] = {
 	  -7224648,9258160,1399236,30397584,-5684634,},},
 };
 
-inline void lookup_add(ge *p, ge_precomp *tmp_c, fe tmp_a, fe tmp_b,
-                       const ge_precomp comb[8], const u8 scalar[32], int i)
+template <bool NeedT = true>
+FAST_IO_GNU_HOT FAST_IO_GNU_FLATTEN inline void lookup_add(ge *p, ge_precomp *tmp_c, fe tmp_a, fe tmp_b,
+                       const ge_precomp comb[8], const u8 scalar[32], int i) noexcept
 {
 	u8 teeth = (u8)((scalar_bit(scalar, i)          ) +
 	                (scalar_bit(scalar, i + 32) << 1) +
@@ -1713,11 +2057,11 @@ inline void lookup_add(ge *p, ge_precomp *tmp_c, fe tmp_a, fe tmp_b,
 	fe_neg(tmp_a, tmp_c->T2);
 	fe_cswap(tmp_c->T2, tmp_a    , high ^ 1);
 	fe_cswap(tmp_c->Yp, tmp_c->Ym, high ^ 1);
-	ge_madd(p, p, tmp_c, tmp_a, tmp_b);
+	ge_madd<NeedT>(p, p, tmp_c, tmp_a, tmp_b);
 }
 
 // p = [scalar]B, where B is the base point
-inline void ge_scalarmult_base(ge *p, const u8 scalar[32])
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline void ge_scalarmult_base(ge *p, const u8 scalar[32]) noexcept
 {
 	// twin 4-bits signed combs, from Mike Hamburg's
 	// Fast and compact elliptic-curve cryptography (2012)
@@ -1746,13 +2090,13 @@ inline void ge_scalarmult_base(ge *p, const u8 scalar[32])
 
 	// Save a double on the first iteration
 	ge_zero(p);
-	lookup_add(p, &tmp_c, tmp_a, tmp_b, b_comb_low , s_scalar, 31);
-	lookup_add(p, &tmp_c, tmp_a, tmp_b, b_comb_high, s_scalar, 31+128);
+	lookup_add<true>(p, &tmp_c, tmp_a, tmp_b, b_comb_low , s_scalar, 31);
+	lookup_add<false>(p, &tmp_c, tmp_a, tmp_b, b_comb_high, s_scalar, 31+128);
 	// Regular double & add for the rest
 	for (int i = 30; i >= 0; i--) {
-		ge_double(p, p, &tmp_d);
-		lookup_add(p, &tmp_c, tmp_a, tmp_b, b_comb_low , s_scalar, i);
-		lookup_add(p, &tmp_c, tmp_a, tmp_b, b_comb_high, s_scalar, i+128);
+		ge_double<true>(p, p, &tmp_d);
+		lookup_add<true>(p, &tmp_c, tmp_a, tmp_b, b_comb_low , s_scalar, i);
+		lookup_add<false>(p, &tmp_c, tmp_a, tmp_b, b_comb_high, s_scalar, i+128);
 	}
 	// Note: we could save one addition at the end if we assumed the
 	// scalar fit in 252 bits.  Which it does in practice if it is
@@ -1777,7 +2121,7 @@ inline void ge_scalarmult_base(ge *p, const u8 scalar[32])
  * Variable peer inputs continue through the general X25519 ladder and its independent agreement checks.
  * @see https://www.rfc-editor.org/rfc/rfc7748#section-4.1
  */
-inline void crypto_x25519_public_key(u8 public_key[32], const u8 secret_key[32])
+FAST_IO_GNU_HOT inline void crypto_x25519_public_key(u8 public_key[32], const u8 secret_key[32]) noexcept
 {
 #if defined(__OPTIMIZE_SIZE__)
 	static constexpr u8 base_point[32]{9};
@@ -1800,7 +2144,7 @@ inline void crypto_x25519_public_key(u8 public_key[32], const u8 secret_key[32])
 #endif
 }
 
-inline void crypto_eddsa_scalarbase(u8 point[32], const u8 scalar[32])
+FAST_IO_GNU_HOT inline void crypto_eddsa_scalarbase(u8 point[32], const u8 scalar[32]) noexcept
 {
 	ge P;
 	ge_scalarmult_base(&P, scalar);
@@ -1822,3 +2166,5 @@ inline void crypto_eddsa_scalarbase(u8 point[32], const u8 scalar[32])
 #undef FAST_IO_CURVE25519_B_W_WIDTH
 #undef FAST_IO_CURVE25519_P_W_SIZE
 } // namespace fast_io::secure::details::curve25519
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

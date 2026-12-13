@@ -1,5 +1,6 @@
 #pragma once
-#include "../fast_io_core.h"
+#include "../../fast_io_core.h"
+#include "../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -20,13 +21,13 @@ enum class errc : unsigned char
 };
 
 /** @brief Assigns this provider a stable fast_io error domain. */
-inline constexpr ::std::size_t domain_define(::fast_io::error_type_t<errc>) noexcept
+FAST_IO_GNU_ALWAYS_INLINE_ARTIFICIAL_CONST inline constexpr ::std::size_t domain_define(::fast_io::error_type_t<errc>) noexcept
 {
 	return static_cast<::std::size_t>(0x66696f7365637572ULL);
 }
 
 /** @brief Compares a propagated error against the secure stream domain and code. */
-inline constexpr bool equivalent_define(::fast_io::error_type_t<errc> t, ::fast_io::error e, errc code) noexcept
+FAST_IO_GNU_ALWAYS_INLINE_ARTIFICIAL_CONST inline constexpr bool equivalent_define(::fast_io::error_type_t<errc> t, ::fast_io::error e, errc code) noexcept
 {
 	return e.domain == domain_define(t) && e.code == static_cast<::std::size_t>(code);
 }
@@ -34,9 +35,12 @@ inline constexpr bool equivalent_define(::fast_io::error_type_t<errc> t, ::fast_
 namespace details
 {
 /** @brief Propagates a terminal secure-stream failure following the library's exception configuration. */
-[[noreturn]] inline void fail(errc code)
+[[noreturn]] FAST_IO_GNU_COLD_NOINLINE inline void fail(errc code)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
-#if defined(__cpp_exceptions) && !(defined(_MSC_VER) && !defined(_CPPUNWIND))
+#if defined(FAST_IO_CPP_EXCEPTIONS)
 	throw ::fast_io::error{domain_define(::fast_io::error_type<errc>), static_cast<::std::size_t>(code)};
 #else
 	(void)code;
@@ -45,7 +49,10 @@ namespace details
 }
 
 /** @brief Rejects a provider failure before any partially initialized state is published. */
-inline void check(bool ok, errc code = errc::provider)
+FAST_IO_GNU_ALWAYS_INLINE inline void check(bool ok, errc code = errc::provider)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
 	if (!ok) [[unlikely]]
 	{
@@ -106,3 +113,5 @@ public:
 };
 } // namespace std
 #endif
+
+#include "../../fast_io_dsal/impl/misc/pop_macros.h"

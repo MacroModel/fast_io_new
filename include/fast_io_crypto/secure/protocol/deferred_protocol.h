@@ -1,10 +1,11 @@
 #pragma once
 
 /** @file @brief Captured protocol parameters whose live engine is constructed at the first I/O step. */
-#include "../fast_io_unit/protocol.h"
-#include "error.h"
+#include "../../../fast_io_unit/protocol.h"
+#include "../error.h"
 #include <optional>
 #include <variant>
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details
 {
@@ -30,7 +31,7 @@ class deferred_protocol_engine
 	::std::variant<Parameters, engine, ::fast_io::error> state;
 
 	/** @brief Installs a poison state before opening so that even allocation failure cannot retry a partly initialized exchange. */
-	protocol_result first_step(protocol_request request)
+	FAST_IO_GNU_NOINLINE protocol_result first_step(protocol_request request)
 	{
 		if (auto *failure{::std::get_if<2>(&state)})
 			return {protocol_status::failed, 0, *failure};
@@ -67,6 +68,11 @@ class deferred_protocol_engine
 public:
 	/** @brief Captures a descriptor without opening a wire, creating an engine, or allocating record storage. */
 	explicit deferred_protocol_engine(Parameters parameters) noexcept : state{::std::in_place_index<0>, ::std::move(parameters)} {}
+	deferred_protocol_engine(deferred_protocol_engine const &) = delete;
+	deferred_protocol_engine &operator=(deferred_protocol_engine const &) = delete;
+	deferred_protocol_engine(deferred_protocol_engine &&) noexcept = default;
+	deferred_protocol_engine &operator=(deferred_protocol_engine &&) noexcept = default;
+	~deferred_protocol_engine() noexcept = default;
 
 	/** @brief Preserves the underlying engine's compile-time record and staging limits. */
 	friend constexpr transcode_buffer_sizes transcode_preferred_buffer_sizes_define(transcode_reserve_t<deferred_protocol_engine>) noexcept
@@ -86,6 +92,7 @@ public:
 	}
 	/** @brief Exposes incoming storage only after the first protocol step has requested transport input. */
 	friend basic_protocol_window<::std::byte> protocol_input_window_define(deferred_protocol_engine &d)
+		noexcept(noexcept(protocol_input_window_define(::std::declval<engine &>())))
 	{
 		if (auto *live{::std::get_if<1>(&d.state)}) return protocol_input_window_define(*live);
 		return {};
@@ -98,6 +105,7 @@ public:
 	}
 	/** @brief Leaves an unstarted descriptor idle when a driver first probes for an outgoing flight. */
 	friend basic_protocol_window<::std::byte const> protocol_output_window_define(deferred_protocol_engine &d)
+		noexcept(noexcept(protocol_output_window_define(::std::declval<engine &>())))
 	{
 		if (auto *live{::std::get_if<1>(&d.state)}) return protocol_output_window_define(*live);
 		return {};
@@ -110,9 +118,12 @@ public:
 	}
 	/** @brief Opens the captured configuration once and delegates every subsequent bounded protocol step directly. */
 	friend protocol_result protocol_step_define(deferred_protocol_engine &d, protocol_request request)
+		noexcept(noexcept(d.first_step(request)) && noexcept(protocol_step_define(::std::declval<engine &>(), request)))
 	{
 		if (auto *live{::std::get_if<1>(&d.state)}) return protocol_step_define(*live,request);
 		return d.first_step(request);
 	}
 };
 } // namespace fast_io::secure::details
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

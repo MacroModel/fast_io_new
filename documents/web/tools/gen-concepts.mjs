@@ -278,7 +278,7 @@ function classify(c) {
   if (/async/.test(f)) return 'async';
   if (/transcode|codecvt|decofilter|semantic_composition/.test(f)) return 'transcode';
   if (/platform_strategy|prfch\/|fast_io_hosted\/|socket\/|white_hole|fast_io_legacy_impl\//.test(f)) return 'platform';
-  if (/fast_io_driver\/|fast_io_secure\//.test(f)) return 'other';
+  if (/fast_io_driver\/|fast_io_crypto\/secure\//.test(f)) return 'other';
   if (/operations\/refs\/|operations\/seek|readimpl|writeimpl|transmitimpl|io_buffer|operations\/(decay|stream|ptrops)|concepts\/type\.h|range_view/.test(f)) {
     return /pread|pwrite/.test(n) ? 'positioned' : 'stream';
   }

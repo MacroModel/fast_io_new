@@ -11,15 +11,15 @@
  * Application plaintext is released only after its record tag verifies.
  * @see RFC 9846, sections 4.3.11, 4.5.4, 4.7.3, 5 and 7. RFC 9257, sections 4 and 5.
  */
-#include "../fast_io_unit/protocol.h"
+#include "../../../fast_io_unit/protocol.h"
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-#include "../fast_io_unit/protocol_async.h"
+#include "../../../fast_io_unit/protocol_async.h"
 #endif
 #include "tls13_psk_hello.h"
 #include "deferred_protocol.h"
 #include <memory>
 
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -208,7 +208,11 @@ class tls_psk_connection
 			pending=pending.subspan(n);
 		}
 		auto consumed{fragments.size()-pending.size()};
-		if (consumed) fragments.erase(fragments.begin(),fragments.begin()+static_cast<::std::ptrdiff_t>(consumed));
+		if (consumed)
+		{
+			::fast_io::secure_clear(fragments.data(),consumed);
+			fragments.erase(fragments.begin(),fragments.begin()+static_cast<::std::ptrdiff_t>(consumed));
+		}
 	}
 
 	/** @brief Verifies the ciphertext before inspecting padding, the inner type, or any application bytes. */
@@ -231,10 +235,20 @@ class tls_psk_connection
 			rx.unprotect(data,{incoming.data(),header_size},reinterpret_cast<unsigned char const *>(data.data()+data.size()));
 			checking_record_tag=false;
 			tls_wire_check(data.size()<=16385u,errc::tls_record_overflow);
-			while (!data.empty() && data.back()==::std::byte{}) data=data.first(data.size()-1u);
-			tls_wire_check(!data.empty());
-			type=static_cast<unsigned>(data.back());
-			payload=data.first(data.size()-1u);
+			// Constant-time scan over the decrypted TLSInnerPlaintext so padding length is not leaked by loop trips.
+			::std::size_t unpadded_end{};
+			unsigned inner_type{};
+			for (::std::size_t i{}; i != data.size(); ++i)
+			{
+				auto const byte{::std::to_integer<unsigned>(data[i])};
+				auto const nonzero{opaque_value(static_cast<unsigned>((0u - byte) >> (::std::numeric_limits<unsigned>::digits - 1u)))};
+				auto const mask{static_cast<::std::size_t>(0) - static_cast<::std::size_t>(nonzero)};
+				unpadded_end = (unpadded_end & ~mask) | ((i + 1u) & mask);
+				inner_type = (inner_type & ~static_cast<unsigned>(mask)) | (byte & static_cast<unsigned>(mask));
+			}
+			tls_wire_check(unpadded_end != 0u);
+			type = inner_type;
+			payload = data.first(unpadded_end - 1u);
 		}
 		else tls_wire_check(type==22 || type==21);
 		if (type==22) handshake_record(payload);
@@ -283,14 +297,20 @@ public:
 	/** @brief Takes the captured identity without copying and extracts the early key when the connection actually opens. */
 	tls_psk_connection(bool role,tls_buffer captured,::std::span<::std::byte const,32> key) :
 		server(role), identity(::std::move(captured)), hs(::std::in_place,key) {}
-	/** @brief Erases the last decrypted record when the session is released. */
-	~tls_psk_connection() { ::fast_io::secure_clear(incoming.data(),incoming.size()); }
+	tls_psk_connection(tls_psk_connection const &) = delete;
+	tls_psk_connection &operator=(tls_psk_connection const &) = delete;
+	/** @brief Erases the last decrypted record and any reassembly buffer when the session is released. */
+	~tls_psk_connection() noexcept
+	{
+		::fast_io::secure_clear(incoming.data(),incoming.size());
+		if (!fragments.empty()) ::fast_io::secure_clear(fragments.data(),fragments.size());
+	}
 
 	/** @brief Includes the client's last Finished flight until even a partial wire write has drained it. */
 	[[nodiscard]] bool handshake_pending() const noexcept { return next!=phase::established; }
 
 	/** @brief Provides the smallest exact receive window for the current record boundary. */
-	basic_protocol_window<::std::byte> input_window() noexcept
+	[[nodiscard]] basic_protocol_window<::std::byte> input_window() noexcept
 	{
 		if (failure.domain) return {};
 		return {incoming.data()+filled,(::std::min)(extent(),incoming.size())-filled};
@@ -298,7 +318,7 @@ public:
 	/** @brief Commits a short read or records physical EOF until authentication decides its disposition. */
 	void input_commit(::std::size_t n) { tls_check(n<=(::std::min)(extent(),incoming.size())-filled); filled+=n; eof|=!n; }
 	/** @brief Exposes the contiguous unsent ciphertext prefix, including complete handshake flights. */
-	auto output_window() const noexcept
+	[[nodiscard]] auto output_window() const noexcept
 	{ return basic_protocol_window<::std::byte const>{outgoing.empty()?nullptr:outgoing.data()+sent,outgoing.size()-sent}; }
 	/** @brief Releases the reported wire prefix only after the transport has accepted it. */
 	void output_consume(::std::size_t n)
@@ -313,7 +333,7 @@ public:
 		}
 	}
 	/** @brief Queues a fatal alert at the active write epoch and delivers the original failure to the caller. */
-	protocol_result reject(::fast_io::error error)
+	FAST_IO_GNU_COLD_NOINLINE protocol_result reject(::fast_io::error error)
 	{
 		if (failure.domain) return {protocol_status::failed,0,failure};
 		failure=error;
@@ -369,6 +389,7 @@ public:
 			if (auto n{::std::min(request.size,plaintext_end-plaintext)})
 			{
 				::fast_io::freestanding::my_memcpy(request.destination,incoming.data()+plaintext,n);
+				::fast_io::secure_clear(incoming.data()+plaintext,n);
 				plaintext+=n;
 				return {protocol_status::complete,n};
 			}
@@ -384,6 +405,7 @@ public:
 			}
 			if (request.action==protocol_action::close_write || received_close) return {protocol_status::complete,0};
 			// Full shutdown consumes any final application records before waiting for the peer alert.
+			if (plaintext < plaintext_end) ::fast_io::secure_clear(incoming.data()+plaintext,plaintext_end-plaintext);
 			plaintext=plaintext_end;
 			return receive();
 		}
@@ -400,6 +422,11 @@ public:
 	/** @brief Allocates a stable record workspace once for this connection. */
 	tls13_psk_engine(bool server,tls13_external_psk config) :
 		state{::std::make_unique<details::tls_psk_connection>(server,details::tls_psk_connection::capture_identity(config.identity),config.key)} {}
+	tls13_psk_engine(tls13_psk_engine const &) = delete;
+	tls13_psk_engine &operator=(tls13_psk_engine const &) = delete;
+	tls13_psk_engine(tls13_psk_engine &&) noexcept = default;
+	tls13_psk_engine &operator=(tls13_psk_engine &&) noexcept = default;
+	~tls13_psk_engine() noexcept = default;
 
 	/** @brief Captures a public identity and an independently erasable key without starting X25519, HKDF or record allocation. */
 	class parameters
@@ -415,6 +442,11 @@ public:
 		{
 			::fast_io::freestanding::my_memcpy(secret.value.data(),config.key.data(),secret.value.size());
 		}
+		parameters(parameters const &) = delete;
+		parameters &operator=(parameters const &) = delete;
+		parameters(parameters &&) noexcept = default;
+		parameters &operator=(parameters &&) noexcept = default;
+		~parameters() noexcept = default;
 		/** @brief Opens the role once with a fresh ephemeral private key and transfers ownership of the identity. */
 		[[nodiscard]] details::protocol_open_result<engine_type> open()
 		{
@@ -433,11 +465,11 @@ public:
 	/** @brief Reports the initial handshake's local transport obligation without decrypting or consuming anything. */
 	friend bool protocol_handshake_pending_define(tls13_psk_engine const &p) noexcept { return p.state->handshake_pending(); }
 	/** @brief Lends space for the next piece of an incoming record. */
-	friend auto protocol_input_window_define(tls13_psk_engine &p) { return p.state->input_window(); }
+	friend auto protocol_input_window_define(tls13_psk_engine &p) noexcept { return p.state->input_window(); }
 	/** @brief Records the number of ciphertext bytes actually read. */
 	friend void protocol_input_commit_define(tls13_psk_engine &p,::std::size_t n) { p.state->input_commit(n); }
 	/** @brief Lends pending wire bytes through their physical send completion. */
-	friend auto protocol_output_window_define(tls13_psk_engine &p) { return p.state->output_window(); }
+	friend auto protocol_output_window_define(tls13_psk_engine &p) noexcept { return p.state->output_window(); }
 	/** @brief Advances the ciphertext send cursor through the accepted prefix. */
 	friend void protocol_output_consume_define(tls13_psk_engine &p,::std::size_t n) { p.state->output_consume(n); }
 	/** @brief Advances the selected TLS operation by one provider step. */
@@ -473,4 +505,4 @@ inline auto tls_server(Handle &&wire,tls13_external_psk config)
 }
 } // namespace fast_io::secure
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

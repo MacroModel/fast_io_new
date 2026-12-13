@@ -261,12 +261,61 @@ inline ::std::size_t x86_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::b
 	__builtin_memcpy(counter + 8, __builtin_addressof(next), 8);
 	return blocks * 16u;
 #else
-	(void)keys;
-	(void)counter;
-	(void)source;
-	(void)destination;
-	(void)size;
-	return 0;
+	::std::uint_least64_t words[2];
+	__builtin_memcpy(words, counter, 16);
+	auto low{::fast_io::big_endian(words[1])};
+	auto const blocks{size / 16u};
+	if (blocks == 0 || blocks > ::std::numeric_limits<::std::uint_least64_t>::max() - low) { return 0; }
+
+	using u64x2 [[gnu::vector_size(16)]] = unsigned long long;
+	using u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	auto const initial{load_x86_aes_block(keys)};
+	auto const last{load_x86_aes_block(keys + rounds * 16u)};
+	auto make_ctr128 = [&](::std::uint_least64_t c) noexcept -> x86_aes_block {
+		u64x2 raw{words[0], c};
+		auto bytes{__builtin_bit_cast(u8x16, raw)};
+		auto swapped{__builtin_shufflevector(bytes, bytes, 0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8)};
+		return __builtin_bit_cast(x86_aes_block, swapped) ^ initial;
+	};
+
+	::std::size_t rem_blocks{blocks};
+	while (rem_blocks >= 8u)
+	{
+		x86_aes_block states[8]{
+			make_ctr128(low + 0u), make_ctr128(low + 1u), make_ctr128(low + 2u), make_ctr128(low + 3u),
+			make_ctr128(low + 4u), make_ctr128(low + 5u), make_ctr128(low + 6u), make_ctr128(low + 7u)};
+		for (::std::size_t r{1u}; r != rounds; ++r)
+		{
+			auto const rk{load_x86_aes_block(keys + r * 16u)};
+			for (auto &st : states) { st = __builtin_ia32_aesenc128(st, rk); }
+		}
+		for (unsigned i{}; i != 8u; ++i)
+		{
+			auto const ct{__builtin_ia32_aesenclast128(states[i], last) ^ load_x86_aes_block(source + 16u * i)};
+			__builtin_memcpy(destination + 16u * i, __builtin_addressof(ct), 16);
+		}
+		low += 8u;
+		source += 128u;
+		destination += 128u;
+		rem_blocks -= 8u;
+	}
+	while (rem_blocks != 0u)
+	{
+		auto st{make_ctr128(low)};
+		for (::std::size_t r{1u}; r != rounds; ++r)
+		{
+			st = __builtin_ia32_aesenc128(st, load_x86_aes_block(keys + r * 16u));
+		}
+		auto const ct{__builtin_ia32_aesenclast128(st, last) ^ load_x86_aes_block(source)};
+		__builtin_memcpy(destination, __builtin_addressof(ct), 16);
+		++low;
+		source += 16u;
+		destination += 16u;
+		--rem_blocks;
+	}
+	auto next{::fast_io::big_endian(low)};
+	__builtin_memcpy(counter + 8, __builtin_addressof(next), 8);
+	return blocks * 16u;
 #endif
 }
 

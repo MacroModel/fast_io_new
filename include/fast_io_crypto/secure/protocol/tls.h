@@ -6,9 +6,9 @@
  * updates and alert processing. Peer verification is mandatory on clients.
  * Include explicitly and link libssl and libcrypto when using this provider.
  */
-#include "../fast_io_unit/protocol.h"
+#include "../../../fast_io_unit/protocol.h"
 #if defined(__cpp_impl_coroutine) && __has_include(<coroutine>)
-#include "../fast_io_unit/protocol_async.h"
+#include "../../../fast_io_unit/protocol_async.h"
 #endif
 #include "openssl_common.h"
 #include "deferred_protocol.h"
@@ -16,6 +16,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -49,8 +50,12 @@ inline tls_context_owner tls_context(bool server)
 }
 
 /** @brief Accepts a single DNS reference identity in ASCII A-label form, never a suffix or wildcard pattern. */
-inline bool valid_dns_name(char const *name) noexcept
+[[nodiscard]] FAST_IO_GNU_PURE inline bool valid_dns_name(char const *name) noexcept
 {
+	if (!name) [[unlikely]]
+	{
+		return false;
+	}
 	unsigned total{}, label{};
 	bool hyphen{};
 	for (auto p = name; *p; ++p)
@@ -115,6 +120,11 @@ public:
 			details::identity(ctx.get(), *client);
 		}
 	}
+	tls_client_context(tls_client_context const &) = delete;
+	tls_client_context &operator=(tls_client_context const &) = delete;
+	tls_client_context(tls_client_context &&) noexcept = default;
+	tls_client_context &operator=(tls_client_context &&) noexcept = default;
+	~tls_client_context() noexcept = default;
 };
 
 /** @brief Holds a server identity and optionally a mandatory client-certificate trust store. */
@@ -134,6 +144,11 @@ public:
 			SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
 		}
 	}
+	tls_server_context(tls_server_context const &) = delete;
+	tls_server_context &operator=(tls_server_context const &) = delete;
+	tls_server_context(tls_server_context &&) noexcept = default;
+	tls_server_context &operator=(tls_server_context &&) noexcept = default;
+	~tls_server_context() noexcept = default;
 };
 
 /**
@@ -228,6 +243,11 @@ public:
 		}
 		/** @brief Retains the server role and its configured identity without allocating any wire buffers. */
 		explicit parameters(tls_server_context const &configured) : context(retain(configured.ctx.get())), server(true) {}
+		parameters(parameters const &) = delete;
+		parameters &operator=(parameters const &) = delete;
+		parameters(parameters &&) noexcept = default;
+		parameters &operator=(parameters &&) noexcept = default;
+		~parameters() noexcept = default;
 		/** @brief Opens a fresh SSL/BIO pair at first use and transfers the captured role to the connection. */
 		[[nodiscard]] details::protocol_open_result<engine_type> open() const noexcept
 		{
@@ -238,6 +258,12 @@ public:
 			return {::std::move(result)};
 		}
 	};
+
+	tls_engine(tls_engine const &) = delete;
+	tls_engine &operator=(tls_engine const &) = delete;
+	tls_engine(tls_engine &&) noexcept = default;
+	tls_engine &operator=(tls_engine &&) noexcept = default;
+	~tls_engine() noexcept = default;
 
 	/**
 	 * @brief Starts a client for an expected DNS name or IP address in the peer's SAN.
@@ -316,9 +342,9 @@ public:
 	}
 
 	/** @brief Advances one TLS operation while preserving OpenSSL retry arguments across wire waits. */
-	friend protocol_result protocol_step_define(tls_engine &e, protocol_request r)
+	friend protocol_result protocol_step_define(tls_engine &e, protocol_request r) noexcept
 	{
-		auto rejected = [&](errc code) {
+		auto rejected = [&](errc code) noexcept {
 			e.failure = code;
 			return protocol_result{protocol_status::failed, 0, {domain_define(::fast_io::error_type<errc>), static_cast<::std::size_t>(code)}};
 		};
@@ -450,3 +476,5 @@ inline auto make_tls_server(Handle &&wire, tls_server_context const &context)
 }
 
 } // namespace fast_io::secure
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

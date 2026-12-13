@@ -84,7 +84,7 @@ Refer to either https://ewindy.gitee.io/fast_io_rst/index.html or https://gitee.
 | `<fast_io.h>` and `<fast_io_device.h>` | Standard I/O, adapters, and native devices. |
 | `<fast_io_crypto.h>` | Hash contexts and digest manipulators, AES and AES-CTR, and supplied-key AES-GCM manipulators. |
 | `<fast_io_hosted_crypto.h>` | Hosted crypto, including native hash providers, Ed25519 and X25519, authenticated streams, and HPKE. |
-| `<fast_io_secure/tls.h>` and `<fast_io_secure/tls_psk.h>` | Opt-in TLS providers. The certificate-based provider links OpenSSL. The external-PSK provider uses fast_io primitives. |
+| `<fast_io_crypto/secure/tls.h>` and `<fast_io_crypto/secure/tls_psk.h>` | Opt-in TLS providers. The certificate-based provider links OpenSSL. The external-PSK provider uses fast_io primitives. |
 | `<fast_io_format/format.h>` | Compile-time format strings and their print and concat facades. |
 | `<fast_io_unit/encoding.h>` | UTF and legacy wire encodings plus Base64. The narrower `utf.h` and `base64.h` in the same directory are available separately. |
 | `<fast_io_unit/binary.h>`, `<fast_io_unit/decimal.h>`, and `<fast_io_unit/fp8.h>` | Optional floating-point interchange features. |

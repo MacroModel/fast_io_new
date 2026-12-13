@@ -91,6 +91,15 @@
 #define FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT
 #endif
 #endif
+#if FAST_IO_DETAIL_CRYPTO_MAX_SIMD_BITS >= 128 && defined(__riscv_vector) && (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#define FAST_IO_DETAIL_CRYPTO_RISCV_RVV
+#if defined(__riscv_zvkned)
+#define FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED
+#endif
+#if defined(__riscv_zvkg)
+#define FAST_IO_DETAIL_CRYPTO_RISCV_ZVKG
+#endif
+#endif
 #endif
 
 #if defined(FAST_IO_DETAIL_CRYPTO_HARDWARE) && defined(FAST_IO_DETAIL_CRYPTO_VECTOR128) && \

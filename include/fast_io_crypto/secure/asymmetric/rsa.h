@@ -1,9 +1,9 @@
 #pragma once
 
-#include "entropy.h"
-#include "../fast_io_dsal/impl/misc/push_macros.h"
-#include "key_material.h"
+#include "../entropy.h"
+#include "../hash/key_material.h"
 #include "number_theory.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -45,12 +45,12 @@ inline void rsa_mask(bytes_view seed, ::std::span<::std::byte> destination) noex
 	}
 }
 
-/** @brief Folds all byte differences into one value before making an authentication decision. */
-inline crypto_limb rsa_difference(bytes_view a, bytes_view b) noexcept
+/** @brief Folds all byte differences into one opaque value before making an authentication decision. */
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline crypto_limb rsa_difference(bytes_view a, bytes_view b) noexcept
 {
 	crypto_limb difference{};
 	for (::std::size_t i{}; i != a.size(); ++i) { difference |= ::std::to_integer<crypto_limb>(a[i] ^ b[i]); }
-	return difference;
+	return opaque_crypto_mask(difference);
 }
 
 /** @brief Composes the hash used by the RSA-PSS encoding with a digest-sized salt. */
@@ -344,7 +344,7 @@ public:
 		for (::std::size_t i{}; i < db_bytes - h - 1u; ++i) { different |= ::std::to_integer<details::crypto_limb>(db[i]); }
 		::std::array<::std::byte, h> digest;
 		details::rsa_pss_hash(digest.data(), message, db.last(h));
-		return (different | details::rsa_difference(hash, digest)) == 0;
+		return details::opaque_crypto_mask(details::opaque_crypto_mask(different) | details::rsa_difference(hash, digest)) == 0;
 	}
 };
 
@@ -404,7 +404,7 @@ private:
 		: public_part(details::nat_product(p, q)), private_part(p, q) {}
 
 	/** @brief Performs a blinded CRT exponentiation modulo one private factor. */
-	static inline factor private_power(factor_key const &key, integer const &input,
+	FAST_IO_GNU_HOT static inline factor private_power(factor_key const &key, integer const &input,
 		details::bytes_view random, ::std::byte const *exponent_random) noexcept
 	{
 		auto const &mod{key.modulus};
@@ -413,8 +413,14 @@ private:
 		auto material{details::nat_from_be<blind_limbs>(random.data(), random.size())};
 		::fast_io::secure_clear_guard erase_material{&material, 1};
 		// A full-width random source with 256 extra bits is statistically close
-		// to uniform modulo the secret factor. Map the negligible zero case to one.
-		auto r{mod.reduce(material)};
+		// to uniform modulo the secret factor. Reduce (high * R + low) mod p in one
+		// Montgomery multiplication instead of thousands of bit-by-bit modular doublings.
+		factor low_part{}, high_part{};
+		::fast_io::secure_clear_guard erase_low{&low_part, 1};
+		::fast_io::secure_clear_guard erase_high{&high_part, 1};
+		for (::std::size_t i{}; i != half; ++i) { low_part.limb[i] = material.limb[i]; }
+		for (::std::size_t i{}; i != blind_limbs - half; ++i) { high_part.limb[i] = material.limb[half + i]; }
+		auto r{mod.add(mod.encode(high_part), mod.reduce_once(low_part))};
 		::fast_io::secure_clear_guard erase_r{&r, 1};
 		factor one;
 		one.limb[0] = 1;
@@ -430,22 +436,28 @@ private:
 		for (::std::size_t i{}; i != half; ++i) { extended.limb[i] = key.exponent.limb[i]; }
 		details::nat_add(power, extended, power);
 
-		auto masked{mod.mul(mod.encode(details::rsa_reduce_product(mod, input)), mod.exponent65537(r_mont))};
+		auto r_pow_e{mod.exponent65537(r_mont)};
+		::fast_io::secure_clear_guard erase_r_pow_e{&r_pow_e, 1};
+		auto reduced_in{details::rsa_reduce_product(mod, input)};
+		::fast_io::secure_clear_guard erase_reduced_in{&reduced_in, 1};
+		auto masked{mod.mul(mod.encode(reduced_in), r_pow_e)};
 		::fast_io::secure_clear_guard erase_masked{&masked, 1};
 		auto powered{mod.template exponent<false>(masked, power)};
 		::fast_io::secure_clear_guard erase_powered{&powered, 1};
 		auto inverse{mod.invert_odd(r)};
 		::fast_io::secure_clear_guard erase_inverse{&inverse, 1};
-		return mod.decode(mod.mul(powered, inverse));
+		auto unblinded{mod.mul(powered, inverse)};
+		::fast_io::secure_clear_guard erase_unblinded{&unblinded, 1};
+		return mod.decode(unblinded);
 	}
 
-	/** @brief Blinds and recombines the two residues, then checks the result using the public key. */
-	inline details::crypto_limb private_apply(integer const &input, integer &result) const FAST_IO_HERBCEPTIONS_THROWS
+	static inline constexpr ::std::size_t blind_material_bytes{2u * (factor_bytes + 32u + 16u)};
+
+	/** @brief Blinds and recombines the two residues without exception unwinding across private factors. */
+	[[nodiscard]] FAST_IO_GNU_HOT inline details::crypto_limb private_apply_blinded(
+		integer const &input, integer &result, ::std::byte const *random) const noexcept
 	{
 		constexpr auto blind_size{factor_bytes + 32u};
-		details::private_bytes<2u * (blind_size + 16u)> material;
-		details::public_key_random(material.value.data(), material.value.size());
-		auto const *random{material.value.data()};
 		auto a{private_power(private_part.p, input, {random, blind_size}, random + 2u * blind_size)};
 		::fast_io::secure_clear_guard erase_a{&a, 1};
 		auto b{private_power(private_part.q, input, {random + blind_size, blind_size}, random + 2u * blind_size + 16u)};
@@ -467,15 +479,88 @@ private:
 		return details::nat_less(result, mod.modulus) & details::nat_equal(expected, mod.reduce_once(input));
 	}
 
+	/** @brief Blinds and recombines the two residues, then checks the result using the public key. */
+	inline details::crypto_limb private_apply(integer const &input, integer &result) const FAST_IO_HERBCEPTIONS_THROWS
+	{
+		details::private_bytes<blind_material_bytes> material;
+		details::public_key_random(material.value.data(), material.value.size());
+		return private_apply_blinded(input, result, material.value.data());
+	}
+
+	/** @brief Constant-time, non-throwing OAEP decryption core after blinding entropy has been sampled. */
+	[[nodiscard]] FAST_IO_GNU_HOT inline bool decrypt_oaep_blinded(
+		::std::span<::std::byte const, modulus_bytes> ciphertext,
+		details::bytes_view label, ::std::span<::std::byte, max_message_size> output, ::std::size_t &written,
+		::std::byte const *blinding) const noexcept
+	{
+		constexpr auto h{details::rsa_hash_bytes};
+		auto const input{details::nat_from_be<n>(ciphertext.data(), ciphertext.size())};
+		integer decoded;
+		::fast_io::secure_clear_guard erase_decoded{&decoded, 1};
+		auto const valid{private_apply_blinded(input, decoded, blinding) & details::nat_less(input, public_part.mod.modulus)};
+		details::private_bytes<modulus_bytes> encoded;
+		details::nat_to_be(decoded, encoded.value.data(), encoded.value.size());
+		::std::span<::std::byte> seed{encoded.value.data() + 1u, h};
+		::std::span<::std::byte> db{encoded.value.data() + 1u + h, modulus_bytes - 1u - h};
+		details::rsa_mask(db, seed);
+		details::rsa_mask(seed, db);
+		details::private_bytes<h> label_hash;
+		details::rsa_hash(label_hash.value.data(), label);
+		auto const y_diff{details::opaque_crypto_mask(::std::to_integer<details::crypto_limb>(encoded.value.front()))};
+		auto const lhash_diff{details::rsa_difference(db.first(h), label_hash.value)};
+		auto bad{details::opaque_crypto_mask((valid ^ static_cast<details::crypto_limb>(-1)) | y_diff | lhash_diff)};
+		auto pending{static_cast<details::crypto_limb>(-1)};
+		::std::size_t start{};
+		for (::std::size_t i{h}; i != db.size(); ++i)
+		{
+			auto const byte{::std::to_integer<details::crypto_limb>(db[i])};
+			auto const at_one{details::ct_zero_mask(byte ^ 1u)};
+			auto const take{static_cast<::std::size_t>(details::opaque_crypto_mask(pending & at_one))};
+			start ^= (start ^ (i + 1u)) & take;
+			bad |= pending & ~(details::ct_zero_mask(byte) | at_one);
+			pending &= ~at_one;
+		}
+		if (details::opaque_crypto_mask(bad | pending) != 0) { return false; }
+		auto const size{db.size() - start};
+		if (size != 0) { ::fast_io::freestanding::my_memcpy(output.data(), db.data() + start, size); }
+		written = size;
+		return true;
+	}
+
+	/** @brief Non-throwing PSS signing core after salt and blinding entropy have been sampled. */
+	[[nodiscard]] FAST_IO_GNU_HOT inline bool sign_pss_blinded(
+		details::bytes_view message, ::std::byte const *salt_bytes, ::std::byte const *blinding, block &result) const noexcept
+	{
+		constexpr auto h{details::rsa_hash_bytes};
+		constexpr auto db_bytes{modulus_bytes - h - 1u};
+		details::private_bytes<modulus_bytes> encoded;
+		::std::span<::std::byte> db{encoded.value.data(), db_bytes};
+		::std::span<::std::byte> hash{encoded.value.data() + db_bytes, h};
+		auto const salt{db.last(h)};
+		::fast_io::freestanding::my_memcpy(salt.data(), salt_bytes, h);
+		details::rsa_pss_hash(hash.data(), message, salt);
+		db[db_bytes - h - 1u] = ::std::byte{1};
+		details::rsa_mask(hash, db);
+		db.front() &= ::std::byte{0x7f};
+		encoded.value.back() = ::std::byte{0xbc};
+		integer signature;
+		::fast_io::secure_clear_guard erase_signature{&signature, 1};
+		auto input{details::nat_from_be<n>(encoded.value.data(), modulus_bytes)};
+		::fast_io::secure_clear_guard erase_input{&input, 1};
+		if (private_apply_blinded(input, signature, blinding) == 0) [[unlikely]] { return false; }
+		details::nat_to_be(signature, result.data(), result.size());
+		return true;
+	}
+
 public:
 	rsa_private_key(rsa_private_key const &) = delete;
 	rsa_private_key &operator=(rsa_private_key const &) = delete;
 
 	/** @brief Wipes owned private factors, exponents and the CRT inverse. */
-	~rsa_private_key() { ::fast_io::secure_clear(&private_part, sizeof(private_part)); }
+	~rsa_private_key() noexcept { ::fast_io::secure_clear(&private_part, sizeof(private_part)); }
 
 	/** @brief Validates two canonical full-width big-endian factors and imports the key. */
-	static inline rsa_private_key import_factors(::std::span<::std::byte const, factor_bytes> p,
+	[[nodiscard]] static inline rsa_private_key import_factors(::std::span<::std::byte const, factor_bytes> p,
 		::std::span<::std::byte const, factor_bytes> q) FAST_IO_HERBCEPTIONS_THROWS
 	{
 		auto a{details::nat_from_be<half>(p.data(), p.size())};
@@ -488,7 +573,7 @@ public:
 	}
 
 	/** @brief Generates both RSA factors from the platform CSPRNG. */
-	static inline rsa_private_key generate() FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] static inline rsa_private_key generate() FAST_IO_HERBCEPTIONS_THROWS
 	{
 		factor p, q;
 		::fast_io::secure_clear_guard erase_p{&p, 1};
@@ -499,7 +584,7 @@ public:
 	}
 
 	/** @brief Borrows the public key for encryption, verification or export. */
-	inline public_key_type const &public_key() const noexcept { return public_part; }
+	[[nodiscard]] inline public_key_type const &public_key() const noexcept { return public_part; }
 
 	/**
 	 * @brief Decodes an OAEP ciphertext and copies the validated plaintext on success.
@@ -507,67 +592,28 @@ public:
 	 * The complete padding and label are checked before their validity is released.
 	 * Protocol code should handle failures uniformly for untrusted senders.
 	 */
-	inline bool try_decrypt_oaep(::std::span<::std::byte const, modulus_bytes> ciphertext,
+	[[nodiscard]] inline bool try_decrypt_oaep(::std::span<::std::byte const, modulus_bytes> ciphertext,
 		details::bytes_view label, ::std::span<::std::byte, max_message_size> output, ::std::size_t &written) const FAST_IO_HERBCEPTIONS_THROWS
 	{
-		constexpr auto h{details::rsa_hash_bytes};
-		auto const input{details::nat_from_be<n>(ciphertext.data(), ciphertext.size())};
-		integer decoded;
-		::fast_io::secure_clear_guard erase_decoded{&decoded, 1};
-		auto const valid{private_apply(input, decoded) & details::nat_less(input, public_part.mod.modulus)};
-		details::private_bytes<modulus_bytes> encoded;
-		details::nat_to_be(decoded, encoded.value.data(), encoded.value.size());
-		::std::span<::std::byte> seed{encoded.value.data() + 1u, h};
-		::std::span<::std::byte> db{encoded.value.data() + 1u + h, modulus_bytes - 1u - h};
-		details::rsa_mask(db, seed);
-		details::rsa_mask(seed, db);
-		details::private_bytes<h> label_hash;
-		details::rsa_hash(label_hash.value.data(), label);
-		auto bad{(valid ^ static_cast<details::crypto_limb>(-1)) |
-			::std::to_integer<details::crypto_limb>(encoded.value.front()) | details::rsa_difference(db.first(h), label_hash.value)};
-		auto pending{static_cast<details::crypto_limb>(-1)};
-		::std::size_t start{};
-		for (::std::size_t i{h}; i != db.size(); ++i)
-		{
-			auto const byte{::std::to_integer<details::crypto_limb>(db[i])};
-			auto const at_one{details::ct_zero_mask(byte ^ 1u)};
-			auto const take{static_cast<::std::size_t>(details::opaque_crypto_mask(pending & at_one))};
-			start ^= (start ^ (i + 1u)) & take;
-			bad |= pending & ~(details::ct_zero_mask(byte) | at_one);
-			pending &= ~at_one;
-		}
-		if ((bad | pending) != 0) { return false; }
-		auto const size{db.size() - start};
-		if (size != 0) { ::fast_io::freestanding::my_memcpy(output.data(), db.data() + start, size); }
-		written = size;
-		return true;
+		details::private_bytes<blind_material_bytes> material;
+		details::public_key_random(material.value.data(), material.value.size());
+		return decrypt_oaep_blinded(ciphertext, label, output, written, material.value.data());
 	}
 
 	/** @brief Creates a randomized 32-byte-salt RSA-PSS signature after verifying the private operation. */
-	inline block sign_pss(details::bytes_view message) const FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline block sign_pss(details::bytes_view message) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		constexpr auto h{details::rsa_hash_bytes};
-		constexpr auto db_bytes{modulus_bytes - h - 1u};
-		details::private_bytes<modulus_bytes> encoded;
-		::std::span<::std::byte> db{encoded.value.data(), db_bytes};
-		::std::span<::std::byte> hash{encoded.value.data() + db_bytes, h};
-		auto const salt{db.last(h)};
-		details::public_key_random(salt.data(), salt.size());
-		details::rsa_pss_hash(hash.data(), message, salt);
-		db[db_bytes - h - 1u] = ::std::byte{1};
-		details::rsa_mask(hash, db);
-		db.front() &= ::std::byte{0x7f};
-		encoded.value.back() = ::std::byte{0xbc};
-		integer signature;
-		::fast_io::secure_clear_guard erase_signature{&signature, 1};
-		auto const input{details::nat_from_be<n>(encoded.value.data(), modulus_bytes)};
-		details::public_key_check(private_apply(input, signature) != 0, errc::provider);
+		details::private_bytes<h + blind_material_bytes> entropy;
+		details::public_key_random(entropy.value.data(), entropy.value.size());
 		block result;
-		details::nat_to_be(signature, result.data(), result.size());
+		details::public_key_check(
+			sign_pss_blinded(message, entropy.value.data(), entropy.value.data() + h, result),
+			errc::provider);
 		return result;
 	}
 };
 
 } // namespace fast_io::secure
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

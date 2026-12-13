@@ -1,6 +1,6 @@
 #pragma once
 /** @file @brief Binary output manipulators for Ed25519 and X25519. */
-#include "../fast_io_secure/public_key.h"
+#include "secure/asymmetric/public_key.h"
 #include "manipulators.h"
 
 namespace fast_io::manipulators

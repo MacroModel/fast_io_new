@@ -1,5 +1,5 @@
 /** @file @brief RFC 7748 and RFC 8032 vectors, key movement, scalar decoding and strict verification. */
-#include <fast_io_secure/public_key.h>
+#include <fast_io_crypto/secure/public_key.h>
 #include <array>
 #include <cstdio>
 #include <cstdlib>

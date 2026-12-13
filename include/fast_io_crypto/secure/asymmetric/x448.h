@@ -1,10 +1,10 @@
 #pragma once
 
 #include "curve448.h"
-#include "entropy.h"
-#include "key_material.h"
+#include "../entropy.h"
+#include "../hash/key_material.h"
 
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -33,12 +33,27 @@ public:
 		::fast_io::freestanding::my_memcpy(scalar.value.data(), secret.data(), 56u);
 	}
 
+	x448_private_key(x448_private_key const &) = delete;
+	x448_private_key &operator=(x448_private_key const &) = delete;
+
 	/** @brief Transfers ownership and disables agreement through the old key. */
 	x448_private_key(x448_private_key &&other) noexcept
 		: scalar(::std::move(other.scalar)), active(::std::exchange(other.active, false)) {}
 
+	x448_private_key &operator=(x448_private_key &&other) noexcept
+	{
+		if (__builtin_addressof(other) != this)
+		{
+			scalar = ::std::move(other.scalar);
+			active = ::std::exchange(other.active, false);
+		}
+		return *this;
+	}
+
+	~x448_private_key() noexcept = default;
+
 	/** @brief Obtains 56 bytes from the platform's cryptographic generator. */
-	static x448_private_key generate() FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] static x448_private_key generate() FAST_IO_HERBCEPTIONS_THROWS
 	{
 		details::private_bytes<56> fresh;
 		details::public_key_random(fresh.value.data(), fresh.value.size());
@@ -46,12 +61,19 @@ public:
 	}
 
 	/** @brief Computes the RFC 7748 base-point product from a supplied scalar. */
-	static x448_public_key public_from_scalar(::std::span<::std::byte const, 56> secret) noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT static x448_public_key public_from_scalar(::std::span<::std::byte const, 56> secret) noexcept
 	{
 		constexpr x448_public_key base{::std::byte{5}};
 		x448_public_key key;
 		details::x448_multiply<true>(key, secret, base);
 		return key;
+	}
+
+	[[nodiscard]] bool try_public_key(x448_public_key &out) const noexcept
+	{
+		if (!active) { return false; }
+		out = public_from_scalar(scalar.value);
+		return true;
 	}
 
 	/** @brief Returns the public coordinate of an active private key. */
@@ -62,14 +84,12 @@ public:
 	}
 
 	/** @brief Commits the agreed coordinate only after testing all 56 bytes for a nonzero result. */
-	[[nodiscard]] bool try_agree(x448_public_key const &peer, ::std::span<::std::byte, 56> out) const noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT bool try_agree(x448_public_key const &peer, ::std::span<::std::byte, 56> out) const noexcept
 	{
 		if (!active) { return false; }
 		details::private_bytes<56> result;
 		details::x448_multiply(result.value, scalar.value, peer);
-		unsigned any{};
-		for (auto byte : result.value) { any |= ::std::to_integer<unsigned>(byte); }
-		if (any == 0) { return false; }
+		if (details::ct_bytes_is_zero(result.value.data(), result.value.size())) { return false; }
 		::fast_io::freestanding::my_memcpy(out.data(), result.value.data(), 56u);
 		return true;
 	}
@@ -84,4 +104,4 @@ public:
 
 } // namespace fast_io::secure
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

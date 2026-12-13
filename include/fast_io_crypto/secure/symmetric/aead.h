@@ -6,14 +6,15 @@
  * cryptographic random source. Each message has a fresh salt. The caller supplies high-entropy
  * shared key material and its expected public identifier.
  */
-#include "../fast_io_hosted.h"
-#include "error.h"
+#include "../../../fast_io_hosted.h"
+#include "../error.h"
 #include "rfc8188_crypto.h"
 #include <memory>
 #include <optional>
 #include <array>
 #include <cstring>
 #include <span>
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -48,7 +49,7 @@ struct aes128gcm_records
 	aes128gcm_records &operator=(aes128gcm_records const &) = delete;
 
 	/** @brief Erases retained master keys, traffic keys and private record staging even on abandonment. */
-	~aes128gcm_records() { clear(); }
+	~aes128gcm_records() noexcept { clear(); }
 
 	void clear() noexcept
 	{
@@ -60,7 +61,7 @@ struct aes128gcm_records
 
 	/** @brief Derives a purpose-specific value including the terminating zero in the RFC's HKDF info. */
 	template <::std::size_t N>
-	static void expand(::std::byte const (&prk)[32], char8_t const (&label)[N], ::std::byte (&value)[32]) noexcept
+	FAST_IO_GNU_ALWAYS_INLINE static void expand(::std::byte const (&prk)[32], char8_t const (&label)[N], ::std::byte (&value)[32]) noexcept
 	{
 		::std::byte info[N+1];
 		::std::memcpy(info,label,N);
@@ -85,80 +86,154 @@ struct aes128gcm_records
 	}
 
 	/** @brief Validates public framing and the externally selected key identifier before key derivation. */
-	void accept_header()
+	[[nodiscard]] bool try_accept_header() noexcept
 	{
 		::std::uint_least32_t size{};
 		for (unsigned i{16}; i != 20; ++i)
 		{
 			size = (size << 8) | header[i];
 		}
-		check(size >= 18 && size <= capacity && header[20] == id_size &&
-				  (!id_size || ::std::memcmp(header + 21, expected_id, id_size) == 0),
-			  errc::invalid_message);
+		if (size < 18u || size > capacity || header[20] != id_size ||
+			(id_size && ::std::memcmp(header + 21, expected_id, id_size) != 0)) [[unlikely]]
+		{
+			return false;
+		}
 		record_size = size;
 		initialize();
+		return true;
+	}
+
+	void accept_header()
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
+	{
+		check(try_accept_header(), errc::invalid_message);
 	}
 
 	/** @brief Reserves a unique sequential nonce and charges a conservative per-stream GCM block budget. */
-	void next_record(unsigned char (&nonce)[12], ::std::size_t plaintext_size)
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE bool try_next_record(unsigned char (&nonce)[12], ::std::size_t plaintext_size) noexcept
 	{
-		auto cost = 1u + (plaintext_size + 15u) / 16u;
+		auto const cost{1u + (plaintext_size + 15u) / 16u};
 		constexpr ::std::uint_least64_t limit{1ULL << 40};
-		check(cost <= limit - blocks, errc::usage_limit);
+		if (cost > limit - blocks) [[unlikely]]
+		{
+			return false;
+		}
 		blocks += cost;
 		::std::memcpy(nonce, nonce_base, sizeof(nonce));
-		auto seq = sequence++;
+		auto seq{sequence++};
 		for (unsigned i{}; i != 8; ++i, seq >>= 8)
 		{
 			nonce[11u - i] ^= static_cast<unsigned char>(seq);
 		}
+		return true;
+	}
+
+	void next_record(unsigned char (&nonce)[12], ::std::size_t plaintext_size)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
+	{
+		check(try_next_record(nonce, plaintext_size), errc::usage_limit);
+	}
+
+	/** @brief Encrypts one framed plaintext record without exception unwinding across active key material. */
+	[[nodiscard]] FAST_IO_GNU_HOT bool try_seal(::std::byte *destination, bool terminal, ::std::size_t &written) noexcept
+	{
+		auto const framed_size{(!terminal && used + 1u < record_size - 16u) ? (record_size - 16u) : (used + 1u)};
+		unsigned char nonce[12];
+		if (!try_next_record(nonce, framed_size)) [[unlikely]]
+		{
+			return false;
+		}
+		record[used++] = terminal ? 2u : 1u;
+		if (!terminal && used < record_size - 16u)
+		{
+			// An explicit flush pads the nonfinal record to exactly rs octets on the wire.
+			::std::memset(record.data() + used, 0, record_size - 16u - used);
+			used = record_size - 16u;
+		}
+		auto *out{reinterpret_cast<unsigned char *>(destination)};
+		cipher->seal(nonce, record.data(), used, out, out + used);
+		::fast_io::secure_clear_array(nonce);
+		written = used + 16u;
+		::fast_io::secure_clear(record.data(), used);
+		used = 0;
+		return true;
 	}
 
 	/** @brief Encrypts one framed plaintext record and appends its full 128-bit tag. */
 	::std::size_t seal(::std::byte *destination, bool terminal)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
 	{
-		record[used++] = terminal ? 2u : 1u;
-		if (!terminal && used < record_size - 16)
-		{
-			// An explicit flush pads the nonfinal record to exactly rs octets on the wire.
-			::std::memset(record.data() + used, 0, record_size - 16 - used);
-			used = record_size - 16;
-		}
-		unsigned char nonce[12];
-		next_record(nonce, used);
-		auto *out = reinterpret_cast<unsigned char *>(destination);
-		cipher->seal(nonce,record.data(),used,out,out+used);
-		auto length{used+16};
-		::fast_io::secure_clear(record.data(),used);
-		used = 0;
+		::std::size_t length{};
+		check(try_seal(destination, terminal, length), errc::usage_limit);
 		return length;
 	}
 
 	/** @brief Authenticates in private storage before parsing the delimiter or exposing any plaintext.
 	 * @details RFC 8188 uses empty additional data. Nonces bind record position.
-	 * The complete tag is checked before decrypting into private storage.
+	 * The complete tag is checked before decrypting into private storage, and delimiter
+	 * scanning runs in constant time over the record without exception unwinding.
 	 */
-	void open()
+	[[nodiscard]] FAST_IO_GNU_HOT errc try_open_record() noexcept
 	{
-		check(used >= 17, errc::invalid_message);
-		auto const length = used - 16;
-		unsigned char nonce[12];
-		next_record(nonce, length);
-		check(cipher->try_open(nonce,record.data(),length,record.data()+length,record.data()),errc::authentication);
-		auto end = length;
-		while (end && !record[end - 1])
+		if (used < 17u) [[unlikely]]
 		{
-			--end;
+			return errc::invalid_message;
 		}
-		check(end && (record[end - 1] == 1 || record[end - 1] == 2), errc::invalid_message);
-		final_record = record[end - 1] == 2;
+		auto const length{used - 16u};
+		unsigned char nonce[12];
+		if (!try_next_record(nonce, length)) [[unlikely]]
+		{
+			return errc::usage_limit;
+		}
+		bool const authentic{cipher->try_open(nonce, record.data(), length, record.data() + length, record.data())};
+		::fast_io::secure_clear_array(nonce);
+		if (!authentic) [[unlikely]]
+		{
+			return errc::authentication;
+		}
+		::std::size_t end{};
+		unsigned delimiter{};
+		for (::std::size_t i{}; i != length; ++i)
+		{
+			auto const byte{static_cast<unsigned>(record[i])};
+			auto const nonzero{opaque_value(static_cast<unsigned>((0u - byte) >> (::std::numeric_limits<unsigned>::digits - 1u)))};
+			auto const mask{static_cast<::std::size_t>(0) - static_cast<::std::size_t>(nonzero)};
+			end = (end & ~mask) | ((i + 1u) & mask);
+			delimiter = (delimiter & ~static_cast<unsigned>(mask)) | (byte & static_cast<unsigned>(mask));
+		}
+		bool const is_final{delimiter == 2u};
 		// Only a terminal record may occupy less than the advertised wire record size.
-		check(final_record || used == record_size, errc::invalid_message);
-		used = end - 1;
+		if (end == 0u || (delimiter != 1u && !is_final) || (!is_final && used != record_size)) [[unlikely]]
+		{
+			::fast_io::secure_clear(record.data(), length);
+			used = 0;
+			return errc::invalid_message;
+		}
+		final_record = is_final;
+		::fast_io::secure_clear(record.data() + (end - 1u), length - (end - 1u));
+		used = end - 1u;
+		return {};
+	}
+
+	void open()
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
+	{
+		if (auto const err{try_open_record()}; err != errc{}) [[unlikely]]
+		{
+			fail(err);
+		}
 	}
 
 	/** @brief Copies only committed, authenticated plaintext, then wipes its private staging area. */
-	::std::byte *publish(::std::byte *out)
+	FAST_IO_GNU_ALWAYS_INLINE ::std::byte *publish(::std::byte *out) noexcept
 	{
 		::std::memcpy(out, record.data(), used);
 		out += used;
@@ -200,11 +275,11 @@ class basic_aes128gcm_transcoder
 	struct clear_on_failure
 	{
 		state &s;
-		~clear_on_failure() { if (s.failed) { s.clear(); } }
+		~clear_on_failure() noexcept { if (s.failed) { s.clear(); } }
 	};
 
 	/** @brief Emits the public header exactly once, including for an empty message. */
-	static ::std::byte *emit_header(state &s, ::std::byte *out)
+	FAST_IO_GNU_ALWAYS_INLINE static ::std::byte *emit_header(state &s, ::std::byte *out) noexcept
 	{
 		if (!s.header_used)
 		{
@@ -218,6 +293,12 @@ class basic_aes128gcm_transcoder
 public:
 	using from_value_type = ::std::byte;
 	using to_value_type = ::std::byte;
+
+	basic_aes128gcm_transcoder(basic_aes128gcm_transcoder const &) = delete;
+	basic_aes128gcm_transcoder &operator=(basic_aes128gcm_transcoder const &) = delete;
+	basic_aes128gcm_transcoder(basic_aes128gcm_transcoder &&) noexcept = default;
+	basic_aes128gcm_transcoder &operator=(basic_aes128gcm_transcoder &&) noexcept = default;
+	~basic_aes128gcm_transcoder() noexcept = default;
 
 	/** @brief Creates a writer using a private fresh salt and a caller-selected bounded record size. */
 	explicit basic_aes128gcm_transcoder(::std::span<::std::byte const> master, ::std::size_t rs,
@@ -440,3 +521,5 @@ inline auto aes128gcm_decrypt(Handle &&in, ::std::span<::std::byte const> key, :
 }
 
 } // namespace fast_io::secure
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

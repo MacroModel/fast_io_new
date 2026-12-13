@@ -1,9 +1,10 @@
 #pragma once
 /** @file Ed25519 signatures (RFC 8032) and X25519 key agreement (RFC 7748). */
-#include "../fast_io_hosted.h"
-#include "error.h"
-#include "key_material.h"
+#include "../../../fast_io_hosted.h"
+#include "../error.h"
+#include "../hash/key_material.h"
 #include "curve25519.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -22,9 +23,11 @@ inline private_bytes<32> random_private_key()
 }
 
 template <typename... Parts>
-inline void ed_hash(::std::byte *result, Parts const &...parts) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void ed_hash(::std::byte *result, Parts const &...parts) noexcept
 {
 	::fast_io::sha512_context hash;
+	::fast_io::none_secure_clear(reinterpret_cast<::std::byte *>(__builtin_addressof(hash)), sizeof(hash));
+	hash.reset();
 	::fast_io::secure_clear_guard erase{&hash,1};
 	(hash_part(hash,parts),...);
 	hash.do_final();
@@ -39,7 +42,7 @@ inline void ed_reduce_hash(::std::byte *result, Parts const &...parts) noexcept
 	curve25519::crypto_eddsa_reduce(octets(result),octets(wide.value.data()));
 }
 
-inline bool canonical_ed_point(::std::byte const *p) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool canonical_ed_point(::std::byte const *p) noexcept
 {
 	if ((static_cast<unsigned>(p[31]) & 127u) < 127u) return true;
 	for (unsigned i{1}; i != 31; ++i)
@@ -47,14 +50,14 @@ inline bool canonical_ed_point(::std::byte const *p) noexcept
 	return static_cast<unsigned>(p[0]) < 237u;
 }
 
-inline bytes_view ed_ph_domain() noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bytes_view ed_ph_domain() noexcept
 {
 	// RFC 8032 dom2(F=1, C=""), including the empty-context length byte.
 	static constexpr char8_t domain[]{u8"SigEd25519 no Ed25519 collisions\x01\x00"};
 	return label_bytes(domain);
 }
 
-inline bool ed_verify(ed25519_public_key const &pk,bytes_view message,ed25519_signature const &sig,bytes_view domain) noexcept
+[[nodiscard]] FAST_IO_GNU_HOT inline bool ed_verify(ed25519_public_key const &pk,bytes_view message,ed25519_signature const &sig,bytes_view domain) noexcept
 {
 	if (!canonical_ed_point(pk.data()) || !canonical_ed_point(sig.data())) return false;
 	::std::byte challenge[32];
@@ -71,7 +74,7 @@ class ed25519_signing_key
 	bool active{true};
 
 	/** @brief Signs with an initialized expansion, including the RFC 8032 domain supplied by the caller. */
-	ed25519_signature sign_active(details::bytes_view message,details::bytes_view domain) const noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT ed25519_signature sign_active(details::bytes_view message,details::bytes_view domain) const noexcept
 	{
 		using namespace details;
 		private_bytes<32> nonce;
@@ -91,25 +94,56 @@ public:
 		details::curve25519::crypto_eddsa_trim_scalar(scalar,scalar);
 		details::curve25519::crypto_eddsa_scalarbase(details::octets(pk.data()),scalar);
 	}
-	static ed25519_signing_key generate() { return ed25519_signing_key{details::random_private_key().value}; }
+	ed25519_signing_key(ed25519_signing_key const &) = delete;
+	ed25519_signing_key &operator=(ed25519_signing_key const &) = delete;
+	[[nodiscard]] static ed25519_signing_key generate() { return ed25519_signing_key{details::random_private_key().value}; }
 	ed25519_signing_key(ed25519_signing_key &&other) noexcept
 		: expanded(::std::move(other.expanded)), pk(other.pk), active(::std::exchange(other.active,false)) {}
-	ed25519_public_key const &public_key() const noexcept { return pk; }
+	ed25519_signing_key &operator=(ed25519_signing_key &&other) noexcept
+	{
+		if (__builtin_addressof(other) != this)
+		{
+			expanded = ::std::move(other.expanded);
+			pk = other.pk;
+			active = ::std::exchange(other.active, false);
+		}
+		return *this;
+	}
+	~ed25519_signing_key() noexcept = default;
+	[[nodiscard]] ed25519_public_key const &public_key() const noexcept { return pk; }
 	/** @brief Signs using a fresh expansion of a fixed-length seed. All 32-byte seed values are admissible. */
-	static ed25519_signature sign_from_seed(::std::span<::std::byte const,32> seed, details::bytes_view message) noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT static ed25519_signature sign_from_seed(::std::span<::std::byte const,32> seed, details::bytes_view message) noexcept
 	{
 		return ed25519_signing_key{seed}.sign_active(message,{});
 	}
-	ed25519_signature sign(details::bytes_view message) const
+	[[nodiscard]] bool try_sign(details::bytes_view message, ed25519_signature &out) const noexcept
+	{
+		if (!active) return false;
+		out = sign_active(message,{});
+		return true;
+	}
+	[[nodiscard]] bool try_sign_prehashed(::std::span<::std::byte const,64> sha512_digest, ed25519_signature &out) const noexcept
+	{
+		if (!active) return false;
+		out = sign_active(sha512_digest,details::ed_ph_domain());
+		return true;
+	}
+	[[nodiscard]] ed25519_signature sign(details::bytes_view message) const
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
 	{ details::check(active,errc::configuration); return sign_active(message,{}); }
-	ed25519_signature sign_prehashed(::std::span<::std::byte const,64> sha512_digest) const
+	[[nodiscard]] ed25519_signature sign_prehashed(::std::span<::std::byte const,64> sha512_digest) const
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
 	{ details::check(active,errc::configuration); return sign_active(sha512_digest,details::ed_ph_domain()); }
 };
 
-inline bool ed25519_verify(ed25519_public_key const &pk,details::bytes_view message,ed25519_signature const &sig) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool ed25519_verify(ed25519_public_key const &pk,details::bytes_view message,ed25519_signature const &sig) noexcept
 { return details::ed_verify(pk,message,sig,{}); }
 
-inline bool ed25519ph_verify(ed25519_public_key const &pk,::std::span<::std::byte const,64> digest,ed25519_signature const &sig) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool ed25519ph_verify(ed25519_public_key const &pk,::std::span<::std::byte const,64> digest,ed25519_signature const &sig) noexcept
 { return details::ed_verify(pk,digest,sig,details::ed_ph_domain()); }
 
 /** @brief An X25519 private key with all-zero shared-secret rejection. */
@@ -120,20 +154,41 @@ class x25519_private_key
 public:
 	explicit x25519_private_key(::std::span<::std::byte const,32> secret) noexcept
 	{ ::fast_io::freestanding::my_memcpy(scalar.value.data(),secret.data(),32); }
-	static x25519_private_key generate() { return x25519_private_key{details::random_private_key().value}; }
+	x25519_private_key(x25519_private_key const &) = delete;
+	x25519_private_key &operator=(x25519_private_key const &) = delete;
+	[[nodiscard]] static x25519_private_key generate() { return x25519_private_key{details::random_private_key().value}; }
 	x25519_private_key(x25519_private_key &&other) noexcept
 		: scalar(::std::move(other.scalar)), active(::std::exchange(other.active,false)) {}
+	x25519_private_key &operator=(x25519_private_key &&other) noexcept
+	{
+		if (__builtin_addressof(other) != this)
+		{
+			scalar = ::std::move(other.scalar);
+			active = ::std::exchange(other.active, false);
+		}
+		return *this;
+	}
+	~x25519_private_key() noexcept = default;
 	/** @brief Derives the RFC 7748 base-point product for any fixed-length scalar without a peer-validation step. */
-	static x25519_public_key public_from_scalar(::std::span<::std::byte const,32> secret) noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT static x25519_public_key public_from_scalar(::std::span<::std::byte const,32> secret) noexcept
 	{
 		x25519_public_key pk;
 		details::curve25519::crypto_x25519_public_key(details::octets(pk.data()),details::octets(secret.data()));
 		return pk;
 	}
-	x25519_public_key public_key() const
+	[[nodiscard]] bool try_public_key(x25519_public_key &out) const noexcept
+	{
+		if (!active) return false;
+		out = public_from_scalar(scalar.value);
+		return true;
+	}
+	[[nodiscard]] x25519_public_key public_key() const
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
 	{ details::check(active,errc::configuration); return public_from_scalar(scalar.value); }
 	/** @brief Computes X25519 and leaves the destination untouched when the peer gives an all-zero shared secret. */
-	[[nodiscard]] bool try_agree(x25519_public_key const &peer,::std::span<::std::byte,32> output) const noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT bool try_agree(x25519_public_key const &peer,::std::span<::std::byte,32> output) const noexcept
 	{
 		if (!active) return false;
 		details::private_bytes<32> result;
@@ -146,9 +201,14 @@ public:
 	}
 	/** @brief Rejects a moved-from private key or low-order peer point before exposing a secret. */
 	void agree(x25519_public_key const &peer,::std::span<::std::byte,32> output) const
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+		noexcept
+#endif
 	{
 		details::check(active,errc::configuration);
 		details::check(try_agree(peer,output),errc::peer_identity);
 	}
 };
 } // namespace fast_io::secure
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

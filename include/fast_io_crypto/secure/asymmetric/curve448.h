@@ -1,8 +1,9 @@
 #pragma once
 
-#include "../fast_io_core.h"
+#include "../../../fast_io_core.h"
 #include "number_theory.h"
 #include <span>
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details
 {
@@ -21,20 +22,58 @@ struct x448_field
 };
 
 /**
- * @brief Folds coefficients through p = 2^448 - 2^224 - 1.
- * @details Let B = 2^width and N = 448/width. Each top carry C is added
- * to limbs 0 and N/2 because B^N = 1 + B^(N/2) in the field. A radix-56
- * product accepts input limbs below 3B, and a radix-28 product accepts
- * normalized limbs. The top coefficient contains at most N+N/2 original
- * products. Indeed, the only positions that reduce into N-1 are N-1 and
- * N-1+N/2. For radix 56, the top carry is below 109B, which fits a 64-bit
- * accumulator together with a normalized limb. Radix 28 also fits this
- * accumulator. Propagation from either addition site is at most one after
- * the following limb. Consequently a top carry in the second pass implies
- * a zero top residue, and the third pass cannot carry out of the top.
+ * @brief Folds eight wide coefficients through p = 2^448 - 2^224 - 1 in registers.
+ * @details For radix 56 (N = 8, half = 4), each top carry C adds to limbs 0 and 4.
+ * Propagating from limbs 0..3 and 4..7 in straight-line register operations avoids
+ * memory round-trips and loop-branch overhead while keeping timing data-independent.
  */
-inline x448_field x448_carry(x448_wide const *coefficient) noexcept
+template <unsigned Width = x448_width>
+	requires (Width == 56u)
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_carry_radix56(
+	x448_wide c0, x448_wide c1, x448_wide c2, x448_wide c3,
+	x448_wide c4, x448_wide c5, x448_wide c6, x448_wide c7) noexcept
 {
+	x448_word w0, w1, w2, w3, w4, w5, w6, w7;
+	c1 += c0 >> 56u; w0 = static_cast<x448_word>(c0) & x448_mask;
+	c2 += c1 >> 56u; w1 = static_cast<x448_word>(c1) & x448_mask;
+	c3 += c2 >> 56u; w2 = static_cast<x448_word>(c2) & x448_mask;
+	c4 += c3 >> 56u; w3 = static_cast<x448_word>(c3) & x448_mask;
+	c5 += c4 >> 56u; w4 = static_cast<x448_word>(c4) & x448_mask;
+	c6 += c5 >> 56u; w5 = static_cast<x448_word>(c5) & x448_mask;
+	c7 += c6 >> 56u; w6 = static_cast<x448_word>(c6) & x448_mask;
+	auto const fold{static_cast<x448_word>(c7 >> 56u)};
+	w7 = static_cast<x448_word>(c7) & x448_mask;
+
+	w0 += fold;
+	w1 += w0 >> 56u; w0 &= x448_mask;
+	w2 += w1 >> 56u; w1 &= x448_mask;
+	w3 += w2 >> 56u; w2 &= x448_mask;
+	w4 += (w3 >> 56u) + fold; w3 &= x448_mask;
+	w5 += w4 >> 56u; w4 &= x448_mask;
+	w6 += w5 >> 56u; w5 &= x448_mask;
+	w7 += w6 >> 56u; w6 &= x448_mask;
+
+	auto const fold2{w7 >> 56u};
+	w7 &= x448_mask;
+	w0 += fold2;
+	w1 += w0 >> 56u; w0 &= x448_mask;
+	w4 += fold2;
+	w5 += w4 >> 56u; w4 &= x448_mask;
+
+	return {{w0, w1, w2, w3, w4, w5, w6, w7}};
+}
+
+/**
+ * @brief Folds coefficients through p = 2^448 - 2^224 - 1.
+ */
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_carry(x448_wide const *coefficient) noexcept
+{
+	if constexpr (x448_width == 56u)
+	{
+		return x448_carry_radix56(
+			coefficient[0], coefficient[1], coefficient[2], coefficient[3],
+			coefficient[4], coefficient[5], coefficient[6], coefficient[7]);
+	}
 	x448_field out;
 	x448_wide high{};
 	for (unsigned i{}; i != x448_limbs; ++i)
@@ -59,7 +98,7 @@ inline x448_field x448_carry(x448_wide const *coefficient) noexcept
 }
 
 /** @brief Adds two normalized field elements, using available headroom in radix 56. */
-inline x448_field x448_add(x448_field const &a, x448_field const &b) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_add(x448_field const &a, x448_field const &b) noexcept
 {
 	if constexpr (x448_width == 56)
 	{
@@ -76,7 +115,7 @@ inline x448_field x448_add(x448_field const &a, x448_field const &b) noexcept
 }
 
 /** @brief Subtracts normalized operands after adding two moduli. Radix-56 results are below 3B per limb. */
-inline x448_field x448_sub(x448_field const &a, x448_field const &b) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_sub(x448_field const &a, x448_field const &b) noexcept
 {
 	if constexpr (x448_width == 56)
 	{
@@ -100,76 +139,106 @@ inline x448_field x448_sub(x448_field const &a, x448_field const &b) noexcept
 	}
 }
 
-/** @brief Computes one fixed diagonal of a four-limb product or square. */
+/** @brief Computes one fixed diagonal of a four-limb product or square purely in GPR registers. */
 template <unsigned Degree, bool Square>
-inline x448_wide x448_half_diagonal(x448_word const *a, x448_word const *b) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline x448_wide x448_half_diagonal_reg(
+	x448_word a0, x448_word a1, x448_word a2, x448_word a3,
+	x448_word b0, x448_word b1, x448_word b2, x448_word b3) noexcept
 {
-	constexpr unsigned first{Degree > 3u ? Degree - 3u : 0u};
-	constexpr unsigned last{Degree < 3u ? Degree : 3u};
-	x448_wide sum{};
-	for (unsigned i{first}; i <= last; ++i)
+	if constexpr (Square)
 	{
-		auto const j{Degree - i};
-		if constexpr (Square)
-		{
-			if (i < j) { sum += static_cast<x448_wide>(a[i]) * (a[j] * 2u); }
-			if (i == j) { sum += static_cast<x448_wide>(a[i]) * a[i]; }
-		}
-		else { sum += static_cast<x448_wide>(a[i]) * b[j]; }
+		(void)b0; (void)b1; (void)b2; (void)b3;
+		if constexpr (Degree == 0u) { return static_cast<x448_wide>(a0) * a0; }
+		else if constexpr (Degree == 1u) { return static_cast<x448_wide>(a0) * (a1 * 2u); }
+		else if constexpr (Degree == 2u) { return static_cast<x448_wide>(a0) * (a2 * 2u) + static_cast<x448_wide>(a1) * a1; }
+		else if constexpr (Degree == 3u) { return static_cast<x448_wide>(a0) * (a3 * 2u) + static_cast<x448_wide>(a1) * (a2 * 2u); }
+		else if constexpr (Degree == 4u) { return static_cast<x448_wide>(a1) * (a3 * 2u) + static_cast<x448_wide>(a2) * a2; }
+		else if constexpr (Degree == 5u) { return static_cast<x448_wide>(a2) * (a3 * 2u); }
+		else { return static_cast<x448_wide>(a3) * a3; }
 	}
-	return sum;
+	else
+	{
+		if constexpr (Degree == 0u) { return static_cast<x448_wide>(a0) * b0; }
+		else if constexpr (Degree == 1u) { return static_cast<x448_wide>(a0) * b1 + static_cast<x448_wide>(a1) * b0; }
+		else if constexpr (Degree == 2u) { return static_cast<x448_wide>(a0) * b2 + static_cast<x448_wide>(a1) * b1 + static_cast<x448_wide>(a2) * b0; }
+		else if constexpr (Degree == 3u) { return static_cast<x448_wide>(a0) * b3 + static_cast<x448_wide>(a1) * b2 + static_cast<x448_wide>(a2) * b1 + static_cast<x448_wide>(a3) * b0; }
+		else if constexpr (Degree == 4u) { return static_cast<x448_wide>(a1) * b3 + static_cast<x448_wide>(a2) * b2 + static_cast<x448_wide>(a3) * b1; }
+		else if constexpr (Degree == 5u) { return static_cast<x448_wide>(a2) * b3 + static_cast<x448_wide>(a3) * b2; }
+		else { return static_cast<x448_wide>(a3) * b3; }
+	}
 }
 
 /**
- * @brief Recombines three half-width products directly into the reduced diagonals.
+ * @brief Recombines three half-width products directly into register-resident reduced diagonals.
  * @details Write a=a0+Ra1 and b=b0+Rb1 with R=B^4 and R^2 congruent to R+1.
  * If W=a0b0, T=a1b1 and U=(a0+a1)(b0+b1), the product is W+T+R(U-W).
- * The final subtraction is coefficient-wise nonnegative, since U contains
- * W and three other nonnegative products. A square uses only distinct
- * pairs and diagonal squares. All positions are known at compile time.
+ * Keeping all half-sums in scalar GPR registers avoids store-forwarding stalls completely.
  */
-template <bool Square, ::std::size_t... I>
-inline void x448_karatsuba(x448_field const &a, x448_field const &b,
-	x448_wide *work, ::std::index_sequence<I...>) noexcept
+template <bool Square>
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_karatsuba_radix56(
+	x448_field const &a, x448_field const &b) noexcept
+	requires (x448_width == 56u)
 {
-	x448_word sums[Square ? 4u : 8u];
-	::fast_io::secure_clear_guard erase{sums, Square ? 4u : 8u};
-	for (unsigned i{}; i != 4u; ++i)
-	{
-		sums[i] = a.words[i] + a.words[i + 4u];
-		if constexpr (!Square) { sums[i + 4u] = b.words[i] + b.words[i + 4u]; }
-	}
-	for (unsigned i{}; i != 8u; ++i) { work[i] = 0; }
-	([&]() noexcept
-	{
-		auto const low{x448_half_diagonal<I, Square>(a.words, b.words)};
-		auto const high{x448_half_diagonal<I, Square>(a.words + 4u, b.words + 4u)};
-		auto const sum{x448_half_diagonal<I, Square>(sums, sums + (Square ? 0u : 4u))};
-		auto const cross{sum - low};
-		work[I] += low + high;
-		if constexpr (I < 4u) { work[I + 4u] += cross; }
-		else { work[I - 4u] += cross; work[I] += cross; }
-	}(), ...);
+	auto const a0{a.words[0]}, a1{a.words[1]}, a2{a.words[2]}, a3{a.words[3]};
+	auto const a4{a.words[4]}, a5{a.words[5]}, a6{a.words[6]}, a7{a.words[7]};
+	auto const sa0{a0 + a4}, sa1{a1 + a5}, sa2{a2 + a6}, sa3{a3 + a7};
+
+	auto const b0{Square ? a0 : b.words[0]}, b1{Square ? a1 : b.words[1]};
+	auto const b2{Square ? a2 : b.words[2]}, b3{Square ? a3 : b.words[3]};
+	auto const b4{Square ? a4 : b.words[4]}, b5{Square ? a5 : b.words[5]};
+	auto const b6{Square ? a6 : b.words[6]}, b7{Square ? a7 : b.words[7]};
+	auto const sb0{Square ? sa0 : (b0 + b4)}, sb1{Square ? sa1 : (b1 + b5)};
+	auto const sb2{Square ? sa2 : (b2 + b6)}, sb3{Square ? sa3 : (b3 + b7)};
+
+	auto const l0{x448_half_diagonal_reg<0, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h0{x448_half_diagonal_reg<0, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c0{x448_half_diagonal_reg<0, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l0};
+
+	auto const l1{x448_half_diagonal_reg<1, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h1{x448_half_diagonal_reg<1, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c1{x448_half_diagonal_reg<1, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l1};
+
+	auto const l2{x448_half_diagonal_reg<2, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h2{x448_half_diagonal_reg<2, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c2{x448_half_diagonal_reg<2, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l2};
+
+	auto const l3{x448_half_diagonal_reg<3, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h3{x448_half_diagonal_reg<3, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c3{x448_half_diagonal_reg<3, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l3};
+
+	auto const l4{x448_half_diagonal_reg<4, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h4{x448_half_diagonal_reg<4, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c4{x448_half_diagonal_reg<4, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l4};
+
+	auto const l5{x448_half_diagonal_reg<5, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h5{x448_half_diagonal_reg<5, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c5{x448_half_diagonal_reg<5, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l5};
+
+	auto const l6{x448_half_diagonal_reg<6, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const h6{x448_half_diagonal_reg<6, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+	auto const c6{x448_half_diagonal_reg<6, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l6};
+
+	return x448_carry_radix56(
+		l0 + h0 + c4,
+		l1 + h1 + c5,
+		l2 + h2 + c6,
+		l3 + h3,
+		l4 + h4 + c0 + c4,
+		l5 + h5 + c1 + c5,
+		l6 + h6 + c2 + c6,
+		c3);
 }
 
 /**
- * @brief Forms the field product or square in the supplied, addressable workspace.
- * @details A high diagonal at k is folded into positions k-N and k-N/2.
- * Descending order terminates because both indices are smaller. At most
- * four copies of each original diagonal reach any low position. Radix 56
- * bounds each coefficient by 4N(3B-1)^2 in 128 bits. Radix 28 bounds it by
- * 4N(B-1)^2 in 64 bits. The three half products also fit these bounds.
+ * @brief Forms the field product or square with register-resident Karatsuba half-sums on 64-bit targets.
  */
 template <bool Square = false>
-#if __has_cpp_attribute(gnu::noinline)
-[[gnu::noinline]]
-#endif
-inline x448_field x448_product(x448_field const &a, x448_field const &b, x448_wide *work) noexcept
+FAST_IO_GNU_HOT FAST_IO_GNU_FLATTEN inline x448_field x448_product(x448_field const &a, x448_field const &b, x448_wide *work) noexcept
 {
 	if constexpr (x448_width == 56)
 	{
-		x448_karatsuba<Square>(a, b, work, ::std::make_index_sequence<7>{});
-		return x448_carry(work);
+		(void)work;
+		return x448_karatsuba_radix56<Square>(a, b);
 	}
 	for (unsigned i{}; i != 2u * x448_limbs - 1u; ++i) { work[i] = 0; }
 	for (unsigned i{}; i != x448_limbs; ++i)
@@ -195,14 +264,27 @@ inline x448_field x448_product(x448_field const &a, x448_field const &b, x448_wi
 
 /** @brief Multiplies by a public small Montgomery ladder constant before normalizing. */
 template <x448_word Constant>
-inline x448_field x448_mul_small(x448_field const &a, x448_wide *work) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_mul_small(x448_field const &a, x448_wide *work) noexcept
 {
+	if constexpr (x448_width == 56u)
+	{
+		(void)work;
+		return x448_carry_radix56(
+			static_cast<x448_wide>(a.words[0]) * Constant,
+			static_cast<x448_wide>(a.words[1]) * Constant,
+			static_cast<x448_wide>(a.words[2]) * Constant,
+			static_cast<x448_wide>(a.words[3]) * Constant,
+			static_cast<x448_wide>(a.words[4]) * Constant,
+			static_cast<x448_wide>(a.words[5]) * Constant,
+			static_cast<x448_wide>(a.words[6]) * Constant,
+			static_cast<x448_wide>(a.words[7]) * Constant);
+	}
 	for (unsigned i{}; i != x448_limbs; ++i) { work[i] = static_cast<x448_wide>(a.words[i]) * Constant; }
 	return x448_carry(work);
 }
 
 /** @brief Exchanges both operands using an opaque, all-ones secret mask. */
-inline void x448_swap(x448_field &a, x448_field &b, x448_word bit) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void x448_swap(x448_field &a, x448_field &b, x448_word bit) noexcept
 {
 	auto const mask{opaque_crypto_mask(x448_word{} - bit)};
 	for (unsigned i{}; i != x448_limbs; ++i)
@@ -214,7 +296,7 @@ inline void x448_swap(x448_field &a, x448_field &b, x448_word bit) noexcept
 }
 
 /** @brief Computes the fixed exponent p-2, including the zero-to-zero ladder case. */
-inline x448_field x448_inverse(x448_field const &base, x448_wide *work) noexcept
+FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline x448_field x448_inverse(x448_field const &base, x448_wide *work) noexcept
 {
 	x448_field powers[8];
 	::fast_io::secure_clear_guard erase{powers, 8u};
@@ -230,7 +312,8 @@ inline x448_field x448_inverse(x448_field const &base, x448_wide *work) noexcept
 	}
 	// p-2 has 223 ones, a zero, 222 ones, then the two bits 01.
 	auto run{powers[7]};
-	for (auto i : {6u, 4u, 3u, 2u, 1u}) { run = x448_product(square(run, 1u << i), powers[i], work); }
+	constexpr unsigned steps[]{6u, 4u, 3u, 2u, 1u};
+	for (auto i : steps) { run = x448_product(square(run, 1u << i), powers[i], work); }
 	auto prefix{x448_product(square(run, 1), base, work)};
 	prefix = x448_product(square(prefix, 223), run, work);
 	auto result{x448_product(square(prefix, 2), base, work)};
@@ -240,7 +323,7 @@ inline x448_field x448_inverse(x448_field const &base, x448_wide *work) noexcept
 }
 
 /** @brief Reads all 448 input bits, including an RFC 7748 noncanonical u-coordinate. */
-inline x448_field x448_decode(::std::byte const *in) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_decode(::std::byte const *in) noexcept
 {
 	x448_field value;
 	for (unsigned i{}; i != 56u; ++i)
@@ -254,7 +337,7 @@ inline x448_field x448_decode(::std::byte const *in) noexcept
 }
 
 /** @brief Writes a canonical little-endian u-coordinate using one masked field subtraction. */
-inline void x448_encode(x448_field const &value, ::std::byte *out) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void x448_encode(x448_field const &value, ::std::byte *out) noexcept
 {
 	x448_field reduced;
 	x448_word borrow{};
@@ -288,7 +371,7 @@ inline void x448_encode(x448_field const &value, ::std::byte *out) noexcept
  * addressable scalar and shared arithmetic workspace are wiped on return.
  */
 template <bool BasePoint = false>
-inline void x448_multiply(::std::span<::std::byte, 56> out,
+FAST_IO_GNU_HOT inline void x448_multiply(::std::span<::std::byte, 56> out,
 	::std::span<::std::byte const, 56> secret, ::std::span<::std::byte const, 56> peer) noexcept
 {
 	struct workspace
@@ -340,3 +423,5 @@ inline void x448_multiply(::std::span<::std::byte, 56> out,
 }
 
 } // namespace fast_io::secure::details
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

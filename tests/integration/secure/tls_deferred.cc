@@ -1,7 +1,7 @@
 /** @file @brief Checks capture lifetime, deferred allocation and terminal setup errors for TLS stream factories. */
 #include <fast_io_device.h>
-#include <fast_io_secure/tls.h>
-#include <fast_io_secure/tls_psk.h>
+#include <fast_io_crypto/secure/tls.h>
+#include <fast_io_crypto/secure/tls_psk.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -38,8 +38,8 @@ struct engine_probe
 	friend bool protocol_handshake_pending_define(engine_probe const &) noexcept { return false; }
 	friend auto protocol_input_window_define(engine_probe &) { return ::fast_io::basic_protocol_window<byte>{}; }
 	friend auto protocol_output_window_define(engine_probe &) { return ::fast_io::basic_protocol_window<byte const>{}; }
-	friend void protocol_input_commit_define(engine_probe &,::std::size_t) { require(false); }
-	friend void protocol_output_consume_define(engine_probe &,::std::size_t) { require(false); }
+	[[maybe_unused]] friend void protocol_input_commit_define(engine_probe &,::std::size_t) { require(false); }
+	[[maybe_unused]] friend void protocol_output_consume_define(engine_probe &,::std::size_t) { require(false); }
 	friend ::fast_io::protocol_result protocol_step_define(engine_probe &e,::fast_io::protocol_request)
 	{
 		require(e.p->parameters==1u);

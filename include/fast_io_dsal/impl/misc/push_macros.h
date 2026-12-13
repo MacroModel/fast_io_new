@@ -213,11 +213,35 @@
 #endif
 
 #pragma push_macro("FAST_IO_GNU_RETURNS_NONNULL")
-#if __has_cpp_attribute(__gnu__::__returns_nonnull__)
 #undef FAST_IO_GNU_RETURNS_NONNULL
+#if __has_cpp_attribute(__gnu__::__returns_nonnull__)
 #define FAST_IO_GNU_RETURNS_NONNULL [[__gnu__::__returns_nonnull__]]
 #else
 #define FAST_IO_GNU_RETURNS_NONNULL
+#endif
+
+#pragma push_macro("FAST_IO_GNU_PURE")
+#undef FAST_IO_GNU_PURE
+#if __has_cpp_attribute(__gnu__::__pure__)
+#define FAST_IO_GNU_PURE [[__gnu__::__pure__]]
+#else
+#define FAST_IO_GNU_PURE
+#endif
+
+#pragma push_macro("FAST_IO_GNU_HOT")
+#undef FAST_IO_GNU_HOT
+#if __has_cpp_attribute(__gnu__::__hot__)
+#define FAST_IO_GNU_HOT [[__gnu__::__hot__]]
+#else
+#define FAST_IO_GNU_HOT
+#endif
+
+#pragma push_macro("FAST_IO_GNU_FLATTEN")
+#undef FAST_IO_GNU_FLATTEN
+#if __has_cpp_attribute(__gnu__::__flatten__)
+#define FAST_IO_GNU_FLATTEN [[__gnu__::__flatten__]]
+#else
+#define FAST_IO_GNU_FLATTEN
 #endif
 
 #pragma push_macro("FAST_IO_ASSERT")

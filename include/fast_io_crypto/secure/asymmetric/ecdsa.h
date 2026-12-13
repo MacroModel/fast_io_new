@@ -1,8 +1,8 @@
 #pragma once
 
 #include "ecdsa_math.h"
-#include "entropy.h"
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../entropy.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -81,11 +81,14 @@ inline auto ecdsa_message_number(bytes_view message) noexcept
 	using math = ecdsa_math<Curve>;
 	using hash = typename math::params::hash;
 	hash h;
-	::std::byte digest[hash::digest_size];
+	::fast_io::none_secure_clear(reinterpret_cast<::std::byte *>(__builtin_addressof(h)), sizeof(h));
+	h.reset();
+	::fast_io::secure_clear_guard erase_h{&h, 1};
+	private_bytes<hash::digest_size> digest;
 	hash_part(h, message);
 	h.do_final();
-	h.digest_to_byte_ptr(digest);
-	return math::order.reduce_once(math::leftmost_bits(digest, sizeof(digest)));
+	h.digest_to_byte_ptr(digest.value.data());
+	return math::order.reduce_once(math::leftmost_bits(digest.value.data(), digest.value.size()));
 }
 
 /** @brief Consumes a canonical positive DER INTEGER into a fixed-width output integer. */
@@ -130,6 +133,42 @@ class ecdsa_signing_key
 	ecdsa_public_key<Curve> key{};
 	bool active{true};
 
+	/** @brief Executes RFC 6979 deterministic signing without exception unwinding across secret nonces. */
+	[[nodiscard]] FAST_IO_GNU_HOT ecdsa_signature<Curve> sign_active(details::bytes_view message) const noexcept
+	{
+		auto z{details::ecdsa_message_number<Curve>(message)};
+		::fast_io::secure_clear_guard erase_z{&z, 1};
+		details::ecdsa_nonce<Curve> nonce{scalar, z};
+		auto d_mont{math::order.encode(scalar)};
+		::fast_io::secure_clear_guard erase_d{&d_mont, 1};
+		for (;; nonce.retry())
+		{
+			auto k{nonce.candidate()};
+			::fast_io::secure_clear_guard erase_k{&k, 1};
+			if (!math::valid_scalar(k)) { continue; }
+			auto point{math::secret_base_product(k)};
+			::fast_io::secure_clear_guard erase_point{&point, 1};
+			auto x{math::affine_x(point)};
+			::fast_io::secure_clear_guard erase_x{&x, 1};
+			auto r{math::order.reduce_once(x)};
+			::fast_io::secure_clear_guard erase_r{&r, 1};
+			if (details::nat_zero(r)) { continue; }
+			auto k_inv_mont{math::order.invert_odd(k)};
+			::fast_io::secure_clear_guard erase_inverse{&k_inv_mont, 1};
+			auto rd_norm{math::order.mul(r, d_mont)};
+			::fast_io::secure_clear_guard erase_rd{&rd_norm, 1};
+			auto response_norm{math::order.add(z, rd_norm)};
+			::fast_io::secure_clear_guard erase_response{&response_norm, 1};
+			auto s{math::order.mul(k_inv_mont, response_norm)};
+			::fast_io::secure_clear_guard erase_s{&s, 1};
+			if (details::nat_zero(s)) { continue; }
+			ecdsa_signature<Curve> signature;
+			details::nat_to_be(r, signature.data(), params::bytes);
+			details::nat_to_be(s, signature.data() + params::bytes, params::bytes);
+			return signature;
+		}
+	}
+
 public:
 	/** @brief Imports an exact-width unsigned big-endian scalar and derives the SEC 1 public point. */
 	explicit ecdsa_signing_key(::std::span<::std::byte const, params::bytes> private_key) FAST_IO_HERBCEPTIONS_THROWS
@@ -150,6 +189,9 @@ public:
 		details::nat_to_be(y, key.data() + 1 + params::bytes, params::bytes);
 	}
 
+	ecdsa_signing_key(ecdsa_signing_key const &) = delete;
+	ecdsa_signing_key &operator=(ecdsa_signing_key const &) = delete;
+
 	/** @brief Transfers key ownership and erases the moved-from scalar. */
 	ecdsa_signing_key(ecdsa_signing_key &&other) noexcept
 		: scalar(other.scalar), key(other.key), active(::std::exchange(other.active, false))
@@ -157,11 +199,23 @@ public:
 		::fast_io::secure_clear(&other.scalar, sizeof(other.scalar));
 	}
 
+	ecdsa_signing_key &operator=(ecdsa_signing_key &&other) noexcept
+	{
+		if (__builtin_addressof(other) != this)
+		{
+			scalar = other.scalar;
+			key = other.key;
+			active = ::std::exchange(other.active, false);
+			::fast_io::secure_clear(&other.scalar, sizeof(other.scalar));
+		}
+		return *this;
+	}
+
 	/** @brief Erases the retained private scalar. */
-	~ecdsa_signing_key() { ::fast_io::secure_clear(&scalar, sizeof(scalar)); }
+	~ecdsa_signing_key() noexcept { ::fast_io::secure_clear(&scalar, sizeof(scalar)); }
 
 	/** @brief Samples a uniform scalar in [1,n-1] using the platform CSPRNG. */
-	static ecdsa_signing_key generate() FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] static ecdsa_signing_key generate() FAST_IO_HERBCEPTIONS_THROWS
 	{
 		details::private_bytes<params::bytes> bytes;
 		for (;;)
@@ -178,41 +232,21 @@ public:
 	}
 
 	/** @brief Returns the public SEC 1 encoding. */
-	inline ecdsa_public_key<Curve> const &public_key() const noexcept { return key; }
+	[[nodiscard]] inline ecdsa_public_key<Curve> const &public_key() const noexcept { return key; }
+
+	/** @brief Non-throwing signing entry point for active keys. */
+	[[nodiscard]] inline bool try_sign(details::bytes_view message, ecdsa_signature<Curve> &out) const noexcept
+	{
+		if (!active) { return false; }
+		out = sign_active(message);
+		return true;
+	}
 
 	/** @brief Signs a message and returns a fixed-width IEEE P1363 signature. */
-	inline ecdsa_signature<Curve> sign(details::bytes_view message) const FAST_IO_HERBCEPTIONS_THROWS
+	[[nodiscard]] inline ecdsa_signature<Curve> sign(details::bytes_view message) const FAST_IO_HERBCEPTIONS_THROWS
 	{
 		details::public_key_check(active, errc::configuration);
-		auto const z{details::ecdsa_message_number<Curve>(message)};
-		details::ecdsa_nonce<Curve> nonce{scalar, z};
-		auto d{math::order.encode(scalar)};
-		::fast_io::secure_clear_guard erase_d{&d, 1};
-		auto const mz{math::order.encode(z)};
-		for (;; nonce.retry())
-		{
-			auto k{nonce.candidate()};
-			::fast_io::secure_clear_guard erase_k{&k, 1};
-			if (!math::valid_scalar(k)) { continue; }
-			auto point{math::secret_base_product(k)};
-			::fast_io::secure_clear_guard erase_point{&point, 1};
-			auto x{math::affine_x(point)};
-			::fast_io::secure_clear_guard erase_x{&x, 1};
-			auto r{math::order.reduce_once(x)};
-			::fast_io::secure_clear_guard erase_r{&r, 1};
-			if (details::nat_zero(r)) { continue; }
-			auto inverse{math::order.template invert_prime<true>(math::order.encode(k))};
-			::fast_io::secure_clear_guard erase_inverse{&inverse, 1};
-			auto response{math::order.add(mz, math::order.mul(math::order.encode(r), d))};
-			::fast_io::secure_clear_guard erase_response{&response, 1};
-			auto s{math::order.decode(math::order.mul(inverse, response))};
-			::fast_io::secure_clear_guard erase_s{&s, 1};
-			if (details::nat_zero(s)) { continue; }
-			ecdsa_signature<Curve> signature;
-			details::nat_to_be(r, signature.data(), params::bytes);
-			details::nat_to_be(s, signature.data() + params::bytes, params::bytes);
-			return signature;
-		}
+		return sign_active(message);
 	}
 };
 
@@ -231,9 +265,9 @@ template <ecdsa_curve Curve>
 	typename math::point q;
 	if (!math::decode_public(key.data(), q)) { return false; }
 	auto const z{details::ecdsa_message_number<Curve>(message)};
-	auto const w{math::order.template invert_prime<true>(math::order.encode(s))};
-	auto const a{math::order.decode(math::order.mul(math::order.encode(z), w))};
-	auto const b{math::order.decode(math::order.mul(math::order.encode(r), w))};
+	auto const w_mont{math::order.invert_public_odd(s)};
+	auto const a{math::order.mul(z, w_mont)};
+	auto const b{math::order.mul(r, w_mont)};
 	auto const result{math::public_product(a, b, q)};
 	return math::has_x_mod_order(result, r);
 }
@@ -264,7 +298,8 @@ inline ecdsa_der_signature<Curve> ecdsa_encode_der(ecdsa_signature<Curve> const 
 	*p++ = ::std::byte{0x30};
 	if (contents >= 128u) { *p++ = ::std::byte{0x81}; }
 	*p++ = static_cast<::std::byte>(contents);
-	for (auto part : {r, s})
+	details::bytes_view const parts[2]{r, s};
+	for (auto part : parts)
 	{
 		*p++ = ::std::byte{2};
 		auto const zero{needs_zero(part)};
@@ -307,4 +342,4 @@ using ecdsa_p521_signing_key = ecdsa_signing_key<ecdsa_curve::p521>;
 
 } // namespace fast_io::secure
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

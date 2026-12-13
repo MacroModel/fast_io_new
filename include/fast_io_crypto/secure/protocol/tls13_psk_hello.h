@@ -1,11 +1,11 @@
 /** @file @brief TLS 1.3 external-PSK Hello encoding, transcript authentication and DHE key schedule. */
 #pragma once
-#include "public_key.h"
+#include "../asymmetric/public_key.h"
 #include "tls13_traffic.h"
 #include <vector>
 #include <algorithm>
 
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details
 {
@@ -13,7 +13,11 @@ using tls_buffer = ::std::vector<::std::byte>;
 using tls_digest_type = ::std::array<::std::byte,32>;
 
 /** @brief Checks a wire-level TLS constraint and reports a terminal protocol failure. */
-inline void tls_check(bool condition) { check(condition,errc::tls_protocol); }
+FAST_IO_GNU_ALWAYS_INLINE inline void tls_check(bool condition)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
+{ check(condition,errc::tls_protocol); }
 
 /** @brief Consumes one length-delimited wire vector while preserving its enclosing record boundary. */
 struct tls_cursor
@@ -81,7 +85,7 @@ inline void tls_extension_body(tls_cursor &exts,unsigned type,Admit admit,F &par
 }
 
 /** @brief Records membership in one aligned group of 64 public extension IDs and returns whether the ID is new. */
-inline bool tls_mark_extension(::std::uint64_t &word,unsigned type) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline bool tls_mark_extension(::std::uint64_t &word,unsigned type) noexcept
 {
 	auto mask{::std::uint64_t{1} << (type % 64u)};
 	bool fresh{!(word & mask)};
@@ -95,10 +99,7 @@ inline bool tls_mark_extension(::std::uint64_t &word,unsigned type) noexcept
  * addresses depend solely on public handshake metadata. The larger stack frame is needed only here.
  */
 template <typename F>
-#if __has_cpp_attribute(__gnu__::__noinline__)
-[[__gnu__::__noinline__]]
-#endif
-inline void tls_extended_extensions(tls_cursor &exts,unsigned type,::std::uint64_t low,
+FAST_IO_GNU_COLD_NOINLINE inline void tls_extended_extensions(tls_cursor &exts,unsigned type,::std::uint64_t low,
 	::std::array<::std::uint16_t,8> const &high,F &parse) FAST_IO_HERBCEPTIONS_THROWS
 {
 	::std::array<::std::uint64_t,1024> seen{};
@@ -170,27 +171,31 @@ inline bool tls_contains(tls_cursor list,unsigned value,unsigned width) FAST_IO_
 	return found;
 }
 /** @brief Compares public PSK identity bytes before choosing the corresponding binder. */
-inline bool same_bytes(bytes_view a,bytes_view b) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool same_bytes(bytes_view a,bytes_view b) noexcept
 { return a.size()==b.size() && ::std::equal(a.begin(),a.end(),b.begin()); }
 /** @brief Verifies a fixed-size binder or Finished MAC using the constant-time 32-byte equality primitive. */
-inline bool tls_auth_equal(bytes_view a,bytes_view b) noexcept
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool tls_auth_equal(bytes_view a,bytes_view b) noexcept
 {
 	return a.size()==32 && b.size()==32 &&
 		curve25519::crypto_verify32(octets(a.data()),octets(b.data())) == 0;
 }
 
 /** @brief Hashes one complete transcript fragment without storing a second copy of its bytes. */
-inline tls_digest_type tls_hash(bytes_view data) noexcept
+[[nodiscard]] inline tls_digest_type tls_hash(bytes_view data) noexcept
 {
 	::fast_io::sha256_context hash;
+	::fast_io::secure_clear_guard erase{&hash,1};
 	hash_part(hash,data);
-	return tls_digest(hash);
+	tls_digest_type digest;
+	hash.do_final();
+	hash.digest_to_byte_ptr(digest.data());
+	return digest;
 }
 /** @brief Computes the RFC 8446 Finished verify_data for the supplied traffic or binder secret and transcript digest. */
-inline tls_digest_type tls_finished(bytes_view secret,bytes_view transcript) noexcept
+[[nodiscard]] FAST_IO_GNU_HOT inline tls_digest_type tls_finished(bytes_view secret,bytes_view transcript) noexcept
 {
 	private_bytes<32> key;
-	tls_expand(secret,label_bytes(u8"finished"),{},key.value);
+	tls_expand_unchecked(secret,label_bytes(u8"finished"),{},key.value);
 	tls_digest_type result;
 	sha256_hmac(key.value,result.data(),transcript);
 	return result;
@@ -210,14 +215,15 @@ struct tls_psk_handshake
 	/** @brief Extracts the early secret from the provisioned external PSK using SHA-256 HKDF-Extract. */
 	explicit tls_psk_handshake(::std::span<::std::byte const,32> psk) { sha256_hmac({},early.value.data(),psk); }
 	tls_psk_handshake(tls_psk_handshake const &) = delete;
+	tls_psk_handshake &operator=(tls_psk_handshake const &) = delete;
 	/** @brief Erases the stored transcript context in addition to the independently erased private key material. */
-	~tls_psk_handshake() { ::fast_io::secure_clear(&transcript,sizeof(transcript)); }
+	~tls_psk_handshake() noexcept { ::fast_io::secure_clear(&transcript,sizeof(transcript)); }
 
 	/** @brief Authenticates the truncated ClientHello with the external-PSK binder label. */
-	tls_digest_type binder(bytes_view truncated_hello) const noexcept
+	[[nodiscard]] FAST_IO_GNU_HOT tls_digest_type binder(bytes_view truncated_hello) const noexcept
 	{
 		private_bytes<32> key;
-		tls_expand(early.value,label_bytes(u8"ext binder"),empty_hash,key.value);
+		tls_expand_unchecked(early.value,label_bytes(u8"ext binder"),empty_hash,key.value);
 		return tls_finished(key.value,tls_hash(truncated_hello));
 	}
 	/** @brief Emits the required legacy version followed by 32 fresh bytes from the operating system RNG. */
@@ -257,6 +263,7 @@ struct tls_psk_handshake
 	/** @brief Validates the client proposal and the matching identity binder before accepting its public key share. */
 	void accept_client(bytes_view message,bytes_view expected) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		tls_wire_check(message.size() >= 4u);
 		tls_cursor c{message.subspan(4)};
 		tls_wire_check(c.integer(2)==0x0303); c.take(32);
 		auto id{c.vector(1).bytes}; tls_wire_check(id.size()<=32);
@@ -325,6 +332,7 @@ struct tls_psk_handshake
 	/** @brief Validates that every server-selected parameter was offered and captures its exact X25519 share. */
 	void accept_server(bytes_view message) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		tls_wire_check(message.size() >= 4u);
 		tls_cursor c{message.subspan(4)};
 		tls_wire_check(c.integer(2)==0x0303);
 		c.take(32);
@@ -345,30 +353,36 @@ struct tls_psk_handshake
 		});
 		tls_wire_check(version&&share&&psk);
 	}
-	/** @brief Mixes the authenticated external PSK and fresh X25519 secret into the handshake traffic keys. */
-	void derive_handshake() FAST_IO_HERBCEPTIONS_THROWS
+	/** @brief Non-throwing handshake secret derivation without exception unwinding across ephemeral DH material. */
+	[[nodiscard]] FAST_IO_GNU_HOT bool try_derive_handshake() noexcept
 	{
 		private_bytes<32> dh,derived,handshake;
-		tls_wire_check(ephemeral.try_agree(peer,dh.value),errc::peer_identity);
-		tls_expand(early.value,label_bytes(u8"derived"),empty_hash,derived.value);
+		if (!ephemeral.try_agree(peer,dh.value)) [[unlikely]] return false;
+		tls_expand_unchecked(early.value,label_bytes(u8"derived"),empty_hash,derived.value);
 		sha256_hmac(derived.value,handshake.value.data(),dh.value);
 		auto digest{tls_digest(transcript)};
-		tls_expand(handshake.value,label_bytes(u8"c hs traffic"),digest,client_handshake.value);
-		tls_expand(handshake.value,label_bytes(u8"s hs traffic"),digest,server_handshake.value);
-		tls_expand(handshake.value,label_bytes(u8"derived"),empty_hash,derived.value);
+		tls_expand_unchecked(handshake.value,label_bytes(u8"c hs traffic"),digest,client_handshake.value);
+		tls_expand_unchecked(handshake.value,label_bytes(u8"s hs traffic"),digest,server_handshake.value);
+		tls_expand_unchecked(handshake.value,label_bytes(u8"derived"),empty_hash,derived.value);
 		constexpr ::std::byte zero[32]{};
 		sha256_hmac(derived.value,master.value.data(),zero);
 		early.clear();
+		return true;
+	}
+	/** @brief Mixes the authenticated external PSK and fresh X25519 secret into the handshake traffic keys. */
+	void derive_handshake() FAST_IO_HERBCEPTIONS_THROWS
+	{
+		tls_wire_check(try_derive_handshake(),errc::peer_identity);
 	}
 	/** @brief Derives both application traffic secrets from the transcript through the server Finished and erases the master secret. */
-	void derive_application()
+	FAST_IO_GNU_HOT void derive_application() noexcept
 	{
 		auto digest{tls_digest(transcript)};
-		tls_expand(master.value,label_bytes(u8"c ap traffic"),digest,client_app.value);
-		tls_expand(master.value,label_bytes(u8"s ap traffic"),digest,server_app.value);
+		tls_expand_unchecked(master.value,label_bytes(u8"c ap traffic"),digest,client_app.value);
+		tls_expand_unchecked(master.value,label_bytes(u8"s ap traffic"),digest,server_app.value);
 		master.clear();
 	}
 };
 } // namespace fast_io::secure::details
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

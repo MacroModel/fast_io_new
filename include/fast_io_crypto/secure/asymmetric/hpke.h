@@ -1,8 +1,9 @@
 #pragma once
 /** @file RFC 9180 base-mode HPKE with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. */
-#include "../fast_io_crypto/manipulators.h"
+#include "../../manipulators.h"
 #include "public_key.h"
 #include <vector>
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure
 {
@@ -12,13 +13,12 @@ inline constexpr char8_t hpke_kem_suite[]{u8"KEM\x00\x20"};
 inline constexpr char8_t hpke_suite[]{u8"HPKE\x00\x20\x00\x01\x00\x01"};
 
 template <typename... Parts>
-inline void hpke_extract(::std::byte *out,bytes_view salt,bytes_view suite,bytes_view label,Parts const &...parts) noexcept
+FAST_IO_GNU_ALWAYS_INLINE inline void hpke_extract(::std::byte *out,bytes_view salt,bytes_view suite,bytes_view label,Parts const &...parts) noexcept
 { sha256_hmac(salt,out,label_bytes(u8"HPKE-v1"),suite,label,parts...); }
 
 template <typename... Parts>
-inline void hpke_expand(::std::span<::std::byte> out,bytes_view prk,bytes_view suite,bytes_view label,Parts const &...parts)
+FAST_IO_GNU_HOT inline void hpke_expand_unchecked(::std::span<::std::byte> out,bytes_view prk,bytes_view suite,bytes_view label,Parts const &...parts) noexcept
 {
-	check(out.size() <= 255u*32u,errc::configuration);
 	::std::byte length[]{static_cast<::std::byte>(out.size() >> 8u),static_cast<::std::byte>(out.size() & 255u)};
 	private_bytes<32> block;
 	bytes_view previous{};
@@ -33,6 +33,16 @@ inline void hpke_expand(::std::span<::std::byte> out,bytes_view prk,bytes_view s
 	}
 }
 
+template <typename... Parts>
+inline void hpke_expand(::std::span<::std::byte> out,bytes_view prk,bytes_view suite,bytes_view label,Parts const &...parts)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
+{
+	check(out.size() <= 255u*32u,errc::configuration);
+	hpke_expand_unchecked(out,prk,suite,label,parts...);
+}
+
 struct hpke_material
 {
 	x25519_public_key encapsulation;
@@ -41,26 +51,35 @@ struct hpke_material
 	private_bytes<32> exporter;
 };
 
-inline hpke_material hpke_schedule(x25519_private_key const &own,x25519_public_key const &peer,
-	x25519_public_key const &enc,x25519_public_key const &recipient,bytes_view info)
+/** @brief Executes the RFC 9180 Base-mode key schedule without exception unwinding across intermediate secrets. */
+FAST_IO_GNU_HOT inline hpke_material hpke_derive_material(bytes_view dh,
+	x25519_public_key const &enc,x25519_public_key const &recipient,bytes_view info) noexcept
 {
-	private_bytes<32> dh,prk,shared,secret;
+	private_bytes<32> prk,shared,secret;
 	auto kem{label_bytes(hpke_kem_suite)}, suite{label_bytes(hpke_suite)};
-	own.agree(peer,dh.value);
-	hpke_extract(prk.value.data(),{},kem,label_bytes(u8"eae_prk"),dh.value);
-	hpke_expand(shared.value,prk.value,kem,label_bytes(u8"shared_secret"),enc,recipient);
+	hpke_extract(prk.value.data(),{},kem,label_bytes(u8"eae_prk"),dh);
+	hpke_expand_unchecked(shared.value,prk.value,kem,label_bytes(u8"shared_secret"),enc,recipient);
 	::std::byte context[65]{};
 	hpke_extract(context+1,{},suite,label_bytes(u8"psk_id_hash"));
 	hpke_extract(context+33,{},suite,label_bytes(u8"info_hash"),info);
 	hpke_extract(secret.value.data(),shared.value,suite,label_bytes(u8"secret"));
 	hpke_material material{enc,{},{},{}};
-	hpke_expand(material.key.value,secret.value,suite,label_bytes(u8"key"),context);
-	hpke_expand(material.nonce.value,secret.value,suite,label_bytes(u8"base_nonce"),context);
-	hpke_expand(material.exporter.value,secret.value,suite,label_bytes(u8"exp"),context);
+	hpke_expand_unchecked(material.key.value,secret.value,suite,label_bytes(u8"key"),context);
+	hpke_expand_unchecked(material.nonce.value,secret.value,suite,label_bytes(u8"base_nonce"),context);
+	hpke_expand_unchecked(material.exporter.value,secret.value,suite,label_bytes(u8"exp"),context);
+	::fast_io::secure_clear_array(context);
 	return material;
 }
 
-inline bool hpke_overlap(bytes_view a,bytes_view b) noexcept
+inline hpke_material hpke_schedule(x25519_private_key const &own,x25519_public_key const &peer,
+	x25519_public_key const &enc,x25519_public_key const &recipient,bytes_view info)
+{
+	private_bytes<32> dh;
+	own.agree(peer,dh.value);
+	return hpke_derive_material(dh.value,enc,recipient,info);
+}
+
+[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE inline bool hpke_overlap(bytes_view a,bytes_view b) noexcept
 {
 	if (a.empty() || b.empty()) return false;
 	::std::less<::std::byte const *> less;
@@ -78,11 +97,11 @@ class basic_hpke_context
 	details::private_bytes<32> exporter;
 	::std::uint_least64_t sequence{}, blocks{};
 
-	explicit basic_hpke_context(details::hpke_material material)
+	explicit basic_hpke_context(details::hpke_material &&material) noexcept
 		: enc(material.encapsulation), cipher(material.key.value.data()), nonce(::std::move(material.nonce)),
 		  exporter(::std::move(material.exporter)) {}
 
-	bool begin_message(::std::size_t size, details::bytes_view aad, unsigned char (&iv)[12]) noexcept
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE bool begin_message(::std::size_t size, details::bytes_view aad, unsigned char (&iv)[12]) noexcept
 	{
 		constexpr ::std::uint_least64_t block_budget{1ULL << 32u};
 		if (size > (1ULL << 36u)-32u || aad.size() > (1ULL << 36u)) return false;
@@ -98,33 +117,46 @@ class basic_hpke_context
 public:
 	basic_hpke_context(basic_hpke_context const &) = delete;
 	basic_hpke_context &operator=(basic_hpke_context const &) = delete;
+	~basic_hpke_context() noexcept = default;
 
-	static basic_hpke_context setup(x25519_public_key const &recipient,details::bytes_view info = {}) requires Sender
+	[[nodiscard]] static basic_hpke_context setup(x25519_public_key const &recipient,details::bytes_view info = {}) requires Sender
 	{
 		auto ephemeral{x25519_private_key::generate()};
 		return basic_hpke_context{details::hpke_schedule(ephemeral,recipient,ephemeral.public_key(),recipient,info)};
 	}
-	static basic_hpke_context setup(x25519_private_key const &recipient,x25519_public_key const &encapsulation,
+	[[nodiscard]] static basic_hpke_context setup(x25519_private_key const &recipient,x25519_public_key const &encapsulation,
 		details::bytes_view info = {}) requires (!Sender)
 	{
 		return basic_hpke_context{details::hpke_schedule(recipient,encapsulation,encapsulation,recipient.public_key(),info)};
 	}
-	x25519_public_key const &encapsulated_key() const noexcept { return enc; }
+	[[nodiscard]] x25519_public_key const &encapsulated_key() const noexcept { return enc; }
+
+	/** @brief Non-throwing HPKE seal that wipes its derived per-message IV in-frame. */
+	[[nodiscard]] FAST_IO_GNU_HOT ::std::optional<errc> try_seal(details::bytes_view aad,details::bytes_view plain,
+		::std::span<::std::byte> out) noexcept requires Sender
+	{
+		if (out.size() < 16 || out.size()-16 != plain.size() ||
+			(out.data()!=plain.data() && details::hpke_overlap(out,plain)) || details::hpke_overlap(out,aad))
+		{
+			return errc::configuration;
+		}
+		unsigned char iv[12];
+		if (!begin_message(plain.size(),aad,iv)) return errc::usage_limit;
+		auto dest{details::octets(out.data())};
+		cipher.seal(iv,details::octets(plain.data()),plain.size(),dest,dest+plain.size(),aad);
+		::fast_io::secure_clear_array(iv);
+		++sequence;
+		return {};
+	}
 
 	/** @brief Seals into a destination of exactly plaintext.size()+16 bytes. Exact in-place encryption is supported. */
 	void seal(details::bytes_view aad,details::bytes_view plain,::std::span<::std::byte> out) requires Sender
 	{
-		details::check(out.size() >= 16 && out.size()-16 == plain.size() &&
-			(out.data()==plain.data() || !details::hpke_overlap(out,plain)) && !details::hpke_overlap(out,aad),errc::configuration);
-		unsigned char iv[12];
-		details::check(begin_message(plain.size(),aad,iv),errc::usage_limit);
-		auto dest{details::octets(out.data())};
-		cipher.seal(iv,details::octets(plain.data()),plain.size(),dest,dest+plain.size(),aad);
-		++sequence;
+		if (auto error{try_seal(aad,plain,out)}) [[unlikely]] details::fail(*error);
 	}
 
 	/** @brief Verifies the full tag before writing. A failed authentication leaves the output and sequence unchanged. */
-	[[nodiscard]] ::std::optional<errc> try_open(details::bytes_view aad,details::bytes_view ciphertext,
+	[[nodiscard]] FAST_IO_GNU_HOT ::std::optional<errc> try_open(details::bytes_view aad,details::bytes_view ciphertext,
 		::std::span<::std::byte> out) noexcept requires (!Sender)
 	{
 		if (ciphertext.size() < 16) return errc::invalid_message;
@@ -133,14 +165,16 @@ public:
 		unsigned char iv[12];
 		if (!begin_message(out.size(),aad,iv)) return errc::usage_limit;
 		auto data{details::octets(ciphertext.data())};
-		if (!cipher.try_open(iv,data,out.size(),data+out.size(),details::octets(out.data()),aad)) return errc::authentication;
+		bool const ok{cipher.try_open(iv,data,out.size(),data+out.size(),details::octets(out.data()),aad)};
+		::fast_io::secure_clear_array(iv);
+		if (!ok) return errc::authentication;
 		++sequence;
 		return {};
 	}
 
 	void open(details::bytes_view aad,details::bytes_view ciphertext,::std::span<::std::byte> out) requires (!Sender)
 	{
-		if (auto error{try_open(aad,ciphertext,out)}) details::fail(*error);
+		if (auto error{try_open(aad,ciphertext,out)}) [[unlikely]] details::fail(*error);
 	}
 	void export_secret(details::bytes_view context,::std::span<::std::byte> out) const
 	{
@@ -167,6 +201,11 @@ public:
 		ciphertext.resize(plain.size()+16u);
 		sender.seal(aad,plain,ciphertext);
 	}
+	hpke_sealed_message(hpke_sealed_message const &) = default;
+	hpke_sealed_message &operator=(hpke_sealed_message const &) = default;
+	hpke_sealed_message(hpke_sealed_message &&) noexcept = default;
+	hpke_sealed_message &operator=(hpke_sealed_message &&) noexcept = default;
+	~hpke_sealed_message() noexcept = default;
 	[[nodiscard]] secure::details::bytes_view bytes() const noexcept { return ciphertext; }
 };
 
@@ -226,3 +265,5 @@ inline constexpr parse_code scan_context_eof_define(io_reserve_type_t<Char,hpke_
 	return state.used ? parse_code::invalid : parse_code::end_of_file;
 }
 }
+
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

@@ -1,7 +1,7 @@
 /** @file @brief RFC vectors, record publication, tampering and randomized streaming tests. */
 #include <fast_io.h>
 #include <fast_io_device.h>
-#include <fast_io_secure/aead.h>
+#include <fast_io_crypto/secure/aead.h>
 #if !defined(__cpp_exceptions) && !defined(_CPPUNWIND) && defined(_WIN32) && !defined(__CYGWIN__) && !defined(__WINE__)
 #define FAST_IO_AEAD_TEST_WINDOWS_CHILD
 #ifndef NOMINMAX

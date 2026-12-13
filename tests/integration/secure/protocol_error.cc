@@ -1,8 +1,8 @@
 /** @file @brief Checks that peer rejection is observable in every exception configuration. */
 #include <fast_io.h>
-#include <fast_io_secure/tls.h>
+#include <fast_io_crypto/secure/tls.h>
 #include <fast_io_unit/protocol_async.h>
-#include <fast_io_secure/aead.h>
+#include <fast_io_crypto/secure/aead.h>
 #include <array>
 #include <csignal>
 #include <cstdlib>

@@ -39,7 +39,8 @@ independent runtime blocks with the same stored encryption key schedule.
 #include "aes_arm.h"
 #endif
 
-#if defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT)
+#if defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT) || \
+	defined(FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_RVV)
 #include "aes_riscv.h"
 #endif
 
@@ -96,6 +97,11 @@ private:
 		{
 			return ::fast_io::details::aes::arm_aes_ctr_bulk<rounds>(round_keys, counter, source, destination, size);
 		}
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT)
+		if (!::std::is_constant_evaluated())
+		{
+			return ::fast_io::details::aes::riscv_aes_ctr_bulk<rounds>(round_keys, counter, source, destination, size);
+		}
 #elif defined(FAST_IO_DETAIL_CRYPTO_POWER)
 		if (!::std::is_constant_evaluated())
 		{
@@ -125,7 +131,7 @@ public:
 			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::arm_aes_sub_word>(key, round_keys);
 			return;
 		}
-#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT)
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED)
 		if (!::std::is_constant_evaluated())
 		{
 			::fast_io::details::aes::key_expansion<nk, ::fast_io::details::aes::riscv_aes_sub_word>(key, round_keys);
@@ -176,7 +182,7 @@ public:
 		{
 			return ::fast_io::details::aes::arm_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
 		}
-#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT)
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_ENCRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED)
 		if (!::std::is_constant_evaluated())
 		{
 			return ::fast_io::details::aes::riscv_aes_blocks<rounds, false>(round_keys, from, nblocks, to);
@@ -204,7 +210,7 @@ public:
 		{
 			return ::fast_io::details::aes::arm_aes_blocks<rounds, true>(round_keys, from, nblocks, to);
 		}
-#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT)
+#elif defined(FAST_IO_DETAIL_CRYPTO_RISCV_AES_DECRYPT) || defined(FAST_IO_DETAIL_CRYPTO_RISCV_ZVKNED)
 		if (!::std::is_constant_evaluated())
 		{
 			return ::fast_io::details::aes::riscv_aes_blocks<rounds, true>(round_keys, from, nblocks, to);

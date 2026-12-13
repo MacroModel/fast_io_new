@@ -1,14 +1,19 @@
 #pragma once
-#include "error.h"
-#include "rfc8188_crypto.h"
+#include "../error.h"
+#include "../symmetric/rfc8188_crypto.h"
 #include <optional>
 
-#include "../fast_io_dsal/impl/misc/push_macros.h"
+#include "../../../fast_io_dsal/impl/misc/push_macros.h"
 
 namespace fast_io::secure::details
 {
 /** @brief Unwinds through the selected exception channel while keeping the exact peer failure code. */
-[[noreturn]] inline void tls_wire_fail(errc code) FAST_IO_HERBCEPTIONS_THROWS
+[[noreturn]] FAST_IO_GNU_COLD_NOINLINE inline void tls_wire_fail(errc code)
+#if defined(__HERBCEPTIONS__)
+	FAST_IO_HERBCEPTIONS_THROWS
+#elif !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
 #if defined(__HERBCEPTIONS__)
 	throw throws code;
@@ -18,7 +23,12 @@ namespace fast_io::secure::details
 }
 
 /** @brief Rejects malformed wire input before accessing the affected buffer or publishing any application bytes. */
-inline void tls_wire_check(bool condition,errc code=errc::tls_protocol) FAST_IO_HERBCEPTIONS_THROWS
+FAST_IO_GNU_ALWAYS_INLINE inline void tls_wire_check(bool condition,errc code=errc::tls_protocol)
+#if defined(__HERBCEPTIONS__)
+	FAST_IO_HERBCEPTIONS_THROWS
+#elif !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
 {
 	if (!condition) [[unlikely]] tls_wire_fail(code);
 }
@@ -33,18 +43,29 @@ inline ::std::array<::std::byte,32> tls_digest(::fast_io::sha256_context hash) n
 	return digest;
 }
 
-/** @brief TLS 1.3 HKDF-Expand-Label for the one-block SHA-256 traffic, Finished and IV values. */
+/** @brief Non-throwing TLS 1.3 HKDF-Expand-Label for pre-validated label (<=249) and context (<=255) lengths. */
 template <::std::size_t N>
 requires (N>0 && N<=32)
-inline void tls_expand(bytes_view secret,bytes_view label,bytes_view context,::std::array<::std::byte,N> &output)
+FAST_IO_GNU_HOT inline void tls_expand_unchecked(bytes_view secret,bytes_view label,bytes_view context,::std::array<::std::byte,N> &output) noexcept
 {
-	// The six-byte protocol prefix and context length both occupy one-byte vectors.
-	check(label.size()<=249u && context.size()<=255u,errc::configuration);
 	::std::byte sizes[]{::std::byte{},static_cast<::std::byte>(output.size()),static_cast<::std::byte>(6+label.size())};
 	::std::byte context_size{static_cast<::std::byte>(context.size())},counter{1};
 	private_bytes<32> block;
 	sha256_hmac(secret,block.value.data(),sizes,label_bytes(u8"tls13 "),label,bytes_view{&context_size,1},context,bytes_view{&counter,1});
 	::fast_io::freestanding::my_memcpy(output.data(),block.value.data(),output.size());
+}
+
+/** @brief TLS 1.3 HKDF-Expand-Label for the one-block SHA-256 traffic, Finished and IV values. */
+template <::std::size_t N>
+requires (N>0 && N<=32)
+inline void tls_expand(bytes_view secret,bytes_view label,bytes_view context,::std::array<::std::byte,N> &output)
+#if !defined(FAST_IO_CPP_EXCEPTIONS)
+	noexcept
+#endif
+{
+	// The six-byte protocol prefix and context length both occupy one-byte vectors.
+	check(label.size()<=249u && context.size()<=255u,errc::configuration);
+	tls_expand_unchecked(secret,label,context,output);
 }
 
 /** @brief Tracks outgoing application epochs independently of the peer's unconstrained receive-side epoch count. */
@@ -88,47 +109,67 @@ struct tls13_traffic
 		iv.clear();
 	}
 	/** @brief Derives a new epoch's key and IV from exactly one SHA-256 traffic secret, then resets its nonce sequence. */
-	void install(::std::span<::std::byte const,32> next)
+	void install(::std::span<::std::byte const,32> next) noexcept
 	{
 		::fast_io::freestanding::my_memcpy(secret.value.data(),next.data(),32);
 		private_bytes<16> key;
-		tls_expand(secret.value,label_bytes(u8"key"),{},key.value);
-		tls_expand(secret.value,label_bytes(u8"iv"),{},iv.value);
+		tls_expand_unchecked(secret.value,label_bytes(u8"key"),{},key.value);
+		tls_expand_unchecked(secret.value,label_bytes(u8"iv"),{},iv.value);
 		cipher.emplace(key.value.data());
 		sequence = 0;
 	}
 	/** @brief Derives the next application traffic secret as specified by RFC 8446 section 7.2. */
-	void update()
+	void update() noexcept
 	{
 		private_bytes<32> next;
-		tls_expand(secret.value,label_bytes(u8"traffic upd"),{},next.value);
+		tls_expand_unchecked(secret.value,label_bytes(u8"traffic upd"),{},next.value);
 		install(next.value);
+	}
+	/** @brief Computes the unique TLS nonce for one record without exception unwinding. */
+	[[nodiscard]] FAST_IO_GNU_ALWAYS_INLINE bool try_next_nonce(unsigned char (&nonce)[12]) noexcept
+	{
+		if (sequence >= record_limit) [[unlikely]] return false;
+		::fast_io::freestanding::my_memcpy(nonce,iv.value.data(),12);
+		auto n{sequence++};
+		for (unsigned i{}; i != 8; ++i,n >>= 8u) nonce[11-i] ^= static_cast<unsigned char>(n);
+		return true;
 	}
 	/** @brief Computes the unique TLS nonce for one record and enforces the conservative AES-GCM per-epoch bound. */
 	void next_nonce(unsigned char (&nonce)[12]) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		tls_wire_check(sequence < record_limit,errc::usage_limit);
-		::fast_io::freestanding::my_memcpy(nonce,iv.value.data(),12);
-		auto n{sequence++};
-		for (unsigned i{}; i != 8; ++i,n >>= 8u) nonce[11-i] ^= static_cast<unsigned char>(n);
+		tls_wire_check(try_next_nonce(nonce),errc::usage_limit);
+	}
+	/** @brief Non-throwing in-place record encryption that erases its per-record nonce in-frame. */
+	[[nodiscard]] FAST_IO_GNU_HOT bool try_protect(::std::span<::std::byte> data,bytes_view header,unsigned char *tag) noexcept
+	{
+		unsigned char nonce[12];
+		if (!try_next_nonce(nonce)) [[unlikely]] return false;
+		auto p{reinterpret_cast<unsigned char *>(data.data())};
+		cipher->seal(nonce,p,data.size(),p,tag,header);
+		::fast_io::secure_clear_array(nonce);
+		return true;
 	}
 	/** @brief Encrypts a record in place and authenticates its associated five-byte TLSCiphertext header. */
 	void protect(::std::span<::std::byte> data,bytes_view header,unsigned char *tag) FAST_IO_HERBCEPTIONS_THROWS
 	{
+		tls_wire_check(try_protect(data,header,tag),errc::usage_limit);
+	}
+	/** @brief Non-throwing authenticated decryption that erases its per-record nonce before returning status. */
+	[[nodiscard]] FAST_IO_GNU_HOT errc try_unprotect(::std::span<::std::byte> data,bytes_view header,unsigned char const *tag) noexcept
+	{
 		unsigned char nonce[12];
-		next_nonce(nonce);
+		if (!try_next_nonce(nonce)) [[unlikely]] return errc::usage_limit;
 		auto p{reinterpret_cast<unsigned char *>(data.data())};
-		cipher->seal(nonce,p,data.size(),p,tag,header);
+		bool const ok{cipher->try_open(nonce,p,data.size(),tag,p,header)};
+		::fast_io::secure_clear_array(nonce);
+		return ok ? errc{} : errc::authentication;
 	}
 	/** @brief Verifies the entire ciphertext and associated header before exposing any plaintext bytes. */
 	void unprotect(::std::span<::std::byte> data,bytes_view header,unsigned char const *tag) FAST_IO_HERBCEPTIONS_THROWS
 	{
-		unsigned char nonce[12];
-		next_nonce(nonce);
-		auto p{reinterpret_cast<unsigned char *>(data.data())};
-		tls_wire_check(cipher->try_open(nonce,p,data.size(),tag,p,header),errc::authentication);
+		if (auto const err{try_unprotect(data,header,tag)}; err != errc{}) [[unlikely]] tls_wire_fail(err);
 	}
 };
 } // namespace fast_io::secure::details
 
-#include "../fast_io_dsal/impl/misc/pop_macros.h"
+#include "../../../fast_io_dsal/impl/misc/pop_macros.h"

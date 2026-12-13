@@ -1,6 +1,6 @@
 #pragma once
 /** @file @brief Single-value binary output conversions and authenticated input targets. */
-#include "../fast_io_secure/rfc8188_crypto.h"
+#include "secure/symmetric/rfc8188_crypto.h"
 #include <functional>
 #include <optional>
 
