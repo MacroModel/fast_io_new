@@ -39,7 +39,7 @@ inline constexpr ::std::size_t get_general_invalid_code_units(T *dst) noexcept
 		{
 			if constexpr (encoding_is_utf(encoding) && !is_native_scheme(encoding))
 			{
-				constexpr T val{unicode_unit<encoding,T>(0xfffdu)};
+				constexpr T val{unicode_unit<encoding, T>(0xfffdu)};
 				*dst = val;
 			}
 			else
@@ -83,8 +83,8 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 			src_first, src_last, dst);
 	}
 	else if constexpr (sizeof(src_char_type) == sizeof(dest_char_type) && src_encoding == encoding &&
-					  (src_encoding != encoding_scheme::execution_sbcs ||
-					   ::std::same_as<src_char_type, dest_char_type>))
+					   (src_encoding != encoding_scheme::execution_sbcs ||
+						::std::same_as<src_char_type, dest_char_type>))
 	{
 		::std::size_t diff{static_cast<::std::size_t>(src_last - src_first)};
 		non_overlapped_copy_n(src_first, diff, dst);
@@ -97,14 +97,14 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 			// An endian-only conversion preserves every code unit, including an unpaired surrogate.
 			for (; src_first != src_last; ++src_first, ++dst)
 			{
-				*dst = unicode_unit<encoding,dest_char_type>(unicode_load<src_encoding>(*src_first));
+				*dst = unicode_unit<encoding, dest_char_type>(unicode_load<src_encoding>(*src_first));
 			}
 			return {src_first, dst};
 		}
 		else
 		{
-			auto result{unicode_convert<src_encoding,encoding,true>(src_first,src_last,dst,SIZE_MAX)};
-			return {result.input,result.output};
+			auto result{unicode_convert<src_encoding, encoding, true>(src_first, src_last, dst, SIZE_MAX)};
+			return {result.input, result.output};
 		}
 	}
 	else if constexpr (src_encoding == encoding_scheme::execution_sbcs)
@@ -126,19 +126,24 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 		// Decode wire order before handing a scalar to the legacy destination encoding.
 		while (src_first != src_last)
 		{
-			auto scalar{unicode_decode<src_encoding>(src_first,static_cast<::std::size_t>(src_last-src_first))};
-			if (scalar.status == unicode_status::incomplete) { break; }
-			dst += get_utf_code_units<encoding>(static_cast<char32_t>(scalar.status == unicode_status::invalid ?
-				0xfffdu : scalar.value),dst);
+			auto scalar{unicode_decode<src_encoding>(src_first, static_cast<::std::size_t>(src_last - src_first))};
+			if (scalar.status == unicode_status::incomplete)
+			{
+				break;
+			}
+			dst += get_utf_code_units<encoding>(static_cast<char32_t>(scalar.status == unicode_status::invalid ? 0xfffdu : scalar.value), dst);
 			src_first += scalar.units;
 		}
-		return {src_first,dst};
+		return {src_first, dst};
 	}
 	else
 	{
-#if (defined(_MSC_VER) && defined(_M_AMD64) && !defined(_M_ARM64EC) && !defined(__clang__)) ||                                             \
-		(defined(__SSE2__) && defined(__x86_64__) && !defined(_M_ARM64EC) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128) &&                 \
-         __cpp_lib_is_constant_evaluated >= 201811L)
+#if ((defined(_MSC_VER) && defined(_M_AMD64) && !defined(_M_ARM64EC) && !defined(__clang__)) ||                               \
+	 (defined(__SSE2__) && defined(__x86_64__) && !defined(_M_ARM64EC) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) || \
+	 ((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) &&                       \
+	  (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && FAST_IO_HAS_BUILTIN(__builtin_convertvector) &&                          \
+	  (FAST_IO_HAS_BUILTIN(__builtin_neon_vshrn_n_v) || FAST_IO_HAS_BUILTIN(__builtin_aarch64_shrn_nv8hi_uus)))) &&           \
+	__cpp_lib_is_constant_evaluated >= 201811L
 		if constexpr (src_encoding != encoding_scheme::utf_ebcdic && encoding != encoding_scheme::utf_ebcdic &&
 					  encoding != encoding_scheme::execution_sbcs &&
 					  1 == sizeof(src_char_type) && (1 == sizeof(dest_char_type) || encoding_is_utf(encoding)))
@@ -162,7 +167,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 							src_first += adv;
 							if constexpr (sizeof(dest_char_type) == 4 && encoding_is_utf(encoding))
 							{
-								*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(code));
+								*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(code));
 								++dst;
 							}
 							else
@@ -176,7 +181,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 							src_first = src;
 							if constexpr (sizeof(dest_char_type) == 4 && encoding_is_utf(encoding))
 							{
-								*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(code));
+								*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(code));
 								++dst;
 							}
 							else
@@ -206,7 +211,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 					*dst = code;
 					if constexpr (encoding_is_utf(encoding) && !is_native_scheme(encoding))
 					{
-						*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+						*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 					}
 					++dst;
 				}
@@ -235,7 +240,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 					if constexpr (sizeof(dest_char_type) != 1 && encoding_is_utf(encoding) &&
 								  !is_native_scheme(encoding))
 					{
-						*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+						*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 					}
 					++src_first;
 					if constexpr (encoding_scheme::execution_sbcs != encoding)
@@ -259,7 +264,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 							*dst = code;
 							if constexpr (encoding_is_utf(encoding) && !is_native_scheme(encoding))
 							{
-								*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+								*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 							}
 							++dst;
 						}
@@ -282,7 +287,7 @@ general_code_cvt(src_char_type const *src_first, src_char_type const *src_last, 
 							*dst = code;
 							if constexpr (encoding_is_utf(encoding) && !is_native_scheme(encoding))
 							{
-								*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+								*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 							}
 							++dst;
 						}
@@ -320,11 +325,14 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 	{
 		if constexpr (sizeof(src_char_type) == sizeof(dest_char_type) || sizeof(src_char_type) == 4)
 		{
-			return general_code_cvt<src_encoding,encoding>(src_first,src_last,dst).dst;
+			return general_code_cvt<src_encoding, encoding>(src_first, src_last, dst).dst;
 		}
 		else
 		{
-			if (src_first == src_last) { return dst; }
+			if (src_first == src_last)
+			{
+				return dst;
+			}
 			if constexpr (sizeof(src_char_type) == 1)
 			{
 				// An incomplete UTF-8 scalar carries at most three bytes.
@@ -342,40 +350,73 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 				if constexpr (sizeof(src_char_type) == 1)
 				{
 					old = static_cast<unsigned>(state.size);
-					for (unsigned i{}; i != old; ++i) { pending[i] = static_cast<src_char_type>(state.bytes[i]); }
+					for (unsigned i{}; i != old; ++i)
+					{
+						pending[i] = static_cast<src_char_type>(state.bytes[i]);
+					}
 				}
-				else { old = 1; pending[0] = static_cast<src_char_type>(state.value); }
+				else
+				{
+					old = 1;
+					pending[0] = static_cast<src_char_type>(state.value);
+				}
 				unsigned count{old};
 				while (count < 4u && static_cast<::std::size_t>(count - old) < static_cast<::std::size_t>(src_last - src_first))
-				{ pending[count] = src_first[count-old]; ++count; }
-				auto scalar{unicode_decode<src_encoding>(pending,count)};
+				{
+					pending[count] = src_first[count - old];
+					++count;
+				}
+				auto scalar{unicode_decode<src_encoding>(pending, count)};
 				if (scalar.status == unicode_status::incomplete)
 				{
 					if constexpr (sizeof(src_char_type) == 1)
 					{
-						for (unsigned i{old}; i != count; ++i) { state.bytes[i] = static_cast<char8_t>(pending[i]); }
+						for (unsigned i{old}; i != count; ++i)
+						{
+							state.bytes[i] = static_cast<char8_t>(pending[i]);
+						}
 						state.size = static_cast<char8_t>(count);
 					}
 					return dst;
 				}
-				if (scalar.status == unicode_status::invalid) { scalar.value = 0xfffdu; }
+				if (scalar.status == unicode_status::invalid)
+				{
+					scalar.value = 0xfffdu;
+				}
 				auto width{unicode_width<dest_char_type>(scalar.value)};
-				unicode_emit<encoding>(scalar.value,width,dst);
+				unicode_emit<encoding>(scalar.value, width, dst);
 				dst += width;
-				src_first += scalar.units-old;
-				if constexpr (sizeof(src_char_type) == 1) { state.size = {}; } else { state.state = false; }
+				src_first += scalar.units - old;
+				if constexpr (sizeof(src_char_type) == 1)
+				{
+					state.size = {};
+				}
+				else
+				{
+					state.state = false;
+				}
 			}
-			if (src_first == src_last) { return dst; }
-			auto result{unicode_convert<src_encoding,encoding,true>(src_first,src_last,dst,SIZE_MAX)};
+			if (src_first == src_last)
+			{
+				return dst;
+			}
+			auto result{unicode_convert<src_encoding, encoding, true>(src_first, src_last, dst, SIZE_MAX)};
 			if (result.input != src_last)
 			{
 				if constexpr (sizeof(src_char_type) == 1)
 				{
-					auto n{static_cast<unsigned>(src_last-result.input)};
-					for (unsigned i{}; i != n; ++i) { state.bytes[i] = static_cast<char8_t>(result.input[i]); }
+					auto n{static_cast<unsigned>(src_last - result.input)};
+					for (unsigned i{}; i != n; ++i)
+					{
+						state.bytes[i] = static_cast<char8_t>(result.input[i]);
+					}
 					state.size = static_cast<char8_t>(n);
 				}
-				else { state.value = static_cast<char16_t>(*result.input); state.state = true; }
+				else
+				{
+					state.value = static_cast<char16_t>(*result.input);
+					state.state = true;
+				}
 			}
 			return result.output;
 		}
@@ -424,7 +465,7 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 					*dst = utf16_surrogate_to_utf32(low, v);
 					if constexpr (!is_native_scheme(encoding))
 					{
-						*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+						*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 					}
 					++dst;
 				}
@@ -445,8 +486,8 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 					}
 					else
 					{
-						constexpr dest_char_type val{unicode_unit<encoding,dest_char_type>(0xfffdu)};
-						*dst = val; 
+						constexpr dest_char_type val{unicode_unit<encoding, dest_char_type>(0xfffdu)};
+						*dst = val;
 					}
 					++dst;
 				}
@@ -499,7 +540,7 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 					*dst = code;
 					if constexpr (!is_native_scheme(encoding))
 					{
-						*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+						*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 					}
 					++dst;
 				}
@@ -524,7 +565,7 @@ inline constexpr dest_char_type *general_code_cvt(state_type &__restrict state, 
 					*dst = code;
 					if constexpr (!is_native_scheme(encoding))
 					{
-						*dst = unicode_unit<encoding,dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
+						*dst = unicode_unit<encoding, dest_char_type>(static_cast<::std::uint_least32_t>(*dst));
 					}
 					++dst;
 				}
@@ -570,7 +611,7 @@ inline constexpr dest_char_type *general_code_cvt_full(src_char_type const *src_
 			if constexpr (encoding_is_utf(encoding))
 			{
 				constexpr auto width{unicode_width<dest_char_type>(0xfffdu)};
-				unicode_emit<encoding>(0xfffdu,width,new_dst);
+				unicode_emit<encoding>(0xfffdu, width, new_dst);
 				new_dst += width;
 			}
 			else if constexpr (encoding == encoding_scheme::execution_sbcs)
@@ -585,8 +626,8 @@ inline constexpr dest_char_type *general_code_cvt_full(src_char_type const *src_
 				}
 				else
 				{
-					constexpr dest_char_type val{unicode_unit<encoding,dest_char_type>(0xfffdu)};
-					*new_dst = val; 
+					constexpr dest_char_type val{unicode_unit<encoding, dest_char_type>(0xfffdu)};
+					*new_dst = val;
 				}
 				++new_dst;
 			}
@@ -652,10 +693,10 @@ struct code_cvt_t
 template <::std::integral output_char_type, encoding_scheme src_scheme,
 		  encoding_scheme dst_scheme, ::std::integral source_char_type>
 inline constexpr ::std::true_type
-print_semantic_optional_scatter_status_transparent_leaf(
-	::fast_io::io_reserve_type_t<
-		output_char_type,
-		code_cvt_t<src_scheme, dst_scheme, source_char_type>>) noexcept
+	print_semantic_optional_scatter_status_transparent_leaf(
+		::fast_io::io_reserve_type_t<
+			output_char_type,
+			code_cvt_t<src_scheme, dst_scheme, source_char_type>>) noexcept
 {
 	// The complete specialization is fast_io-owned and carries only a borrowed character scatter. Its codecvt reserve
 	// protocol has no whole-record status overload and remains destination-independent before native scatter dispatch.
@@ -674,8 +715,8 @@ inline constexpr auto code_cvt(T const &t) noexcept
 	using value_type = typename alias_type::value_type;
 	auto alias{print_alias_define(io_alias, t)};
 	if constexpr (::std::same_as<
-				  alias_type,
-				  basic_prfch_cacheable_io_scatter_t<value_type>>)
+					  alias_type,
+					  basic_prfch_cacheable_io_scatter_t<value_type>>)
 	{
 		// Codecvt consumes the same borrowed range through its established raw-scatter representation. The provenance
 		// wrapper changes only whether generic print planning may prefetch the source; it does not change characters,

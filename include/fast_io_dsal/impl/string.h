@@ -1887,6 +1887,34 @@ fast_io_string_find_c_space_fast(char_type const *first, char_type const *last) 
 			}
 		}
 	}
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) && \
+	(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && __has_cpp_attribute(__gnu__::__vector_size__) &&     \
+	FAST_IO_HAS_BUILTIN(__builtin_neon_vmaxvq_u32) && FAST_IO_HAS_BUILTIN(__builtin_neon_vshrn_n_v)
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		if constexpr (sizeof(char_type) == 1u && ::fast_io::details::is_ascii<char_type>)
+		{
+			if (static_cast<::std::size_t>(last - first) >= 16u) [[likely]]
+			{
+				using u8x16_t [[__gnu__::__vector_size__(16)]] = unsigned char;
+				using u32x4_t [[__gnu__::__vector_size__(16)]] = unsigned;
+				using i16x8_t [[__gnu__::__vector_size__(16)]] = short;
+				u8x16_t chunk;
+				__builtin_memcpy(__builtin_addressof(chunk), first, 16u);
+				auto const m{(chunk == u8x16_t{0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+											   0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20}) |
+							 ((chunk - u8x16_t{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}) <
+							  u8x16_t{5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5})};
+				if (__builtin_neon_vmaxvq_u32(__builtin_bit_cast(u32x4_t, m)) != 0u) [[likely]]
+				{
+					auto const narrowed{__builtin_neon_vshrn_n_v(__builtin_bit_cast(i16x8_t, m), 4, 16)};
+					::std::uint_least64_t const nibbles{__builtin_bit_cast(::std::uint_least64_t, narrowed)};
+					return first + (static_cast<unsigned>(::std::countr_zero(nibbles)) >> 2u);
+				}
+				first += 16u;
+			}
+		}
+	}
 #endif
 	return ::fast_io::find_c_space(first, last);
 }

@@ -12,9 +12,12 @@ template <::std::size_t Width>
 FAST_IO_GNU_ALWAYS_INLINE inline void copy_head_tail_bytes(
 	void *destination_head, void *destination_tail, void const *source_head, void const *source_tail) noexcept
 {
-	if constexpr (::fast_io::details::can_simd_vector_run_with_cpu_instruction<Width>)
+	if constexpr (::fast_io::details::can_simd_vector_run_with_cpu_instruction<Width> ||
+				  (Width == 32u && ::fast_io::details::cpu_flags::armneon_supported &&
+				   ::fast_io::details::can_simd_vector_run_with_cpu_instruction<16u>))
 	{
 		// Byte vectors retain the same representation for every integral code-unit type.
+		// On AArch64 NEON, Width==32 lowers cleanly to paired ldp/stp q, q instructions.
 		::fast_io::intrinsics::simd_vector<unsigned char, Width> head, tail;
 		head.load(source_head);
 		tail.load(source_tail);
@@ -28,6 +31,29 @@ FAST_IO_GNU_ALWAYS_INLINE inline void copy_head_tail_bytes(
 		::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), source_tail, Width);
 		::fast_io::freestanding::my_memcpy(destination_head, __builtin_addressof(head), Width);
 		::fast_io::freestanding::my_memcpy(destination_tail, __builtin_addressof(tail), Width);
+	}
+	else if constexpr (Width == sizeof(::std::uint_least32_t))
+	{
+		::std::uint_least32_t head, tail;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(head), source_head, Width);
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), source_tail, Width);
+		::fast_io::freestanding::my_memcpy(destination_head, __builtin_addressof(head), Width);
+		::fast_io::freestanding::my_memcpy(destination_tail, __builtin_addressof(tail), Width);
+	}
+	else if constexpr (Width == sizeof(::std::uint_least16_t))
+	{
+		::std::uint_least16_t head, tail;
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(head), source_head, Width);
+		::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), source_tail, Width);
+		::fast_io::freestanding::my_memcpy(destination_head, __builtin_addressof(head), Width);
+		::fast_io::freestanding::my_memcpy(destination_tail, __builtin_addressof(tail), Width);
+	}
+	else if constexpr (Width == 1u)
+	{
+		unsigned char const head{*static_cast<unsigned char const *>(source_head)};
+		unsigned char const tail{*static_cast<unsigned char const *>(source_tail)};
+		*static_cast<unsigned char *>(destination_head) = head;
+		*static_cast<unsigned char *>(destination_tail) = tail;
 	}
 	else
 	{
@@ -88,7 +114,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline void copy_disjoint_resident_bytes(
 		::fast_io::details::copy_disjoint_vector_tile<Vector>(out + 4u * width, in + 4u * width);
 	};
 	for (auto offset{front}; offset < final_tile; offset += tile)
+	{
 		copy(offset);
+	}
 	copy(final_tile);
 }
 
@@ -154,29 +182,43 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_resident_bytes_avx2_impl(
 		if (bytes <= 64u)
 		{
 			if (bytes >= 33u)
+			{
 				return ::fast_io::details::move_resident_vector_ends<1u>(out, in, bytes);
+			}
 			if (bytes < 8u)
 			{
 				if (bytes >= 4u)
+				{
 					return ::fast_io::details::copy_head_tail_bytes<4u>(out, out + bytes - 4u, in, in + bytes - 4u);
+				}
 				if (bytes >= 2u)
+				{
 					return ::fast_io::details::copy_head_tail_bytes<2u>(out, out + bytes - 2u, in, in + bytes - 2u);
+				}
 				if (bytes)
+				{
 					*out = *in;
+				}
 				return;
 			}
 		}
 		else if (bytes <= 128u)
+		{
 			return ::fast_io::details::move_resident_vector_ends<2u>(out, in, bytes);
+		}
 		else if (bytes <= 256u)
+		{
 			return ::fast_io::details::move_resident_vector_ends<4u>(out, in, bytes);
+		}
 	}
 	constexpr ::std::size_t minimum_tile_bytes{1024u}, maximum_tile_bytes{8192u};
 	if (static_cast<::std::size_t>(bytes - minimum_tile_bytes) <= maximum_tile_bytes - minimum_tile_bytes)
 	{
 		auto const distance{reinterpret_cast<::std::uintptr_t>(destination) - reinterpret_cast<::std::uintptr_t>(source)};
 		if (bytes <= distance && bytes <= static_cast<::std::uintptr_t>(0u - distance))
+		{
 			return ::fast_io::details::copy_disjoint_resident_bytes(out, in, bytes);
+		}
 	}
 	::fast_io::freestanding::my_memmove(destination, source, bytes);
 }
@@ -211,15 +253,21 @@ inline void move_exact_resident_bytes_avx2(void *destination, void const *source
 	if (bytes < 4u)
 	{
 		if (bytes >= 2u)
+		{
 			return ::fast_io::details::copy_head_tail_bytes<2u>(out, out + bytes - 2u, in, in + bytes - 2u);
+		}
 		if (bytes != 0u)
+		{
 			*out = *in;
+		}
 		return;
 	}
 	if (static_cast<::std::size_t>(bytes - 65u) <= 191u)
 	{
 		if (bytes <= 128u)
+		{
 			return ::fast_io::details::move_resident_vector_ends<2u>(out, in, bytes);
+		}
 		return ::fast_io::details::move_resident_vector_ends<4u>(out, in, bytes);
 	}
 	return move_exact_general_bytes_avx2(destination, source, bytes);
@@ -258,7 +306,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 	}
 #endif
 	if constexpr (width % sizeof(InputChar) == 0u &&
-		::fast_io::details::can_simd_vector_run_with_cpu_instruction<width>)
+				  ::fast_io::details::can_simd_vector_run_with_cpu_instruction<width>)
 	{
 		constexpr ::std::size_t word{sizeof(::std::uint_least64_t)};
 		constexpr bool supports_word{word * 2u == width && word % sizeof(InputChar) == 0u};
@@ -266,12 +314,51 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 #if defined(__ELF__) && defined(__x86_64__) && defined(__AVX2__) && __has_cpp_attribute(clang::preserve_most)
 			Exact && supports_word && (word / 2u) % sizeof(InputChar) == 0u ? word / 2u :
 #endif
-			supports_word ? word : width};
-#if defined(__x86_64__) && !defined(__ILP32__) && defined(__AVX2__) && defined(__clang__) && \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_vzeroupper)
-		constexpr auto maximum{Exact ? 4u * width : 2u * width};
+			supports_word ? word
+						  : width};
+#if (defined(__x86_64__) && !defined(__ILP32__) && defined(__AVX2__) && defined(__clang__) && \
+	 FAST_IO_HAS_BUILTIN(__builtin_ia32_vzeroupper)) ||                                       \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON))
+		constexpr auto maximum{Exact ? 4u * width : ((::fast_io::details::cpu_flags::armneon_supported) ? 4u * width : 2u * width)};
 #else
 		constexpr auto maximum{2u * width};
+#endif
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+		if (bytes <= 64u)
+		{
+			auto *const out_b{reinterpret_cast<unsigned char *>(destination)};
+			auto const *const in_b{reinterpret_cast<unsigned char const *>(source)};
+			if (bytes >= 32u)
+			{
+				::fast_io::details::copy_head_tail_bytes<32u>(out_b, out_b + bytes - 32u, in_b, in_b + bytes - 32u);
+				return;
+			}
+			if (bytes >= 16u)
+			{
+				::fast_io::details::copy_head_tail_bytes<16u>(out_b, out_b + bytes - 16u, in_b, in_b + bytes - 16u);
+				return;
+			}
+			if (bytes >= 8u)
+			{
+				::fast_io::details::copy_head_tail_bytes<8u>(out_b, out_b + bytes - 8u, in_b, in_b + bytes - 8u);
+				return;
+			}
+			if (bytes >= 4u)
+			{
+				::fast_io::details::copy_head_tail_bytes<4u>(out_b, out_b + bytes - 4u, in_b, in_b + bytes - 4u);
+				return;
+			}
+			if (bytes >= 2u)
+			{
+				::fast_io::details::copy_head_tail_bytes<2u>(out_b, out_b + bytes - 2u, in_b, in_b + bytes - 2u);
+				return;
+			}
+			if (bytes != 0u)
+			{
+				*out_b = *in_b;
+			}
+			return;
+		}
 #endif
 		if (static_cast<::std::size_t>(bytes - minimum) <= maximum - minimum)
 		{
@@ -317,7 +404,9 @@ FAST_IO_GNU_ALWAYS_INLINE inline void move_small_contiguous_block(
 #if defined(__x86_64__) && !defined(__ILP32__) && defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_assume_aligned)
 #if defined(__ELF__) && __has_cpp_attribute(clang::preserve_most)
 	if constexpr (Exact)
+	{
 		return ::fast_io::details::move_exact_resident_bytes_avx2(destination, source, bytes);
+	}
 #endif
 	::fast_io::details::move_resident_bytes_avx2(destination, source, bytes);
 #else

@@ -56,6 +56,30 @@ inline unsigned utf_mask(utf_b16 v) noexcept
 #if defined(__SSE2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
 	using bytes FAST_IO_UTF_LANES(16, char) = char;
 	return static_cast<unsigned>(__builtin_ia32_pmovmskb128(__builtin_bit_cast(bytes, v)));
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && \
+	__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+	using sbytes FAST_IO_UTF_LANES(16, signed char) = signed char;
+	constexpr utf_b16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+							  1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(utf_b16, __builtin_bit_cast(sbytes, v) < 0)};
+	auto const w{__builtin_bit_cast(sbytes, msb & weights)};
+	auto const p0{__builtin_neon_vpaddq_v(w, w, 48)};
+	auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
+	auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
+	return static_cast<unsigned>(__builtin_bit_cast(utf_h8, p2)[0]);
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && \
+	FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv16qi_uu) &&                 \
+	FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv8hi_uu) &&                  \
+	FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv4si_uu)
+	using sbytes FAST_IO_UTF_LANES(16, signed char) = signed char;
+	using u64x2 FAST_IO_UTF_LANES(16, unsigned long long) = unsigned long long;
+	constexpr utf_b16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+							  1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(utf_b16, __builtin_bit_cast(sbytes, v) < 0)};
+	auto const s16{__builtin_aarch64_uaddlpv16qi_uu(msb & weights)};
+	auto const s32{__builtin_aarch64_uaddlpv8hi_uu(s16)};
+	auto const s64{__builtin_bit_cast(u64x2, __builtin_aarch64_uaddlpv4si_uu(s32))};
+	return static_cast<unsigned>(s64[0] | (s64[1] << 8u));
 #elif defined(__loongarch_sx) && FAST_IO_HAS_BUILTIN(__builtin_lsx_vmskltz_b)
 	using bytes FAST_IO_UTF_LANES(16, signed char) = signed char;
 	return __builtin_bit_cast(utf_w4, __builtin_lsx_vmskltz_b(__builtin_bit_cast(bytes, v)))[0];
@@ -385,6 +409,9 @@ inline unsigned utf_lane_bits(V v) noexcept
 #if defined(__SSE__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_movmskps)
 	using floats FAST_IO_UTF_LANES(16, float) = float;
 	return static_cast<unsigned>(__builtin_ia32_movmskps(__builtin_bit_cast(floats, v)));
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && FAST_IO_HAS_BUILTIN(__builtin_reduce_add)
+	constexpr utf_w4 lane_weights{1u, 2u, 4u, 8u};
+	return static_cast<unsigned>(__builtin_reduce_add(__builtin_bit_cast(utf_w4, v) & lane_weights));
 #else
 	return (v[0] & 1u) | ((v[1] & 1u) << 1u) | ((v[2] & 1u) << 2u) | ((v[3] & 1u) << 3u);
 #endif
@@ -409,19 +436,75 @@ inline utf_b16 utf_lookup_errors(utf_b16 prev, utf_b16 x) noexcept
 	return adjacent ^ two_or_three;
 }
 
-#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb256) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb256) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr256)
+#if (defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb256) &&                                               \
+	 FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb256) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr256)) ||               \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+	 (FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu) || FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)))
 #define FAST_IO_UTF_WIDE_LOOKUP
 using utf_b32 FAST_IO_UTF_LANES(32, unsigned char) = unsigned char;
 using utf_char32 FAST_IO_UTF_LANES(32, char) = char;
 
-/** @brief Performs two independent sixteen-byte table shuffles using one AVX2 instruction. */
-inline utf_b32 utf_shuffle(utf_b32 values, utf_b32 indices) noexcept
+/** @brief Extracts a 32-bit MSB bitmask across all 32 byte lanes in memory order. */
+inline unsigned utf_mask32(utf_b32 v) noexcept
 {
-	return __builtin_bit_cast(utf_b32,
-							  __builtin_ia32_pshufb256(__builtin_bit_cast(utf_char32, values), __builtin_bit_cast(utf_char32, indices)));
+#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb256)
+	return static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v)));
+#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+	using sbytes FAST_IO_UTF_LANES(16, signed char) = signed char;
+	constexpr utf_b16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+							  1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const lo{__builtin_shufflevector(v, v, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const hi{__builtin_shufflevector(v, v, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	auto const w0{__builtin_bit_cast(sbytes, __builtin_bit_cast(utf_b16, __builtin_bit_cast(sbytes, lo) < 0) & weights)};
+	auto const w1{__builtin_bit_cast(sbytes, __builtin_bit_cast(utf_b16, __builtin_bit_cast(sbytes, hi) < 0) & weights)};
+	auto const p0{__builtin_neon_vpaddq_v(w0, w1, 48)};
+	auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
+	auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
+	return __builtin_bit_cast(utf_w4, p2)[0];
+#else
+	auto const lo{__builtin_shufflevector(v, v, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const hi{__builtin_shufflevector(v, v, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	return utf_mask(lo) | (utf_mask(hi) << 16u);
+#endif
 }
 
-/** @brief Broadcasts one lookup table to both independent AVX2 byte-shuffle lanes. */
+/** @brief Fast test for whether any byte lane in a 32-byte vector has its MSB set. */
+inline bool utf_has_high_bit32(utf_b32 v) noexcept
+{
+#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb256)
+	return __builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v)) != 0;
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && FAST_IO_HAS_BUILTIN(__builtin_neon_vmaxvq_u8)
+	auto const lo{__builtin_shufflevector(v, v, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const hi{__builtin_shufflevector(v, v, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	return __builtin_neon_vmaxvq_u8(lo | hi) >= 0x80u;
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && FAST_IO_HAS_BUILTIN(__builtin_aarch64_reduc_umax_scal_v16qi_uu)
+	auto const lo{__builtin_shufflevector(v, v, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const hi{__builtin_shufflevector(v, v, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	return __builtin_aarch64_reduc_umax_scal_v16qi_uu(lo | hi) >= 0x80u;
+#else
+	return utf_mask32(v) != 0u;
+#endif
+}
+
+/** @brief Performs two independent sixteen-byte table shuffles. */
+inline utf_b32 utf_shuffle(utf_b32 values, utf_b32 indices) noexcept
+{
+#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb256)
+	return __builtin_bit_cast(utf_b32,
+							  __builtin_ia32_pshufb256(__builtin_bit_cast(utf_char32, values), __builtin_bit_cast(utf_char32, indices)));
+#else
+	auto const vlo{__builtin_shufflevector(values, values, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const vhi{__builtin_shufflevector(values, values, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	auto const ilo{__builtin_shufflevector(indices, indices, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)};
+	auto const ihi{__builtin_shufflevector(indices, indices, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)};
+	auto const rlo{utf_shuffle(vlo, ilo)};
+	auto const rhi{utf_shuffle(vhi, ihi)};
+	return __builtin_shufflevector(rlo, rhi, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+								   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
+#endif
+}
+
+/** @brief Broadcasts one lookup table to both independent byte-shuffle lanes. */
 inline utf_b32 utf_broadcast_lookup(utf_b16 table) noexcept
 {
 	return __builtin_shufflevector(table, table, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
@@ -432,6 +515,7 @@ inline utf_b32 utf_broadcast_lookup(utf_b16 table) noexcept
 template <unsigned Shift>
 inline utf_b32 utf_half_context(utf_b32 previous, utf_b32 current) noexcept
 {
+#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_palignr256)
 #if defined(__clang__)
 	return __builtin_bit_cast(utf_b32, __builtin_ia32_palignr256(
 										   __builtin_bit_cast(utf_char32, current), __builtin_bit_cast(utf_char32, previous), 16 - Shift));
@@ -440,9 +524,17 @@ inline utf_b32 utf_half_context(utf_b32 previous, utf_b32 current) noexcept
 	return __builtin_bit_cast(utf_b32, __builtin_ia32_palignr256(
 										   __builtin_bit_cast(words, current), __builtin_bit_cast(words, previous), 8 * (16 - Shift)));
 #endif
+#else
+	return [&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
+		return __builtin_shufflevector(
+			previous, current,
+			(I < Shift ? (16u - Shift + I) : (32u + I - Shift))...,
+			(I < Shift ? (32u - Shift + I) : (48u + I - Shift))...);
+	}(::std::make_index_sequence<16>{});
+#endif
 }
 
-/** @brief Runs Lookup4 across two adjacent AVX2 halves, including the boundary from the previous vector. */
+/** @brief Runs Lookup4 across two adjacent 16B halves, including the boundary from the previous vector. */
 inline utf_b32 utf_lookup_errors(utf_b32 previous, utf_b32 current) noexcept
 {
 	auto left{__builtin_shufflevector(previous, current, 16, 17, 18, 19, 20, 21, 22, 23,
@@ -462,7 +554,7 @@ inline unsigned utf_start_mask(utf_b32 data) noexcept
 {
 	using signed_bytes FAST_IO_UTF_LANES(32, signed char) = signed char;
 	auto signed_data{__builtin_bit_cast(signed_bytes, data)};
-	return static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, signed_data >= -64)));
+	return utf_mask32(__builtin_bit_cast(utf_b32, signed_data >= -64));
 }
 #endif
 
@@ -646,6 +738,10 @@ inline unsigned utf_encode_four(utf_w4 cp, Output out, ::std::size_t room) noexc
 		auto low{utf_lane_bits((two ^ three) | four)};
 		auto high{utf_lane_bits(three)};
 		unsigned mask{__builtin_ia32_pdep_si(low, 0x55u) | __builtin_ia32_pdep_si(high, 0xaau)};
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && FAST_IO_HAS_BUILTIN(__builtin_reduce_add)
+		constexpr utf_w4 shifts{0u, 2u, 4u, 6u};
+		auto const widths{-(two + three + four)};
+		unsigned mask{static_cast<unsigned>(__builtin_reduce_add(widths << shifts))};
 #else
 		auto widths{-(two + three + four)};
 		unsigned mask{widths[0] | (widths[1] << 2u) | (widths[2] << 4u) | (widths[3] << 6u)};
@@ -897,7 +993,7 @@ inline bool utf_direct_run(Input &p, Input last, Output &out, ::std::size_t &roo
 		{
 			auto const v0{utf_vector_load<utf_b32>(cursor)};
 			auto const v1{utf_vector_load<utf_b32>(cursor + 32)};
-			if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v0 | v1)) != 0)
+			if (utf_has_high_bit32(v0 | v1))
 			{
 				break;
 			}
@@ -1651,8 +1747,7 @@ inline bool utf_mixed_input(Input &p, Input last, Output &out, ::std::size_t &ro
 	using mask_type = unsigned long long;
 #if defined(FAST_IO_UTF_WIDE_LOOKUP)
 	auto first{utf_vector_load<utf_b32>(p)}, second{utf_vector_load<utf_b32>(p + 32)};
-	if ((__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, first)) |
-		 __builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, second))) == 0)
+	if (!utf_has_high_bit32(first | second))
 	{
 		using wide32 = ::std::conditional_t<sizeof(T) == 2, typename utf_vector_types<32>::halves, typename utf_vector_types<32>::words>;
 		wide32 w0{__builtin_convertvector(first, wide32)};
@@ -1824,9 +1919,7 @@ inline bool utf_mixed_input_run(Input &p, Input last, Output &out, ::std::size_t
 				{
 					auto const w0{utf_vector_load<utf_b32>(val_ptr)};
 					auto const w1{utf_vector_load<utf_b32>(val_ptr + 32)};
-					unsigned const non_ascii{static_cast<unsigned>(
-						__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, w0 | w1)))};
-					if (non_ascii == 0u)
+					if (!utf_has_high_bit32(w0 | w1))
 					{
 						if (prev_high != 0u)
 						{
@@ -1868,7 +1961,7 @@ inline bool utf_mixed_input_run(Input &p, Input last, Output &out, ::std::size_t
 				}
 				auto const f0{utf_vector_load<utf_b32>(cursor)};
 				auto const f1{utf_vector_load<utf_b32>(cursor + 32)};
-				if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, f0 | f1)) == 0)
+				if (!utf_has_high_bit32(f0 | f1))
 				{
 					wide32 o0{__builtin_convertvector(f0, wide32)};
 					wide32 o1{__builtin_convertvector(f1, wide32)};
@@ -1908,7 +2001,7 @@ inline bool utf_mixed_input_run(Input &p, Input last, Output &out, ::std::size_t
 		{
 			auto const f0{utf_vector_load<utf_b32>(cursor)};
 			auto const f1{utf_vector_load<utf_b32>(cursor + 32)};
-			if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, f0 | f1)) == 0)
+			if (!utf_has_high_bit32(f0 | f1))
 			{
 				wide32 o0{__builtin_convertvector(f0, wide32)};
 				wide32 o1{__builtin_convertvector(f1, wide32)};
@@ -2118,8 +2211,8 @@ inline Input utf_valid_utf16_prefix(Input first, Input last) noexcept
 	while (last - first >= 16)
 	{
 		auto kind{utf_swap_units<A>(utf_vector_load<V>(first)) & 0xfc00u};
-		auto high{static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, kind == 0xd800u)))};
-		auto low{static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, kind == 0xdc00u)))};
+		auto high{utf_mask32(__builtin_bit_cast(utf_b32, kind == 0xd800u))};
+		auto low{utf_mask32(__builtin_bit_cast(utf_b32, kind == 0xdc00u))};
 		if (((high << 2u) | trailing_high) != low)
 		{
 			break;
@@ -2299,7 +2392,8 @@ inline constexpr auto utf_bmp_mixed_layouts = [] {
 	return result;
 }();
 
-#if defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)
+#if (defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)) || \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 
 /** @brief Generates one shuffle for every arrangement of eight one- or two-byte scalars. */
 template <bool Enabled>
@@ -2345,8 +2439,9 @@ inline auto utf_bmp_load(Input p) noexcept
 	return utf_swap_units<A>(value);
 }
 
-#if defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)
-/** @brief Packs a run of ASCII and two-byte BMP units with two stores per AVX2 packet. */
+#if (defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)) || \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+/** @brief Packs a run of ASCII and two-byte BMP units with two stores per 32-byte packet. */
 template <encoding_scheme A, typename Input, typename Output>
 #if __has_cpp_attribute(__gnu__::__noinline__)
 [[__gnu__::__noinline__]]
@@ -2354,10 +2449,16 @@ template <encoding_scheme A, typename Input, typename Output>
 inline bool utf_bmp_pair_run(Input &p, Input end, Output &out, ::std::size_t &room) noexcept
 {
 	using halves = typename utf_vector_types<16>::halves;
+#if defined(__AVX2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_ptestz256)
 	using bits FAST_IO_UTF_LANES(32, long long) = long long;
 	auto const is_wide = [](halves value) noexcept {
 		return !__builtin_ia32_ptestz256(__builtin_bit_cast(bits, value), __builtin_bit_cast(bits, halves{} + 0xf800u));
 	};
+#else
+	auto const is_wide = [](halves value) noexcept {
+		return utf_any(value & static_cast<unsigned short>(0xf800u));
+	};
+#endif
 	auto cursor{p};
 	auto q{out};
 	auto words{utf_bmp_load<A>(cursor)};
@@ -2384,13 +2485,22 @@ inline bool utf_bmp_pair_run(Input &p, Input end, Output &out, ::std::size_t &ro
 		auto const pair{((words >> 6u) | 0xc0u) | (((words & 63u) | 0x80u) << 8u)};
 		auto const bytes{__builtin_bit_cast(utf_b32, __builtin_ia32_pblendvb256(
 														 __builtin_bit_cast(utf_char32, words), __builtin_bit_cast(utf_char32, pair), wide))};
-#else
+#elif defined(__BMI2__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)
 		auto const ascii{__builtin_bit_cast(utf_char32, (words & 0xff80u) == 0u)};
 		auto const mask{__builtin_ia32_pext_si(static_cast<unsigned>(__builtin_ia32_pmovmskb256(ascii)), 0x55555555u)};
 		auto const first{mask & 255u}, second{mask >> 8u};
 		auto const pair{((words >> 6u) | 0xc0u) | (((words & 63u) | 0x80u) << 8u)};
 		auto const bytes{__builtin_bit_cast(utf_b32, __builtin_ia32_pblendvb256(
 														 __builtin_bit_cast(utf_char32, pair), __builtin_bit_cast(utf_char32, words), ascii))};
+#else
+		auto const ascii_h{__builtin_bit_cast(halves, (words & 0xff80u) == 0u)};
+		auto const ascii_b{__builtin_bit_cast(utf_b32, ascii_h)};
+		auto const ascii_narrow{__builtin_shufflevector(ascii_b, ascii_b,
+														0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)};
+		auto const mask{utf_mask(ascii_narrow)};
+		auto const first{mask & 255u}, second{mask >> 8u};
+		auto const pair{((words >> 6u) | 0xc0u) | (((words & 63u) | 0x80u) << 8u)};
+		auto const bytes{__builtin_bit_cast(utf_b32, (ascii_h & words) | (~ascii_h & pair))};
 #endif
 		auto const a{utf_vector_load<utf_b16>(table[first].data())};
 		auto const b{utf_vector_load<utf_b16>(table[second].data())};
@@ -2465,7 +2575,7 @@ inline bool utf_bmp_mixed_run(Input &p, Input end, Output &out, ::std::size_t &r
 		auto const small{__builtin_bit_cast(halves, (words & 0xf800u) == 0u)};
 		auto const kinds{(ascii & 0x00ffu) | (small & 0xff00u)};
 #endif
-		auto const row{static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, kinds)))};
+		auto const row{utf_mask32(__builtin_bit_cast(utf_b32, kinds))};
 
 #if FAST_IO_HAS_BUILTIN(__builtin_ia32_pmaddubsw256)
 		constexpr utf_b16 duplicate{0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14};
@@ -2558,7 +2668,8 @@ inline bool utf_strict_mixed_run(Input &p, Input last, Output &out, ::std::size_
 		return false;
 	}
 
-#if defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)
+#if (defined(__BMI2__) && defined(__POPCNT__) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pext_si) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pblendvb256)) || \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 	if (utf_bmp_pair_run<A>(p, p + count, out, room))
 	{
 		return true;
@@ -3641,7 +3752,129 @@ template <::std::size_t ToWidth>
 [[nodiscard]] inline bool utf8_validate_and_count_simd_prefix(
 	unsigned char const *&p, unsigned char const *const last, ::std::size_t &units) noexcept
 {
-#if defined(FAST_IO_UTF_WIDE_LOOKUP)
+	unsigned char const *const first{p};
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	// AArch64 NEON 64-byte Lookup4 + vector-lane accumulator kernel (zero fmov/popcount inside the hot loop!).
+	if (static_cast<::std::size_t>(last - p) >= 20u)
+	{
+		using s16 FAST_IO_UTF_LANES(16, signed char) = signed char;
+		using w4 FAST_IO_UTF_LANES(16, unsigned) = unsigned;
+		using h8 FAST_IO_UTF_LANES(16, unsigned short) = unsigned short;
+		auto const has_hi = [](utf_b16 v) noexcept -> bool {
+#if FAST_IO_HAS_BUILTIN(__builtin_neon_vmaxvq_u8)
+			return __builtin_neon_vmaxvq_u8(v) >= 0x80u;
+#elif FAST_IO_HAS_BUILTIN(__builtin_aarch64_reduc_umax_scal_v16qi_uu)
+			return __builtin_aarch64_reduc_umax_scal_v16qi_uu(v) >= 0x80u;
+#else
+			return utf_mask(v) != 0u;
+#endif
+		};
+		auto const sum_u8x16 = [](utf_b16 acc) noexcept -> ::std::size_t {
+#if FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddlq_v) && FAST_IO_HAS_BUILTIN(__builtin_reduce_add)
+			auto const s16v{__builtin_bit_cast(h8, __builtin_neon_vpaddlq_v(__builtin_bit_cast(s16, acc), 49))};
+			return static_cast<::std::size_t>(__builtin_reduce_add(s16v));
+#else
+			std::size_t s{};
+			for (unsigned i{}; i != 16u; ++i)
+			{
+				s += acc[i];
+			}
+			return s;
+#endif
+		};
+		unsigned char const *const limit{last - 4u};
+		utf_b16 prev{};
+		utf_b16 err{};
+		while (static_cast<::std::size_t>(limit - p) >= 64u)
+		{
+			auto a{utf_vector_load<utf_b16>(p)};
+			auto b{utf_vector_load<utf_b16>(p + 16u)};
+			auto c{utf_vector_load<utf_b16>(p + 32u)};
+			auto d{utf_vector_load<utf_b16>(p + 48u)};
+			if (!has_hi((a | b) | (c | d)))
+			{
+				err |= utf_lookup_errors(prev, a);
+				prev = utf_b16{};
+				do
+				{
+					units += 64u;
+					p += 64u;
+					if (static_cast<::std::size_t>(limit - p) < 64u)
+					{
+						goto arm64_count_tail16;
+					}
+					a = utf_vector_load<utf_b16>(p);
+					b = utf_vector_load<utf_b16>(p + 16u);
+					c = utf_vector_load<utf_b16>(p + 32u);
+					d = utf_vector_load<utf_b16>(p + 48u);
+				} while (!has_hi((a | b) | (c | d)));
+			}
+			// Accumulate up to 60 x 64B = 3,840 bytes per batch in uint8x16_t lanes (max lane sum = 60 * 4 = 240 <= 255).
+			utf_b16 acc_starts{};
+			utf_b16 acc_four{};
+			for (unsigned batch{}; batch != 60u; ++batch)
+			{
+				err |= (utf_lookup_errors(prev, a) | utf_lookup_errors(a, b)) |
+					   (utf_lookup_errors(b, c) | utf_lookup_errors(c, d));
+				acc_starts -= __builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, a) >= -64);
+				acc_starts -= __builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, b) >= -64);
+				acc_starts -= __builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, c) >= -64);
+				acc_starts -= __builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, d) >= -64);
+				if constexpr (ToWidth == 2u)
+				{
+					acc_four -= __builtin_bit_cast(utf_b16, a >= 0xf0u);
+					acc_four -= __builtin_bit_cast(utf_b16, b >= 0xf0u);
+					acc_four -= __builtin_bit_cast(utf_b16, c >= 0xf0u);
+					acc_four -= __builtin_bit_cast(utf_b16, d >= 0xf0u);
+				}
+				prev = d;
+				p += 64u;
+				if (static_cast<::std::size_t>(limit - p) < 64u)
+				{
+					break;
+				}
+				if (!has_hi(d)) [[unlikely]]
+				{
+					break;
+				}
+				a = utf_vector_load<utf_b16>(p);
+				b = utf_vector_load<utf_b16>(p + 16u);
+				c = utf_vector_load<utf_b16>(p + 32u);
+				d = utf_vector_load<utf_b16>(p + 48u);
+			}
+			units += sum_u8x16(acc_starts);
+			if constexpr (ToWidth == 2u)
+			{
+				units += sum_u8x16(acc_four);
+			}
+		}
+	arm64_count_tail16:;
+		utf_b16 tail_starts{};
+		utf_b16 tail_four{};
+		while (static_cast<::std::size_t>(limit - p) >= 16u)
+		{
+			auto const cur{utf_vector_load<utf_b16>(p)};
+			err |= utf_lookup_errors(prev, cur);
+			tail_starts -= __builtin_bit_cast(utf_b16, __builtin_bit_cast(s16, cur) >= -64);
+			if constexpr (ToWidth == 2u)
+			{
+				tail_four -= __builtin_bit_cast(utf_b16, cur >= 0xf0u);
+			}
+			prev = cur;
+			p += 16u;
+		}
+		units += sum_u8x16(tail_starts);
+		if constexpr (ToWidth == 2u)
+		{
+			units += sum_u8x16(tail_four);
+		}
+		auto const ew{__builtin_bit_cast(w4, err)};
+		if ((ew[0] | ew[1] | ew[2] | ew[3]) != 0u) [[unlikely]]
+		{
+			return false;
+		}
+	}
+#elif defined(FAST_IO_UTF_WIDE_LOOKUP)
 	if (static_cast<::std::size_t>(last - p) >= 36u)
 	{
 		unsigned char const *const limit{last - 4u};
@@ -3651,7 +3884,7 @@ template <::std::size_t ToWidth>
 		{
 			auto v0{utf_vector_load<utf_b32>(p)};
 			auto v1{utf_vector_load<utf_b32>(p + 32u)};
-			if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v0 | v1)) == 0)
+			if (!utf_has_high_bit32(v0 | v1))
 			{
 				err |= utf_lookup_errors(prev, v0);
 				prev = utf_b32{};
@@ -3665,7 +3898,7 @@ template <::std::size_t ToWidth>
 					}
 					v0 = utf_vector_load<utf_b32>(p);
 					v1 = utf_vector_load<utf_b32>(p + 32u);
-				} while (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v0 | v1)) == 0);
+				} while (!utf_has_high_bit32(v0 | v1));
 			}
 			for (;;)
 			{
@@ -3676,10 +3909,8 @@ template <::std::size_t ToWidth>
 				units += static_cast<::std::size_t>(__builtin_popcountll(start_m64));
 				if constexpr (ToWidth == 2u)
 				{
-					unsigned const f0{static_cast<unsigned>(
-						__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v0 >= 0xf0u)))};
-					unsigned const f1{static_cast<unsigned>(
-						__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v1 >= 0xf0u)))};
+					unsigned const f0{utf_mask32(__builtin_bit_cast(utf_b32, v0 >= 0xf0u))};
+					unsigned const f1{utf_mask32(__builtin_bit_cast(utf_b32, v1 >= 0xf0u))};
 					units += static_cast<::std::size_t>(
 						__builtin_popcountll(static_cast<unsigned long long>(f0) | (static_cast<unsigned long long>(f1) << 32u)));
 				}
@@ -3689,7 +3920,7 @@ template <::std::size_t ToWidth>
 				{
 					goto simd_count_tail32;
 				}
-				if (__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, v1)) == 0) [[unlikely]]
+				if (!utf_has_high_bit32(v1)) [[unlikely]]
 				{
 					break;
 				}
@@ -3705,8 +3936,7 @@ template <::std::size_t ToWidth>
 			units += static_cast<::std::size_t>(__builtin_popcount(utf_start_mask(cur)));
 			if constexpr (ToWidth == 2u)
 			{
-				unsigned const four_m{static_cast<unsigned>(
-					__builtin_ia32_pmovmskb256(__builtin_bit_cast(utf_char32, cur >= 0xf0u)))};
+				unsigned const four_m{utf_mask32(__builtin_bit_cast(utf_b32, cur >= 0xf0u))};
 				units += static_cast<::std::size_t>(__builtin_popcount(four_m));
 			}
 			p += 32u;
@@ -3755,15 +3985,15 @@ template <::std::size_t ToWidth>
 	}
 #endif
 	// If the last SIMD vector ended mid-scalar, rewind up to 3 bytes so the scalar tail validates the full scalar.
-	if (p != last && (p[-1] & 0x80u) != 0u)
+	if (p != first && p != last && (p[-1] & 0x80u) != 0u)
 	{
 		unsigned rew{};
-		while (rew < 3u && (p[-1] & 0xC0u) == 0x80u)
+		while (rew < 3u && p != first && (p[-1] & 0xC0u) == 0x80u)
 		{
 			--p;
 			++rew;
 		}
-		if ((p[-1] & 0x80u) != 0u)
+		if (p != first && (p[-1] & 0x80u) != 0u)
 		{
 			unsigned char const lead{p[-1]};
 			unsigned const seq_len{(lead < 0xE0u) ? 2u : ((lead < 0xF0u) ? 3u : 4u)};
@@ -3790,6 +4020,54 @@ template <encoding_scheme SrcOrder>
 inline void utf16_validate_and_count_utf8_simd_prefix(
 	unsigned char const *&p, unsigned char const *const last, ::std::size_t &u8_cnt) noexcept
 {
+#if FAST_IO_HAS_BUILTIN(__builtin_reduce_add)
+	// 64-byte (32-unit) vector-accumulator loop eliminates per-16B scalar movemask/popcount extractions.
+	while (static_cast<::std::size_t>(last - p) >= 64u)
+	{
+		auto v0{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p))};
+		auto v1{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 16u))};
+		auto v2{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 32u))};
+		auto v3{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 48u))};
+		if (!utf_any(((v0 | v1) | (v2 | v3)) > 0x007fu))
+		{
+			u8_cnt += 32u;
+			p += 64u;
+			continue;
+		}
+		utf_h8 acc{};
+		unsigned blocks{};
+		for (;;)
+		{
+			auto const sur{(((v0 & 0xf800u) == 0xd800u) | ((v1 & 0xf800u) == 0xd800u)) |
+						   (((v2 & 0xf800u) == 0xd800u) | ((v3 & 0xf800u) == 0xd800u))};
+			if (utf_any(__builtin_bit_cast(utf_h8, sur)))
+			{
+				break;
+			}
+			acc -= __builtin_bit_cast(utf_h8, v0 > 0x007fu) + __builtin_bit_cast(utf_h8, v0 > 0x07ffu);
+			acc -= __builtin_bit_cast(utf_h8, v1 > 0x007fu) + __builtin_bit_cast(utf_h8, v1 > 0x07ffu);
+			acc -= __builtin_bit_cast(utf_h8, v2 > 0x007fu) + __builtin_bit_cast(utf_h8, v2 > 0x07ffu);
+			acc -= __builtin_bit_cast(utf_h8, v3 > 0x007fu) + __builtin_bit_cast(utf_h8, v3 > 0x07ffu);
+			++blocks;
+			p += 64u;
+			if (blocks == 4096u || static_cast<::std::size_t>(last - p) < 64u)
+			{
+				break;
+			}
+			v0 = utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p));
+			v1 = utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 16u));
+			v2 = utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 32u));
+			v3 = utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p + 48u));
+		}
+		if (blocks == 0u)
+		{
+			break;
+		}
+		using w8 FAST_IO_UTF_LANES(32, unsigned) = unsigned;
+		u8_cnt += static_cast<::std::size_t>(blocks) * 32u +
+				  static_cast<::std::size_t>(__builtin_reduce_add(__builtin_convertvector(acc, w8)));
+	}
+#endif
 	while (static_cast<::std::size_t>(last - p) >= 16u)
 	{
 		auto v{utf_swap_units<SrcOrder>(utf_vector_load<utf_h8>(p))};

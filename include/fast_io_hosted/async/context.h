@@ -439,20 +439,46 @@ public:
 			}
 #endif
 #if defined(FAST_IO_ASYNC_SELECT) || defined(FAST_IO_ASYNC_KQUEUE)
-#if defined(FAST_IO_ASYNC_WORKERS)
-			int const wake_fd{blocking.busy() ? blocking.arm_descriptor() : -1};
-#else
-			constexpr int wake_fd{-1};
-#endif
 #if defined(FAST_IO_ASYNC_KQUEUE)
 			if (kqueue.busy())
 			{
-				kqueue.wait(ready, wake_fd);
+#if defined(FAST_IO_ASYNC_WORKERS)
+				if (blocking.busy())
+				{
+					if (kqueue.ensure_user_wake())
+					{
+						blocking.arm_kqueue_user(kqueue.descriptor());
+						kqueue.wait(ready, -1);
+						continue;
+					}
+					kqueue.wait(ready, blocking.arm_descriptor());
+					continue;
+				}
+#endif
+				kqueue.wait(ready, -1);
 				continue;
 			}
 #endif
 #if defined(FAST_IO_ASYNC_SELECT)
-			readiness_select.wait(ready, wake_fd);
+			if (readiness_select.busy())
+			{
+#if defined(FAST_IO_ASYNC_WORKERS)
+				int const wake_fd{blocking.busy() ? blocking.arm_descriptor() : -1};
+#else
+				constexpr int wake_fd{-1};
+#endif
+				readiness_select.wait(ready, wake_fd);
+				continue;
+			}
+#endif
+#if defined(FAST_IO_ASYNC_WORKERS)
+			if (!blocking.busy()) [[unlikely]]
+			{
+				::fast_io::fast_terminate();
+			}
+			blocking.reap(ready, true);
+#else
+			::fast_io::fast_terminate();
 #endif
 #elif defined(FAST_IO_ASYNC_LINUX)
 			wait_descriptors(ready);

@@ -2082,7 +2082,11 @@ inline void region_scan_lines_ordered(
 	::std::size_t const shards{
 		(total / min_chunk) < target_shards ? ((total / min_chunk) == 0u ? 1u : (total / min_chunk)) : target_shards};
 	::std::byte const *const base{::fast_io::details::region_as_byte_cptr(region_input_data_define(src))};
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+	struct alignas(128) slot_t
+#else
 	struct alignas(64) slot_t
+#endif
 	{
 		union
 		{
@@ -6869,7 +6873,12 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 		constexpr ::std::size_t max_t{64u};
 		::std::size_t const tiles{(P < max_t) ? (P == 0u ? 1u : P) : max_t};
 		::std::size_t const per{(n + tiles - 1u) / tiles};
-		alignas(64)::std::size_t hists[max_t][256]{};
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+		constexpr ::std::size_t sort_cl_bytes{128u};
+#else
+		constexpr ::std::size_t sort_cl_bytes{64u};
+#endif
+		alignas(sort_cl_bytes)::std::size_t hists[max_t][256]{};
 		constexpr unsigned mask{(::std::is_signed_v<T> ? 0x80u : 0x00u) ^ (Ascending ? 0x00u : 0xFFu)};
 		auto *hp = hists;
 		parallel_for(
@@ -6972,8 +6981,13 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 	::std::size_t const tiles{(P * 2u) < max_tiles ? (P * 2u == 0u ? 1u : P * 2u) : max_tiles};
 	::std::size_t const per{(n + tiles - 1u) / tiles};
 
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+	static constexpr ::std::size_t radix_cl_bytes{128u};
+#else
+	static constexpr ::std::size_t radix_cl_bytes{64u};
+#endif
 	::std::size_t const scratch_bytes{n * sizeof(T)};
-	::std::size_t const aligned_hist_off{(scratch_bytes + 63u) & ~static_cast<::std::size_t>(63u)};
+	::std::size_t const aligned_hist_off{(scratch_bytes + (radix_cl_bytes - 1u)) & ~static_cast<::std::size_t>(radix_cl_bytes - 1u)};
 	::std::size_t const hist_bytes{tiles * 256u * sizeof(::std::size_t)};
 	sort_scratch_lease lease{aligned_hist_off + hist_bytes};
 	T *const tmp_ptr{reinterpret_cast<T *>(lease.ptr)};
@@ -7041,8 +7055,8 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 				::std::size_t const e{(n - b < per) ? n : (b + per)};
 				::std::size_t local_off[256];
 				__builtin_memcpy(local_off, hists + t * 256u, sizeof(local_off));
-				constexpr ::std::size_t wc_cap{(64u / sizeof(T)) >= 4u ? (64u / sizeof(T)) : 4u};
-				alignas(64) T wc_buf[256][wc_cap];
+				constexpr ::std::size_t wc_cap{(radix_cl_bytes / sizeof(T)) >= 4u ? (radix_cl_bytes / sizeof(T)) : 4u};
+				alignas(radix_cl_bytes) T wc_buf[256][wc_cap];
 				unsigned char wc_cnt[256]{};
 				for (::std::size_t i{b}; i != e; ++i)
 				{
@@ -7102,34 +7116,41 @@ FAST_IO_PARALLEL_NOINLINE void parallel_radix_pdq_sort_contiguous(S &sched, T *f
 					__builtin_memcpy(first + b_lo, tmp_ptr + b_lo, b_len * sizeof(T));
 					continue;
 				}
-				if (b_len >= 2048u && shift >= 6u)
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+				// Apple Silicon uses 16 KiB hardware pages: 256 buckets span at most 256 DTLB entries without thrashing!
+				constexpr unsigned sub_bits{8u};
+#else
+				constexpr unsigned sub_bits{6u};
+#endif
+				constexpr ::std::size_t sub_bkts{1u << sub_bits};
+				constexpr U sub_mask{static_cast<U>(sub_bkts - 1u)};
+				if (b_len >= 2048u && shift >= sub_bits)
 				{
-					// 64-bucket (`6-bit`) L1-DTLB-resident scatter directly into `first + b_lo` (`0` DTLB thrashing!)
-					unsigned const shift2{shift - 6u};
-					::std::size_t sub_cnt[64]{};
+					unsigned const shift2{shift - sub_bits};
+					::std::size_t sub_cnt[sub_bkts]{};
 					for (::std::size_t i{b_lo}; i != b_hi; ++i)
 					{
-						++sub_cnt[static_cast<unsigned>((to_key(tmp_ptr[i]) >> shift2) & U{0x3Fu})];
+						++sub_cnt[static_cast<unsigned>((to_key(tmp_ptr[i]) >> shift2) & sub_mask)];
 					}
-					::std::size_t sub_bounds[65];
-					::std::size_t sub_off[64];
+					::std::size_t sub_bounds[sub_bkts + 1u];
+					::std::size_t sub_off[sub_bkts];
 					::std::size_t s_acc{b_lo};
-					for (::std::size_t sb{}; sb != 64u; ++sb)
+					for (::std::size_t sb{}; sb != sub_bkts; ++sb)
 					{
 						sub_bounds[sb] = s_acc;
 						sub_off[sb] = s_acc;
 						s_acc += sub_cnt[sb];
 					}
-					sub_bounds[64] = s_acc;
+					sub_bounds[sub_bkts] = s_acc;
 					for (::std::size_t i{b_lo}; i != b_hi; ++i)
 					{
 						T const v{tmp_ptr[i]};
-						unsigned const sb{static_cast<unsigned>((to_key(v) >> shift2) & U{0x3Fu})};
+						unsigned const sb{static_cast<unsigned>((to_key(v) >> shift2) & sub_mask)};
 						first[sub_off[sb]++] = v;
 					}
 					if (shift2 != 0u)
 					{
-						for (::std::size_t sb{}; sb != 64u; ++sb)
+						for (::std::size_t sb{}; sb != sub_bkts; ++sb)
 						{
 							::std::size_t const sl{sub_bounds[sb]};
 							::std::size_t const sh{sub_bounds[sb + 1u]};
@@ -7242,7 +7263,12 @@ inline bool try_parallel_superscalar_sample_sort(
 		static constexpr bool inline_splitter_values{
 			::std::is_trivially_copyable_v<value_t> && sizeof(value_t) <= 64u};
 		using splitter_storage_t = ::std::conditional_t<inline_splitter_values, value_t, RandomIt>;
-		alignas(64) splitter_storage_t tree[num_buckets];
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+		static constexpr ::std::size_t sample_cl_bytes{128u};
+#else
+		static constexpr ::std::size_t sample_cl_bytes{64u};
+#endif
+		alignas(sample_cl_bytes) splitter_storage_t tree[num_buckets];
 		if constexpr (inline_splitter_values)
 		{
 			for (::std::size_t k{}; k != num_buckets; ++k)
@@ -7263,8 +7289,8 @@ inline bool try_parallel_superscalar_sample_sort(
 		::std::size_t const tiles{(P * 2u) < max_tiles ? ((P * 2u == 0u) ? 1u : (P * 2u)) : max_tiles};
 		::std::size_t const per{(n + tiles - 1u) / tiles};
 
-		::std::size_t const tmp_bytes{(n * sizeof(value_t) + 63u) & ~static_cast<::std::size_t>(63u)};
-		::std::size_t const ids_bytes{(n + 63u) & ~static_cast<::std::size_t>(63u)};
+		::std::size_t const tmp_bytes{(n * sizeof(value_t) + (sample_cl_bytes - 1u)) & ~static_cast<::std::size_t>(sample_cl_bytes - 1u)};
+		::std::size_t const ids_bytes{(n + (sample_cl_bytes - 1u)) & ~static_cast<::std::size_t>(sample_cl_bytes - 1u)};
 		::std::size_t const hist_bytes{tiles * num_buckets * sizeof(::std::size_t)};
 		sort_scratch_lease lease{tmp_bytes + ids_bytes + hist_bytes};
 		if (lease.ptr == nullptr) [[unlikely]]
@@ -7356,8 +7382,8 @@ inline bool try_parallel_superscalar_sample_sort(
 					if constexpr (::std::is_trivially_copyable_v<value_t> &&
 								  ::std::contiguous_iterator<RandomIt> && sizeof(value_t) <= 32u)
 					{
-						static constexpr ::std::size_t wc_cap{(64u / sizeof(value_t)) >= 2u ? (64u / sizeof(value_t)) : 2u};
-						alignas(64) value_t wc_buf[num_buckets][wc_cap];
+						static constexpr ::std::size_t wc_cap{(sample_cl_bytes / sizeof(value_t)) >= 2u ? (sample_cl_bytes / sizeof(value_t)) : 2u};
+						alignas(sample_cl_bytes) value_t wc_buf[num_buckets][wc_cap];
 						unsigned char wc_cnt[num_buckets]{};
 						auto const *const src_ptr{::std::to_address(first)};
 						for (::std::size_t i{b}; i != e; ++i)

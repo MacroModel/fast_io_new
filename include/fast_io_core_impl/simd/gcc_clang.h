@@ -14,7 +14,10 @@ inline constexpr bool simd_shuffle_size_is_supported(::std::size_t n) noexcept
 {
 	if (n == 16)
 	{
-#if FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128)
+#if FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) ||                           \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) &&    \
+	 defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && \
+	 (FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu) || FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)))
 		return true;
 #else
 		return false;
@@ -406,7 +409,7 @@ struct simd_vector
 			__builtin_memcpy(__builtin_addressof(temp_vec), __builtin_addressof(this->value), sizeof(vec_type));
 #endif
 #if FAST_IO_HAS_BUILTIN(__builtin_shufflevector) && (((!defined(__x86_64__) && !defined(__i386__)) || defined(__arm64ec__) || defined(_M_ARM64EC)) || \
-												   (!defined(__GNUC__) || defined(__clang__)) || defined(__SSE4_2__))
+													 (!defined(__GNUC__) || defined(__clang__)) || defined(__SSE4_2__))
 			if constexpr (sizeof(T) == 8)
 			{
 				// clang-format off
@@ -508,6 +511,19 @@ struct simd_vector
 			__builtin_memcpy(__builtin_addressof(v), __builtin_addressof(value), sizeof(value_type2));
 			v = __builtin_ia32_pshufb128(v, mask.value);
 			__builtin_memcpy(__builtin_addressof(value), __builtin_addressof(v), sizeof(value_type2));
+#endif
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && \
+	defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+			using arm_u8x16 [[__gnu__::__vector_size__(16)]] = unsigned char;
+			auto const idx{__builtin_bit_cast(arm_u8x16, mask.value) & static_cast<unsigned char>(0x8fu)};
+#if FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu)
+			value = __builtin_bit_cast(vec_type,
+									   __builtin_aarch64_qtbl1v16qi_uuu(__builtin_bit_cast(arm_u8x16, value), idx));
+#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)
+			using arm_i8x16 [[__gnu__::__vector_size__(16)]] = signed char;
+			value = __builtin_bit_cast(
+				vec_type,
+				__builtin_neon_vqtbl1q_v(__builtin_bit_cast(arm_i8x16, value), __builtin_bit_cast(arm_i8x16, idx), 48));
 #endif
 #endif
 		}

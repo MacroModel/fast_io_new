@@ -648,22 +648,53 @@ inline void isa_non_temporal_copy_define(
 #if !defined(_MSC_VER)
 	if (count >= 262144u)
 	{
-		::std::size_t const misalign{reinterpret_cast<::std::uintptr_t>(dst) & 31u};
+		// Align destination to 128-byte Apple Silicon / ARMv9 cache-line boundary for full-line stnp write-combining.
+		::std::size_t const misalign{reinterpret_cast<::std::uintptr_t>(dst) & 127u};
 		if (misalign != 0u)
 		{
-			::std::size_t const head{32u - misalign};
+			::std::size_t const head{128u - misalign};
 			::fast_io::details::non_overlapped_copy_n(src, head, dst);
 			dst += head;
 			src += head;
 			count -= head;
 		}
+		// Use temporal `ldp` + streaming `prfm pldl1strm` so hardware stride prefetchers stay engaged while `stnp`
+		// bypasses destination read-for-ownership cache allocation.
+		while (count >= 512u)
+		{
+			__asm__ __volatile__(
+				"prfm pldl1strm, [%[s], #512]\n\t"
+				"ldp q0, q1, [%[s], #0]\n\t"
+				"ldp q2, q3, [%[s], #32]\n\t"
+				"ldp q4, q5, [%[s], #64]\n\t"
+				"ldp q6, q7, [%[s], #96]\n\t"
+				"stnp q0, q1, [%[d], #0]\n\t"
+				"stnp q2, q3, [%[d], #32]\n\t"
+				"stnp q4, q5, [%[d], #64]\n\t"
+				"stnp q6, q7, [%[d], #96]\n\t"
+				"prfm pldl1strm, [%[s], #640]\n\t"
+				"ldp q0, q1, [%[s], #128]\n\t"
+				"ldp q2, q3, [%[s], #160]\n\t"
+				"ldp q4, q5, [%[s], #192]\n\t"
+				"ldp q6, q7, [%[s], #224]\n\t"
+				"stnp q0, q1, [%[d], #128]\n\t"
+				"stnp q2, q3, [%[d], #160]\n\t"
+				"stnp q4, q5, [%[d], #192]\n\t"
+				"stnp q6, q7, [%[d], #224]\n\t"
+				:
+				: [d] "r"(dst), [s] "r"(src)
+				: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "memory");
+			src += 256u;
+			dst += 256u;
+			count -= 256u;
+		}
 		while (count >= 128u)
 		{
 			__asm__ __volatile__(
-				"ldnp q0, q1, [%[s], #0]\n\t"
-				"ldnp q2, q3, [%[s], #32]\n\t"
-				"ldnp q4, q5, [%[s], #64]\n\t"
-				"ldnp q6, q7, [%[s], #96]\n\t"
+				"ldp q0, q1, [%[s], #0]\n\t"
+				"ldp q2, q3, [%[s], #32]\n\t"
+				"ldp q4, q5, [%[s], #64]\n\t"
+				"ldp q6, q7, [%[s], #96]\n\t"
 				"stnp q0, q1, [%[d], #0]\n\t"
 				"stnp q2, q3, [%[d], #32]\n\t"
 				"stnp q4, q5, [%[d], #64]\n\t"
@@ -678,7 +709,7 @@ inline void isa_non_temporal_copy_define(
 		while (count >= 32u)
 		{
 			__asm__ __volatile__(
-				"ldnp q0, q1, [%[s], #0]\n\t"
+				"ldp q0, q1, [%[s], #0]\n\t"
 				"stnp q0, q1, [%[d], #0]\n\t"
 				:
 				: [d] "r"(dst), [s] "r"(src)
@@ -710,40 +741,48 @@ inline void isa_non_temporal_fill_define(
 		unsigned int const uval{static_cast<unsigned char>(val)};
 		if (uval == 0u)
 		{
-			::std::uint_least64_t dczid{};
-			__asm__ __volatile__("mrs %0, dczid_el0" : "=r"(dczid));
-			if ((dczid & 0x10u) == 0u)
-			{
-				::std::size_t const zva_sz{4u << static_cast<unsigned>(dczid & 0xFu)};
-				if (zva_sz == 64u || zva_sz == 128u || zva_sz == 256u)
+			static ::std::size_t const cached_zva_sz{[]() noexcept -> ::std::size_t {
+				::std::uint_least64_t dczid{};
+				__asm__ __volatile__("mrs %0, dczid_el0" : "=r"(dczid));
+				if ((dczid & 0x10u) == 0u)
 				{
-					::std::size_t const mis{reinterpret_cast<::std::uintptr_t>(dst) & (zva_sz - 1u)};
-					if (mis != 0u)
+					::std::size_t const sz{4u << static_cast<unsigned>(dczid & 0xFu)};
+					if (sz == 64u || sz == 128u || sz == 256u)
 					{
-						::std::size_t const head{zva_sz - mis};
-						::fast_io::freestanding::my_memset(dst, 0, head);
-						dst += head;
-						count -= head;
+						return sz;
 					}
-					while (count >= zva_sz)
-					{
-						__asm__ __volatile__("dc zva, %0" : : "r"(dst) : "memory");
-						dst += zva_sz;
-						count -= zva_sz;
-					}
-					__asm__ __volatile__("dmb ishst" ::: "memory");
-					if (count != 0u)
-					{
-						::fast_io::freestanding::my_memset(dst, 0, count);
-					}
-					return;
 				}
+				return 0u;
+			}()};
+			if (cached_zva_sz != 0u)
+			{
+				::std::size_t const zva_sz{cached_zva_sz};
+				::std::size_t const mis{reinterpret_cast<::std::uintptr_t>(dst) & (zva_sz - 1u)};
+				if (mis != 0u)
+				{
+					::std::size_t const head{zva_sz - mis};
+					::fast_io::freestanding::my_memset(dst, 0, head);
+					dst += head;
+					count -= head;
+				}
+				while (count >= zva_sz)
+				{
+					__asm__ __volatile__("dc zva, %0" : : "r"(dst) : "memory");
+					dst += zva_sz;
+					count -= zva_sz;
+				}
+				__asm__ __volatile__("dmb ishst" ::: "memory");
+				if (count != 0u)
+				{
+					::fast_io::freestanding::my_memset(dst, 0, count);
+				}
+				return;
 			}
 		}
-		::std::size_t const misalign{reinterpret_cast<::std::uintptr_t>(dst) & 31u};
+		::std::size_t const misalign{reinterpret_cast<::std::uintptr_t>(dst) & 127u};
 		if (misalign != 0u)
 		{
-			::std::size_t const head{32u - misalign};
+			::std::size_t const head{128u - misalign};
 			::fast_io::freestanding::my_memset(dst, static_cast<unsigned char>(val), head);
 			dst += head;
 			count -= head;

@@ -32,6 +32,15 @@ inline constexpr auto base64_inverse = [] {
 }();
 
 #include "base64_x86.h"
+} // namespace details
+} // namespace fast_io::transcoders
+
+#include "base64_arm.h"
+
+namespace fast_io::transcoders
+{
+namespace details
+{
 
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_shufflevector) && __has_builtin(__builtin_bit_cast) && __CHAR_BIT__ == 8 &&                 \
@@ -149,6 +158,11 @@ inline constexpr void base64_encode_blocks(unsigned char const *src, ::std::size
 			details::base64_x86_encode_four(src, dest);
 		}
 	}
+#elif defined(FAST_IO_BASE64_ARM_SIMD)
+	if (groups >= 4u && !::std::is_constant_evaluated())
+	{
+		details::base64_arm_encode_blocks(src, groups, dest);
+	}
 #elif defined(FAST_IO_BASE64_GROUP_SIMD)
 	if (!::std::is_constant_evaluated())
 	{
@@ -206,6 +220,11 @@ inline constexpr ::std::size_t base64_decode_blocks(char const *src, ::std::size
 			dest += 12;
 			done += 4;
 		}
+	}
+#elif defined(FAST_IO_BASE64_ARM_SIMD)
+	if (groups >= 4u && !::std::is_constant_evaluated())
+	{
+		done = details::base64_arm_decode_blocks(src, groups, dest);
 	}
 #elif defined(FAST_IO_BASE64_GROUP_SIMD)
 	if (!::std::is_constant_evaluated())

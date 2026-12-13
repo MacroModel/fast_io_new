@@ -50,7 +50,8 @@ inline void cpu_relax_pause() noexcept
 	__asm__ __volatile__("rep; nop" ::: "memory");
 #endif
 #elif defined(__aarch64__) && !defined(_MSC_VER)
-	__asm__ __volatile__("isb\n\tyield" ::: "memory");
+	// Avoid `isb` in tight spin-wait loops: `isb` flushes the entire out-of-order pipeline (~35-40 cycles on Apple M4).
+	__asm__ __volatile__("yield" ::: "memory");
 #elif (defined(__arm__) || defined(_M_ARM) || defined(_M_ARM64)) && !defined(_MSC_VER)
 #if (defined(__ARM_ARCH) && __ARM_ARCH >= 7) || defined(__ARM_ARCH_6K__) || defined(__ARM_ARCH_6ZK__)
 	__asm__ __volatile__("yield" ::: "memory");
@@ -201,8 +202,9 @@ public:
 
 	[[nodiscard]] inline bool steal(task_slot &out) noexcept
 	{
-		::std::ptrdiff_t t{top.load(::std::memory_order_seq_cst)};
-		::std::ptrdiff_t const b{bottom.load(::std::memory_order_seq_cst)};
+		::std::ptrdiff_t t{top.load(::std::memory_order_acquire)};
+		::std::atomic_thread_fence(::std::memory_order_seq_cst);
+		::std::ptrdiff_t const b{bottom.load(::std::memory_order_acquire)};
 		if (t < b)
 		{
 			task_slot const tmp{ring.slots[static_cast<::std::size_t>(t) & (CapacityPow2 - 1u)].load_relaxed()};
@@ -1245,8 +1247,20 @@ struct posix_scheduler_backend
 			FUTEX_WAKE_PRIVATE, count, nullptr, nullptr, 0));
 #elif defined(FAST_IO_HAS_DARWIN_ULOCK)
 		// UL_COMPARE_AND_WAIT = 1u, ULF_WAKE_ALL = 0x00000100u, ULF_NO_ERRNO = 0x01000000u
-		::std::uint_least32_t const op{1u | 0x01000000u | (count > 1 ? 0x00000100u : 0u)};
-		static_cast<void>(::__ulock_wake(op, __builtin_addressof(epoch_atom), 0u));
+		if (count <= 3)
+		{
+			for (int i{}; i < count; ++i)
+			{
+				if (::__ulock_wake(1u | 0x01000000u, __builtin_addressof(epoch_atom), 0u) != 0)
+				{
+					break;
+				}
+			}
+		}
+		else
+		{
+			static_cast<void>(::__ulock_wake(1u | 0x01000000u | 0x00000100u, __builtin_addressof(epoch_atom), 0u));
+		}
 #elif defined(FAST_IO_HAS_FREEBSD_UMTX)
 		static_cast<void>(::_umtx_op(
 			__builtin_addressof(epoch_atom), UMTX_OP_WAKE_PRIVATE,
@@ -1304,6 +1318,11 @@ struct posix_scheduler_backend
 		if (::pthread_attr_init(__builtin_addressof(attr)) == 0)
 		{
 			(void)::pthread_attr_setstacksize(__builtin_addressof(attr), 2u * 1024u * 1024u);
+#if defined(__APPLE__) && defined(QOS_CLASS_USER_INITIATED)
+			// Promote worker pthreads from QOS_CLASS_DEFAULT to QOS_CLASS_USER_INITIATED so Darwin's AMP scheduler
+			// places compute workers on P-cores alongside interactive callers instead of confining them to E-cores.
+			(void)::pthread_attr_set_qos_class_np(__builtin_addressof(attr), QOS_CLASS_USER_INITIATED, 0);
+#endif
 			int const rc{::pthread_create(__builtin_addressof(out_id), __builtin_addressof(attr), entry, arg)};
 			(void)::pthread_attr_destroy(__builtin_addressof(attr));
 			return rc == 0;
@@ -2580,8 +2599,9 @@ public:
 			}
 		}
 		active_range_mask.fetch_and(~h.slot_bit, ::std::memory_order_release);
-		rs.job.closed.store(true, ::std::memory_order_seq_cst);
-		while (rs.job.in_flight.load(::std::memory_order_seq_cst) != 0u)
+		rs.job.closed.store(true, ::std::memory_order_release);
+		::std::atomic_thread_fence(::std::memory_order_seq_cst);
+		while (rs.job.in_flight.load(::std::memory_order_acquire) != 0u)
 		{
 			details::scheduler_impl::cpu_relax_pause();
 		}
@@ -2656,8 +2676,9 @@ public:
 			}
 		}
 		active_range_mask.fetch_and(~slot_bit, ::std::memory_order_release);
-		rs.job.closed.store(true, ::std::memory_order_seq_cst);
-		while (rs.job.in_flight.load(::std::memory_order_seq_cst) != 0u)
+		rs.job.closed.store(true, ::std::memory_order_release);
+		::std::atomic_thread_fence(::std::memory_order_seq_cst);
+		while (rs.job.in_flight.load(::std::memory_order_acquire) != 0u)
 		{
 			details::scheduler_impl::cpu_relax_pause();
 		}
@@ -2710,14 +2731,21 @@ public:
 			{
 				auto &rs{range_slots[r]};
 				::std::size_t const P{max_needed < compute_slots ? max_needed : compute_slots};
+				// On unpinned asymmetric P+E architectures (e.g. Apple M4 4P+6E), equal 1/P non-stealable static slices
+				// stall fast P-cores at the barrier waiting for 2.8 GHz E-cores; promote to work-stealing shards so P-cores
+				// dynamically steal residual items from E-core shards!
+				schedule_kind const eff_kind{
+					(kind == schedule_kind::static_balanced && topo.has_asymmetric_cores && max_needed >= P * 2u)
+						? schedule_kind::work_stealing
+						: kind};
 				bool const use_packed{
-					kind != schedule_kind::guided &&
-					kind != schedule_kind::static_balanced &&
-					kind != schedule_kind::numa_affinity &&
+					eff_kind != schedule_kind::guided &&
+					eff_kind != schedule_kind::static_balanced &&
+					eff_kind != schedule_kind::numa_affinity &&
 					span <= 0xFFFFFFFFu && grain <= 0xFFFFFFFFu};
-				if (kind != schedule_kind::guided &&
-					kind != schedule_kind::static_balanced &&
-					kind != schedule_kind::numa_affinity)
+				if (eff_kind != schedule_kind::guided &&
+					eff_kind != schedule_kind::static_balanced &&
+					eff_kind != schedule_kind::numa_affinity)
 				{
 					::std::size_t const grains_per{(max_needed + P - 1u) / P};
 					::std::size_t const chunk_per{grains_per * grain};
@@ -2766,7 +2794,7 @@ public:
 						}
 					}
 				}
-				dispatch_on_range_slot(rs, first, last, grain, P, kind, nullptr, fn, ctx, use_packed);
+				dispatch_on_range_slot(rs, first, last, grain, P, eff_kind, nullptr, fn, ctx, use_packed);
 				return;
 			}
 		}

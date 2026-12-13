@@ -857,7 +857,7 @@ class coro_frame_slab
 	{
 		block_header *next_block{};
 		static constexpr ::std::size_t slots_per_block{BatchSlots * 4u};
-		alignas(16) unsigned char storage[slots_per_block * FrameBytes];
+		alignas(hardware_destructive_interference_align) unsigned char storage[slots_per_block * FrameBytes];
 	};
 
 	struct thread_cache

@@ -268,6 +268,57 @@ inline bool eol_copy_plain_groups(Char const *&source_cursor, Char const *last, 
 			out += wide_units;
 		}
 	}
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+	// 64-byte quad-NEON plain-copy fast path saturates Apple M4 L1D load/store bandwidth before narrow 16B fallback.
+	constexpr ::std::size_t quad_units{64u / sizeof(Char)};
+	if (static_cast<::std::size_t>(last - first) >= quad_units && static_cast<::std::size_t>(end - out) >= quad_units)
+	{
+		using arm_unit = ::std::make_unsigned_t<Char>;
+		using arm_vec [[gnu::vector_size(16)]] = arm_unit;
+		using arm_u32 [[gnu::vector_size(16)]] = unsigned;
+		constexpr ::std::size_t lane_step{16u / sizeof(Char)};
+		arm_vec nd1{}, nd2{};
+		nd1 += static_cast<arm_unit>(delimiter);
+		if constexpr (Two)
+		{
+			nd2 += static_cast<arm_unit>(other);
+		}
+		auto const src_n{static_cast<::std::size_t>(last - first)};
+		auto const dst_n{static_cast<::std::size_t>(end - out)};
+		for (auto blocks{(src_n < dst_n ? src_n : dst_n) / quad_units}; blocks; --blocks)
+		{
+			arm_vec v0, v1, v2, v3;
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(v0), first, 16u);
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(v1), first + lane_step, 16u);
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(v2), first + 2u * lane_step, 16u);
+			::fast_io::freestanding::my_memcpy(__builtin_addressof(v3), first + 3u * lane_step, 16u);
+			auto const m{[&] {
+				if constexpr (Two)
+				{
+					return (((v0 == nd1) | (v0 == nd2)) | ((v1 == nd1) | (v1 == nd2))) |
+						   (((v2 == nd1) | (v2 == nd2)) | ((v3 == nd1) | (v3 == nd2)));
+				}
+				else
+				{
+					return ((v0 == nd1) | (v1 == nd1)) | ((v2 == nd1) | (v3 == nd1));
+				}
+			}()};
+#if defined(__clang__)
+			if (__builtin_neon_vmaxvq_u32(__builtin_bit_cast(arm_u32, m)) != 0u)
+#else
+			if (__builtin_aarch64_reduc_umax_scal_v4si_uu(__builtin_bit_cast(arm_u32, m)) != 0u)
+#endif
+			{
+				break;
+			}
+			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(v0), 16u);
+			::fast_io::freestanding::my_memcpy(out + lane_step, __builtin_addressof(v1), 16u);
+			::fast_io::freestanding::my_memcpy(out + 2u * lane_step, __builtin_addressof(v2), 16u);
+			::fast_io::freestanding::my_memcpy(out + 3u * lane_step, __builtin_addressof(v3), 16u);
+			first += quad_units;
+			out += quad_units;
+		}
+	}
 #endif
 	using unit = ::std::make_unsigned_t<Char>;
 	using vector [[gnu::vector_size(eol_plain_vector_bytes)]] = unit;
@@ -677,10 +728,14 @@ inline void eol_map_unpaired_groups(Char const *&source, Char const *last,
 } // namespace fast_io::details
 #endif
 
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__) && !defined(_M_ARM64EC) && \
-	defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                          \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) &&                                               \
-	FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
+#if ((defined(__x86_64__) || defined(__i386__)) && !defined(__arm64ec__) && !defined(_M_ARM64EC) && \
+	 defined(__SSSE3__) && FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                          \
+	 FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128) &&                                               \
+	 FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) ||                                            \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) &&                         \
+	 defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                      \
+	 FAST_IO_HAS_BUILTIN(__builtin_shufflevector) &&                                                \
+	 (FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu) || FAST_IO_HAS_BUILTIN(__builtin_neon_vqtbl1q_v)))
 #define FAST_IO_DETAIL_EOL_PACKED_BYTES 1
 
 #if defined(__x86_64__) && defined(__AVX2__) && defined(__BMI2__) &&                                    \
@@ -706,6 +761,72 @@ namespace fast_io::details
 {
 using eol_shuffle_vector [[gnu::vector_size(16)]] = char;
 using eol_shuffle_words [[gnu::vector_size(16)]] = ::std::uint64_t;
+
+FAST_IO_GNU_ALWAYS_INLINE inline eol_shuffle_vector eol_pshufb128(eol_shuffle_vector data, eol_shuffle_vector control) noexcept
+{
+#if defined(__SSSE3__) && (defined(__x86_64__) || defined(__i386__)) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pshufb128)
+	return __builtin_ia32_pshufb128(data, control);
+#else
+	// PSHUFB ignores bits 4..6 while keeping bit 7 as the zeroing flag; mask & 0x8f preserves embedded row counts on NEON TBL.
+	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	auto const idx{__builtin_bit_cast(arm_u8x16, control) & static_cast<unsigned char>(0x8fu)};
+#if FAST_IO_HAS_BUILTIN(__builtin_aarch64_qtbl1v16qi_uuu)
+	return __builtin_bit_cast(eol_shuffle_vector,
+							  __builtin_aarch64_qtbl1v16qi_uuu(__builtin_bit_cast(arm_u8x16, data), idx));
+#else
+	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
+	return __builtin_bit_cast(eol_shuffle_vector,
+							  __builtin_neon_vqtbl1q_v(__builtin_bit_cast(arm_i8x16, data), __builtin_bit_cast(arm_i8x16, idx), 48));
+#endif
+#endif
+}
+
+FAST_IO_GNU_ALWAYS_INLINE inline unsigned eol_pmovmskb128(eol_shuffle_vector v) noexcept
+{
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__)) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
+	return static_cast<unsigned>(__builtin_ia32_pmovmskb128(v));
+#elif FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
+	using arm_u16x8 [[gnu::vector_size(16)]] = unsigned short;
+	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
+	auto const w{__builtin_bit_cast(arm_i8x16, msb & weights)};
+	auto const p0{__builtin_neon_vpaddq_v(w, w, 48)};
+	auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
+	auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
+	return static_cast<unsigned>(__builtin_bit_cast(arm_u16x8, p2)[0]);
+#else
+	using arm_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+	using arm_i8x16 [[gnu::vector_size(16)]] = signed char;
+	using arm_u64x2 [[gnu::vector_size(16)]] = unsigned long long;
+	constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+								1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	auto const msb{__builtin_bit_cast(arm_u8x16, __builtin_bit_cast(arm_i8x16, v) < 0)};
+	auto const s16{__builtin_aarch64_uaddlpv16qi_uu(msb & weights)};
+	auto const s32{__builtin_aarch64_uaddlpv8hi_uu(s16)};
+	auto const s64{__builtin_bit_cast(arm_u64x2, __builtin_aarch64_uaddlpv4si_uu(s32))};
+	return static_cast<unsigned>(s64[0] | (s64[1] << 8u));
+#endif
+}
+
+template <typename Lanes32>
+FAST_IO_GNU_ALWAYS_INLINE inline unsigned eol_movmskps128(Lanes32 predicate) noexcept
+{
+#if defined(__SSE__) && (defined(__x86_64__) || defined(__i386__)) && FAST_IO_HAS_BUILTIN(__builtin_ia32_movmskps)
+	using mask_lanes [[gnu::vector_size(16)]] = float;
+	return static_cast<unsigned>(__builtin_ia32_movmskps(__builtin_bit_cast(mask_lanes, predicate)));
+#elif FAST_IO_HAS_BUILTIN(__builtin_reduce_add)
+	using u32x4 [[gnu::vector_size(16)]] = unsigned;
+	constexpr u32x4 weights{1u, 2u, 4u, 8u};
+	return static_cast<unsigned>(__builtin_reduce_add((__builtin_bit_cast(u32x4, predicate) >> 31u) * weights));
+#else
+	using u32x4 [[gnu::vector_size(16)]] = unsigned;
+	auto const w{__builtin_bit_cast(u32x4, predicate)};
+	return ((w[0] >> 31u)) | ((w[1] >> 31u) << 1u) | ((w[2] >> 31u) << 2u) | ((w[3] >> 31u) << 3u);
+#endif
+}
 
 inline constexpr auto eol_contract_shuffles = [] {
 	struct table_type
@@ -792,7 +913,7 @@ inline void eol_expand_one(eol_shuffle_vector values, eol_shuffle_vector lfs, un
 	// The shuffle duplicates the CR. A single exact byte store replaces the
 	// duplicate after both pieces of the seventeen-byte result are present.
 	auto const control{indices + __builtin_bit_cast(eol_shuffle_vector, inserted <= indices)};
-	auto const shuffled{__builtin_ia32_pshufb128(values, control)};
+	auto const shuffled{eol_pshufb128(values, control)};
 	::fast_io::freestanding::my_memcpy(out, __builtin_addressof(shuffled), 16u);
 	out[16] = static_cast<Char>(values[15]);
 	out[lane + 1u] = static_cast<Char>(lfs[0]);
@@ -951,9 +1072,9 @@ inline void eol_expand_shuffle_store(Vector values, Vector suffixes, unsigned ex
 	auto const low_control{__builtin_bit_cast(eol_shuffle_vector, eol_shuffle_words{c0, c1 | upper})};
 	auto const high_control{__builtin_bit_cast(eol_shuffle_vector, eol_shuffle_words{c2, c3 | upper})};
 	auto const low{__builtin_bit_cast(eol_shuffle_words,
-									  __builtin_ia32_pshufb128(__builtin_bit_cast(eol_shuffle_vector, lo), low_control))};
+									  eol_pshufb128(__builtin_bit_cast(eol_shuffle_vector, lo), low_control))};
 	auto const high{__builtin_bit_cast(eol_shuffle_words,
-									   __builtin_ia32_pshufb128(__builtin_bit_cast(eol_shuffle_vector, hi), high_control))};
+									   eol_pshufb128(__builtin_bit_cast(eol_shuffle_vector, hi), high_control))};
 	auto const n0{static_cast<unsigned>((c0 >> 4u) & 7u) + 1u};
 	auto const n1{static_cast<unsigned>((c1 >> 4u) & 7u) + 1u};
 	auto const n2{static_cast<unsigned>((c2 >> 4u) & 7u) + 1u};
@@ -990,7 +1111,7 @@ template <::fast_io::transcoders::eol_scheme From, typename Char>
 	auto first{source};
 	auto out{destination};
 	auto mask = [](lanes predicate) noexcept {
-		return static_cast<unsigned>(__builtin_ia32_pmovmskb128(__builtin_bit_cast(eol_shuffle_vector, predicate)));
+		return eol_pmovmskb128(__builtin_bit_cast(eol_shuffle_vector, predicate));
 	};
 	while (last - first >= width && end - out >= 2 * width)
 	{
@@ -1075,7 +1196,7 @@ template <::fast_io::transcoders::eol_scheme From, typename Char>
 		eol_shuffle_vector value;
 		::fast_io::freestanding::my_memcpy(__builtin_addressof(value), first, 16u);
 		auto const selected{__builtin_bit_cast(eol_shuffle_vector, value == needle)};
-		auto const mask{static_cast<unsigned>(__builtin_ia32_pmovmskb128(selected))};
+		auto const mask{eol_pmovmskb128(selected)};
 		if (mask == 0u)
 		{
 			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(value), 16u);
@@ -1123,7 +1244,7 @@ inline void eol_contract_one(eol_shuffle_vector values, unsigned removed, Char *
 	constexpr eol_shuffle_vector indices{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 	auto const position{static_cast<char>(::std::countr_zero(removed))};
 	auto const control{indices - __builtin_bit_cast(eol_shuffle_vector, eol_splat_byte(position) <= indices)};
-	auto const compact{__builtin_ia32_pshufb128(values, control)};
+	auto const compact{eol_pshufb128(values, control)};
 	auto const tail{__builtin_shufflevector(compact, compact, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0)};
 	::fast_io::freestanding::my_memcpy(out, __builtin_addressof(compact), 8u);
 	::fast_io::freestanding::my_memcpy(out + 7, __builtin_addressof(tail), 8u);
@@ -1167,7 +1288,7 @@ inline void eol_contract_block(eol_shuffle_vector source, unsigned removed, Char
 	auto const high_control{eol_contract_shuffles.value[removed >> 8u] | high_half};
 	eol_shuffle_words const control{low_control, high_control};
 	auto const packed{__builtin_bit_cast(eol_shuffle_words,
-										 __builtin_ia32_pshufb128(source, __builtin_bit_cast(eol_shuffle_vector, control)))};
+										 eol_pshufb128(source, __builtin_bit_cast(eol_shuffle_vector, control)))};
 	auto const low_count{static_cast<unsigned>((low_control >> 4u) & 7u) + 1u};
 	auto const high_count{static_cast<unsigned>((high_control >> 4u) & 7u) + 1u};
 	::fast_io::freestanding::my_memcpy(out, __builtin_addressof(packed), 8u);
@@ -1192,7 +1313,6 @@ inline void eol_contract_mixed_four_dwords(Char const *&source, Char const *last
 	using enum ::fast_io::transcoders::eol_scheme;
 	using unit = ::std::make_unsigned_t<Char>;
 	using lanes [[gnu::vector_size(16)]] = unit;
-	using mask_lanes [[gnu::vector_size(16)]] = float;
 	constexpr auto selectors{[] {
 		struct row_type
 		{
@@ -1225,7 +1345,7 @@ inline void eol_contract_mixed_four_dwords(Char const *&source, Char const *last
 	lanes const lfs{lanes{} + static_cast<unit>(lf_char)};
 	lanes const delta{lanes{} + static_cast<unit>(cr_char ^ lf_char)};
 	constexpr auto mask = [](lanes predicate) noexcept {
-		return static_cast<unsigned>(__builtin_ia32_movmskps(__builtin_bit_cast(mask_lanes, predicate)));
+		return eol_movmskps128(predicate);
 	};
 
 	auto first{source};
@@ -1273,7 +1393,7 @@ inline void eol_contract_mixed_four_dwords(Char const *&source, Char const *last
 		else
 		{
 			auto const indices{__builtin_bit_cast(eol_shuffle_vector, selectors.rows[removed])};
-			auto const packed{__builtin_ia32_pshufb128(__builtin_bit_cast(eol_shuffle_vector, mapped), indices)};
+			auto const packed{eol_pshufb128(__builtin_bit_cast(eol_shuffle_vector, mapped), indices)};
 			::fast_io::freestanding::my_memcpy(out, __builtin_addressof(packed), 8u);
 			out += 2;
 			// One discarded LF leaves three dwords. Two leave only the stored pair.
@@ -1342,7 +1462,7 @@ inline void eol_contract_run(
 #if defined(FAST_IO_DETAIL_EOL_PACKED_EXPANSION)
 		return static_cast<unsigned>(__builtin_ia32_pmovmskb256(__builtin_bit_cast(bytes, predicate)));
 #else
-		return static_cast<unsigned>(__builtin_ia32_pmovmskb128(__builtin_bit_cast(bytes, predicate)));
+		return eol_pmovmskb128(__builtin_bit_cast(bytes, predicate));
 #endif
 	};
 
@@ -1460,7 +1580,7 @@ inline void eol_contract_run(
 				auto const low{eol_contract_shuffles.value[removed & 255u]};
 				auto const high{eol_contract_shuffles.value[removed >> 8u] | 0x0808080808080808ull};
 				eol_shuffle_words const control{low, high};
-				auto const packed{__builtin_bit_cast(eol_shuffle_words, __builtin_ia32_pshufb128(
+				auto const packed{__builtin_bit_cast(eol_shuffle_words, eol_pshufb128(
 																			__builtin_bit_cast(bytes, mapped), __builtin_bit_cast(bytes, control)))};
 				auto const n0{static_cast<unsigned>((low >> 4u) & 7u) + 1u};
 				auto const n1{static_cast<unsigned>((high >> 4u) & 7u) + 1u};
@@ -1611,8 +1731,8 @@ inline void eol_dense_blocks(Char const *&source_cursor, Char const *last, Char 
 		{
 			auto const is_cr{__builtin_bit_cast(eol_shuffle_vector, source == crs)};
 			auto const is_lf{__builtin_bit_cast(eol_shuffle_vector, source == lfs)};
-			auto const cr_mask{static_cast<unsigned>(__builtin_ia32_pmovmskb128(is_cr))};
-			auto const lf_mask{static_cast<unsigned>(__builtin_ia32_pmovmskb128(is_lf))};
+			auto const cr_mask{eol_pmovmskb128(is_cr)};
+			auto const lf_mask{eol_pmovmskb128(is_lf)};
 			auto const removed{lf_mask & (cr_mask << 1u)};
 			plain = (cr_mask & (cr_mask - 1u)) == 0u;
 			bool const trailing_cr{(cr_mask & 0x8000u) != 0u};
@@ -1671,8 +1791,8 @@ inline void eol_mixed_dense_blocks(Char const *&source_cursor, Char const *last,
 		::fast_io::freestanding::my_memcpy(__builtin_addressof(source), first, width);
 		auto const is_cr{__builtin_bit_cast(eol_shuffle_vector, source == crs)};
 		auto const is_lf{__builtin_bit_cast(eol_shuffle_vector, source == lfs)};
-		auto const cr_mask{static_cast<unsigned>(__builtin_ia32_pmovmskb128(is_cr))};
-		auto const lf_mask{static_cast<unsigned>(__builtin_ia32_pmovmskb128(is_lf))};
+		auto const cr_mask{eol_pmovmskb128(is_cr)};
+		auto const lf_mask{eol_pmovmskb128(is_lf)};
 		auto const removed{lf_mask & (cr_mask << 1u)};
 #if defined(FAST_IO_DETAIL_EOL_PACKED_EXPANSION)
 		if constexpr (To == crlf)
@@ -1690,6 +1810,32 @@ inline void eol_mixed_dense_blocks(Char const *&source_cursor, Char const *last,
 				auto const previous_cr{__builtin_shufflevector(eol_shuffle_vector{}, is_cr,
 															   0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)};
 				eol_expand_block<true>(source ^ (delta & is_lf & ~previous_cr), lfs, extras, out);
+			}
+		}
+		else
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+		if constexpr (To == crlf)
+		{
+			auto const extras{(lf_mask & ~removed) | (cr_mask & ~(lf_mask >> 1u))};
+			if (extras == 0u)
+			{
+				::fast_io::freestanding::my_memcpy(out, __builtin_addressof(source), width);
+				out += width;
+			}
+			else
+			{
+				auto const previous_cr{__builtin_shufflevector(eol_shuffle_vector{}, is_cr,
+															   0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)};
+				auto const mapped{source ^ (delta & is_lf & ~previous_cr)};
+				if ((extras & (extras - 1u)) == 0u)
+				{
+					eol_expand_one(mapped, lfs, extras, out);
+					out += 17;
+				}
+				else
+				{
+					eol_expand_shuffle_store(mapped, lfs, extras, out);
+				}
 			}
 		}
 		else
@@ -1713,7 +1859,7 @@ inline void eol_mixed_dense_blocks(Char const *&source_cursor, Char const *last,
 				unsigned a{removed & 255u}, b{removed >> 8u};
 				eol_shuffle_words control{eol_contract_shuffles.value[a], eol_contract_shuffles.value[b] | 0x0808080808080808ull};
 				auto packed{__builtin_bit_cast(eol_shuffle_words,
-											   __builtin_ia32_pshufb128(mapped, __builtin_bit_cast(eol_shuffle_vector, control)))};
+											   eol_pshufb128(mapped, __builtin_bit_cast(eol_shuffle_vector, control)))};
 				auto n0{static_cast<unsigned>(8 - ::std::popcount(a))};
 				auto n1{static_cast<unsigned>(8 - ::std::popcount(b))};
 				eol_store_word_prefix(out, packed[0], n0);

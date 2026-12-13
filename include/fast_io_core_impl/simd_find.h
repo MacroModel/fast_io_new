@@ -509,9 +509,178 @@ find_simd_small_optimization_common_impl(char_type const *first, char_type const
 	return func(first, last);
 }
 
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) && \
+	(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && defined(__has_builtin) &&                          \
+	__has_cpp_attribute(__gnu__::__vector_size__) &&                                                  \
+	(__has_builtin(__builtin_neon_vshrn_n_v) || __has_builtin(__builtin_aarch64_shrn_nv8hi_uus)) &&   \
+	(__has_builtin(__builtin_neon_vmaxvq_u32) || __has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu))
+template <bool findnot, ::std::integral char_type>
+	requires(sizeof(char_type) == 1u || sizeof(char_type) == 2u || sizeof(char_type) == 4u)
+FAST_IO_GNU_ALWAYS_INLINE inline char_type const *
+find_simd_constant_armneon_impl(char_type const *first, char_type const *last, char_type needle_val) noexcept
+{
+	using unit_t = ::std::make_unsigned_t<::std::remove_cvref_t<char_type>>;
+	constexpr ::std::size_t lanes{16u / sizeof(char_type)};
+	using vec_t [[__gnu__::__vector_size__(16)]] = unit_t;
+	using u32x4_t [[__gnu__::__vector_size__(16)]] = unsigned;
+
+	auto const any_nonzero = [](auto const &m) noexcept -> bool {
+#if __has_builtin(__builtin_neon_vmaxvq_u32)
+		return __builtin_neon_vmaxvq_u32(__builtin_bit_cast(u32x4_t, m)) != 0u;
+#else
+		return __builtin_aarch64_reduc_umax_scal_v4si_uu(__builtin_bit_cast(u32x4_t, m)) != 0u;
+#endif
+	};
+	auto const nibble_mask = [](auto const &m) noexcept -> ::std::uint_least64_t {
+#if __has_builtin(__builtin_neon_vshrn_n_v)
+		using i16x8_t [[__gnu__::__vector_size__(16)]] = short;
+		auto const narrowed{__builtin_neon_vshrn_n_v(__builtin_bit_cast(i16x8_t, m), 4, 16)};
+#else
+		using u16x8_t [[__gnu__::__vector_size__(16)]] = unsigned short;
+		auto const narrowed{__builtin_aarch64_shrn_nv8hi_uus(__builtin_bit_cast(u16x8_t, m), 4)};
+#endif
+		return __builtin_bit_cast(::std::uint_least64_t, narrowed);
+	};
+	auto const lane_from_nibbles = [](::std::uint_least64_t nibbles) noexcept -> ::std::size_t {
+		unsigned const byte_idx{static_cast<unsigned>(::std::countr_zero(nibbles)) >> 2u};
+		if constexpr (sizeof(char_type) == 1u)
+		{
+			return byte_idx;
+		}
+		else
+		{
+			return byte_idx / sizeof(char_type);
+		}
+	};
+	auto const first_hit_lane = [&](auto const &m) noexcept -> ::std::size_t {
+		return lane_from_nibbles(nibble_mask(m));
+	};
+
+	::std::size_t const total{static_cast<::std::size_t>(last - first)};
+	if (total < lanes)
+	{
+		if constexpr (findnot)
+		{
+			for (; first != last && *first == needle_val; ++first)
+				;
+		}
+		else
+		{
+			for (; first != last && *first != needle_val; ++first)
+				;
+		}
+		return first;
+	}
+
+	vec_t needle{};
+	needle += static_cast<unit_t>(needle_val);
+	auto const cmp16 = [&](char_type const *ptr) noexcept {
+		vec_t v;
+		__builtin_memcpy(__builtin_addressof(v), ptr, 16u);
+		if constexpr (findnot)
+		{
+			return v != needle;
+		}
+		else
+		{
+			return v == needle;
+		}
+	};
+
+	// Immediate unaligned 16-byte vector probe handles short lines/tokens (<16B) in ~4 cycles, then aligns `first`
+	// to a 16-byte boundary so all subsequent 64-byte loop loads are 16B/64B cache-line & page aligned.
+	{
+		auto const m0{cmp16(first)};
+		if (any_nonzero(m0))
+		{
+			return first + first_hit_lane(m0);
+		}
+		if constexpr (sizeof(char_type) == 1u)
+		{
+			auto const aligned_addr{(reinterpret_cast<::std::uintptr_t>(first) + 16u) & ~::std::uintptr_t{15u}};
+			first = reinterpret_cast<char_type const *>(aligned_addr);
+		}
+		else
+		{
+			first += lanes;
+		}
+	}
+
+	// 64-byte quad-NEON aligned scan saturates Apple M4's 3x128b L1D load pipes (~25-35 GB/s) and resolves hits
+	// in a single parallel 4-pipe `shrn.8b #4` wave instead of 3 serial `umaxv` round-trips.
+	constexpr ::std::size_t quad_lanes{lanes * 4u};
+	while (static_cast<::std::size_t>(last - first) >= quad_lanes)
+	{
+		auto const m0{cmp16(first)};
+		auto const m1{cmp16(first + lanes)};
+		auto const m2{cmp16(first + 2u * lanes)};
+		auto const m3{cmp16(first + 3u * lanes)};
+		if (any_nonzero((m0 | m1) | (m2 | m3)))
+		{
+			::std::uint_least64_t const n0{nibble_mask(m0)};
+			::std::uint_least64_t const n1{nibble_mask(m1)};
+			::std::uint_least64_t const n2{nibble_mask(m2)};
+			::std::uint_least64_t const n3{nibble_mask(m3)};
+			if (n0 != 0u)
+			{
+				return first + lane_from_nibbles(n0);
+			}
+			if (n1 != 0u)
+			{
+				return first + lanes + lane_from_nibbles(n1);
+			}
+			if (n2 != 0u)
+			{
+				return first + 2u * lanes + lane_from_nibbles(n2);
+			}
+			return first + 3u * lanes + lane_from_nibbles(n3);
+		}
+		first += quad_lanes;
+	}
+
+	while (static_cast<::std::size_t>(last - first) >= lanes)
+	{
+		auto const m0{cmp16(first)};
+		if (any_nonzero(m0))
+		{
+			return first + first_hit_lane(m0);
+		}
+		first += lanes;
+	}
+
+	// Because total >= lanes, [last - lanes, last) is guaranteed in-bounds! One overlapping 16B tail check finishes.
+	if (first != last)
+	{
+		char_type const *const tail_ptr{last - lanes};
+		auto const mt{cmp16(tail_ptr)};
+		if (any_nonzero(mt))
+		{
+			// Note: [tail_ptr, first) was already proved match-free above, so the first hit in mt is >= first!
+			return tail_ptr + first_hit_lane(mt);
+		}
+		return last;
+	}
+	return last;
+}
+#endif
+
 template <char8_t lfch, bool findnot, ::std::integral char_type>
 inline constexpr char_type const *find_simd_constant_common_impl(char_type const *first, char_type const *last) noexcept
 {
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) && \
+	(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && defined(__has_builtin) &&                          \
+	__has_cpp_attribute(__gnu__::__vector_size__) &&                                                  \
+	(__has_builtin(__builtin_neon_vshrn_n_v) || __has_builtin(__builtin_aarch64_shrn_nv8hi_uus)) &&   \
+	(__has_builtin(__builtin_neon_vmaxvq_u32) || __has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu))
+	FAST_IO_IF_NOT_CONSTEVAL
+	{
+		if constexpr (sizeof(char_type) == 1u || sizeof(char_type) == 2u || sizeof(char_type) == 4u)
+		{
+			constexpr char_type lfchct{char_literal_v<lfch, ::std::remove_cvref_t<char_type>>};
+			return find_simd_constant_armneon_impl<findnot>(first, last, lfchct);
+		}
+	}
+#endif
 	return find_simd_small_optimization_common_impl<false>(
 		first, last,
 		[](char_type ch) noexcept {

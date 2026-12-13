@@ -98,7 +98,11 @@ inline void *allocate_frame(::std::size_t size, ::std::size_t alignment) noexcep
 	{
 		if (::fast_io::details::asan_state::current != ::fast_io::details::asan_state::activate)
 		{
+#if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
+			constexpr ::std::size_t max_cached_align{128u};
+#else
 			constexpr ::std::size_t max_cached_align{64u};
+#endif
 			if (alignment < alignof(frame_allocation))
 			{
 				alignment = alignof(frame_allocation);

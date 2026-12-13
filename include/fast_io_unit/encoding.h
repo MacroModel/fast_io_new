@@ -122,12 +122,41 @@ inline basic_transcode_process_result<::std::byte, ::std::byte> transcode_proces
 			constexpr auto width{::fast_io::intrinsics::optimal_simd_vector_run_with_cpu_instruction_size};
 			if constexpr (width != 0)
 			{
+				while (static_cast<::std::size_t>(end - p) >= 4u * width &&
+					   static_cast<::std::size_t>(limit - out) >= 4u * width)
+				{
+					::fast_io::intrinsics::simd_vector<unsigned char, width> b0, b1, b2, b3;
+					b0.load(p);
+					b1.load(p + width);
+					b2.load(p + 2u * width);
+					b3.load(p + 3u * width);
+					if (!::fast_io::intrinsics::is_all_zeros(((b0 | b1) | (b2 | b3)) >> 7u))
+					{
+						break;
+					}
+					b0.store(out);
+					b1.store(out + width);
+					b2.store(out + 2u * width);
+					b3.store(out + 3u * width);
+					p += 4u * width;
+					out += 4u * width;
+				}
 				while (static_cast<::std::size_t>(end - p) >= width && static_cast<::std::size_t>(limit - out) >= width)
 				{
-					::fast_io::intrinsics::simd_vector<unsigned char, width ? width : 16u> block;
+					::fast_io::intrinsics::simd_vector<unsigned char, width> block;
 					block.load(p);
-					if (!::fast_io::intrinsics::is_all_zeros(block >> 7u))
+					using signed_vec_t = ::fast_io::intrinsics::simd_vector<signed char, width>;
+					auto const hi_mask{static_cast<signed_vec_t>(block) < signed_vec_t{}};
+					if (!::fast_io::intrinsics::is_all_zeros(hi_mask))
 					{
+						if constexpr (::fast_io::intrinsics::can_intrinsics_accelerate_mask_countr<width>)
+						{
+							unsigned const prefix{::fast_io::intrinsics::vector_mask_countr_zero(hi_mask)};
+							block.store(out);
+							p += prefix;
+							out += prefix;
+							goto gbk_after_ascii;
+						}
 						break;
 					}
 					block.store(out);
@@ -139,6 +168,7 @@ inline basic_transcode_process_result<::std::byte, ::std::byte> transcode_proces
 			{
 				*out++ = *p++;
 			}
+		gbk_after_ascii:;
 		}
 		if (p == end)
 		{

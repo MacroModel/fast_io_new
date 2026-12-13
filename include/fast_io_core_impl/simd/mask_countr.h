@@ -102,7 +102,14 @@ vector_mask_countr_common_no_intrinsics_impl(::fast_io::intrinsics::simd_vector<
 inline constexpr bool calculate_can_intrinsics_accelerate_mask_countr(::std::size_t sizeofsimdvector) noexcept
 {
 	if ((sizeofsimdvector == 16 &&
-		 (::fast_io::details::cpu_flags::sse2_supported || ::fast_io::details::cpu_flags::wasmsimd128_supported)) ||
+		 (::fast_io::details::cpu_flags::sse2_supported || ::fast_io::details::cpu_flags::wasmsimd128_supported
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) && \
+	(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && defined(__has_builtin) && __has_cpp_attribute(__gnu__::__vector_size__)
+#if __has_builtin(__builtin_neon_vshrn_n_v) || __has_builtin(__builtin_aarch64_shrn_nv8hi_uus)
+		  || ::fast_io::details::cpu_flags::armneon_supported
+#endif
+#endif
+		  )) ||
 		(sizeofsimdvector == 32 && (::fast_io::details::cpu_flags::avx2_supported)))
 	{
 		return ::fast_io::details::calculate_can_simd_vector_run_with_cpu_instruction(sizeofsimdvector);
@@ -153,6 +160,27 @@ inline
 		else
 		{
 			d = static_cast<unsigned>(::std::countr_one(value));
+		}
+#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) && \
+	(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                                                      \
+	(__has_builtin(__builtin_neon_vshrn_n_v) || __has_builtin(__builtin_aarch64_shrn_nv8hi_uus))
+		using arm_i8x16 [[__gnu__::__vector_size__(16)]] = signed char;
+		auto const canon{__builtin_bit_cast(arm_i8x16, vec.value) >> 7};
+#if __has_builtin(__builtin_neon_vshrn_n_v)
+		using arm_i16x8 [[__gnu__::__vector_size__(16)]] = short;
+		auto const narrowed{__builtin_neon_vshrn_n_v(__builtin_bit_cast(arm_i16x8, canon), 4, 16)};
+#else
+		using arm_u16x8 [[__gnu__::__vector_size__(16)]] = unsigned short;
+		auto const narrowed{__builtin_aarch64_shrn_nv8hi_uus(__builtin_bit_cast(arm_u16x8, canon), 4)};
+#endif
+		::std::uint_least64_t const nibbles{__builtin_bit_cast(::std::uint_least64_t, narrowed)};
+		if constexpr (ctzero)
+		{
+			d = static_cast<unsigned>(::std::countr_zero(nibbles)) >> 2u;
+		}
+		else
+		{
+			d = static_cast<unsigned>(::std::countr_one(nibbles)) >> 2u;
 		}
 #endif
 #elif defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC)

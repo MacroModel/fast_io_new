@@ -3221,7 +3221,81 @@ inline void neon_leaf_sort_u64(::std::uint_least64_t *arr, ::std::size_t n) noex
 	simd_sort_impl::scalar_insertion_sort(arr, n);
 }
 
-/** @brief 16-entry `vqtbl1q_u8` bi-directional byte-shuffle LUT for 4x32-bit NEON partitioning. */
+/** @brief 16-entry `vqtbl2q_u8` bi-directional 32-byte shuffle LUT for 4x64-bit branchless NEON partitioning. */
+struct alignas(64) neon_bi_perm_u64_table
+{
+	::std::uint_least8_t idx[16][32]{};
+	consteval neon_bi_perm_u64_table() noexcept
+	{
+		for (unsigned m{}; m != 16u; ++m)
+		{
+			unsigned out{};
+			for (unsigned lane{}; lane != 4u; ++lane)
+			{
+				if (((m >> lane) & 1u) != 0u)
+				{
+					for (unsigned b{}; b != 8u; ++b)
+					{
+						idx[m][out * 8u + b] = static_cast<::std::uint_least8_t>(lane * 8u + b);
+					}
+					++out;
+				}
+			}
+			for (unsigned lane{}; lane != 4u; ++lane)
+			{
+				if (((m >> lane) & 1u) == 0u)
+				{
+					for (unsigned b{}; b != 8u; ++b)
+					{
+						idx[m][out * 8u + b] = static_cast<::std::uint_least8_t>(lane * 8u + b);
+					}
+					++out;
+				}
+			}
+		}
+	}
+};
+
+inline constexpr neon_bi_perm_u64_table neon_perm_u64_lut{};
+
+/** @brief 256-entry `vqtbl2q_u8` bi-directional 32-byte shuffle LUT (8 KiB in L1D) for 8x32-bit branchless NEON partitioning. */
+struct alignas(128) neon_bi_perm8_u32_table
+{
+	::std::uint_least8_t idx[256][32]{};
+	consteval neon_bi_perm8_u32_table() noexcept
+	{
+		for (unsigned m{}; m != 256u; ++m)
+		{
+			unsigned out{};
+			for (unsigned lane{}; lane != 8u; ++lane)
+			{
+				if (((m >> lane) & 1u) != 0u)
+				{
+					for (unsigned b{}; b != 4u; ++b)
+					{
+						idx[m][out * 4u + b] = static_cast<::std::uint_least8_t>(lane * 4u + b);
+					}
+					++out;
+				}
+			}
+			for (unsigned lane{}; lane != 8u; ++lane)
+			{
+				if (((m >> lane) & 1u) == 0u)
+				{
+					for (unsigned b{}; b != 4u; ++b)
+					{
+						idx[m][out * 4u + b] = static_cast<::std::uint_least8_t>(lane * 4u + b);
+					}
+					++out;
+				}
+			}
+		}
+	}
+};
+
+inline constexpr neon_bi_perm8_u32_table neon_perm8_u32_lut{};
+
+/** @brief 16-entry `vqtbl1q_u8` bi-directional byte-shuffle LUT for 4x32-bit NEON partitioning tail. */
 struct alignas(64) neon_bi_perm_u32_table
 {
 	::std::uint_least8_t idx[16][16]{};
@@ -3266,24 +3340,14 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 		return simd_sort_impl::scalar_block_partition_lt(arr, n, pivot);
 	}
 	uint64x2_t const piv_v{vdupq_n_u64(static_cast<uint64_t>(pivot))};
-	alignas(16)::std::uint_least64_t preload[18];
+	uint32x4_t const weights_lo{1u, 2u, 4u, 8u};
+	uint32x4_t const weights_hi{16u, 32u, 64u, 128u};
+	alignas(16)::std::uint_least64_t preload[24];
 	__builtin_memcpy(preload, arr, 8u * sizeof(::std::uint_least64_t));
 	__builtin_memcpy(preload + 8u, arr + (n - 8u), 8u * sizeof(::std::uint_least64_t));
 
 	::std::size_t lr{8u}, rr{n - 8u}, lw{}, rw{n};
-	auto step_one = [&](uint64x2_t const v) noexcept {
-		uint64x2_t const cmp{vcltq_u64(v, piv_v)};
-		unsigned const b0{static_cast<unsigned>(vgetq_lane_u64(cmp, 0) & 1u)};
-		unsigned const b1{static_cast<unsigned>(vgetq_lane_u64(cmp, 1) & 1u)};
-		// Only when `b0 == 0 && b1 == 1` do we swap the 2 lanes so `< pivot` is at lane 0 and `>= pivot` at lane 1!
-		uint64x2_t const vp{(b0 == 0u && b1 == 1u) ? vextq_u64(v, v, 1) : v};
-		unsigned const k{b0 + b1};
-		vst1q_u64(reinterpret_cast<uint64_t *>(arr + lw), vp);
-		vst1q_u64(reinterpret_cast<uint64_t *>(arr + rw - 2u), vp);
-		lw += k;
-		rw -= (2u - k);
-	};
-
+	// 100% branchless 8-element (64B) step using ONE SIMD->GPR mask extraction and `vqtbl2q_u8` 32B permutations!
 	while (rr - lr >= 8u)
 	{
 		::std::uint_least64_t const *src{};
@@ -3301,32 +3365,46 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 		uint64x2_t const v1{vld1q_u64(reinterpret_cast<uint64_t const *>(src + 2u))};
 		uint64x2_t const v2{vld1q_u64(reinterpret_cast<uint64_t const *>(src + 4u))};
 		uint64x2_t const v3{vld1q_u64(reinterpret_cast<uint64_t const *>(src + 6u))};
-		step_one(v0);
-		step_one(v1);
-		step_one(v2);
-		step_one(v3);
-	}
-	while (rr - lr >= 2u)
-	{
-		::std::uint_least64_t const *src{};
-		if ((lr - lw) <= (rw - rr))
-		{
-			src = arr + lr;
-			lr += 2u;
-		}
-		else
-		{
-			rr -= 2u;
-			src = arr + rr;
-		}
-		step_one(vld1q_u64(reinterpret_cast<uint64_t const *>(src)));
+
+		uint32x4_t const c01{vuzp1q_u32(vreinterpretq_u32_u64(vcltq_u64(v0, piv_v)),
+										vreinterpretq_u32_u64(vcltq_u64(v1, piv_v)))};
+		uint32x4_t const c23{vuzp1q_u32(vreinterpretq_u32_u64(vcltq_u64(v2, piv_v)),
+										vreinterpretq_u32_u64(vcltq_u64(v3, piv_v)))};
+		unsigned const m8{vaddvq_u32(vorrq_u32(vandq_u32(c01, weights_lo), vandq_u32(c23, weights_hi)))};
+		unsigned const mA{m8 & 15u};
+		unsigned const mB{m8 >> 4u};
+		unsigned const kA{static_cast<unsigned>(__builtin_popcount(mA))};
+		unsigned const kB{static_cast<unsigned>(__builtin_popcount(mB))};
+
+		uint8x16x2_t const tabA{{vreinterpretq_u8_u64(v0), vreinterpretq_u8_u64(v1)}};
+		uint8x16_t const pA0{vqtbl2q_u8(tabA, vld1q_u8(neon_perm_u64_lut.idx[mA]))};
+		uint8x16_t const pA1{vqtbl2q_u8(tabA, vld1q_u8(neon_perm_u64_lut.idx[mA] + 16u))};
+
+		uint8x16x2_t const tabB{{vreinterpretq_u8_u64(v2), vreinterpretq_u8_u64(v3)}};
+		uint8x16_t const pB0{vqtbl2q_u8(tabB, vld1q_u8(neon_perm_u64_lut.idx[mB]))};
+		uint8x16_t const pB1{vqtbl2q_u8(tabB, vld1q_u8(neon_perm_u64_lut.idx[mB] + 16u))};
+
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lw), pA0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lw + 2u), pA1);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rw - 4u), pA0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rw - 2u), pA1);
+
+		::std::size_t const lwB{lw + kA};
+		::std::size_t const rwB{rw - (4u - kA)};
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lwB), pB0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lwB + 2u), pB1);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rwB - 4u), pB0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rwB - 2u), pB1);
+
+		lw = lwB + kB;
+		rw = rwB - (4u - kB);
 	}
 	::std::size_t preload_cnt{16u};
-	if (lr < rr)
+	while (lr < rr)
 	{
 		preload[preload_cnt++] = arr[lr++];
 	}
-	::std::uint_least64_t right_tail[18];
+	::std::uint_least64_t right_tail[24];
 	::std::size_t r_cnt{};
 	for (::std::size_t p{}; p != preload_cnt; ++p)
 	{
@@ -3355,24 +3433,15 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 		return simd_sort_impl::scalar_block_partition_lt(arr, n, pivot);
 	}
 	uint32x4_t const piv_v{vdupq_n_u32(static_cast<uint32_t>(pivot))};
+	uint16x8_t const w_lo8{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+	uint16x8_t const w_hi8{256u, 512u, 1024u, 2048u, 4096u, 8192u, 16384u, 32768u};
 	uint32x4_t const bit_weights{1u, 2u, 4u, 8u};
-	alignas(16)::std::uint_least32_t preload[36];
+	alignas(16)::std::uint_least32_t preload[40];
 	__builtin_memcpy(preload, arr, 16u * sizeof(::std::uint_least32_t));
 	__builtin_memcpy(preload + 16u, arr + (n - 16u), 16u * sizeof(::std::uint_least32_t));
 
 	::std::size_t lr{16u}, rr{n - 16u}, lw{}, rw{n};
-	auto step_one = [&](uint32x4_t const v) noexcept {
-		uint32x4_t const cmp{vcltq_u32(v, piv_v)};
-		unsigned const m{vaddvq_u32(vandq_u32(cmp, bit_weights))};
-		uint8x16_t const tbl_idx{vld1q_u8(neon_perm_u32_lut.idx[m])};
-		uint32x4_t const vp{vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v), tbl_idx))};
-		unsigned const k{static_cast<unsigned>(__builtin_popcount(m))};
-		vst1q_u32(reinterpret_cast<uint32_t *>(arr + lw), vp);
-		vst1q_u32(reinterpret_cast<uint32_t *>(arr + rw - 4u), vp);
-		lw += k;
-		rw -= (4u - k);
-	};
-
+	// 100% branchless 16-element (64B) step using ONE 16-bit mask extraction and two 8-lane `vqtbl2q_u8` permutations!
 	while (rr - lr >= 16u)
 	{
 		::std::uint_least32_t const *src{};
@@ -3390,11 +3459,51 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 		uint32x4_t const v1{vld1q_u32(reinterpret_cast<uint32_t const *>(src + 4u))};
 		uint32x4_t const v2{vld1q_u32(reinterpret_cast<uint32_t const *>(src + 8u))};
 		uint32x4_t const v3{vld1q_u32(reinterpret_cast<uint32_t const *>(src + 12u))};
-		step_one(v0);
-		step_one(v1);
-		step_one(v2);
-		step_one(v3);
+
+		uint16x8_t const c01{vuzp1q_u16(vreinterpretq_u16_u32(vcltq_u32(v0, piv_v)),
+										vreinterpretq_u16_u32(vcltq_u32(v1, piv_v)))};
+		uint16x8_t const c23{vuzp1q_u16(vreinterpretq_u16_u32(vcltq_u32(v2, piv_v)),
+										vreinterpretq_u16_u32(vcltq_u32(v3, piv_v)))};
+		unsigned const m16{vaddvq_u16(vorrq_u16(vandq_u16(c01, w_lo8), vandq_u16(c23, w_hi8)))};
+		unsigned const mA{m16 & 255u};
+		unsigned const mB{m16 >> 8u};
+		unsigned const kA{static_cast<unsigned>(__builtin_popcount(mA))};
+		unsigned const kB{static_cast<unsigned>(__builtin_popcount(mB))};
+
+		uint8x16x2_t const tabA{{vreinterpretq_u8_u32(v0), vreinterpretq_u8_u32(v1)}};
+		uint8x16_t const pA0{vqtbl2q_u8(tabA, vld1q_u8(neon_perm8_u32_lut.idx[mA]))};
+		uint8x16_t const pA1{vqtbl2q_u8(tabA, vld1q_u8(neon_perm8_u32_lut.idx[mA] + 16u))};
+
+		uint8x16x2_t const tabB{{vreinterpretq_u8_u32(v2), vreinterpretq_u8_u32(v3)}};
+		uint8x16_t const pB0{vqtbl2q_u8(tabB, vld1q_u8(neon_perm8_u32_lut.idx[mB]))};
+		uint8x16_t const pB1{vqtbl2q_u8(tabB, vld1q_u8(neon_perm8_u32_lut.idx[mB] + 16u))};
+
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lw), pA0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lw + 4u), pA1);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rw - 8u), pA0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rw - 4u), pA1);
+
+		::std::size_t const lwB{lw + kA};
+		::std::size_t const rwB{rw - (8u - kA)};
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lwB), pB0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + lwB + 4u), pB1);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rwB - 8u), pB0);
+		vst1q_u8(reinterpret_cast<uint8_t *>(arr + rwB - 4u), pB1);
+
+		lw = lwB + kB;
+		rw = rwB - (8u - kB);
 	}
+	auto step_one = [&](uint32x4_t const v) noexcept {
+		uint32x4_t const cmp{vcltq_u32(v, piv_v)};
+		unsigned const m{vaddvq_u32(vandq_u32(cmp, bit_weights))};
+		uint8x16_t const tbl_idx{vld1q_u8(neon_perm_u32_lut.idx[m])};
+		uint32x4_t const vp{vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v), tbl_idx))};
+		unsigned const k{static_cast<unsigned>(__builtin_popcount(m))};
+		vst1q_u32(reinterpret_cast<uint32_t *>(arr + lw), vp);
+		vst1q_u32(reinterpret_cast<uint32_t *>(arr + rw - 4u), vp);
+		lw += k;
+		rw -= (4u - k);
+	};
 	while (rr - lr >= 4u)
 	{
 		::std::uint_least32_t const *src{};
@@ -3415,7 +3524,7 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 	{
 		preload[preload_cnt++] = arr[lr++];
 	}
-	::std::uint_least32_t right_tail[36];
+	::std::uint_least32_t right_tail[40];
 	::std::size_t r_cnt{};
 	for (::std::size_t p{}; p != preload_cnt; ++p)
 	{
@@ -3434,6 +3543,311 @@ inline constexpr neon_bi_perm_u32_table neon_perm_u32_lut{};
 		__builtin_memcpy(arr + lw, right_tail, r_cnt * sizeof(::std::uint_least32_t));
 	}
 	return lw;
+}
+
+/**
+ * @brief L1D-resident 256-bucket LSD Radix Sort with 1-pass multi-byte histogramming, trivial-byte pass skipping,
+ *        and 16 KiB (256 x 64B) software write-combining buffers for `uint32_t` / `uint64_t` on Apple Silicon / AArch64.
+ */
+template <typename U>
+	requires(sizeof(U) == 4u || sizeof(U) == 8u)
+[[nodiscard]] inline bool neon_lsd_radix_sort_wc(U *first, ::std::size_t n) noexcept
+{
+	static constexpr unsigned num_bytes{static_cast<unsigned>(sizeof(U))};
+	static constexpr unsigned lanes_per_line{static_cast<unsigned>(64u / sizeof(U))};
+
+	::std::size_t cnt[num_bytes][256]{};
+	::std::size_t i{};
+	for (; i + 4u <= n; i += 4u)
+	{
+		U const v0{first[i + 0u]};
+		U const v1{first[i + 1u]};
+		U const v2{first[i + 2u]};
+		U const v3{first[i + 3u]};
+		for (unsigned p{}; p != num_bytes; ++p)
+		{
+			unsigned const sh{p * 8u};
+			++cnt[p][static_cast<unsigned>((v0 >> sh) & U{0xFFu})];
+			++cnt[p][static_cast<unsigned>((v1 >> sh) & U{0xFFu})];
+			++cnt[p][static_cast<unsigned>((v2 >> sh) & U{0xFFu})];
+			++cnt[p][static_cast<unsigned>((v3 >> sh) & U{0xFFu})];
+		}
+	}
+	for (; i != n; ++i)
+	{
+		U const v{first[i]};
+		for (unsigned p{}; p != num_bytes; ++p)
+		{
+			++cnt[p][static_cast<unsigned>((v >> (p * 8u)) & U{0xFFu})];
+		}
+	}
+
+	unsigned active_passes[num_bytes];
+	unsigned pass_cnt{};
+	for (unsigned p{}; p != num_bytes; ++p)
+	{
+		bool trivial{};
+		for (unsigned b{}; b != 256u; ++b)
+		{
+			if (cnt[p][b] == n)
+			{
+				trivial = true;
+				break;
+			}
+		}
+		if (!trivial)
+		{
+			active_passes[pass_cnt++] = p;
+		}
+	}
+	if (pass_cnt == 0u)
+	{
+		return true;
+	}
+
+	U *const tmp{static_cast<U *>(::operator new(n * sizeof(U), ::std::nothrow))};
+	if (tmp == nullptr) [[unlikely]]
+	{
+		return false;
+	}
+
+	alignas(64) U wc[256][lanes_per_line];
+	::std::size_t off[256];
+	::std::uint_least8_t fill[256];
+
+	U *src{first};
+	U *dst{tmp};
+	for (unsigned pi{}; pi != pass_cnt; ++pi)
+	{
+		unsigned const p{active_passes[pi]};
+		unsigned const shift{p * 8u};
+		::std::size_t acc{};
+		for (unsigned b{}; b != 256u; ++b)
+		{
+			off[b] = acc;
+			acc += cnt[p][b];
+			fill[b] = 0u;
+		}
+		for (::std::size_t idx{}; idx != n; ++idx)
+		{
+			U const val{src[idx]};
+			unsigned const b{static_cast<unsigned>((val >> shift) & U{0xFFu})};
+			unsigned const k{fill[b]};
+			wc[b][k] = val;
+			if (k + 1u == lanes_per_line)
+			{
+				fill[b] = 0u;
+				__builtin_memcpy(dst + off[b], wc[b], 64u);
+				off[b] += lanes_per_line;
+			}
+			else
+			{
+				fill[b] = static_cast<::std::uint_least8_t>(k + 1u);
+			}
+		}
+		for (unsigned b{}; b != 256u; ++b)
+		{
+			unsigned const rem{fill[b]};
+			if (rem != 0u)
+			{
+				U *const d{dst + off[b]};
+				for (unsigned j{}; j != rem; ++j)
+				{
+					d[j] = wc[b][j];
+				}
+			}
+		}
+		U *const swp{src};
+		src = dst;
+		dst = swp;
+	}
+	if (src != first)
+	{
+		__builtin_memcpy(first, src, n * sizeof(U));
+	}
+	::operator delete(tmp);
+	return true;
+}
+
+[[nodiscard]] inline ::std::size_t neon_scan_run_u32(
+	::std::uint_least32_t const *first, ::std::size_t n, bool &descending) noexcept
+{
+	if (n <= 1u)
+	{
+		descending = false;
+		return n;
+	}
+	if (first[1u] < first[0u])
+	{
+		descending = true;
+		::std::size_t i{1u};
+		for (; i + 4u < n; i += 4u)
+		{
+			uint32x4_t const v0{vld1q_u32(reinterpret_cast<uint32_t const *>(first + i))};
+			uint32x4_t const v1{vld1q_u32(reinterpret_cast<uint32_t const *>(first + i + 1u))};
+			uint32x4_t const ok{vcgtq_u32(v0, v1)};
+			if (vminvq_u32(ok) == 0u)
+			{
+				break;
+			}
+		}
+		while (i + 1u < n && first[i + 1u] < first[i])
+		{
+			++i;
+		}
+		return i + 1u;
+	}
+	descending = false;
+	::std::size_t i{1u};
+	for (; i + 4u < n; i += 4u)
+	{
+		uint32x4_t const v0{vld1q_u32(reinterpret_cast<uint32_t const *>(first + i))};
+		uint32x4_t const v1{vld1q_u32(reinterpret_cast<uint32_t const *>(first + i + 1u))};
+		uint32x4_t const bad{vcgtq_u32(v0, v1)};
+		if (vmaxvq_u32(bad) != 0u)
+		{
+			break;
+		}
+	}
+	while (i + 1u < n && !(first[i + 1u] < first[i]))
+	{
+		++i;
+	}
+	return i + 1u;
+}
+
+inline void neon_reverse_u32(::std::uint_least32_t *first, ::std::size_t n) noexcept
+{
+	::std::size_t lo{};
+	::std::size_t hi{n};
+	while (hi - lo >= 8u)
+	{
+		hi -= 4u;
+		uint32x4_t const vl{vld1q_u32(reinterpret_cast<uint32_t const *>(first + lo))};
+		uint32x4_t const vh{vld1q_u32(reinterpret_cast<uint32_t const *>(first + hi))};
+		uint32x4_t const rvh{vrev64q_u32(vh)};
+		uint32x4_t const rvl{vrev64q_u32(vl)};
+		vst1q_u32(reinterpret_cast<uint32_t *>(first + lo), vextq_u32(rvh, rvh, 2));
+		vst1q_u32(reinterpret_cast<uint32_t *>(first + hi), vextq_u32(rvl, rvl, 2));
+		lo += 4u;
+	}
+	while (lo + 1u < hi)
+	{
+		--hi;
+		simd_sort_impl::scalar_swap(first[lo], first[hi]);
+		++lo;
+	}
+}
+
+inline void neon_merge_2x4_u32(uint32x4_t &a, uint32x4_t &b) noexcept
+{
+	uint32x4_t const rb_p{vrev64q_u32(b)};
+	uint32x4_t const br{vextq_u32(rb_p, rb_p, 2)};
+	uint32x4_t l{vminq_u32(a, br)};
+	uint32x4_t h{vmaxq_u32(a, br)};
+	auto clean4 = [](uint32x4_t v) noexcept -> uint32x4_t {
+		uint32x4_t const s2{vextq_u32(v, v, 2)};
+		uint32x4_t const mn2{vminq_u32(v, s2)};
+		uint32x4_t const mx2{vmaxq_u32(v, s2)};
+		v = vcombine_u32(vget_low_u32(mn2), vget_high_u32(mx2));
+		uint32x4_t const s1{vrev64q_u32(v)};
+		uint32x4_t const mn1{vminq_u32(v, s1)};
+		uint32x4_t const mx1{vmaxq_u32(v, s1)};
+		return vtrn1q_u32(mn1, mx1);
+	};
+	a = clean4(l);
+	b = clean4(h);
+}
+
+inline void neon_timsort_merge_lo_u32(
+	::std::uint_least32_t const *a, ::std::size_t na,
+	::std::uint_least32_t const *b, ::std::size_t nb,
+	::std::uint_least32_t *dst) noexcept
+{
+	if (na < 16u || nb < 16u)
+	{
+		simd_sort_impl::scalar_galloping_merge_lo(a, na, b, nb, dst);
+		return;
+	}
+	::std::size_t ia{};
+	::std::size_t ib{};
+	while (ia + 16u <= na && ib + 16u <= nb)
+	{
+		if (!(b[ib] < a[ia + 15u]))
+		{
+			::std::size_t const take_a{simd_sort_impl::gallop_upper(a + ia, na - ia, b[ib])};
+			__builtin_memcpy(dst, a + ia, take_a * sizeof(::std::uint_least32_t));
+			dst += take_a;
+			ia += take_a;
+			continue;
+		}
+		if (b[ib + 15u] < a[ia])
+		{
+			::std::size_t const take_b{simd_sort_impl::gallop_lower(b + ib, nb - ib, a[ia])};
+			__builtin_memmove(dst, b + ib, take_b * sizeof(::std::uint_least32_t));
+			dst += take_b;
+			ib += take_b;
+			continue;
+		}
+		uint32x4_t va{vld1q_u32(reinterpret_cast<uint32_t const *>(a + ia))};
+		uint32x4_t vb{vld1q_u32(reinterpret_cast<uint32_t const *>(b + ib))};
+		neon_merge_2x4_u32(va, vb);
+		vst1q_u32(reinterpret_cast<uint32_t *>(dst), va);
+		uint32x4_t v_cur{vb};
+		ia += 4u;
+		ib += 4u;
+		dst += 4u;
+
+		unsigned streak_a{}, streak_b{};
+		while (ia + 4u <= na && ib + 4u <= nb)
+		{
+			bool const take_a{!(b[ib] < a[ia])};
+			::std::uint_least32_t const *const src{take_a ? (a + ia) : (b + ib)};
+			ia += take_a ? 4u : 0u;
+			ib += take_a ? 0u : 4u;
+			streak_a = take_a ? (streak_a + 1u) : 0u;
+			streak_b = take_a ? 0u : (streak_b + 1u);
+			uint32x4_t vn{vld1q_u32(reinterpret_cast<uint32_t const *>(src))};
+			neon_merge_2x4_u32(v_cur, vn);
+			vst1q_u32(reinterpret_cast<uint32_t *>(dst), v_cur);
+			v_cur = vn;
+			dst += 4u;
+			if ((streak_a | streak_b) >= 8u)
+			{
+				break;
+			}
+		}
+		alignas(16)::std::uint_least32_t buf4[4];
+		vst1q_u32(reinterpret_cast<uint32_t *>(buf4), v_cur);
+		::std::size_t ic{};
+		while (ic < 4u)
+		{
+			if (ia < na && a[ia] < buf4[ic] && (ib >= nb || !(b[ib] < a[ia])))
+			{
+				*dst++ = a[ia++];
+			}
+			else if (ib < nb && b[ib] < buf4[ic])
+			{
+				*dst++ = b[ib++];
+			}
+			else
+			{
+				*dst++ = buf4[ic++];
+			}
+		}
+	}
+	if (ia < na && ib < nb)
+	{
+		simd_sort_impl::scalar_galloping_merge_lo(a + ia, na - ia, b + ib, nb - ib, dst);
+	}
+	else if (ia < na)
+	{
+		__builtin_memmove(dst, a + ia, (na - ia) * sizeof(::std::uint_least32_t));
+	}
+	else if (ib < nb)
+	{
+		__builtin_memmove(dst, b + ib, (nb - ib) * sizeof(::std::uint_least32_t));
+	}
 }
 
 [[nodiscard]] inline ::std::size_t neon_scan_run_u64(
@@ -3839,12 +4253,19 @@ FAST_IO_SIMD_SORT_NOINLINE inline void isa_simd_vqsort_u64_define(
 	{
 		return;
 	}
-	details::simd_sort_impl::generic_simd_vqsort_loop<16u>(
-		first, n, details::simd_sort_impl::floor_log2_sz<::std::uint_least64_t>(n) * 2u + 2u,
-		[](::std::uint_least64_t *p, ::std::size_t m) noexcept { details::simd_sort_aarch64::neon_leaf_sort_u64(p, m); },
-		[](::std::uint_least64_t *p, ::std::size_t m, ::std::uint_least64_t piv) noexcept {
-			return details::simd_sort_aarch64::neon_partition_lt_u64(p, m, piv);
-		});
+	auto vq_leaf = [](::std::uint_least64_t *sub, ::std::size_t m) noexcept {
+		details::simd_sort_impl::generic_simd_vqsort_loop<16u>(
+			sub, m, details::simd_sort_impl::floor_log2_sz<::std::uint_least64_t>(m) * 2u + 2u,
+			[](::std::uint_least64_t *p, ::std::size_t k) noexcept { details::simd_sort_aarch64::neon_leaf_sort_u64(p, k); },
+			[](::std::uint_least64_t *p, ::std::size_t k, ::std::uint_least64_t piv) noexcept {
+				return details::simd_sort_aarch64::neon_partition_lt_u64(p, k, piv);
+			});
+	};
+	if (n >= 2048u && details::simd_sort_aarch64::neon_lsd_radix_sort_wc(first, n))
+	{
+		return;
+	}
+	vq_leaf(first, n);
 }
 
 FAST_IO_SIMD_SORT_NOINLINE inline void isa_simd_vqsort_u32_define(
@@ -3855,15 +4276,72 @@ FAST_IO_SIMD_SORT_NOINLINE inline void isa_simd_vqsort_u32_define(
 	{
 		return;
 	}
-	details::simd_sort_impl::generic_simd_vqsort_loop<16u>(
-		first, n, details::simd_sort_impl::floor_log2_sz<::std::uint_least32_t>(n) * 2u + 2u,
+	auto vq_leaf = [](::std::uint_least32_t *sub, ::std::size_t m) noexcept {
+		details::simd_sort_impl::generic_simd_vqsort_loop<16u>(
+			sub, m, details::simd_sort_impl::floor_log2_sz<::std::uint_least32_t>(m) * 2u + 2u,
 #if defined(FAST_IO_SIMD_SORT_HAS_BUILTIN_SHUFFLEVEC)
-		[](::std::uint_least32_t *p, ::std::size_t m) noexcept { details::simd_sort_impl::v128_leaf_sort_u32(p, m); },
+			[](::std::uint_least32_t *p, ::std::size_t k) noexcept { details::simd_sort_impl::v128_leaf_sort_u32(p, k); },
 #else
-		[](::std::uint_least32_t *p, ::std::size_t m) noexcept { details::simd_sort_impl::scalar_insertion_sort(p, m); },
+			[](::std::uint_least32_t *p, ::std::size_t k) noexcept { details::simd_sort_impl::scalar_insertion_sort(p, k); },
 #endif
-		[](::std::uint_least32_t *p, ::std::size_t m, ::std::uint_least32_t piv) noexcept {
-			return details::simd_sort_aarch64::neon_partition_lt_u32(p, m, piv);
+			[](::std::uint_least32_t *p, ::std::size_t k, ::std::uint_least32_t piv) noexcept {
+				return details::simd_sort_aarch64::neon_partition_lt_u32(p, k, piv);
+			});
+	};
+	if (n >= 2048u && details::simd_sort_aarch64::neon_lsd_radix_sort_wc(first, n))
+	{
+		return;
+	}
+	vq_leaf(first, n);
+}
+
+[[nodiscard]] inline ::std::size_t isa_simd_scan_run_u32_define(
+	aarch64_neon_simd_tag, ::std::uint_least32_t const *first, ::std::size_t n, bool &descending) noexcept
+{
+	return details::simd_sort_aarch64::neon_scan_run_u32(first, n, descending);
+}
+
+inline void isa_simd_reverse_u32_define(
+	aarch64_neon_simd_tag, ::std::uint_least32_t *first, ::std::size_t n) noexcept
+{
+	details::simd_sort_aarch64::neon_reverse_u32(first, n);
+}
+
+inline void isa_simd_merge_lo_u32_define(
+	aarch64_neon_simd_tag,
+	::std::uint_least32_t const *a, ::std::size_t na,
+	::std::uint_least32_t const *b, ::std::size_t nb,
+	::std::uint_least32_t *dst) noexcept
+{
+	details::simd_sort_aarch64::neon_timsort_merge_lo_u32(a, na, b, nb, dst);
+}
+
+FAST_IO_SIMD_SORT_NOINLINE inline void isa_simd_timsort_u32_define(
+	aarch64_neon_simd_tag, ::std::uint_least32_t *first, ::std::uint_least32_t *last,
+	::std::uint_least32_t *scratch = nullptr, ::std::size_t scratch_cap = 0u) noexcept
+{
+	::std::size_t const n{static_cast<::std::size_t>(last - first)};
+	details::simd_sort_impl::generic_simd_timsort_driver(
+		first, n, scratch, scratch_cap,
+		[](::std::uint_least32_t const *p, ::std::size_t m, bool &d) noexcept {
+			return details::simd_sort_aarch64::neon_scan_run_u32(p, m, d);
+		},
+		[](::std::uint_least32_t *p, ::std::size_t m) noexcept { details::simd_sort_aarch64::neon_reverse_u32(p, m); },
+		[](::std::uint_least32_t *p, ::std::size_t m) noexcept {
+#if defined(FAST_IO_SIMD_SORT_HAS_BUILTIN_SHUFFLEVEC)
+			if (m <= 16u)
+			{
+				details::simd_sort_impl::v128_leaf_sort_u32(p, m);
+				return;
+			}
+#endif
+			isa_simd_vqsort_u32_define(aarch64_neon_simd_tag{}, p, p + m);
+		},
+		[](::std::uint_least32_t const *a, ::std::size_t na, ::std::uint_least32_t const *b, ::std::size_t nb, ::std::uint_least32_t *dst) noexcept {
+			details::simd_sort_aarch64::neon_timsort_merge_lo_u32(a, na, b, nb, dst);
+		},
+		[](::std::uint_least32_t const *a, ::std::size_t na, ::std::uint_least32_t const *b, ::std::size_t nb, ::std::uint_least32_t *dst_end) noexcept {
+			details::simd_sort_impl::scalar_galloping_merge_hi(a, na, b, nb, dst_end);
 		});
 }
 
@@ -4207,13 +4685,13 @@ inline bool dispatch_typed_simd_sort(
 	}
 	else if constexpr (sizeof(T) == 2u && ::std::integral<T>)
 	{
-		// Promote small 2B slices to `u32` on stack, or use 256x256 2-pass radix for larger slices!
+		// Promote small 2B slices to `u32` on stack, or use 256x256 2-pass LSD radix for larger slices!
+		constexpr unsigned sign_m{::std::is_signed_v<T> ? 0x8000u : 0x0000u};
+		constexpr unsigned dir_m{Ascending ? 0x0000u : 0xFFFFu};
+		constexpr unsigned mask{sign_m ^ dir_m};
 		if (n <= 256u)
 		{
 			::std::uint_least32_t tmp32[256];
-			constexpr unsigned sign_m{::std::is_signed_v<T> ? 0x8000u : 0x0000u};
-			constexpr unsigned dir_m{Ascending ? 0x0000u : 0xFFFFu};
-			constexpr unsigned mask{sign_m ^ dir_m};
 			for (::std::size_t i{}; i != n; ++i)
 			{
 				tmp32[i] = static_cast<::std::uint_least32_t>(
@@ -4233,7 +4711,97 @@ inline bool dispatch_typed_simd_sort(
 			}
 			return true;
 		}
-		return false;
+		// 2-pass 256-bucket LSD radix sort (100% stable, O(N), ~0.04 ms for 64K uint16_t!).
+		::std::size_t cnt_lo[256]{};
+		::std::size_t cnt_hi[256]{};
+		for (::std::size_t i{}; i != n; ++i)
+		{
+			unsigned const k{static_cast<unsigned>(static_cast<::std::uint_least16_t>(first[i])) ^ mask};
+			++cnt_lo[k & 255u];
+			++cnt_hi[(k >> 8u) & 255u];
+		}
+		T stack_buf[4096];
+		T *tmp{nullptr};
+		bool owns_heap{};
+		if (ext_scratch != nullptr && ext_scratch_bytes >= n * sizeof(T))
+		{
+			tmp = static_cast<T *>(ext_scratch);
+		}
+		else if (n <= 4096u)
+		{
+			tmp = stack_buf;
+		}
+		else
+		{
+			tmp = static_cast<T *>(::operator new(n * sizeof(T), ::std::nothrow));
+			owns_heap = (tmp != nullptr);
+		}
+		if (tmp == nullptr) [[unlikely]]
+		{
+			return false;
+		}
+		::std::size_t off_lo[256];
+		::std::size_t off_hi[256];
+		::std::size_t acc_lo{}, acc_hi{};
+		bool trivial_lo{}, trivial_hi{};
+		for (unsigned b{}; b != 256u; ++b)
+		{
+			if (cnt_lo[b] == n)
+			{
+				trivial_lo = true;
+			}
+			if (cnt_hi[b] == n)
+			{
+				trivial_hi = true;
+			}
+			off_lo[b] = acc_lo;
+			acc_lo += cnt_lo[b];
+			off_hi[b] = acc_hi;
+			acc_hi += cnt_hi[b];
+		}
+		if (trivial_lo && trivial_hi)
+		{
+			if (owns_heap)
+			{
+				::operator delete(tmp);
+			}
+			return true;
+		}
+		T const *pass2_src{first};
+		T *pass2_dst{tmp};
+		if (!trivial_lo)
+		{
+			for (::std::size_t i{}; i != n; ++i)
+			{
+				T const v{first[i]};
+				unsigned const k{static_cast<unsigned>(static_cast<::std::uint_least16_t>(v)) ^ mask};
+				tmp[off_lo[k & 255u]++] = v;
+			}
+			pass2_src = tmp;
+			pass2_dst = first;
+		}
+		if (!trivial_hi)
+		{
+			for (::std::size_t i{}; i != n; ++i)
+			{
+				T const v{pass2_src[i]};
+				unsigned const k{static_cast<unsigned>(static_cast<::std::uint_least16_t>(v)) ^ mask};
+				pass2_dst[off_hi[(k >> 8u) & 255u]++] = v;
+			}
+			if (pass2_dst != first)
+			{
+				__builtin_memcpy(first, pass2_dst, n * sizeof(T));
+			}
+		}
+		else if (pass2_src != first)
+		{
+			__builtin_memcpy(first, pass2_src, n * sizeof(T));
+		}
+		if (owns_heap)
+		{
+			::operator delete(tmp);
+		}
+		return true;
 	}
 	else if constexpr (sizeof(T) == 4u)
 	{

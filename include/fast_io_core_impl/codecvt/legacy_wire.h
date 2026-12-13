@@ -374,13 +374,49 @@ inline basic_transcode_process_result<::std::byte, ::std::byte> transcode_proces
 				constexpr auto width{::fast_io::intrinsics::optimal_simd_vector_run_with_cpu_instruction_size};
 				if constexpr (width)
 				{
-					while (n >= width && room >= width)
+					while (n >= 4u * width && room >= 4u * width)
 					{
-						::fast_io::intrinsics::simd_vector<unsigned char, width ? width : 16u> v;
-						v.load(p);
-						if (!::fast_io::intrinsics::is_all_zeros(v >> 7u))
+						::fast_io::intrinsics::simd_vector<unsigned char, width> v0, v1, v2, v3;
+						v0.load(p);
+						v1.load(p + width);
+						v2.load(p + 2u * width);
+						v3.load(p + 3u * width);
+						if (!::fast_io::intrinsics::is_all_zeros(((v0 | v1) | (v2 | v3)) >> 7u))
 						{
 							break;
+						}
+						v0.store(out);
+						v1.store(out + width);
+						v2.store(out + 2u * width);
+						v3.store(out + 3u * width);
+						p += 4u * width;
+						out += 4u * width;
+						n -= 4u * width;
+						room -= 4u * width;
+					}
+					while (n >= width && room >= width)
+					{
+						::fast_io::intrinsics::simd_vector<unsigned char, width> v;
+						v.load(p);
+						using signed_vec_t = ::fast_io::intrinsics::simd_vector<signed char, width>;
+						auto const hi_mask{static_cast<signed_vec_t>(v) < signed_vec_t{}};
+						if (!::fast_io::intrinsics::is_all_zeros(hi_mask))
+						{
+							if constexpr (::fast_io::intrinsics::can_intrinsics_accelerate_mask_countr<width>)
+							{
+								unsigned const prefix{::fast_io::intrinsics::vector_mask_countr_zero(hi_mask)};
+								v.store(out);
+								p += prefix;
+								out += prefix;
+							}
+							else
+							{
+								while (p != end && out != limit && static_cast<unsigned>(*p) < 128u)
+								{
+									*out++ = *p++;
+								}
+							}
+							goto after_ascii_fast;
 						}
 						v.store(out);
 						p += width;
@@ -393,7 +429,64 @@ inline basic_transcode_process_result<::std::byte, ::std::byte> transcode_proces
 				{
 					*out++ = *p++;
 				}
+			after_ascii_fast:;
 				continue;
+			}
+		}
+		if constexpr (F == text_encoding::utf8 && T == text_encoding::gb18030)
+		{
+			if (!s.used && n >= 3u && room >= 2u)
+			{
+				auto const *sp{p};
+				while (end - p >= 3 && limit - out >= 2)
+				{
+					auto const a{static_cast<unsigned>(p[0])};
+					auto const b{static_cast<unsigned>(p[1])};
+					auto const c{static_cast<unsigned>(p[2])};
+					if (a - 0xe4u > 5u || ((b ^ 0x80u) | (c ^ 0x80u)) >= 64u)
+					{
+						break;
+					}
+					auto const cp{((a & 15u) << 12u) | ((b & 63u) << 6u) | (c & 63u)};
+					if (cp - 0x4e00u >= 0x9fa6u - 0x4e00u)
+					{
+						break;
+					}
+					auto const code{::fast_io::little_endian(
+						static_cast<::std::uint_least16_t>(cv::gb18030::lookup_uni_to_gb18030_tb[cp - gbk_cjk_table_offset]))};
+					::fast_io::freestanding::my_memcpy(out, __builtin_addressof(code), 2u);
+					p += 3;
+					out += 2;
+				}
+				if (p != sp)
+				{
+					continue;
+				}
+			}
+		}
+		else if constexpr (F == text_encoding::gb18030 && T == text_encoding::utf8)
+		{
+			if (!s.used && n >= 2u && room >= 3u)
+			{
+				auto const *sp{p};
+				while (end - p >= 2 && limit - out >= 3)
+				{
+					auto const lead{static_cast<unsigned>(p[0])};
+					auto const trail{static_cast<unsigned>(p[1])};
+					if (lead - 0xb0u > 0xf7u - 0xb0u || trail - 0xa1u > 0xfeu - 0xa1u ||
+						(lead == 0xd7u && trail >= 0xfau))
+					{
+						break;
+					}
+					auto const scalar{cv::gb18030::lookup_gb18030_to_uni2_tb[gbk_index(lead, trail)]};
+					cv::unicode_emit<encoding_scheme::utf>(scalar, 3u, reinterpret_cast<char *>(out));
+					p += 2;
+					out += 3;
+				}
+				if (p != sp)
+				{
+					continue;
+				}
 			}
 		}
 		auto *input{p};

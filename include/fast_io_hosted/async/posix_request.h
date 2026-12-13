@@ -124,6 +124,10 @@ struct posix_request : work_request
 	/** @brief Determines whether a readiness retry is safe without changing descriptor flags. */
 	bool nonblocking() const noexcept
 	{
+		if (explicit_offset >= 0 || sync_op != ::fast_io::tx::sync_op_kind::none)
+		{
+			return false;
+		}
 #if defined(F_GETFL) && defined(O_NONBLOCK)
 #if defined(__linux__) && defined(__NR_fcntl)
 		auto const flags{::fast_io::system_call<__NR_fcntl, int>(fd, F_GETFL)};
@@ -296,7 +300,7 @@ struct posix_request : work_request
 					= struct iovec const *;
 				if (explicit_offset >= 0)
 				{
-#if ((defined(__APPLE__) && defined(__MACH__) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 110000) || \
+#if ((defined(__APPLE__) && defined(__MACH__) && ((defined(__aarch64__) || defined(__arm64__)) || (defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 110000))) || \
 	 defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__))
 					result = write ? ::pwritev(fd, reinterpret_cast<iovec_ptr>(scatters), static_cast<int>(iov_count), explicit_offset)
 								   : ::preadv(fd, reinterpret_cast<iovec_ptr>(scatters), static_cast<int>(iov_count), explicit_offset);

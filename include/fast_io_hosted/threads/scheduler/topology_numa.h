@@ -966,6 +966,11 @@ inline cache_numa_topology_info detect_hardware_topology_uncached() noexcept
 		if (::sysctlbyname("hw.perflevel0.l2cachesize", __builtin_addressof(pl0_l2), __builtin_addressof(sz), nullptr, 0u) == 0 && pl0_l2 != 0u)
 		{
 			info.l2_bytes = pl0_l2;
+			if (info.l3_bytes == 0u)
+			{
+				// Apple Silicon P-cores share a large cluster L2 (e.g. 16 MiB on M4) backed by SLC without hw.l3cachesize.
+				info.l3_bytes = pl0_l2;
+			}
 		}
 	}
 #if defined(__aarch64__) || defined(_M_ARM64)

@@ -81,7 +81,7 @@ struct issuer_safe_parallel_awaiter : work_request
 #endif
 		this->continuation = handle;
 		if (current_loop != nullptr &&
-			current_loop->standalone_root != handle &&
+			!(current_loop->standalone_root != nullptr && current_loop->ready.empty()) &&
 			current_loop->submit_work != nullptr)
 		{
 			if (current_loop->submit_work(current_loop->context, *this))

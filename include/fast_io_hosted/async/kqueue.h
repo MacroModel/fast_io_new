@@ -12,18 +12,26 @@ namespace fast_io::async::details
  */
 class kqueue_wait
 {
-	static inline constexpr unsigned batch_capacity{64u};
+	static inline constexpr unsigned batch_capacity{256u};
+	static inline constexpr unsigned bucket_count{256u};
 	int fd{-1};
 	int registered_wake_fd{-1};
 	bool probed{};
+	bool user_wake_armed{};
 	unsigned nchanges{};
-	posix_request *interests{};
+	unsigned interest_count{};
+	posix_request *buckets[bucket_count]{};
 	struct ::kevent pending_changes[batch_capacity]{};
 
 	/** @brief Chooses the native kevent filter type, which differs between BSD implementations. */
 	static constexpr auto filter(bool writing) noexcept
 	{
 		return writing ? EVFILT_WRITE : EVFILT_READ;
+	}
+
+	static constexpr unsigned bucket_index(int stream, bool writing) noexcept
+	{
+		return ((static_cast<unsigned>(stream) << 1u) | static_cast<unsigned>(writing)) & (bucket_count - 1u);
 	}
 
 	/** @brief Flushes the inline changelist when full before appending more knotes. */
@@ -42,24 +50,15 @@ class kqueue_wait
 		return status == 0;
 	}
 
-	/** @brief Stages one filter registration in user memory without entering the kernel unless full. */
-	bool stage_change(int stream, bool writing, unsigned flags) noexcept
+	/** @brief Appends one unique filter registration in O(1) without scanning pending_changes. */
+	bool append_oneshot(int stream, bool writing) noexcept
 	{
-		auto const flt{filter(writing)};
-		auto const ident{static_cast<::std::uintptr_t>(stream)};
-		for (unsigned i{}; i != nchanges; ++i)
-		{
-			if (pending_changes[i].ident == ident && pending_changes[i].filter == flt)
-			{
-				pending_changes[i].flags = static_cast<decltype(pending_changes[i].flags)>(flags);
-				return true;
-			}
-		}
 		if (nchanges == batch_capacity && !flush_changes())
 		{
 			return false;
 		}
-		EV_SET(&pending_changes[nchanges++], ident, flt, flags, 0, 0, 0);
+		EV_SET(&pending_changes[nchanges++], static_cast<::std::uintptr_t>(stream), filter(writing),
+			   EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, 0);
 		return true;
 	}
 
@@ -75,6 +74,11 @@ public:
 		{
 			::close(fd);
 		}
+	}
+
+	int descriptor() const noexcept
+	{
+		return fd;
 	}
 
 	/** @brief Probes the OS once so that an unavailable queue consistently selects the POSIX fallback. */
@@ -93,23 +97,63 @@ public:
 		return fd >= 0;
 	}
 
-	/** @brief Stages a oneshot filter after its first nonblocking operation returned would-block. */
+	/** @brief Registers an edge-cleared `EVFILT_USER` knote once so workers can wake `kevent` without a pipe. */
+	bool ensure_user_wake() noexcept
+	{
+#if defined(EVFILT_USER) && defined(NOTE_TRIGGER)
+		if (!available())
+		{
+			return false;
+		}
+		if (!user_wake_armed)
+		{
+			struct ::kevent ev{};
+			EV_SET(&ev, 0u, EVFILT_USER, EV_ADD | EV_ENABLE | EV_CLEAR, 0, 0, 0);
+			int status;
+			do
+			{
+				status = ::kevent(fd, &ev, 1, nullptr, 0, nullptr);
+			} while (status == -1 && errno == EINTR);
+			if (status != 0)
+			{
+				return false;
+			}
+			user_wake_armed = true;
+		}
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	/** @brief Stages a oneshot filter in O(1) after its first nonblocking operation returned would-block. */
 	bool push(posix_request &request) noexcept
 	{
-		if (!stage_change(request.fd, request.write, EV_ADD | EV_ENABLE | EV_ONESHOT))
+		unsigned const b{bucket_index(request.fd, request.write)};
+		bool already_armed{};
+		for (auto const *cur{buckets[b]}; cur != nullptr; cur = cur->interest_next)
+		{
+			if (cur->fd == request.fd && cur->write == request.write)
+			{
+				already_armed = true;
+				break;
+			}
+		}
+		if (!already_armed && !append_oneshot(request.fd, request.write))
 		{
 			request.result = -errno;
 			return false;
 		}
-		request.interest_next = interests;
-		interests = ::fast_io::freestanding::addressof(request);
+		request.interest_next = buckets[b];
+		buckets[b] = ::fast_io::freestanding::addressof(request);
+		++interest_count;
 		return true;
 	}
 
 	/** @brief Reports whether stream readiness can wake this issuer. */
 	bool busy() const noexcept
 	{
-		return interests != nullptr;
+		return interest_count != 0u;
 	}
 
 	/** @brief Submits staged filter changes and collects completions in a single `kevent` syscall. */
@@ -142,22 +186,30 @@ public:
 		}
 		for (int i{}; i != count; ++i)
 		{
+#if defined(EVFILT_USER)
+			if (events[i].filter == EVFILT_USER)
+			{
+				continue;
+			}
+#endif
 			auto const stream{static_cast<int>(events[i].ident)};
 			bool const writing{events[i].filter == EVFILT_WRITE};
 			if (stream == registered_wake_fd && !writing)
 			{
 				continue;
 			}
+			unsigned const b{bucket_index(stream, writing)};
 			if ((events[i].flags & EV_ERROR) != 0) [[unlikely]]
 			{
 				int const err_code{static_cast<int>(events[i].data)};
-				auto **link{&interests};
+				auto **link{&buckets[b]};
 				while (auto *request = *link)
 				{
 					if (request->fd == stream && request->write == writing)
 					{
 						request->result = -err_code;
 						*link = request->interest_next;
+						--interest_count;
 						ready.push(*request);
 						continue;
 					}
@@ -166,7 +218,7 @@ public:
 				continue;
 			}
 			bool still_waiting{};
-			auto **link{&interests};
+			auto **link{&buckets[b]};
 			while (auto *request = *link)
 			{
 				if (request->fd == stream && request->write == writing)
@@ -175,6 +227,7 @@ public:
 					if (request->result != -EAGAIN && request->result != -EWOULDBLOCK)
 					{
 						*link = request->interest_next;
+						--interest_count;
 						ready.push(*request);
 						continue;
 					}
@@ -185,7 +238,7 @@ public:
 			if (still_waiting)
 			{
 				// `EV_ONESHOT` consumed the knote on trigger; re-arm only if EAGAIN recurred or a sibling remains.
-				stage_change(stream, writing, EV_ADD | EV_ENABLE | EV_ONESHOT);
+				append_oneshot(stream, writing);
 			}
 		}
 	}
@@ -193,11 +246,7 @@ public:
 	/** @brief Flushes pending changes with an optional wait for the ring concept protocol. */
 	void enter_ring(bool block) noexcept
 	{
-		if (block)
-		{
-			flush_changes();
-		}
-		else if (nchanges != 0u)
+		if (block || nchanges != 0u)
 		{
 			flush_changes();
 		}

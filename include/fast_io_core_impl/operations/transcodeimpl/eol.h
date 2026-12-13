@@ -143,11 +143,37 @@ private:
 					static_cast<unsigned char>(delimiter)};
 				constexpr ::std::size_t vector_size{16u};
 				using native_u8x16 [[gnu::vector_size(16)]] = unsigned char;
+				using native_u32x4 [[gnu::vector_size(16)]] = unsigned;
 				native_u8x16 const delimiters{
 					delimiter_byte, delimiter_byte, delimiter_byte, delimiter_byte,
 					delimiter_byte, delimiter_byte, delimiter_byte, delimiter_byte,
 					delimiter_byte, delimiter_byte, delimiter_byte, delimiter_byte,
 					delimiter_byte, delimiter_byte, delimiter_byte, delimiter_byte};
+				// 64-byte quad-NEON plain-copy fast loop before 16-byte narrowing.
+				while (static_cast<::std::size_t>(from_last - from_first) >= 64u &&
+					   static_cast<::std::size_t>(to_last - to_first) >= 64u)
+				{
+					native_u8x16 s0, s1, s2, s3;
+					::fast_io::freestanding::my_memcpy(__builtin_addressof(s0), from_first, 16u);
+					::fast_io::freestanding::my_memcpy(__builtin_addressof(s1), from_first + 16u, 16u);
+					::fast_io::freestanding::my_memcpy(__builtin_addressof(s2), from_first + 32u, 16u);
+					::fast_io::freestanding::my_memcpy(__builtin_addressof(s3), from_first + 48u, 16u);
+					auto const m{((s0 == delimiters) | (s1 == delimiters)) | ((s2 == delimiters) | (s3 == delimiters))};
+#if defined(__clang__)
+					if (__builtin_neon_vmaxvq_u32(__builtin_bit_cast(native_u32x4, m)) != 0u)
+#else
+					if (__builtin_aarch64_reduc_umax_scal_v4si_uu(__builtin_bit_cast(native_u32x4, m)) != 0u)
+#endif
+					{
+						break;
+					}
+					::fast_io::freestanding::my_memcpy(to_first, __builtin_addressof(s0), 16u);
+					::fast_io::freestanding::my_memcpy(to_first + 16u, __builtin_addressof(s1), 16u);
+					::fast_io::freestanding::my_memcpy(to_first + 32u, __builtin_addressof(s2), 16u);
+					::fast_io::freestanding::my_memcpy(to_first + 48u, __builtin_addressof(s3), 16u);
+					from_first += 64u;
+					to_first += 64u;
+				}
 				for (;;)
 				{
 					::std::size_t const from_size{
@@ -897,7 +923,7 @@ public:
 					::fast_io::freestanding::my_memcpy(__builtin_addressof(head), from_first, 16u);
 					::fast_io::freestanding::my_memcpy(__builtin_addressof(tail), from_first + tail_offset, 16u);
 					auto const match{__builtin_bit_cast(bytes, (head == needle) | (tail == needle))};
-					if (__builtin_ia32_pmovmskb128(match) == 0)
+					if (::fast_io::details::eol_pmovmskb128(match) == 0u)
 					{
 						::fast_io::freestanding::my_memcpy(to_first, __builtin_addressof(head), 16u);
 						::fast_io::freestanding::my_memcpy(to_first + tail_offset, __builtin_addressof(tail), 16u);
@@ -906,8 +932,8 @@ public:
 					if constexpr (expands_crlf)
 					{
 						if (readable == 32 && writable >= 64 &&
-							static_cast<unsigned>(__builtin_ia32_pmovmskb128(
-								__builtin_bit_cast(bytes, (head == needle) & (tail == needle)))) == 0xffffu)
+							::fast_io::details::eol_pmovmskb128(
+								__builtin_bit_cast(bytes, (head == needle) & (tail == needle))) == 0xffffu)
 						{
 							// Both full source vectors consist entirely of this delimiter.
 							constexpr char cr{::fast_io::char_literal_v<u8'\r', char>};

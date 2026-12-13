@@ -309,7 +309,7 @@ inline constexpr encoding_scheme execution_charset_encoding_scheme() noexcept
 		}
 #elif defined(__GNUC_EXECUTION_CHARSET_NAME)
 		if constexpr (::fast_io::details::execution_charset_name_is_or_has_iconv_suffix(
-					  __GNUC_EXECUTION_CHARSET_NAME, "GB18030") ||
+						  __GNUC_EXECUTION_CHARSET_NAME, "GB18030") ||
 					  ::fast_io::details::execution_charset_name_is_or_has_iconv_suffix(
 						  __GNUC_EXECUTION_CHARSET_NAME, "GBK"))
 		{
@@ -486,9 +486,12 @@ inline constexpr ::std::size_t get_utf_code_units(char32_t cdpt, T *dst) noexcep
 	{
 		// Single-scalar print and decoder fallback share the bulk converter's wire-order and validity rules.
 		auto cp{static_cast<::std::uint_least32_t>(cdpt)};
-		if (cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu)) { cp = 0xfffdu; }
+		if (cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
+		{
+			cp = 0xfffdu;
+		}
 		auto width{unicode_width<T>(cp)};
-		unicode_emit<scheme>(cp,width,dst);
+		unicode_emit<scheme>(cp, width, dst);
 		return width;
 	}
 }
@@ -510,8 +513,11 @@ inline constexpr char32_t utf16_surrogate_to_utf32(char16_t high, char16_t low) 
 	return static_cast<char32_t>((static_cast<::std::uint_least32_t>(high) << 10u) + low - 0x35fdc00u);
 }
 
-#if (defined(_MSC_VER) && defined(_M_AMD64) && !defined(_M_ARM64EC) && !defined(__clang__)) ||                                             \
-	(defined(__SSE2__) && defined(__x86_64__) && !defined(_M_ARM64EC) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128))
+#if (defined(_MSC_VER) && defined(_M_AMD64) && !defined(_M_ARM64EC) && !defined(__clang__)) ||                               \
+	(defined(__SSE2__) && defined(__x86_64__) && !defined(_M_ARM64EC) && FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) || \
+	((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && defined(__BYTE_ORDER__) &&                       \
+	 (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && FAST_IO_HAS_BUILTIN(__builtin_convertvector) &&                          \
+	 (FAST_IO_HAS_BUILTIN(__builtin_neon_vshrn_n_v) || FAST_IO_HAS_BUILTIN(__builtin_aarch64_shrn_nv8hi_uus)))
 template <::std::integral T, ::std::integral U>
 	requires((sizeof(T) == 1) && (sizeof(U) == 1 || sizeof(U) == 2 || sizeof(U) == 4))
 inline code_cvt_result<T, U> convert_ascii_with_sse(T const *__restrict pSrc, U *__restrict pDst) noexcept
@@ -519,7 +525,39 @@ inline code_cvt_result<T, U> convert_ascii_with_sse(T const *__restrict pSrc, U 
 	// No internal buffer judgment, external calls need to be judged
 
 	::std::uint_least32_t mask;
-#if FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON) && !defined(__x86_64__)
+	using arm_u8x16 [[__gnu__::__vector_size__(16)]] = unsigned char;
+	using arm_i8x16 [[__gnu__::__vector_size__(16)]] = signed char;
+	using arm_u16x16 [[__gnu__::__vector_size__(32)]] = unsigned short;
+	using arm_u32x16 [[__gnu__::__vector_size__(64)]] = unsigned int;
+	arm_u8x16 chunk;
+	__builtin_memcpy(__builtin_addressof(chunk), pSrc, 16u);
+	auto const hi{__builtin_bit_cast(arm_i8x16, chunk) >> 7};
+#if FAST_IO_HAS_BUILTIN(__builtin_neon_vshrn_n_v)
+	using arm_i16x8 [[__gnu__::__vector_size__(16)]] = short;
+	auto const narrowed{__builtin_neon_vshrn_n_v(__builtin_bit_cast(arm_i16x8, hi), 4, 16)};
+#else
+	using arm_u16x8 [[__gnu__::__vector_size__(16)]] = unsigned short;
+	auto const narrowed{__builtin_aarch64_shrn_nv8hi_uus(__builtin_bit_cast(arm_u16x8, hi), 4)};
+#endif
+	::std::uint_least64_t const nibbles{__builtin_bit_cast(::std::uint_least64_t, narrowed)};
+	if constexpr (sizeof(U) == 1)
+	{
+		__builtin_memcpy(pDst, __builtin_addressof(chunk), 16u);
+	}
+	else if constexpr (sizeof(U) == 2)
+	{
+		auto const wide{__builtin_convertvector(chunk, arm_u16x16)};
+		__builtin_memcpy(pDst, __builtin_addressof(wide), 32u);
+	}
+	else
+	{
+		auto const wide{__builtin_convertvector(chunk, arm_u32x16)};
+		__builtin_memcpy(pDst, __builtin_addressof(wide), 64u);
+	}
+	auto const arm_incr{static_cast<unsigned>(::std::countr_zero(nibbles)) >> 2u};
+	return {pSrc + arm_incr, pDst + arm_incr};
+#elif FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)
 	using namespace fast_io::intrinsics;
 	constexpr ::std::size_t m128i_size{16};
 	if constexpr (sizeof(U) == 1)
@@ -647,7 +685,7 @@ inline constexpr advance_with_big_table_unchecked_result<T> advance_with_big_tab
 {
 	char8_t const *info{first_unit_info[static_cast<char8_t>(*it)]};
 	char32_t cdpt{static_cast<char32_t>(static_cast<::std::uint_least32_t>(*info))}; //- From it, get the initial code point value
-	::std::int_least32_t curr{info[1]};          //- From it, get the second state
+	::std::int_least32_t curr{info[1]};                                              //- From it, get the second state
 	for (++it; 12 < curr;)
 	{
 		char8_t const unit{static_cast<char8_t>(*it)};
@@ -677,7 +715,7 @@ inline constexpr advance_with_big_table_result<T> advance_with_big_table(T const
 {
 	char8_t const *info{first_unit_info[static_cast<char8_t>(*first)]};
 	char32_t cdpt{static_cast<char32_t>(static_cast<::std::uint_least32_t>(*info))}; //- From it, get the initial code point value
-	::std::int_least32_t curr{info[1]};          //- From it, get the second state
+	::std::int_least32_t curr{info[1]};                                              //- From it, get the second state
 	auto it{first};
 	for (++it; 12 < curr;)
 	{

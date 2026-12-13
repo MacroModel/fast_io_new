@@ -47,7 +47,7 @@
 #endif
 #endif
 
-#if defined(FAST_IO_ASYNC_POSIX) && !defined(FAST_IO_ASYNC_EPOLL) && !defined(FAST_IO_ASYNC_URING)
+#if defined(FAST_IO_ASYNC_POSIX) && !defined(FAST_IO_ASYNC_EPOLL) && !defined(FAST_IO_ASYNC_URING) && !defined(FAST_IO_ASYNC_KQUEUE)
 #if __has_include(<sys/select.h>)
 #include <sys/select.h>
 #elif __has_include(<sys/time.h>)
@@ -58,8 +58,9 @@
 #endif
 #endif
 
-#if defined(FAST_IO_ASYNC_POSIX) && !defined(__SINGLE_THREAD__) && !defined(__NEWLIB__) && !defined(FAST_IO_DISABLE_ASYNC_WORKERS) && __has_include(<pthread.h>) && (!defined(_POSIX_THREADS) || _POSIX_THREADS >= 0) && (defined(FAST_IO_ASYNC_LINUX) || defined(FAST_IO_ASYNC_SELECT))
+#if defined(FAST_IO_ASYNC_POSIX) && !defined(__SINGLE_THREAD__) && !defined(__NEWLIB__) && !defined(FAST_IO_DISABLE_ASYNC_WORKERS) && __has_include(<pthread.h>) && (!defined(_POSIX_THREADS) || _POSIX_THREADS >= 0) && (defined(FAST_IO_ASYNC_LINUX) || defined(FAST_IO_ASYNC_KQUEUE) || defined(FAST_IO_ASYNC_SELECT))
 #define FAST_IO_ASYNC_WORKERS
+#include <atomic>
 #include <pthread.h>
 #include "../threads/mutex/posix_pthread_mutex.h"
 #endif

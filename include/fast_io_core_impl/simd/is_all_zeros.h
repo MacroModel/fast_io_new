@@ -108,7 +108,7 @@ inline
 				return __builtin_neon_vmaxvq_u32(__builtin_bit_cast(armneon_uint32x4, vec.value)) == 0;
 			}
 #elif (defined(__arm64__) || defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64ec__) || defined(_M_ARM64EC)) && \
-		__has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu)
+	__has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu)
 			using armneon_uint32x4 [[__gnu__::__vector_size__(16)]] = unsigned;
 			if constexpr (::fast_io::details::cpu_flags::armneon_supported)
 			{
@@ -155,7 +155,22 @@ inline
 #else
 			return __builtin_ia32_pmovmskb256(((x86_64_v32qi)vec.value) == x86_64_v32qi{}) == -1;
 #endif
-
+#elif (defined(__arm64__) || defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64ec__) || defined(_M_ARM64EC)) && \
+	(__has_builtin(__builtin_neon_vmaxvq_u32) || __has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu)) &&             \
+	__has_builtin(__builtin_shufflevector)
+			using armneon_uint32x8 [[__gnu__::__vector_size__(32)]] = unsigned;
+			if constexpr (::fast_io::details::cpu_flags::armneon_supported)
+			{
+				auto const v8{__builtin_bit_cast(armneon_uint32x8, vec.value)};
+				auto const lo{__builtin_shufflevector(v8, v8, 0, 1, 2, 3)};
+				auto const hi{__builtin_shufflevector(v8, v8, 4, 5, 6, 7)};
+				auto const merged{lo | hi};
+#if __has_builtin(__builtin_neon_vmaxvq_u32)
+				return __builtin_neon_vmaxvq_u32(merged) == 0;
+#else
+				return __builtin_aarch64_reduc_umax_scal_v4si_uu(merged) == 0;
+#endif
+			}
 #endif
 #elif defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC)
 			if constexpr (::fast_io::details::cpu_flags::avx_supported)
@@ -172,7 +187,7 @@ inline
 			using x86_64_v64qi [[__gnu__::__vector_size__(64)]] = char;
 #if __has_builtin(__builtin_bit_cast)
 			return !__builtin_ia32_ptestmb512(__builtin_bit_cast(x86_64_v64qi, vec),
-											 __builtin_bit_cast(x86_64_v64qi, vec), UINT_LEAST64_MAX);
+											  __builtin_bit_cast(x86_64_v64qi, vec), UINT_LEAST64_MAX);
 #else
 			return !__builtin_ia32_ptestmb512((x86_64_v64qi)vec.value, (x86_64_v64qi)vec.value, UINT_LEAST64_MAX);
 #endif
@@ -183,6 +198,24 @@ inline
 #else
 			return !__builtin_ia32_cmpb512_mask((x86_64_v64qi)vec.value, x86_64_v64qi{}, 0x04, UINT_LEAST64_MAX);
 #endif
+#elif (defined(__arm64__) || defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64ec__) || defined(_M_ARM64EC)) && \
+	(__has_builtin(__builtin_neon_vmaxvq_u32) || __has_builtin(__builtin_aarch64_reduc_umax_scal_v4si_uu)) &&             \
+	__has_builtin(__builtin_shufflevector)
+			using armneon_uint32x16 [[__gnu__::__vector_size__(64)]] = unsigned;
+			if constexpr (::fast_io::details::cpu_flags::armneon_supported)
+			{
+				auto const v16{__builtin_bit_cast(armneon_uint32x16, vec.value)};
+				auto const v0{__builtin_shufflevector(v16, v16, 0, 1, 2, 3)};
+				auto const v1{__builtin_shufflevector(v16, v16, 4, 5, 6, 7)};
+				auto const v2{__builtin_shufflevector(v16, v16, 8, 9, 10, 11)};
+				auto const v3{__builtin_shufflevector(v16, v16, 12, 13, 14, 15)};
+				auto const merged{(v0 | v1) | (v2 | v3)};
+#if __has_builtin(__builtin_neon_vmaxvq_u32)
+				return __builtin_neon_vmaxvq_u32(merged) == 0;
+#else
+				return __builtin_aarch64_reduc_umax_scal_v4si_uu(merged) == 0;
+#endif
+			}
 #endif
 #elif defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64EC)
 			if constexpr (::fast_io::details::cpu_flags::avx512bw_supported)

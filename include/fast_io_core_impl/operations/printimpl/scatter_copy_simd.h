@@ -73,7 +73,9 @@ inline constexpr value_type *put_area_scatter_copy_n(
 		constexpr ::std::size_t native_vector_bytes{
 			::fast_io::details::optimal_simd_vector_run_with_cpu_instruction_size};
 		constexpr ::std::size_t initial_block_bytes{
-			native_vector_bytes == 0u ? 8u : native_vector_bytes};
+			(::fast_io::details::cpu_flags::armneon_supported && native_vector_bytes == 16u)
+				? 32u
+				: (native_vector_bytes == 0u ? 8u : native_vector_bytes)};
 		if constexpr (initial_block_bytes % sizeof(value_type) != 0u)
 		{
 			return ::fast_io::details::non_overlapped_copy_n(first, count, result);

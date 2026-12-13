@@ -16,7 +16,8 @@ inline constexpr bool calculate_can_intrinsics_accelerate_mask_to_bitset(::std::
 	  FAST_IO_HAS_BUILTIN(__builtin_ia32_pmovmskb128)) ||                                \
 	 (defined(__wasm_simd128__) && FAST_IO_HAS_BUILTIN(__builtin_wasm_bitmask_i8x16)) || \
 	 (((defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)) &&           \
-	  (FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddlq_v) ||                                  \
+	  (FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v) ||                                   \
+	   FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddlq_v) ||                                  \
 	   (FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv16qi_uu) &&                         \
 		FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv8hi_uu) &&                          \
 		FAST_IO_HAS_BUILTIN(__builtin_aarch64_uaddlpv4si_uu)))))
@@ -125,6 +126,15 @@ vector_mask_to_bitset_impl(::fast_io::intrinsics::simd_vector<T, n> const &vec) 
 			constexpr arm_u8x16 weights{1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
 										1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
 			auto const weighted{__builtin_bit_cast(arm_u8x16, vec.value) & weights};
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) && FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddq_v)
+			using arm_i8x16 [[__gnu__::__vector_size__(16)]] = signed char;
+			using arm_u16x8 [[__gnu__::__vector_size__(16)]] = unsigned short;
+			auto const w_i8{__builtin_bit_cast(arm_i8x16, weighted)};
+			auto const p0{__builtin_neon_vpaddq_v(w_i8, w_i8, 48)};
+			auto const p1{__builtin_neon_vpaddq_v(p0, p0, 48)};
+			auto const p2{__builtin_neon_vpaddq_v(p1, p1, 48)};
+			return static_cast<::std::uint_least64_t>(__builtin_bit_cast(arm_u16x8, p2)[0]);
+#else
 #if FAST_IO_HAS_BUILTIN(__builtin_neon_vpaddlq_v)
 			using arm_i8x16 [[__gnu__::__vector_size__(16)]] = signed char;
 			using arm_u16x8 [[__gnu__::__vector_size__(16)]] = unsigned short;
@@ -150,6 +160,7 @@ vector_mask_to_bitset_impl(::fast_io::intrinsics::simd_vector<T, n> const &vec) 
 #endif
 			return static_cast<::std::uint_least64_t>(sums64[0]) |
 				   (static_cast<::std::uint_least64_t>(sums64[1]) << 8u);
+#endif
 #endif
 		}
 		else if constexpr (sizeof(vec) == 32u)
