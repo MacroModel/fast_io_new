@@ -38,9 +38,17 @@ template <unsigned Group>
 	return wk_next;
 }
 
+template <::std::size_t... I>
+[[gnu::always_inline]] inline void arm_sha1_first16_groups(
+	arm_sha_u32 &work, arm_sha_u32 &tail, arm_sha_u32 &wk,
+	arm_sha_u32 (&schedule)[4], ::std::index_sequence<I...>) noexcept
+{
+	((wk = arm_sha1_rounds_preadded<I>(work, tail, wk, schedule)), ...);
+}
+
 /** @brief Compresses complete legacy SHA-1 blocks with pre-added round keys and overlapped next-block loads. */
 inline void sha1_arm_function(::std::uint_least32_t *__restrict state,
-	::std::byte const *__restrict first, ::std::size_t size) noexcept
+							  ::std::byte const *__restrict first, ::std::size_t size) noexcept
 {
 	if (size == 0u)
 	{
@@ -58,9 +66,7 @@ inline void sha1_arm_function(::std::uint_least32_t *__restrict state,
 	for (;;)
 	{
 		auto work{abcd}, tail{e};
-		[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-			((wk = arm_sha1_rounds_preadded<I>(work, tail, wk, schedule)), ...);
-		}(::std::make_index_sequence<16>{});
+		arm_sha1_first16_groups(work, tail, wk, schedule, ::std::make_index_sequence<16>{});
 
 		constexpr ::std::uint_least32_t k3_val{0xca62c1d6u};
 		constexpr arm_sha_u32 k3_vec{k3_val, k3_val, k3_val, k3_val};

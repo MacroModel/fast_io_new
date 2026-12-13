@@ -22,15 +22,22 @@ FAST_IO_GNU_ALWAYS_INLINE inline void arm64_madd_limb(
 	lo_out = lo;
 }
 
+template <unsigned ShiftLimbs, ::std::size_t... I>
+FAST_IO_GNU_ALWAYS_INLINE inline void montgomery_addmul_count_arm64_impl(
+	crypto_limb *destination, crypto_limb const *source, crypto_limb multiplier,
+	crypto_limb &carry, ::std::index_sequence<I...>) noexcept
+{
+	(arm64_madd_limb(destination[I], carry, source[I], multiplier, destination[I + ShiftLimbs]), ...);
+}
+
 template <::std::size_t Count, unsigned ShiftLimbs = 0u>
-	requires (Count >= 1u)
+	requires(Count >= 1u)
 FAST_IO_GNU_ALWAYS_INLINE inline crypto_limb montgomery_addmul_count_arm64(
 	crypto_limb *destination, crypto_limb const *source, crypto_limb multiplier, crypto_limb initial_carry = 0u) noexcept
 {
 	crypto_limb carry{initial_carry};
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		(arm64_madd_limb(destination[I], carry, source[I], multiplier, destination[I + ShiftLimbs]), ...);
-	}(::std::make_index_sequence<Count>{});
+	montgomery_addmul_count_arm64_impl<ShiftLimbs>(
+		destination, source, multiplier, carry, ::std::make_index_sequence<Count>{});
 	return carry;
 }
 
@@ -58,7 +65,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline fixed_nat<4> montgomery_reduce_arm64_4(
 }
 
 template <::std::size_t N, bool Reduce = false>
-	requires (N >= 4u)
+	requires(N >= 4u)
 FAST_IO_GNU_ALWAYS_INLINE inline crypto_limb montgomery_addmul_arm64(
 	crypto_limb *destination, crypto_limb const *source, crypto_limb multiplier) noexcept
 {

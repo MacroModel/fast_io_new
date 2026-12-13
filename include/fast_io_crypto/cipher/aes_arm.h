@@ -100,19 +100,27 @@ template <::std::size_t Count>
 	}
 }
 
+template <bool Inverse, bool Mix, ::std::size_t Lanes, ::std::size_t... I>
+[[gnu::always_inline]] inline void arm_aes_round_lanes_impl(
+	arm_aes_block (&states)[Lanes], arm_aes_block rk, ::std::index_sequence<I...>) noexcept
+{
+	((states[I] = arm_aes_round<Inverse, Mix>(states[I], rk)), ...);
+}
+
+template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes, ::std::size_t... R>
+[[gnu::always_inline]] inline void arm_aes_permute_preloaded_impl(
+	arm_aes_block const (&rk)[Rounds + 1u], arm_aes_block (&states)[Lanes],
+	::std::index_sequence<R...>) noexcept
+{
+	(arm_aes_round_lanes_impl<Inverse, true>(states, rk[R], ::std::make_index_sequence<Lanes>{}), ...);
+}
+
 /** @brief Permutes `Lanes` independent AES states using preloaded register-resident round keys. */
 template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
 [[gnu::always_inline]] inline void arm_aes_permute_preloaded(
 	arm_aes_block const (&rk)[Rounds + 1u], arm_aes_block (&states)[Lanes]) noexcept
 {
-	[&]<::std::size_t... R>(::std::index_sequence<R...>) noexcept {
-		(([&]() noexcept {
-			for (::std::size_t i{}; i != Lanes; ++i)
-			{
-				states[i] = arm_aes_round<Inverse, true>(states[i], rk[R]);
-			}
-		}()), ...);
-	}(::std::make_index_sequence<Rounds - 1u>{});
+	arm_aes_permute_preloaded_impl<Rounds, Inverse>(rk, states, ::std::make_index_sequence<Rounds - 1u>{});
 	for (::std::size_t i{}; i != Lanes; ++i)
 	{
 		states[i] = arm_aes_round<Inverse, false>(states[i], rk[Rounds - 1u]) ^ rk[Rounds];
@@ -125,9 +133,15 @@ template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
 	arm_aes_block const (&rk)[Rounds + 1u], ::std::byte const *from, ::std::byte *to) noexcept
 {
 	arm_aes_block states[Lanes];
-	for (::std::size_t i{}; i != Lanes; ++i) { states[i] = load_arm_aes_block(from + 16u * i); }
+	for (::std::size_t i{}; i != Lanes; ++i)
+	{
+		states[i] = load_arm_aes_block(from + 16u * i);
+	}
 	arm_aes_permute_preloaded<Rounds, Inverse>(rk, states);
-	for (::std::size_t i{}; i != Lanes; ++i) { __builtin_memcpy(to + 16u * i, &states[i], 16u); }
+	for (::std::size_t i{}; i != Lanes; ++i)
+	{
+		__builtin_memcpy(to + 16u * i, &states[i], 16u);
+	}
 }
 
 #if defined(FAST_IO_CRYPTO_ARM_SVE) && defined(__ARM_FEATURE_SVE2_AES)
@@ -136,11 +150,14 @@ template <::std::size_t Rounds, bool Inverse, ::std::size_t Lanes>
  */
 template <::std::size_t Rounds, bool Inverse>
 [[gnu::noinline]] inline ::std::size_t arm_sve2_aes_blocks(::std::uint_least8_t const *keys,
-	::std::byte const *from, ::std::size_t blocks, ::std::byte *to, ::std::size_t vl_bytes) noexcept
+														   ::std::byte const *from, ::std::size_t blocks, ::std::byte *to, ::std::size_t vl_bytes) noexcept
 {
 	auto const vec_blocks{vl_bytes / 16u};
 	auto const batch_blocks{4u * vec_blocks};
-	if (blocks < batch_blocks) { return 0; }
+	if (blocks < batch_blocks)
+	{
+		return 0;
+	}
 	__SVBool_t p_all;
 	__asm__("ptrue %0.b" : "=Upl"(p_all));
 	::std::size_t done{};
@@ -227,12 +244,15 @@ template <::std::size_t Rounds, bool Inverse>
  */
 template <::std::size_t Rounds>
 [[gnu::noinline]] inline ::std::size_t arm_sve2_aes_ctr_bulk(::std::uint_least8_t const *keys,
-	::std::uint64_t high, ::std::uint64_t &low, ::std::byte const *&source, ::std::byte *&destination,
-	::std::size_t blocks, ::std::size_t vl_bytes) noexcept
+															 ::std::uint64_t high, ::std::uint64_t &low, ::std::byte const *&source, ::std::byte *&destination,
+															 ::std::size_t blocks, ::std::size_t vl_bytes) noexcept
 {
 	auto const vec_blocks{vl_bytes / 16u};
 	auto const batch_blocks{4u * vec_blocks};
-	if (blocks < batch_blocks) { return 0; }
+	if (blocks < batch_blocks)
+	{
+		return 0;
+	}
 	__SVBool_t p_all, p_d;
 	__asm__("ptrue %0.b\n\tptrue %1.d" : "=&Upl"(p_all), "=Upl"(p_d));
 	__SVUint64_t z_high, z_qoff;
@@ -259,7 +279,7 @@ template <::std::size_t Rounds>
 	::std::size_t done_bytes{};
 	auto const batch_bytes{4u * vl_bytes};
 	for (; blocks >= batch_blocks; blocks -= batch_blocks, low += batch_blocks,
-		source += batch_bytes, destination += batch_bytes, done_bytes += batch_bytes)
+								   source += batch_bytes, destination += batch_bytes, done_bytes += batch_bytes)
 	{
 		__SVUint8_t s0{make_ctr_vec(low)};
 		__SVUint8_t s1{make_ctr_vec(low + vec_blocks)};
@@ -317,7 +337,7 @@ template <::std::size_t Rounds>
 /** @brief Interleaves eight AES chains with preloaded register-resident round keys (and SVE2-AES dispatch when wide). */
 template <::std::size_t Rounds, bool Inverse>
 inline void arm_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *from,
-	::std::size_t blocks, ::std::byte *to) noexcept
+						   ::std::size_t blocks, ::std::byte *to) noexcept
 {
 	if (blocks == 0u)
 	{
@@ -358,15 +378,21 @@ inline void arm_aes_blocks(::std::uint_least8_t const *keys, ::std::byte const *
  */
 template <::std::size_t Rounds>
 inline ::std::size_t arm_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::byte *counter,
-	::std::byte const *source, ::std::byte *destination, ::std::size_t size) noexcept
+									  ::std::byte const *source, ::std::byte *destination, ::std::size_t size) noexcept
 {
 	auto const bytes{size & ~::std::size_t{63}};
-	if (bytes == 0) { return 0; }
+	if (bytes == 0)
+	{
+		return 0;
+	}
 	auto const start{load_arm_aes_block(counter)};
 	auto const high{start[0]};
 	auto low{::fast_io::big_endian(start[1])};
 	auto blocks{bytes / 16u};
-	if (blocks > (::std::numeric_limits<::std::uint64_t>::max)() - low) { return 0; }
+	if (blocks > (::std::numeric_limits<::std::uint64_t>::max)() - low)
+	{
+		return 0;
+	}
 
 #if defined(FAST_IO_CRYPTO_ARM_SVE) && defined(__ARM_FEATURE_SVE2_AES)
 	if (blocks >= 8u)
@@ -406,8 +432,14 @@ inline ::std::size_t arm_aes_ctr_bulk(::std::uint_least8_t const *keys, ::std::b
 		arm_aes_block const in5{load_arm_aes_block(source + 80u)};
 		arm_aes_block const in6{load_arm_aes_block(source + 96u)};
 		arm_aes_block const in7{load_arm_aes_block(source + 112u)};
-		states[0] ^= in0; states[1] ^= in1; states[2] ^= in2; states[3] ^= in3;
-		states[4] ^= in4; states[5] ^= in5; states[6] ^= in6; states[7] ^= in7;
+		states[0] ^= in0;
+		states[1] ^= in1;
+		states[2] ^= in2;
+		states[3] ^= in3;
+		states[4] ^= in4;
+		states[5] ^= in5;
+		states[6] ^= in6;
+		states[7] ^= in7;
 		__builtin_memcpy(destination + 0u, &states[0], 16u);
 		__builtin_memcpy(destination + 16u, &states[1], 16u);
 		__builtin_memcpy(destination + 32u, &states[2], 16u);

@@ -16,7 +16,7 @@ inline constexpr ::std::uint64_t keccak_round_constant[24]{
 	0x8000000000008002ull, 0x8000000000000080ull, 0x000000000000800aull, 0x800000008000000aull,
 	0x8000000080008081ull, 0x8000000000008080ull, 0x0000000080000001ull, 0x8000000080008008ull};
 
-#if defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA3) && \
+#if defined(FAST_IO_DETAIL_CRYPTO_ARM_SHA3) &&                        \
 	((defined(FAST_IO_CRYPTO_ARM_SHA3) && FAST_IO_CRYPTO_ARM_SHA3) || \
 	 (!defined(FAST_IO_CRYPTO_ARM_SHA3) && (defined(__APPLE__) || (defined(__ARM_FEATURE_SME) && !defined(__ARM_FEATURE_SVE)))))
 #define FAST_IO_KECCAK_ARM_SHA3
@@ -83,7 +83,7 @@ inline constexpr Word keccak_routed(Word const *a, Word const *d) noexcept
 	{
 		Word out;
 		__asm__("xar %0.2d, %1.2d, %2.2d, #%c3"
-			: "=w"(out) : "w"(a[from]), "w"(d[x]), "i"((64u - rotate) % 64u));
+				: "=w"(out) : "w"(a[from]), "w"(d[x]), "i"((64u - rotate) % 64u));
 		return out;
 	}
 	else
@@ -122,7 +122,7 @@ inline constexpr void keccak_round_to(Word const (&a)[25], Word (&out)[25], Word
 		keccak_xor_three(keccak_xor_three(a[3], a[8], a[13]), a[18], a[23]),
 		keccak_xor_three(keccak_xor_three(a[4], a[9], a[14]), a[19], a[24])};
 	Word const d[5]{keccak_theta(c[4], c[1]), keccak_theta(c[0], c[2]), keccak_theta(c[1], c[3]),
-		keccak_theta(c[2], c[4]), keccak_theta(c[3], c[0])};
+					keccak_theta(c[2], c[4]), keccak_theta(c[3], c[0])};
 	keccak_row<0>(a, d, out);
 	keccak_row<1>(a, d, out);
 	keccak_row<2>(a, d, out);
@@ -194,8 +194,16 @@ template <::std::size_t Row>
 	s[base + 4u] = keccak_chi(b4, b0, b1);
 }
 
-template <::std::size_t Round>
-[[gnu::always_inline]] inline void keccak_arm_round_inplace(keccak_sha3_lane (&s)[25]) noexcept
+template <::std::size_t... K>
+[[gnu::always_inline]] inline void keccak_arm_pi_steps_inplace(
+	keccak_sha3_lane (&s)[25], keccak_sha3_lane const (&d)[5], ::std::index_sequence<K...>) noexcept
+{
+	((s[keccak_arm_pi_chain[K].dst] =
+		  keccak_arm_xar<keccak_arm_pi_chain[K].ror_imm>(s[keccak_arm_pi_chain[K].src], d[keccak_arm_pi_chain[K].d_col])),
+	 ...);
+}
+
+[[gnu::always_inline]] inline void keccak_arm_round_inplace(keccak_sha3_lane (&s)[25], ::std::uint64_t rc) noexcept
 {
 	keccak_sha3_lane const c0{keccak_xor_three(keccak_xor_three(s[0], s[5], s[10]), s[15], s[20])};
 	keccak_sha3_lane const c1{keccak_xor_three(keccak_xor_three(s[1], s[6], s[11]), s[16], s[21])};
@@ -208,12 +216,7 @@ template <::std::size_t Round>
 
 	s[0] ^= d[0];
 	auto const saved_s1{s[1]};
-	[&]<::std::size_t... K>(::std::index_sequence<K...>) noexcept {
-		(([&]() noexcept {
-			constexpr auto step{keccak_arm_pi_chain[K]};
-			s[step.dst] = keccak_arm_xar<step.ror_imm>(s[step.src], d[step.d_col]);
-		}()), ...);
-	}(::std::make_index_sequence<23>{});
+	keccak_arm_pi_steps_inplace(s, d, ::std::make_index_sequence<23>{});
 	{
 		constexpr auto last_step{keccak_arm_pi_chain[23]};
 		s[last_step.dst] = keccak_arm_xar<last_step.ror_imm>(saved_s1, d[last_step.d_col]);
@@ -224,26 +227,52 @@ template <::std::size_t Round>
 	keccak_arm_chi_row_inplace<2u>(s);
 	keccak_arm_chi_row_inplace<3u>(s);
 	keccak_arm_chi_row_inplace<4u>(s);
-	s[0] ^= keccak_sha3_lane{keccak_round_constant[Round], 0u};
+	s[0] ^= keccak_sha3_lane{rc, 0u};
 }
 
 [[gnu::always_inline]] inline void keccak_arm_permute24(keccak_sha3_lane (&s)[25]) noexcept
 {
-	[&]<::std::size_t... R>(::std::index_sequence<R...>) noexcept {
-		(keccak_arm_round_inplace<R>(s), ...);
-	}(::std::make_index_sequence<24>{});
+	for (unsigned r{}; r != 24u; r += 2u)
+	{
+		keccak_arm_round_inplace(s, keccak_round_constant[r]);
+		keccak_arm_round_inplace(s, keccak_round_constant[r + 1u]);
+	}
+}
+
+template <::std::size_t... I>
+[[gnu::always_inline]] inline void keccak_arm_load_state(
+	keccak_sha3_lane (&s)[25], ::std::uint64_t const (&a)[25], ::std::index_sequence<I...>) noexcept
+{
+	((s[I] = keccak_sha3_lane{a[I], 0u}), ...);
+}
+
+template <::std::size_t... I>
+[[gnu::always_inline]] inline void keccak_arm_store_state(
+	::std::uint64_t (&a)[25], keccak_sha3_lane const (&s)[25], ::std::index_sequence<I...>) noexcept
+{
+	((a[I] = s[I][0]), ...);
+}
+
+template <::std::size_t... I>
+[[gnu::always_inline]] inline void keccak_arm_xor_block(
+	keccak_sha3_lane (&s)[25], ::std::byte const *in, ::std::index_sequence<I...>) noexcept
+{
+	((s[I] ^= keccak_sha3_lane{crypto_load_le<::std::uint64_t>(in + 8u * I), 0u}), ...);
+}
+
+template <::std::size_t... I>
+[[gnu::always_inline]] inline void keccak_arm_extract_block(
+	::std::byte *out, keccak_sha3_lane const (&s)[25], ::std::index_sequence<I...>) noexcept
+{
+	(crypto_store_le(out + 8u * I, s[I][0]), ...);
 }
 
 [[gnu::noinline]] inline void keccak_permute_arm(::std::uint64_t (&a)[25]) noexcept
 {
 	keccak_sha3_lane s[25];
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((s[I] = keccak_sha3_lane{a[I], 0u}), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_load_state(s, a, ::std::make_index_sequence<25>{});
 	keccak_arm_permute24(s);
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((a[I] = s[I][0]), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_store_state(a, s, ::std::make_index_sequence<25>{});
 }
 
 /** @brief Multi-block AArch64 `FEAT_SHA3` absorb keeping all 25 Keccak lanes resident in NEON registers across blocks. */
@@ -253,19 +282,13 @@ template <::std::size_t Rate>
 {
 	constexpr ::std::size_t rate_words{Rate / 8u};
 	keccak_sha3_lane s[25];
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((s[I] = keccak_sha3_lane{a[I], 0u}), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_load_state(s, a, ::std::make_index_sequence<25>{});
 	for (; blocks != 0u; --blocks, in += Rate)
 	{
-		[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-			((s[I] ^= keccak_sha3_lane{crypto_load_le<::std::uint64_t>(in + 8u * I), 0u}), ...);
-		}(::std::make_index_sequence<rate_words>{});
+		keccak_arm_xor_block(s, in, ::std::make_index_sequence<rate_words>{});
 		keccak_arm_permute24(s);
 	}
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((a[I] = s[I][0]), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_store_state(a, s, ::std::make_index_sequence<25>{});
 }
 
 /** @brief Multi-block AArch64 `FEAT_SHA3` squeeze keeping all 25 Keccak lanes resident in NEON registers across blocks. */
@@ -275,19 +298,13 @@ template <::std::size_t Rate>
 {
 	constexpr ::std::size_t rate_words{Rate / 8u};
 	keccak_sha3_lane s[25];
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((s[I] = keccak_sha3_lane{a[I], 0u}), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_load_state(s, a, ::std::make_index_sequence<25>{});
 	for (; blocks != 0u; --blocks, out += Rate)
 	{
 		keccak_arm_permute24(s);
-		[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-			(crypto_store_le(out + 8u * I, s[I][0]), ...);
-		}(::std::make_index_sequence<rate_words>{});
+		keccak_arm_extract_block(out, s, ::std::make_index_sequence<rate_words>{});
 	}
-	[&]<::std::size_t... I>(::std::index_sequence<I...>) noexcept {
-		((a[I] = s[I][0]), ...);
-	}(::std::make_index_sequence<25>{});
+	keccak_arm_store_state(a, s, ::std::make_index_sequence<25>{});
 }
 #endif
 
@@ -344,7 +361,10 @@ class keccak_sponge
 	/** @brief Gives a fixed SHA-3 digest access to the first rate block only. */
 	inline constexpr void digest(::std::byte *dest, ::std::size_t bytes) const noexcept
 	{
-		if (!finalized || bytes > Rate) [[unlikely]] { ::fast_io::fast_terminate(); }
+		if (!finalized || bytes > Rate) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		crypto_extract_le(state, 0, dest, bytes);
 	}
 
@@ -352,7 +372,10 @@ public:
 	/** @brief Clears the sponge and returns to the input phase. */
 	inline constexpr void reset() noexcept
 	{
-		for (auto &lane : state) { lane = 0; }
+		for (auto &lane : state)
+		{
+			lane = 0;
+		}
 		used = 0;
 		finalized = false;
 	}
@@ -360,8 +383,14 @@ public:
 	/** @brief Absorbs a byte range without allocating or retaining the caller's storage. */
 	inline constexpr void update(::std::byte const *first, ::std::byte const *last) noexcept
 	{
-		if (first == last) { return; }
-		if (finalized) [[unlikely]] { ::fast_io::fast_terminate(); }
+		if (first == last)
+		{
+			return;
+		}
+		if (finalized) [[unlikely]]
+		{
+			::fast_io::fast_terminate();
+		}
 		auto size{static_cast<::std::size_t>(last - first)};
 		if (used != 0)
 		{
@@ -399,7 +428,10 @@ public:
 	/** @brief Applies the public domain suffix and the final pad10*1 bit exactly once. */
 	inline constexpr void do_final() noexcept
 	{
-		if (finalized) { return; }
+		if (finalized)
+		{
+			return;
+		}
 		::fast_io::none_secure_clear(buffer + used, Rate - used);
 		buffer[used] = static_cast<::std::byte>(Domain);
 		buffer[Rate - 1] |= ::std::byte{128};
@@ -411,7 +443,10 @@ public:
 	/** @brief Consumes XOF output in order. Subsequent calls resume at the next byte. */
 	inline constexpr void squeeze(::std::byte *first, ::std::byte *last) noexcept
 	{
-		if (first == last) { return; }
+		if (first == last)
+		{
+			return;
+		}
 		do_final();
 		auto size{static_cast<::std::size_t>(last - first)};
 		while (size != 0)
@@ -455,24 +490,42 @@ class basic_sha3_context
 public:
 	static inline constexpr ::std::size_t digest_size{Bytes};
 	/** @brief Restores the empty-message state. */
-	inline constexpr void reset() noexcept { sponge.reset(); }
+	inline constexpr void reset() noexcept
+	{
+		sponge.reset();
+	}
 	/** @brief Absorbs a byte range before finalization. */
-	inline constexpr void update(::std::byte const *first, ::std::byte const *last) noexcept { sponge.update(first, last); }
+	inline constexpr void update(::std::byte const *first, ::std::byte const *last) noexcept
+	{
+		sponge.update(first, last);
+	}
 	/** @brief Applies SHA-3 domain separation and padding. */
-	inline constexpr void do_final() noexcept { sponge.do_final(); }
+	inline constexpr void do_final() noexcept
+	{
+		sponge.do_final();
+	}
 	/** @brief Writes the fixed-size digest after finalization. */
-	inline constexpr void digest_to_byte_ptr(::std::byte *out) const noexcept { sponge.digest(out, Bytes); }
+	inline constexpr void digest_to_byte_ptr(::std::byte *out) const noexcept
+	{
+		sponge.digest(out, Bytes);
+	}
 };
 
 /** @brief Certifies that SHA-3 absorption completes entirely in the caller's memory. */
 template <::std::size_t Bytes>
 	requires(Bytes > 0u && Bytes < 100u)
-inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<basic_sha3_context<Bytes>>) noexcept { return {}; }
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<basic_sha3_context<Bytes>>) noexcept
+{
+	return {};
+}
 
 /** @brief Certifies that a SHAKE sponge absorbs input immediately. */
 template <::std::size_t Rate, unsigned Domain>
 	requires(Rate > 0u && Rate < 200u)
-inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<keccak_sponge<Rate, Domain>>) noexcept { return {}; }
+inline constexpr ::std::true_type hash_update_immediate_define(io_type_t<keccak_sponge<Rate, Domain>>) noexcept
+{
+	return {};
+}
 
 } // namespace fast_io::details
 

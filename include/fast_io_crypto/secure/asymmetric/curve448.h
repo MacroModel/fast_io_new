@@ -28,41 +28,35 @@ struct x448_field
  * memory round-trips and loop-branch overhead while keeping timing data-independent.
  */
 template <unsigned Width = x448_width>
-	requires (Width == 56u)
+	requires(Width == 56u)
 FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_carry_radix56(
 	x448_wide c0, x448_wide c1, x448_wide c2, x448_wide c3,
 	x448_wide c4, x448_wide c5, x448_wide c6, x448_wide c7) noexcept
 {
 	x448_word w0, w1, w2, w3, w4, w5, w6, w7;
-	c1 += c0 >> 56u; w0 = static_cast<x448_word>(c0) & x448_mask;
-	c2 += c1 >> 56u; w1 = static_cast<x448_word>(c1) & x448_mask;
-	c3 += c2 >> 56u; w2 = static_cast<x448_word>(c2) & x448_mask;
-	c4 += c3 >> 56u; w3 = static_cast<x448_word>(c3) & x448_mask;
-	c5 += c4 >> 56u; w4 = static_cast<x448_word>(c4) & x448_mask;
-	c6 += c5 >> 56u; w5 = static_cast<x448_word>(c5) & x448_mask;
-	c7 += c6 >> 56u; w6 = static_cast<x448_word>(c6) & x448_mask;
+	c1 += c0 >> 56u;
+	w0 = static_cast<x448_word>(c0) & x448_mask;
+	c2 += c1 >> 56u;
+	w1 = static_cast<x448_word>(c1) & x448_mask;
+	c3 += c2 >> 56u;
+	w2 = static_cast<x448_word>(c2) & x448_mask;
+	c4 += c3 >> 56u;
+	w3 = static_cast<x448_word>(c3) & x448_mask;
+	c5 += c4 >> 56u;
+	w4 = static_cast<x448_word>(c4) & x448_mask;
+	c6 += c5 >> 56u;
+	w5 = static_cast<x448_word>(c5) & x448_mask;
+	c7 += c6 >> 56u;
+	w6 = static_cast<x448_word>(c6) & x448_mask;
 	auto const fold{static_cast<x448_word>(c7 >> 56u)};
 	w7 = static_cast<x448_word>(c7) & x448_mask;
 
 	w0 += fold;
-	w1 += w0 >> 56u; w0 &= x448_mask;
-	w2 += w1 >> 56u; w1 &= x448_mask;
-	w3 += w2 >> 56u; w2 &= x448_mask;
-	w4 += (w3 >> 56u) + fold; w3 &= x448_mask;
-	w5 += w4 >> 56u; w4 &= x448_mask;
-	w6 += w5 >> 56u; w5 &= x448_mask;
-	w7 += w6 >> 56u; w6 &= x448_mask;
-
-	auto const fold2{w7 >> 56u};
-	w7 &= x448_mask;
-	w0 += fold2;
-	w1 += w0 >> 56u; w0 &= x448_mask;
-	w2 += w1 >> 56u; w1 &= x448_mask;
-	w3 += w2 >> 56u; w2 &= x448_mask;
-	w4 += (w3 >> 56u) + fold2; w3 &= x448_mask;
-	w5 += w4 >> 56u; w4 &= x448_mask;
-	w6 += w5 >> 56u; w5 &= x448_mask;
-	w7 += w6 >> 56u; w6 &= x448_mask;
+	w1 += w0 >> 56u;
+	w0 &= x448_mask;
+	w4 += fold;
+	w5 += w4 >> 56u;
+	w4 &= x448_mask;
 
 	return {{w0, w1, w2, w3, w4, w5, w6, w7}};
 }
@@ -107,13 +101,19 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_add(x448_field const &a, x448_f
 	if constexpr (x448_width == 56)
 	{
 		x448_field sum;
-		for (unsigned i{}; i != x448_limbs; ++i) { sum.words[i] = a.words[i] + b.words[i]; }
+		for (unsigned i{}; i != x448_limbs; ++i)
+		{
+			sum.words[i] = a.words[i] + b.words[i];
+		}
 		return sum;
 	}
 	else
 	{
 		x448_wide coefficient[x448_limbs];
-		for (unsigned i{}; i != x448_limbs; ++i) { coefficient[i] = static_cast<x448_wide>(a.words[i]) + b.words[i]; }
+		for (unsigned i{}; i != x448_limbs; ++i)
+		{
+			coefficient[i] = static_cast<x448_wide>(a.words[i]) + b.words[i];
+		}
 		return x448_carry(coefficient);
 	}
 }
@@ -151,24 +151,69 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_wide x448_half_diagonal_reg(
 {
 	if constexpr (Square)
 	{
-		(void)b0; (void)b1; (void)b2; (void)b3;
-		if constexpr (Degree == 0u) { return static_cast<x448_wide>(a0) * a0; }
-		else if constexpr (Degree == 1u) { return static_cast<x448_wide>(a0) * (a1 * 2u); }
-		else if constexpr (Degree == 2u) { return static_cast<x448_wide>(a0) * (a2 * 2u) + static_cast<x448_wide>(a1) * a1; }
-		else if constexpr (Degree == 3u) { return static_cast<x448_wide>(a0) * (a3 * 2u) + static_cast<x448_wide>(a1) * (a2 * 2u); }
-		else if constexpr (Degree == 4u) { return static_cast<x448_wide>(a1) * (a3 * 2u) + static_cast<x448_wide>(a2) * a2; }
-		else if constexpr (Degree == 5u) { return static_cast<x448_wide>(a2) * (a3 * 2u); }
-		else { return static_cast<x448_wide>(a3) * a3; }
+		(void)b0;
+		(void)b1;
+		(void)b2;
+		(void)b3;
+		if constexpr (Degree == 0u)
+		{
+			return static_cast<x448_wide>(a0) * a0;
+		}
+		else if constexpr (Degree == 1u)
+		{
+			return static_cast<x448_wide>(a0) * (a1 * 2u);
+		}
+		else if constexpr (Degree == 2u)
+		{
+			return static_cast<x448_wide>(a0) * (a2 * 2u) + static_cast<x448_wide>(a1) * a1;
+		}
+		else if constexpr (Degree == 3u)
+		{
+			return static_cast<x448_wide>(a0) * (a3 * 2u) + static_cast<x448_wide>(a1) * (a2 * 2u);
+		}
+		else if constexpr (Degree == 4u)
+		{
+			return static_cast<x448_wide>(a1) * (a3 * 2u) + static_cast<x448_wide>(a2) * a2;
+		}
+		else if constexpr (Degree == 5u)
+		{
+			return static_cast<x448_wide>(a2) * (a3 * 2u);
+		}
+		else
+		{
+			return static_cast<x448_wide>(a3) * a3;
+		}
 	}
 	else
 	{
-		if constexpr (Degree == 0u) { return static_cast<x448_wide>(a0) * b0; }
-		else if constexpr (Degree == 1u) { return static_cast<x448_wide>(a0) * b1 + static_cast<x448_wide>(a1) * b0; }
-		else if constexpr (Degree == 2u) { return static_cast<x448_wide>(a0) * b2 + static_cast<x448_wide>(a1) * b1 + static_cast<x448_wide>(a2) * b0; }
-		else if constexpr (Degree == 3u) { return static_cast<x448_wide>(a0) * b3 + static_cast<x448_wide>(a1) * b2 + static_cast<x448_wide>(a2) * b1 + static_cast<x448_wide>(a3) * b0; }
-		else if constexpr (Degree == 4u) { return static_cast<x448_wide>(a1) * b3 + static_cast<x448_wide>(a2) * b2 + static_cast<x448_wide>(a3) * b1; }
-		else if constexpr (Degree == 5u) { return static_cast<x448_wide>(a2) * b3 + static_cast<x448_wide>(a3) * b2; }
-		else { return static_cast<x448_wide>(a3) * b3; }
+		if constexpr (Degree == 0u)
+		{
+			return static_cast<x448_wide>(a0) * b0;
+		}
+		else if constexpr (Degree == 1u)
+		{
+			return static_cast<x448_wide>(a0) * b1 + static_cast<x448_wide>(a1) * b0;
+		}
+		else if constexpr (Degree == 2u)
+		{
+			return static_cast<x448_wide>(a0) * b2 + static_cast<x448_wide>(a1) * b1 + static_cast<x448_wide>(a2) * b0;
+		}
+		else if constexpr (Degree == 3u)
+		{
+			return static_cast<x448_wide>(a0) * b3 + static_cast<x448_wide>(a1) * b2 + static_cast<x448_wide>(a2) * b1 + static_cast<x448_wide>(a3) * b0;
+		}
+		else if constexpr (Degree == 4u)
+		{
+			return static_cast<x448_wide>(a1) * b3 + static_cast<x448_wide>(a2) * b2 + static_cast<x448_wide>(a3) * b1;
+		}
+		else if constexpr (Degree == 5u)
+		{
+			return static_cast<x448_wide>(a2) * b3 + static_cast<x448_wide>(a3) * b2;
+		}
+		else
+		{
+			return static_cast<x448_wide>(a3) * b3;
+		}
 	}
 }
 
@@ -181,56 +226,50 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_wide x448_half_diagonal_reg(
 template <bool Square>
 FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_karatsuba_radix56(
 	x448_field const &a, x448_field const &b) noexcept
-	requires (x448_width == 56u)
+	requires(x448_width == 56u)
 {
 	auto const a0{a.words[0]}, a1{a.words[1]}, a2{a.words[2]}, a3{a.words[3]};
-	auto const a4{a.words[4]}, a5{a.words[5]}, a6{a.words[6]}, a7{a.words[7]};
-	auto const sa0{a0 + a4}, sa1{a1 + a5}, sa2{a2 + a6}, sa3{a3 + a7};
-
 	auto const b0{Square ? a0 : b.words[0]}, b1{Square ? a1 : b.words[1]};
 	auto const b2{Square ? a2 : b.words[2]}, b3{Square ? a3 : b.words[3]};
+	auto const l0{x448_half_diagonal_reg<0, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l1{x448_half_diagonal_reg<1, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l2{x448_half_diagonal_reg<2, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l3{x448_half_diagonal_reg<3, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l4{x448_half_diagonal_reg<4, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l5{x448_half_diagonal_reg<5, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+	auto const l6{x448_half_diagonal_reg<6, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
+
+	auto const a4{a.words[4]}, a5{a.words[5]}, a6{a.words[6]}, a7{a.words[7]};
 	auto const b4{Square ? a4 : b.words[4]}, b5{Square ? a5 : b.words[5]};
 	auto const b6{Square ? a6 : b.words[6]}, b7{Square ? a7 : b.words[7]};
-	auto const sb0{Square ? sa0 : (b0 + b4)}, sb1{Square ? sa1 : (b1 + b5)};
-	auto const sb2{Square ? sa2 : (b2 + b6)}, sb3{Square ? sa3 : (b3 + b7)};
-
 	x448_wide d0, d1, d2, d3, d4, d5, d6, d7;
 	{
-		auto const l0{x448_half_diagonal_reg<0, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h0{x448_half_diagonal_reg<0, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const sa0{a0 + a4}, sa1{a1 + a5}, sa2{a2 + a6}, sa3{a3 + a7};
+		auto const sb0{Square ? sa0 : (b0 + b4)}, sb1{Square ? sa1 : (b1 + b5)};
+		auto const sb2{Square ? sa2 : (b2 + b6)}, sb3{Square ? sa3 : (b3 + b7)};
 		auto const c0{x448_half_diagonal_reg<0, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l0};
-		auto const l4{x448_half_diagonal_reg<4, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h4{x448_half_diagonal_reg<4, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-		auto const c4{x448_half_diagonal_reg<4, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l4};
-		d0 = l0 + h0 + c4;
-		d4 = l4 + h4 + c0 + c4;
-	}
-	{
-		auto const l1{x448_half_diagonal_reg<1, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h1{x448_half_diagonal_reg<1, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
 		auto const c1{x448_half_diagonal_reg<1, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l1};
-		auto const l5{x448_half_diagonal_reg<5, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h5{x448_half_diagonal_reg<5, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-		auto const c5{x448_half_diagonal_reg<5, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l5};
-		d1 = l1 + h1 + c5;
-		d5 = l5 + h5 + c1 + c5;
-	}
-	{
-		auto const l2{x448_half_diagonal_reg<2, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h2{x448_half_diagonal_reg<2, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
 		auto const c2{x448_half_diagonal_reg<2, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l2};
-		auto const l6{x448_half_diagonal_reg<6, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h6{x448_half_diagonal_reg<6, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
+		auto const c3{x448_half_diagonal_reg<3, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l3};
+		auto const c4{x448_half_diagonal_reg<4, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l4};
+		auto const c5{x448_half_diagonal_reg<5, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l5};
 		auto const c6{x448_half_diagonal_reg<6, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l6};
-		d2 = l2 + h2 + c6;
-		d6 = l6 + h6 + c2 + c6;
+		d0 = l0 + c4;
+		d1 = l1 + c5;
+		d2 = l2 + c6;
+		d3 = l3;
+		d4 = l4 + c0 + c4;
+		d5 = l5 + c1 + c5;
+		d6 = l6 + c2 + c6;
+		d7 = c3;
 	}
-	{
-		auto const l3{x448_half_diagonal_reg<3, Square>(a0, a1, a2, a3, b0, b1, b2, b3)};
-		auto const h3{x448_half_diagonal_reg<3, Square>(a4, a5, a6, a7, b4, b5, b6, b7)};
-		d3 = l3 + h3;
-		d7 = x448_half_diagonal_reg<3, Square>(sa0, sa1, sa2, sa3, sb0, sb1, sb2, sb3) - l3;
-	}
+	d0 += x448_half_diagonal_reg<0, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d1 += x448_half_diagonal_reg<1, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d2 += x448_half_diagonal_reg<2, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d3 += x448_half_diagonal_reg<3, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d4 += x448_half_diagonal_reg<4, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d5 += x448_half_diagonal_reg<5, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
+	d6 += x448_half_diagonal_reg<6, Square>(a4, a5, a6, a7, b4, b5, b6, b7);
 	return x448_carry_radix56(d0, d1, d2, d3, d4, d5, d6, d7);
 }
 
@@ -245,18 +284,27 @@ FAST_IO_GNU_HOT FAST_IO_GNU_FLATTEN inline x448_field x448_product(x448_field co
 		(void)work;
 		return x448_karatsuba_radix56<Square>(a, b);
 	}
-	for (unsigned i{}; i != 2u * x448_limbs - 1u; ++i) { work[i] = 0; }
+	for (unsigned i{}; i != 2u * x448_limbs - 1u; ++i)
+	{
+		work[i] = 0;
+	}
 	for (unsigned i{}; i != x448_limbs; ++i)
 	{
 		auto const first{static_cast<x448_wide>(a.words[i])};
 		if constexpr (Square)
 		{
 			work[i + i] += first * first;
-			for (unsigned j{i + 1u}; j != x448_limbs; ++j) { work[i + j] += 2u * first * a.words[j]; }
+			for (unsigned j{i + 1u}; j != x448_limbs; ++j)
+			{
+				work[i + j] += 2u * first * a.words[j];
+			}
 		}
 		else
 		{
-			for (unsigned j{}; j != x448_limbs; ++j) { work[i + j] += first * b.words[j]; }
+			for (unsigned j{}; j != x448_limbs; ++j)
+			{
+				work[i + j] += first * b.words[j];
+			}
 		}
 	}
 	for (unsigned i{2u * x448_limbs - 1u}; i-- != x448_limbs;)
@@ -284,7 +332,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_mul_small(x448_field const &a, 
 			static_cast<x448_wide>(a.words[6]) * Constant,
 			static_cast<x448_wide>(a.words[7]) * Constant);
 	}
-	for (unsigned i{}; i != x448_limbs; ++i) { work[i] = static_cast<x448_wide>(a.words[i]) * Constant; }
+	for (unsigned i{}; i != x448_limbs; ++i)
+	{
+		work[i] = static_cast<x448_wide>(a.words[i]) * Constant;
+	}
 	return x448_carry(work);
 }
 
@@ -306,9 +357,11 @@ FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline x448_field x448_inverse(x448_field c
 	x448_field powers[8];
 	::fast_io::secure_clear_guard erase{powers, 8u};
 	powers[0] = base;
-	auto square = [&](x448_field value, unsigned count) noexcept
-	{
-		for (unsigned i{}; i != count; ++i) { value = x448_product<true>(value, value, work); }
+	auto square = [&](x448_field value, unsigned count) noexcept {
+		for (unsigned i{}; i != count; ++i)
+		{
+			value = x448_product<true>(value, value, work);
+		}
 		return value;
 	};
 	for (unsigned i{1}; i != 8u; ++i)
@@ -318,7 +371,10 @@ FAST_IO_GNU_NOINLINE FAST_IO_GNU_HOT inline x448_field x448_inverse(x448_field c
 	// p-2 has 223 ones, a zero, 222 ones, then the two bits 01.
 	auto run{powers[7]};
 	constexpr unsigned steps[]{6u, 4u, 3u, 2u, 1u};
-	for (auto i : steps) { run = x448_product(square(run, 1u << i), powers[i], work); }
+	for (auto i : steps)
+	{
+		run = x448_product(square(run, 1u << i), powers[i], work);
+	}
 	auto prefix{x448_product(square(run, 1), base, work)};
 	prefix = x448_product(square(prefix, 223), run, work);
 	auto result{x448_product(square(prefix, 2), base, work)};
@@ -336,7 +392,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline x448_field x448_decode(::std::byte const *in) n
 		auto const bit{i * 8u}, word{bit / x448_width}, shift{bit % x448_width};
 		auto const byte{::std::to_integer<x448_word>(in[i])};
 		value.words[word] |= (byte << shift) & x448_mask;
-		if (shift + 8u > x448_width) { value.words[word + 1u] |= byte >> (x448_width - shift); }
+		if (shift + 8u > x448_width)
+		{
+			value.words[word + 1u] |= byte >> (x448_width - shift);
+		}
 	}
 	return value;
 }
@@ -384,7 +443,10 @@ FAST_IO_GNU_ALWAYS_INLINE inline void x448_encode(x448_field const &value, ::std
 	{
 		auto const bit{i * 8u}, word{bit / x448_width}, shift{bit % x448_width};
 		auto byte{reduced.words[word] >> shift};
-		if (shift + 8u > x448_width) { byte |= reduced.words[word + 1u] << (x448_width - shift); }
+		if (shift + 8u > x448_width)
+		{
+			byte |= reduced.words[word + 1u] << (x448_width - shift);
+		}
 		out[i] = static_cast<::std::byte>(byte & 255u);
 	}
 	::fast_io::secure_clear(&norm, sizeof(norm));
@@ -401,7 +463,7 @@ FAST_IO_GNU_ALWAYS_INLINE inline void x448_encode(x448_field const &value, ::std
  */
 template <bool BasePoint = false>
 FAST_IO_GNU_HOT inline void x448_multiply(::std::span<::std::byte, 56> out,
-	::std::span<::std::byte const, 56> secret, ::std::span<::std::byte const, 56> peer) noexcept
+										  ::std::span<::std::byte const, 56> secret, ::std::span<::std::byte const, 56> peer) noexcept
 {
 	struct workspace
 	{
@@ -439,8 +501,14 @@ FAST_IO_GNU_HOT inline void x448_multiply(::std::span<::std::byte, 56> out,
 		state.cb = mul(state.c, state.b);
 		state.x3 = sq(x448_add(state.da, state.cb));
 		state.b = sq(x448_sub(state.da, state.cb));
-		if constexpr (BasePoint) { state.z3 = x448_mul_small<5u>(state.b, state.product); }
-		else { state.z3 = mul(x1, state.b); }
+		if constexpr (BasePoint)
+		{
+			state.z3 = x448_mul_small<5u>(state.b, state.product);
+		}
+		else
+		{
+			state.z3 = mul(x1, state.b);
+		}
 		state.x2 = mul(state.aa, state.bb);
 		state.z2 = mul(state.e, x448_add(state.aa, x448_mul_small<39081u>(state.e, state.product)));
 	}

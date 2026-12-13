@@ -13,7 +13,6 @@
 #else
 #include "runtime.h"
 #endif
-#include "../../details/target_undef.h"
 #include "../../../fast_io_dsal/impl/misc/pop_macros.h"
 
 namespace fast_io

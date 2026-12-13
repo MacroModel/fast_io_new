@@ -188,9 +188,21 @@ public:
 		if (size >= 64)
 		{
 			auto copied{cipher.transform_ctr_bulk(counter, src, dest, size)};
-			src += copied;
-			dest += copied;
-			size -= copied;
+			if (copied != 0u)
+			{
+				unsigned any_nonzero{};
+				for (unsigned i{}; i != 16u; ++i)
+				{
+					any_nonzero |= ::std::to_integer<unsigned>(counter[i]);
+				}
+				if (any_nonzero == 0u) [[unlikely]]
+				{
+					exhausted = true;
+				}
+				src += copied;
+				dest += copied;
+				size -= copied;
+			}
 		}
 		while (size >= 256)
 		{

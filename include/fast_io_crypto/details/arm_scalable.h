@@ -66,12 +66,23 @@ inline ::std::size_t arm_crypto_streaming_lanes() noexcept
 	return out;
 }
 
-/** @brief Loads and broadcasts a naturally aligned scalar key or state word. */
+/** @brief Loads and broadcasts a naturally aligned scalar key or state word with optional constant byte offset. */
+template <unsigned ByteOffset = 0u>
 [[gnu::always_inline]] inline arm_crypto_words arm_crypto_broadcast_load(::std::uint32_t const *word,
-	arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+																		 arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
 {
+	static_assert(ByteOffset % 4u == 0u && ByteOffset <= 252u);
 	arm_crypto_words out;
-	__asm__("ld1rw {%0.s}, %1/z, [%2]" : "=w"(out) : "Upl"(all), "r"(word), "m"(*word));
+	if constexpr (ByteOffset == 0u)
+	{
+		__asm__("ld1rw {%0.s}, %1/z, [%2]" : "=w"(out) : "Upl"(all), "r"(word), "m"(*word));
+	}
+	else
+	{
+		__asm__("ld1rw {%0.s}, %1/z, [%2, #%c3]"
+				: "=w"(out)
+				: "Upl"(all), "r"(word), "i"(ByteOffset), "m"(word[ByteOffset / 4u]));
+	}
 	return out;
 }
 
@@ -113,7 +124,7 @@ template <unsigned Step>
 /** @brief Combines XOR and right rotation when XAR is available in the active mode. */
 template <unsigned Right, bool Fused>
 [[gnu::always_inline]] inline arm_crypto_words arm_crypto_xor_ror(arm_crypto_words a,
-	arm_crypto_words b, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
+																  arm_crypto_words b, arm_crypto_mask all) noexcept FAST_IO_CRYPTO_ARM_VECTOR_MODE
 {
 	static_assert(0 < Right && Right < 32u);
 	if constexpr (Fused)
@@ -155,13 +166,25 @@ template <bool High, bool Pair>
 	arm_crypto_words out;
 	if constexpr (Pair)
 	{
-		if constexpr (High) { __asm__("zip2 %0.d, %1.d, %2.d" : "=w"(out) : "w"(a), "w"(b)); }
-		else { __asm__("zip1 %0.d, %1.d, %2.d" : "=w"(out) : "w"(a), "w"(b)); }
+		if constexpr (High)
+		{
+			__asm__("zip2 %0.d, %1.d, %2.d" : "=w"(out) : "w"(a), "w"(b));
+		}
+		else
+		{
+			__asm__("zip1 %0.d, %1.d, %2.d" : "=w"(out) : "w"(a), "w"(b));
+		}
 	}
 	else
 	{
-		if constexpr (High) { __asm__("zip2 %0.s, %1.s, %2.s" : "=w"(out) : "w"(a), "w"(b)); }
-		else { __asm__("zip1 %0.s, %1.s, %2.s" : "=w"(out) : "w"(a), "w"(b)); }
+		if constexpr (High)
+		{
+			__asm__("zip2 %0.s, %1.s, %2.s" : "=w"(out) : "w"(a), "w"(b));
+		}
+		else
+		{
+			__asm__("zip1 %0.s, %1.s, %2.s" : "=w"(out) : "w"(a), "w"(b));
+		}
 	}
 	return out;
 }
