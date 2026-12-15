@@ -89,8 +89,10 @@ inline void blake3_compress_rows(blake3_cv const &cv, ::std::uint32_t const (&m)
 				packs[i] = V{};
 			}
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) || defined(__SSE2__)
+#if defined(__aarch64__)
 			__asm__ __volatile__("" : "+w"(packs[0]), "+w"(packs[1]), "+w"(packs[2]), "+w"(packs[3]));
+#elif defined(__SSE2__)
+			__asm__ __volatile__("" : "+x"(packs[0]), "+x"(packs[1]), "+x"(packs[2]), "+x"(packs[3]));
 #endif
 #endif
 		}
@@ -120,8 +122,10 @@ inline void blake3_compress_rows(blake3_cv const &cv, ::std::uint32_t const (&m)
 		c = {};
 		d = {};
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) || defined(__SSE2__)
+#if defined(__aarch64__)
 		__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d));
+#elif defined(__SSE2__)
+		__asm__ __volatile__("" : "+x"(a), "+x"(b), "+x"(c), "+x"(d));
 #endif
 #endif
 	}

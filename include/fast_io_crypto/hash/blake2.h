@@ -135,9 +135,12 @@ inline void blake2_compress_vector(Word *h, ::std::byte const *block, Word low, 
 				packs[i] = V{};
 			}
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) || defined(__SSE2__)
+#if defined(__aarch64__)
 			__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d),
 									  "+w"(packs[0]), "+w"(packs[1]), "+w"(packs[2]), "+w"(packs[3]));
+#elif defined(__SSE2__)
+			__asm__ __volatile__("" : "+x"(a), "+x"(b), "+x"(c), "+x"(d),
+									  "+x"(packs[0]), "+x"(packs[1]), "+x"(packs[2]), "+x"(packs[3]));
 #endif
 #endif
 		}
@@ -163,8 +166,10 @@ inline void blake2_compress_vector(Word *h, ::std::byte const *block, Word low, 
 		c = V{};
 		d = V{};
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) || defined(__SSE2__)
+#if defined(__aarch64__)
 		__asm__ __volatile__("" : "+w"(a), "+w"(b), "+w"(c), "+w"(d));
+#elif defined(__SSE2__)
+		__asm__ __volatile__("" : "+x"(a), "+x"(b), "+x"(c), "+x"(d));
 #endif
 #endif
 	}
@@ -254,11 +259,16 @@ inline void blake2b_compress_pairs(::std::uint64_t *h, ::std::byte const *block,
 			v[i] = V{};
 		}
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(__aarch64__) || defined(__SSE2__)
+#if defined(__aarch64__)
 		__asm__ __volatile__("" : "+w"(v[0]), "+w"(v[1]), "+w"(v[2]), "+w"(v[3]),
 								  "+w"(v[4]), "+w"(v[5]), "+w"(v[6]), "+w"(v[7]));
 		__asm__ __volatile__("" : "+w"(mp[0]), "+w"(mp[1]), "+w"(mp[2]), "+w"(mp[3]),
 								  "+w"(mp[4]), "+w"(mp[5]), "+w"(mp[6]), "+w"(mp[7]));
+#elif defined(__SSE2__)
+		__asm__ __volatile__("" : "+x"(v[0]), "+x"(v[1]), "+x"(v[2]), "+x"(v[3]),
+								  "+x"(v[4]), "+x"(v[5]), "+x"(v[6]), "+x"(v[7]));
+		__asm__ __volatile__("" : "+x"(mp[0]), "+x"(mp[1]), "+x"(mp[2]), "+x"(mp[3]),
+								  "+x"(mp[4]), "+x"(mp[5]), "+x"(mp[6]), "+x"(mp[7]));
 #endif
 #endif
 	}
